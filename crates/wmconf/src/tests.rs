@@ -49,7 +49,7 @@ enabled = false
 match = { app_id = "gnome-calculator" }
 floating = true
 size = "400x600"
-island = "tools"
+workspace = "tools"
 "#;
 
 #[test]
@@ -79,7 +79,7 @@ fn parses_all_sections_and_ignores_others() {
     let r = &c.window_rules[1];
     assert!(!r.enabled);
     assert_eq!(r.size, Some(Size { w: 400, h: 600 }));
-    assert_eq!(r.island.as_deref(), Some("tools"));
+    assert_eq!(r.workspace.as_deref(), Some("tools"));
 }
 
 #[test]

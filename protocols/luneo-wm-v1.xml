@@ -6,23 +6,26 @@
 
   <description summary="luneo-wm's private interface">
     The interface between luneo-wm (the compositor) and luneod (luneo's desktop daemon) and its
-    tools. luneo-wm owns windows, islands, the camera and flights; luneod decides policy (which
-    island a window belongs to, key bindings, window size) and shows the panel.
+    tools. luneo-wm owns windows, workspaces and the cameras; luneod decides policy (which
+    workspace a window belongs to by its folder, key bindings) and shows the panel.
 
-    On bind luneo-wm announces every island and window, the focus and the camera, then sends
+    Every monitor has the workspaces 1–9 (SPEC 2026-12-16); each output shows one of them. On
+    bind luneo-wm announces every workspace and window, the focus and the cameras, then sends
     done. Later changes come the same way, each batch ending with done.
 
-    Windows and islands are named by ids luneo-wm assigns (never 0, never reused while it runs).
+    Windows and workspaces are named by ids luneo-wm assigns (never 0, never reused while it
+    runs).
 
-    New requests and events go at the end of the interface: clients decode by opcode, and one
-    built against an older version must keep working (proto.rs pins the opcodes).
+    Version 18 started over without the island messages: clients bind version 18 (luneod refuses
+    an older luneo-wm). From here on new requests and events go at the end of the interface:
+    clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="17">
+  <interface name="luneo_wm_v1" version="18">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
-      <description summary="give a window the keyboard; the camera flies to it"/>
+      <description summary="give a window the keyboard; its monitor shows its workspace"/>
       <arg name="window" type="uint"/>
     </request>
 
@@ -32,44 +35,44 @@
     </request>
 
     <request name="move_window">
-      <description summary="put a window on the island of that name">
-        The island is created when none has the name. An empty island goes away.
+      <description summary="put a window on the workspace of that name">
+        The workspace that has the name, else the lowest free workspace of the active monitor,
+        which takes the name. With none free the window stays. A focused window takes the focus
+        along. A workspace that empties loses its name.
       </description>
       <arg name="window" type="uint"/>
-      <arg name="island" type="string"/>
+      <arg name="workspace" type="string"/>
     </request>
 
-    <request name="name_island">
-      <description summary="rename an island (refused when another island has the name)"/>
-      <arg name="island" type="uint"/>
+    <request name="name_workspace">
+      <description summary="name a workspace (refused when another workspace has the name)">
+        An empty name takes the name away.
+      </description>
+      <arg name="workspace" type="uint"/>
       <arg name="name" type="string"/>
     </request>
 
     <request name="go">
-      <description summary="move the focus and fly there">
-        target: l, r, u, d (the nearest window of this island in that direction), next, prev
-        (the neighbouring island), an island's number counted from 1 in world order, or cycle,
-        cycle_prev (the next / previous window of this island in the order they came).
+      <description summary="move the focus">
+        target: l, r, u, d (the nearest window of this workspace in that direction), next, prev
+        (the next / previous workspace with windows, monitor by monitor), 1–9 (that workspace of
+        the active monitor), or cycle, cycle_prev (the next / previous window of this workspace
+        in the order they came).
       </description>
       <arg name="target" type="string"/>
     </request>
 
     <request name="swap">
-      <description summary="move the focused window one place in a direction (l r u d)">
-        A window in that direction trades places with it.
+      <description summary="move the focused window one place (l r u d) or make it the master">
+        dir l, r, u, d: the window in that direction trades places with it; master: it trades
+        places with the master (the master itself with the top of the stack).
       </description>
       <arg name="dir" type="string"/>
     </request>
 
     <request name="map">
-      <description summary="the archipelago map: 0 close, 1 open, 2 toggle"/>
+      <description summary="the map of the workspaces: 0 close, 1 open, 2 toggle"/>
       <arg name="state" type="uint"/>
-    </request>
-
-    <request name="set_window_size">
-      <description summary="size of island windows in logical px (0 0: luneo-wm's default)"/>
-      <arg name="width" type="int"/>
-      <arg name="height" type="int"/>
     </request>
 
     <request name="bind">
@@ -100,17 +103,16 @@
     </request>
 
     <request name="set_floating" since="2">
-      <description summary="take a window off its island to float, or put it back (W4)">
-        state: 0 back on its island, 1 floating, 2 toggle. window 0: the focused one. A floating
-        window keeps its place in the world and its own size; back on its island it takes the
-        cell it left (or the nearest free one).
+      <description summary="take a window out of the tiling to float, or put it back (W4)">
+        state: 0 back into the tiling, 1 floating, 2 toggle. window 0: the focused one. A
+        floating window keeps its place above its workspace and its own size.
       </description>
       <arg name="window" type="uint"/>
       <arg name="state" type="uint"/>
     </request>
 
     <request name="set_fullscreen" since="2">
-      <description summary="a window covers the output where the camera shows it (W4)">
+      <description summary="a window covers the output its workspace lies on (W4)">
         state: 0 off, 1 on, 2 toggle. window 0: the focused one.
       </description>
       <arg name="window" type="uint"/>
@@ -118,10 +120,11 @@
     </request>
 
     <request name="set_layout" since="2">
-      <description summary="an island's layout: islands (cells) or grid (tiles the view)">
-        layout: islands, grid or toggle. island 0: the island the camera is on.
+      <description summary="a workspace's layout">
+        layout: master (master and stack, the default), grid or toggle (the next one).
+        workspace 0: the one the active monitor shows.
       </description>
-      <arg name="island" type="uint"/>
+      <arg name="workspace" type="uint"/>
       <arg name="layout" type="string"/>
     </request>
 
@@ -129,9 +132,9 @@
       <description summary="a pointer binding luneo-wm runs itself while the button is held">
         mods as in bind; button: a linux input button code (BTN_LEFT 0x110). action: move (drag
         the window under the pointer) or resize (the nearest corner follows the pointer). unbind
-        with the same id removes it. Since v14 (B-160) resize also works on island windows: a
-        window on cells gets a size of its own (its neighbours move aside), on a grid island the
-        divider next to the corner moves.
+        with the same id removes it. On a tiled window move carries it onto another tile (they
+        trade places) and resize moves the layout's divider next to the corner (the master's
+        width, a grid's lines).
       </description>
       <arg name="id" type="uint"/>
       <arg name="mods" type="uint"/>
@@ -149,10 +152,9 @@
 
     <request name="get_world_surface" since="3">
       <description summary="give a surface the world surface role (W3)">
-        luneod's things in the world (an island's info column, notes, an agent's halo, the lines
-        between windows, the sky) are its own surfaces that luneo-wm places in world coordinates:
-        they move with the camera exactly as the windows do, during flights and on the map, with
-        no work in the client. The surface must have no other role.
+        luneod's things in the world are its own surfaces that luneo-wm places in world
+        coordinates: they move with the camera exactly as the windows do, on the map too, with no
+        work in the client. The surface must have no other role.
       </description>
       <arg name="id" type="new_id" interface="luneo_world_surface_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
@@ -187,13 +189,11 @@
     </request>
 
     <request name="set_maximized" since="5">
-      <description summary="a window fills its grid island's tiling area (A-07)">
+      <description summary="a window fills its workspace's tiling area (A-07)">
         state: 0 off, 1 on, 2 toggle. window 0: the focused one. Like Hyprland's fullscreen 1
-        (maximize): on a grid island the window covers the area the island's tiles share, above
-        them (a focused tile of the same island comes above it); xdg_toplevel's maximize requests
-        do the same. Elsewhere (islands layout, floating) the request is ignored; a window that
-        floats or whose island leaves the grid layout loses the state. Fullscreen covers it for
-        the time being.
+        (maximize): a tiled window covers the area its workspace's tiles share, above them (a
+        focused tile of the same workspace comes above it); xdg_toplevel's maximize requests do
+        the same. A floating window ignores it. Fullscreen covers it for the time being.
       </description>
       <arg name="window" type="uint"/>
       <arg name="state" type="uint"/>
@@ -217,10 +217,9 @@
         state: 0 restore, 1 minimize, 2 toggle. window 0: with 1 the focused window, with 0 the
         window minimized last, with 2 the focused window (or, without one, the window minimized
         last). A minimized window
-        leaves its island's layout (its cell stays free for it as far as possible) and is not
-        drawn; it keeps its island (window event) and its other states. Restored it takes the cell
-        it left (or the nearest free one), or its place above the island when it floated, without
-        taking the focus. focus_window, focus_window_quiet and an xdg-activation with a valid token
+        leaves its workspace's layout and is not drawn; it keeps its workspace (window event) and
+        its other states. Restored it takes its place in the order again, or its place above the
+        workspace when it floated, without taking the focus. focus_window, focus_window_quiet and an xdg-activation with a valid token
         restore it too. xdg_toplevel.set_minimized from the client minimizes it the same way, but
         only while luneod is bound at version 7 or later (binding v7 means handling minimized
         windows: without such a client the request is ignored, as nothing could restore it).
@@ -262,9 +261,8 @@
     <request name="focus_window_quiet" since="7">
       <description summary="focus a window for an agent, not for the person (A-10)">
         As focus_window, but it doesn't count as the person's move: xdg-activation tokens made
-        before it stay good. The camera doesn't move when an output shows the window already
-        (it flies as focus_window does when no output shows it). An open map stays open (the
-        window gets the keyboard, the camera stays). Only luneod may send it (others
+        before it stay good. Its monitor shows its workspace as with focus_window. An open map stays
+        open (the window gets the keyboard, the camera stays). Only luneod may send it (others
         are ignored).
       </description>
       <arg name="window" type="uint"/>
@@ -321,14 +319,14 @@
         Adds a headless output: a wl_output (with xdg_output) named name, mode width x height
         (physical px, 60 Hz) at scale (fixed; 0 or less: 1), like Hyprland's `output create
         headless`. It is not shown on any screen, takes no part in the screen layout (the pointer
-        never reaches it; its wl_output position lies right of all real outputs), shows no island
+        never reaches it; its wl_output position lies right of all real outputs), shows no workspace
         and no camera looks at it, and it is not reported with output events (those are
         connectors). Windows: a new toplevel of a process claimed with claim_process (that process
         or a descendant of it) whose app_id equals app_id (exact; empty: any app_id) is placed on
         this output instead of the world when it is first committed. Without claim_process no
         window is taken, whatever its app_id: windows of other processes (the person's) never go
         there. A window placed there fills
-        the output (maximized), never gets the person's keyboard or pointer, is on no island and in
+        the output (maximized), never gets the person's keyboard or pointer, is on no workspace and in
         no window event, and gets frame callbacks while it draws (nothing is drawn when nothing
         changes). Since v11 each virtual output has a wl_seat of its own (wl_seat.name
         luneo-test-seat-N; a seat is given to a new output only when no client of an earlier
@@ -440,54 +438,59 @@
       <arg name="on" type="uint"/>
     </request>
 
-    <request name="reset_window_size" since="14">
-      <description summary="an island window back to the island's size (B-160)">
-        A window given a size of its own on its island's cells (resize binding) goes back to the
-        size of every island window (set_window_size); on a grid island the grid's dividers go
-        back to equal tiles. window 0: the focused one. Floating windows keep their size (the
-        request is ignored). Any client may send it.
+    <request name="move_window_to" since="18">
+      <description summary="put a window on a workspace by id">
+        follow 1: the focus goes along (the workspace's monitor shows it); 0: the window goes
+        alone (the workspace it left keeps the focus). Any client may send it.
       </description>
       <arg name="window" type="uint"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="follow" type="uint"/>
     </request>
 
-    <request name="set_island_output" since="15">
-      <description summary="an island moves to another monitor (SPEC 2026-12-15)">
-        Every monitor has a strip of the world of its own; an island belongs to one monitor.
-        island 0: the focused window's island (else the active monitor's camera's). output: a
-        connector name or an [[output]] selector (desc:…) of a connected output. When the island
-        has the focus, the focus and the pointer go with it. Any client may send it.
+    <request name="show_workspace" since="18">
+      <description summary="a workspace's monitor shows it and its window gets the keyboard">
+        An empty workspace takes the keyboard away from the windows (new windows open there).
       </description>
-      <arg name="island" type="uint"/>
-      <arg name="output" type="string"/>
+      <arg name="workspace" type="uint"/>
     </request>
 
-    <request name="set_calm" since="17">
-      <description summary="camera moves on a monitor jump instead of flying (game mode, W10b)">
-        on 1: on output (a connector name) the camera goes to its target at once instead of
-        flying, until on 0 or until the client goes away. luneod's only (its game mode).
+    <request name="reset_layout" since="18">
+      <description summary="a workspace's dividers back to the default">
+        The master back at 55 %, a grid's tiles equal. workspace 0: the one the active monitor
+        shows.
       </description>
-      <arg name="output" type="string"/>
-      <arg name="on" type="uint"/>
+      <arg name="workspace" type="uint"/>
     </request>
 
-    <event name="island">
-      <description summary="an island appeared, was renamed or moved in the world order"/>
+    <event name="workspace">
+      <description summary="a workspace appeared or changed">
+        output: the connector of the monitor it lies on (its home's, or, while that monitor is
+        gone, the one it is a guest on); home: the monitor it belongs to (connector or desc:make
+        model serial). slot: 1–9 on its monitor. name: its folder (empty: none). layout: master
+        or grid. flags: 1 a guest, 2 an output shows it, 4 it lies on the active monitor.
+      </description>
       <arg name="id" type="uint"/>
+      <arg name="output" type="string"/>
+      <arg name="home" type="string"/>
+      <arg name="slot" type="uint"/>
       <arg name="name" type="string"/>
-      <arg name="index" type="uint" summary="position in world order, from 1"/>
+      <arg name="layout" type="string"/>
+      <arg name="flags" type="uint"/>
     </event>
 
-    <event name="island_removed">
+    <event name="workspace_removed">
+      <description summary="a guest workspace that emptied went away"/>
       <arg name="id" type="uint"/>
     </event>
 
     <event name="window">
-      <description summary="a window appeared or changed (title, app id, island)"/>
+      <description summary="a window appeared or changed (title, app id, workspace)"/>
       <arg name="id" type="uint"/>
       <arg name="app_id" type="string"/>
       <arg name="title" type="string"/>
       <arg name="pid" type="int" summary="the client's pid, 0 when unknown"/>
-      <arg name="island" type="uint" summary="0: floating above all islands"/>
+      <arg name="workspace" type="uint" summary="0: a dialog floating without one"/>
     </event>
 
     <event name="window_place">
@@ -504,9 +507,9 @@
     </event>
 
     <event name="focus">
-      <description summary="the focused window (0: none) and the island the camera is on"/>
+      <description summary="the focused window (0: none) and the workspace the active monitor shows"/>
       <arg name="window" type="uint"/>
-      <arg name="island" type="uint"/>
+      <arg name="workspace" type="uint"/>
     </event>
 
     <event name="camera">
@@ -516,15 +519,6 @@
       <arg name="y" type="int"/>
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
-    </event>
-
-    <event name="flight">
-      <description summary="a finished camera flight: how smooth it was">
-        frames drawn, the longest gap between two frames and the whole duration, in ms.
-      </description>
-      <arg name="frames" type="uint"/>
-      <arg name="max_gap_ms" type="uint"/>
-      <arg name="duration_ms" type="uint"/>
     </event>
 
     <event name="map_state">
@@ -540,12 +534,6 @@
       <arg name="id" type="uint"/>
       <arg name="floating" type="uint"/>
       <arg name="fullscreen" type="uint"/>
-    </event>
-
-    <event name="island_layout" since="2">
-      <description summary="an island's layout (islands or grid), sent after its island event"/>
-      <arg name="id" type="uint"/>
-      <arg name="layout" type="string"/>
     </event>
 
     <event name="bind_released" since="5">
@@ -664,23 +652,6 @@
       <arg name="keyboard" type="uint"/>
       <arg name="name" type="string"/>
       <arg name="ok" type="uint"/>
-    </event>
-
-    <event name="island_output" since="15">
-      <description summary="the monitor an island lies on (SPEC 2026-12-15)">
-        Sent with every island event to v15 clients. output: the connector of the monitor whose
-        strip the island lies on (its home's, or, while that monitor is gone, the one it is a
-        guest on); home: the monitor it belongs to (connector or desc:make model serial; equal
-        to the key of output unless guest is 1). slot: its place on that strip from the left,
-        from 1 (Super+1–9 count so on the active monitor). active: 1 when output is the monitor
-        keys and new windows act on.
-      </description>
-      <arg name="id" type="uint"/>
-      <arg name="output" type="string"/>
-      <arg name="home" type="string"/>
-      <arg name="guest" type="uint"/>
-      <arg name="slot" type="uint"/>
-      <arg name="active" type="uint"/>
     </event>
 
     <event name="window_handle" since="16">

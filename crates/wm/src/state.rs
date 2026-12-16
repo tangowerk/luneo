@@ -109,26 +109,16 @@ pub struct Wm {
     /// Focused window ids, latest last.
     pub history: Vec<u32>,
     pub focused: Option<u32>,
-    pub isles: crate::isles::Isles,
-    /// The island the camera is on.
-    pub island_now: Option<u32>,
+    pub ws: crate::wspaces::Workspaces,
+    /// The workspace the active output shows.
+    pub ws_now: Option<u32>,
     /// The monitor keys and new windows act on (SPEC 2026-12-15): the focused window's, or the
     /// one clicked or switched to last (`screens::key_of`).
     pub active_key: String,
-    /// Island homes by island name (places.rs `wm-homes.tsv`).
-    pub homes: std::collections::HashMap<String, String>,
-    /// No homes file yet: named islands of the first minutes go to the largest monitor.
-    pub homes_migrating: bool,
-    /// Islands whose home was looked up by name already.
-    pub homes_seen: std::collections::HashSet<u32>,
-    /// What luneod heard last of the islands' monitors (proto.rs `island_sig`).
-    pub island_sig: Vec<(u32, Option<usize>, String, usize, bool)>,
+    /// What luneod heard last of the workspaces (proto.rs `ws_sig`).
+    pub ws_sig: Vec<crate::proto::WsSig>,
     pub camera: crate::camera::Camera,
-    /// Island window size from luneod.
-    pub size_override: Option<(i32, i32)>,
     pub map: Option<crate::map::MapState>,
-    /// Island places from the map, by name (kept across restarts).
-    pub places: std::collections::HashMap<String, (f64, f64)>,
     /// A timer for the next flight frame is pending.
     pub anim_timer: bool,
     /// When the current flight frame was due (the beat of the next one).
@@ -138,8 +128,7 @@ pub struct Wm {
     pub windows_dirty: std::collections::BTreeSet<u32>,
     pub places_dirty: std::collections::BTreeSet<u32>,
     pub closed: Vec<u32>,
-    pub removed_islands: Vec<u32>,
-    pub islands_dirty: bool,
+    pub ws_dirty: bool,
     pub focus_dirty: bool,
     pub camera_dirty: bool,
     /// Keys whose press went to a binding: their release must not reach a window either.
@@ -201,8 +190,6 @@ pub struct Wm {
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     /// xdg-foreign exports: which window a portal's parent_window names (B-173, foreign.rs).
     pub foreign: crate::foreign::Foreign,
-    /// Outputs whose camera jumps instead of flying (set_calm, luneod's game mode, W10b).
-    pub calm: std::collections::HashSet<String>,
     /// Protocols games use (W10b, games.rs).
     #[allow(dead_code)] // owns the globals
     pub games: crate::games::Games,
@@ -218,7 +205,7 @@ pub struct Wm {
     /// Virtual outputs for test desktops (luneo_wm_v1 v10, A-13).
     pub vouts: crate::vout::VOuts,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
-    pub quiet_focus: bool,
+
     /// Counts minimizes (A-10, `Win::minimized_at`).
     pub minimize_seq: u64,
     /// wp_presentation, tearing control, cursor shape (A-10).
@@ -262,25 +249,19 @@ impl Wm {
             next_win: 0,
             history: Vec::new(),
             focused: None,
-            isles: Default::default(),
-            island_now: None,
+            ws: Default::default(),
+            ws_now: None,
             active_key: String::new(),
-            homes: crate::places::load_homes().unwrap_or_default(),
-            homes_migrating: crate::places::load_homes().is_none(),
-            homes_seen: Default::default(),
-            island_sig: Vec::new(),
+            ws_sig: Vec::new(),
             camera: crate::camera::Camera::new(),
-            size_override: None,
             map: None,
-            places: crate::places::load(),
             anim_timer: false,
             frame_start: None,
             proto: crate::proto::Proto::new::<Wm>(&dh),
             windows_dirty: Default::default(),
             places_dirty: Default::default(),
             closed: Vec::new(),
-            removed_islands: Vec::new(),
-            islands_dirty: false,
+            ws_dirty: false,
             focus_dirty: false,
             camera_dirty: false,
             suppressed: Vec::new(),
@@ -324,9 +305,7 @@ impl Wm {
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             foreign: crate::foreign::Foreign::new(&dh),
             games: crate::games::Games::new(&dh),
-            calm: Default::default(),
             user_focus: None,
-            quiet_focus: false,
             minimize_seq: 0,
             present: crate::present::Present::new(&dh),
             present_seq: 0,
@@ -419,7 +398,7 @@ impl Wm {
             keyboard.set_focus(self, surface, serial);
         }
         self.window_focused(id);
-        // Floating windows stay above the island windows, a fullscreen one above all when focused.
+        // Floating windows stay above the tiled windows, a fullscreen one above all when focused.
         self.restack();
         self.schedule_redraw();
     }
@@ -760,8 +739,7 @@ impl XdgShellHandler for Wm {
         }
     }
 
-    // A window on a grid island fills the island's tiling area (A-07); elsewhere island windows
-    // have their size. Either way the answer carries the state, never before the window's first
+    // A tiled window fills its workspace's tiling area (A-07). Either way the answer carries the state, never before the window's first
     // commit (the initial configure comes then).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         let id = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id);
@@ -879,12 +857,10 @@ impl Wm {
             self.held = None;
         }
         self.space.unmap_elem(&w.window);
-        let island = self.isles.island_of(w.id).map(|i| i.id);
-        if let Some(gone) = self.isles.remove(w.id) {
-            self.removed_islands.push(gone);
-            self.islands_dirty = true;
+        let ws = self.ws.id_of(w.id);
+        if self.ws.remove(w.id).is_some() {
+            self.ws_dirty = true;
         }
-        self.isles.sizes.remove(&w.id);
         self.history.retain(|h| *h != w.id);
         self.closed.push(w.id);
         self.windows_dirty.remove(&w.id);
@@ -895,7 +871,7 @@ impl Wm {
         }
         self.relayout();
         if was_focused {
-            let next = self.next_focus(island).and_then(|id| self.win(id)).map(|w| w.window.clone());
+            let next = self.next_focus(ws).and_then(|id| self.win(id)).map(|w| w.window.clone());
             self.focus_window(next, SERIAL_COUNTER.next_serial());
         }
         // The pointer finds what lies under it now: the closed window's cursor shape ends there,

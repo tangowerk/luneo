@@ -2,7 +2,7 @@
 //! luneo-wm host (a nested luneo-wm guest, luneod's MCP test monitor).
 //!
 //! - A virtual output is a wl_output (with xdg_output) and nothing else: it is not in
-//!   `Wm::screens`, so no camera looks at it, the pointer never reaches it, it shows no island,
+//!   `Wm::screens`, so no camera looks at it, the pointer never reaches it, it shows no workspace,
 //!   and output events (connectors) don't name it. Its wl_output position lies right of every
 //!   real output (`advertise`).
 //! - Claims (A-13 review): only processes claimed with claim_process (pid + start time) and their

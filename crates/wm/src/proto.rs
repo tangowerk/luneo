@@ -72,6 +72,9 @@ pub struct Bound {
     pub show_seats: bool,
 }
 
+/// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16).
+pub const VERSION: u32 = 18;
+
 pub struct Proto {
     #[allow(dead_code)] // owns the global
     global: GlobalId,
@@ -85,7 +88,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(17, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(VERSION, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -101,24 +104,16 @@ pub fn changed(wm: &mut Wm) {
     });
 }
 
-/// Someone can bring a minimized window back: luneod bound at v7 (or any client in a debug test
-/// guest with LUNEO_WM_WINDOWS_ANY=1). Without one, xdg minimize requests are ignored (A-10).
+/// Someone can bring a minimized window back: luneod (or any client in a debug test guest with
+/// LUNEO_WM_WINDOWS_ANY=1). Without one, xdg minimize requests are ignored (A-10).
 pub fn restorer_bound(wm: &Wm) -> bool {
-    wm.proto.clients.iter().any(|c| c.res.version() >= 7 && (c.luneod || crate::privileged::windows_any()))
+    wm.proto.clients.iter().any(|c| c.luneod || crate::privileged::windows_any())
 }
 
 /// luneod is bound: it may set and end a desktop zoom (v9, A-12; a test client's zoom stays
 /// while it does).
 fn zoomer_bound(wm: &Wm) -> bool {
     wm.proto.clients.iter().any(|c| c.luneod)
-}
-
-/// A finished flight, at once.
-pub fn flight(wm: &mut Wm, frames: u32, max_gap_ms: u32, duration_ms: u32) {
-    for c in &wm.proto.clients {
-        c.res.flight(frames, max_gap_ms, duration_ms);
-    }
-    changed(wm);
 }
 
 /// A binding fired.
@@ -129,12 +124,9 @@ pub fn bind_pressed(wm: &mut Wm, client: usize, id: u32) {
     }
 }
 
-/// Whether the client's binding with this id wants bind_released (flag 8, v5 clients).
+/// Whether the client's binding with this id wants bind_released (flag 8).
 pub fn wants_release(wm: &Wm, client: usize, id: u32) -> bool {
-    wm.proto
-        .clients
-        .get(client)
-        .is_some_and(|c| c.res.version() >= 5 && c.binds.iter().any(|b| b.id == id && b.release))
+    wm.proto.clients.get(client).is_some_and(|c| c.binds.iter().any(|b| b.id == id && b.release))
 }
 
 /// The key of a pressed binding flagged release went up (the client may have unbound it since).
@@ -152,59 +144,51 @@ pub fn map_state(wm: &mut Wm, open: bool) {
     changed(wm);
 }
 
-fn send_islands(wm: &Wm, res: &LuneoWmV1) {
-    for (i, isl) in wm.isles.islands.iter().enumerate() {
-        res.island(isl.id, isl.name.clone(), i as u32 + 1);
-        if res.version() >= 2 {
-            res.island_layout(isl.id, if isl.grid { "grid" } else { "islands" }.into());
-        }
-        if res.version() >= 15 {
-            let screen = crate::screens::screen_of_island(wm, isl.id);
+/// What a workspace event says (proto.rs sends one when it changed).
+pub type WsSig = (u32, String, String, u32, String, &'static str, u32);
+
+/// workspace event flags.
+pub const WS_GUEST: u32 = 1;
+pub const WS_SHOWN: u32 = 2;
+pub const WS_ACTIVE: u32 = 4;
+
+/// Every workspace as its event says it.
+fn ws_sig(wm: &Wm) -> Vec<WsSig> {
+    wm.ws
+        .list
+        .iter()
+        .map(|w| {
+            let screen = crate::screens::screen_of_ws(wm, w.id);
             let output = screen.map(|s| wm.screens[s].output.name()).unwrap_or_default();
             let active = screen.is_some_and(|s| crate::screens::key_of(&wm.screens[s].output) == wm.active_key);
-            let slot = wm.isles.strip_of(isl.id).and_then(|k| wm.isles.row(k).iter().position(|id| *id == isl.id));
-            let guest = wm.isles.is_guest(isl) as u32;
-            res.island_output(isl.id, output, isl.home.clone(), guest, slot.map_or(0, |s| s as u32 + 1), active as u32);
-        }
-    }
-}
-
-/// What island_output says of every island: its strip, home, slot and whether that strip is the
-/// active monitor's.
-fn island_sig(wm: &Wm) -> Vec<(u32, Option<usize>, String, usize, bool)> {
-    let active = wm.isles.strip_index(&wm.active_key);
-    wm.isles
-        .islands
-        .iter()
-        .map(|i| {
-            let k = wm.isles.strip_of(i.id);
-            let slot = k.and_then(|k| wm.isles.row(k).iter().position(|id| *id == i.id)).unwrap_or(0);
-            (i.id, k, i.home.clone(), slot, k.is_some() && k == active)
+            let mut flags = 0;
+            for (on, bit) in [(wm.ws.is_guest(w), WS_GUEST), (crate::screens::shown(wm, w.id), WS_SHOWN), (active, WS_ACTIVE)] {
+                if on {
+                    flags |= bit;
+                }
+            }
+            (w.id, output, w.home.clone(), w.slot, w.name.clone(), w.layout.name(), flags)
         })
         .collect()
 }
 
+fn send_ws(res: &LuneoWmV1, s: &WsSig) {
+    res.workspace(s.0, s.1.clone(), s.2.clone(), s.3, s.4.clone(), s.5.into(), s.6);
+}
+
 fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
-    let island = wm.isles.island_of(id).map_or(0, |i| i.id);
-    res.window(id, w.app_id.clone(), w.title.clone(), w.pid, island);
-    if res.version() >= 2 {
-        res.window_state(id, w.floating as u32, w.fullscreen as u32);
-    }
-    if res.version() >= 5 {
-        res.window_urgent(id, w.urgent as u32);
-    }
-    if res.version() >= 7 {
-        res.window_flags(id, window_flags(w));
-    }
-    if res.version() >= 16 {
-        for h in handles(wm, w) {
-            res.window_handle(id, h);
-        }
+    let ws = wm.ws.id_of(id).unwrap_or(0);
+    res.window(id, w.app_id.clone(), w.title.clone(), w.pid, ws);
+    res.window_state(id, w.floating as u32, w.fullscreen as u32);
+    res.window_urgent(id, w.urgent as u32);
+    res.window_flags(id, window_flags(w));
+    for h in handles(wm, w) {
+        res.window_handle(id, h);
     }
 }
 
-/// What apps pass to the portals as this window's parent_window (window_handle, v16).
+/// What apps pass to the portals as this window's parent_window (window_handle).
 fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
     match w.window.x11_surface() {
         Some(x) => vec![format!("x11:{:x}", x.window_id())],
@@ -212,7 +196,7 @@ fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
     }
 }
 
-/// window_flags bits (v7).
+/// window_flags bits.
 pub const FLAG_FLOATING: u32 = 1;
 pub const FLAG_FULLSCREEN: u32 = 2;
 pub const FLAG_MAXIMIZED: u32 = 4;
@@ -236,7 +220,7 @@ fn window_flags(w: &crate::world::Win) -> u32 {
     f
 }
 
-/// query_pointer's answer, to the asking client only (v7): output, screen layout point, world point.
+/// query_pointer's answer, to the asking client only: output, screen layout point, world point.
 fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
     let output = wm.output.as_ref().map(|o| o.name()).unwrap_or_default();
     let p = crate::screens::pointer_global(wm);
@@ -257,7 +241,7 @@ fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {
 }
 
 fn send_focus(wm: &Wm, res: &LuneoWmV1) {
-    res.focus(wm.focused.unwrap_or(0), wm.island_now.unwrap_or(0));
+    res.focus(wm.focused.unwrap_or(0), wm.ws_now.unwrap_or(0));
 }
 
 /// One event per output (W5: each output is a camera; the active one last).
@@ -277,13 +261,13 @@ fn flush(wm: &mut Wm) {
     let windows: Vec<u32> = std::mem::take(&mut wm.windows_dirty).into_iter().collect();
     let places: Vec<u32> = std::mem::take(&mut wm.places_dirty).into_iter().collect();
     let closed = std::mem::take(&mut wm.closed);
-    let removed = std::mem::take(&mut wm.removed_islands);
-    // Islands renumber whenever one comes or goes: send them all.
-    // Monitors (SPEC 2026-12-15): an island's monitor, slot or the active monitor changed.
-    let sig = island_sig(wm);
-    let moved = sig != wm.island_sig;
-    wm.island_sig = sig;
-    let islands = std::mem::take(&mut wm.islands_dirty) || !removed.is_empty() || !windows.is_empty() || moved;
+    // Workspaces: only those whose event would say something new; gone ones (guests that
+    // emptied) as removed.
+    wm.ws_dirty = false;
+    let sig = ws_sig(wm);
+    let removed: Vec<u32> = wm.ws_sig.iter().map(|s| s.0).filter(|id| !sig.iter().any(|n| n.0 == *id)).collect();
+    let spaces: Vec<WsSig> = sig.iter().filter(|n| !wm.ws_sig.contains(n)).cloned().collect();
+    wm.ws_sig = sig;
     let focus = std::mem::take(&mut wm.focus_dirty);
     let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
     let outs = std::mem::take(&mut wm.outputs.dirty);
@@ -291,7 +275,8 @@ fn flush(wm: &mut Wm) {
     if windows.is_empty()
         && places.is_empty()
         && closed.is_empty()
-        && !islands
+        && removed.is_empty()
+        && spaces.is_empty()
         && !focus
         && !camera
         && outs.is_empty()
@@ -301,10 +286,10 @@ fn flush(wm: &mut Wm) {
     }
     for c in &wm.proto.clients {
         for id in &removed {
-            c.res.island_removed(*id);
+            c.res.workspace_removed(*id);
         }
-        if islands {
-            send_islands(wm, &c.res);
+        for s in &spaces {
+            send_ws(&c.res, s);
         }
         for id in &windows {
             send_window(wm, &c.res, *id);
@@ -321,13 +306,11 @@ fn flush(wm: &mut Wm) {
         if camera {
             send_camera(wm, &c.res);
         }
-        if c.res.version() >= 6 {
-            for name in &outs_gone {
-                c.res.output_removed(name.clone());
-            }
-            for k in wm.outputs.known.iter().filter(|k| outs.contains(&k.name)) {
-                send_output(&c.res, k);
-            }
+        for name in &outs_gone {
+            c.res.output_removed(name.clone());
+        }
+        for k in wm.outputs.known.iter().filter(|k| outs.contains(&k.name)) {
+            send_output(&c.res, k);
         }
         c.res.done();
     }
@@ -338,7 +321,14 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         // Strictly luneod (no test override): its bind flags and expected locker count.
         let luneod = crate::privileged::is_luneod(dh, client);
         let res = init.init(resource, ());
-        send_islands(wm, &res);
+        if res.version() < VERSION {
+            // Built against the island messages (before v18): it would read every event wrong.
+            eprintln!("luneo-wm: a client bound luneo_wm_v1 version {} (< {VERSION}): it gets nothing", res.version());
+            return;
+        }
+        for s in &ws_sig(wm) {
+            send_ws(&res, s);
+        }
         for w in wm.wins.iter().filter(|w| w.placed) {
             send_window(wm, &res, w.id);
             send_place(wm, &res, w.id);
@@ -346,10 +336,8 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         send_focus(wm, &res);
         send_camera(wm, &res);
         res.map_state(wm.map.is_some() as u32);
-        if res.version() >= 6 {
-            for k in &wm.outputs.known {
-                send_output(&res, k);
-            }
+        for k in &wm.outputs.known {
+            send_output(&res, k);
         }
         res.done();
         wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new(), show_seats: false });
@@ -367,6 +355,11 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         _init: &mut DataInit<'_, Wm>,
     ) {
         use luneo_wm_v1::Request as R;
+        // A client built against the island messages (before v18) means other requests by the
+        // same opcodes: nothing it sends is done.
+        if resource.version() < VERSION {
+            return;
+        }
         match request {
             R::Destroy => {}
             R::GetWorldSurface { id, surface } => crate::worldsurf::create(wm, id, surface, _init),
@@ -385,20 +378,25 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     crate::xwm::close(&w.window);
                 }
             }
-            R::MoveWindow { window, island } => {
-                if wm.rule_keeps_island(window) {
-                    eprintln!("luneo-wm: window {window} stays on its island (window rule), not moved to {island:?}");
+            R::MoveWindow { window, workspace } => {
+                if wm.rule_keeps_ws(window) {
+                    eprintln!("luneo-wm: window {window} stays on its workspace (window rule), not moved to {workspace:?}");
                 } else {
-                    wm.move_to_island(window, &island);
+                    wm.move_to_named(window, &workspace);
                 }
+            }
+            R::MoveWindowTo { window, workspace, follow } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.move_to_ws(id, workspace, follow != 0);
+            }
+            R::ShowWorkspace { workspace } => crate::activation::by_user(wm, |wm| wm.show_ws(workspace)),
+            R::ResetLayout { workspace } => {
+                let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
+                wm.reset_split(id);
             }
             R::Go { target } => wm.go(&target),
             R::Swap { dir } => wm.swap(&dir),
             R::Map { state } => crate::map::request(wm, state),
-            R::SetWindowSize { width, height } => {
-                wm.size_override = (width > 0 && height > 0).then_some((width, height));
-                wm.relayout();
-            }
             R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
@@ -410,15 +408,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock, release });
                 }
             }
-            R::NameIsland { island, name } => {
-                if !name.is_empty() && !wm.isles.islands.iter().any(|i| i.name == name) {
-                    if let Some(i) = wm.isles.islands.iter_mut().find(|i| i.id == island) {
-                        i.name = name;
-                        wm.islands_dirty = true;
-                        // Its name may have a monitor from an earlier session (SPEC 2026-12-15).
-                        wm.island_named(island);
-                        changed(wm);
-                    }
+            R::NameWorkspace { workspace, name } => {
+                if wm.ws.rename(workspace, &name) {
+                    changed(wm);
                 }
             }
             R::SetFloating { window, state } => {
@@ -429,8 +421,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_fullscreen(id, state);
             }
-            R::SetLayout { island, layout } => {
-                let id = if island == 0 { wm.island_now.unwrap_or(0) } else { island };
+            R::SetLayout { workspace, layout } => {
+                let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
                 wm.set_layout(id, &layout);
             }
             R::TestMods { mods } => wm.test_mods = mods,
@@ -505,12 +497,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::QueryPointer => send_pointer(wm, resource),
             R::FocusWindowQuiet { window } => {
-                // An agent's focus: not the person's move (activation tokens stay good), and no
-                // flight to a window on screen. With the map open it stays open (the person is
-                // looking at it): the window gets the keyboard, the camera doesn't move.
-                wm.quiet_focus = true;
+                // An agent's focus: not the person's move (activation tokens stay good). With the
+                // map open it stays open (the person is looking at it).
                 wm.focus_id(window);
-                wm.quiet_focus = false;
             }
             // v8 (A-11): luneod's only (Setup → Keys), any client in a debug test guest.
             R::CaptureNextKey
@@ -538,37 +527,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::vout::create(wm, resource, &name, width, height, scale, &app_id);
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
-            // v12 (A-15): luneod's only, like the other virtual output requests.
-            // v14 (B-160): any client (as move_window).
-            R::ResetWindowSize { window } => {
-                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
-                wm.reset_window_size(id);
-            }
-            // v17 (W10b): luneod's only (game mode).
-            R::SetCalm { output, on } => {
-                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) {
-                    if on != 0 {
-                        wm.calm.insert(output);
-                    } else {
-                        wm.calm.remove(&output);
-                    }
-                } else {
-                    eprintln!("luneo-wm: set_calm from a client that isn't luneod: ignored");
-                }
-            }
-            // v15 (SPEC 2026-12-15): any client (as move_window).
-            R::SetIslandOutput { island, output } => {
-                let id = if island == 0 {
-                    wm.focused.and_then(|f| wm.isles.island_of(f)).map(|i| i.id).or(wm.island_now).unwrap_or(0)
-                } else {
-                    island
-                };
-                let key = wm.screens.iter().find(|s| crate::screens::output_named(&s.output, &output)).map(|s| crate::screens::key_of(&s.output));
-                match key {
-                    Some(key) if wm.isles.island(id).is_some() => crate::screens::island_to(wm, id, &key),
-                    _ => eprintln!("luneo-wm: set_island_output {island} {output:?}: no such island or output"),
-                }
-            }
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;
@@ -582,10 +540,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 }
                 let client_pid = _client.get_credentials(_dh).map(|c| c.pid).unwrap_or(0);
                 let ok = allowed && crate::vout::claim_process(wm, &resource.id(), client_pid, &name, pid);
-                // v12 (A-15): the answer, so the program starts only once it is claimed.
-                if resource.version() >= 12 {
-                    resource.claim_done(name, pid, ok as u32);
-                }
+                // The answer (A-15), so the program starts only once it is claimed.
+                resource.claim_done(name, pid, ok as u32);
             }
             // v11 (A-14): luneod's only (MCP input on test monitors), any client in a debug test guest.
             R::RouteVirtualKeyboard { keyboard, name } => {
@@ -597,10 +553,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     eprintln!("luneo-wm: route_virtual_keyboard from a client that isn't luneod: ignored");
                     false
                 };
-                // v13 (A-16): the answer, so the client types only after ok 1.
-                if resource.version() >= 13 {
-                    resource.keyboard_routed(keyboard, name, ok as u32);
-                }
+                // The answer (A-16), so the client types only after ok 1.
+                resource.keyboard_routed(keyboard, name, ok as u32);
             }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
@@ -617,10 +571,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         let had_restorer = restorer_bound(wm);
         let had_zoomer = zoomer_bound(wm);
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
-        // Game mode ends with luneod (it sets it again when it comes back).
-        if !wm.proto.clients.iter().any(|c| c.luneod) {
-            wm.calm.clear();
-        }
         // Nobody left who could take a zoom back (luneod restarts, crashed): it ends (A-12).
         if had_zoomer && !zoomer_bound(wm) {
             crate::zoom::reset(wm);
@@ -630,7 +580,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         if had_restorer && !restorer_bound(wm) {
             let hidden: Vec<u32> = wm.wins.iter().filter(|w| w.minimized).map(|w| w.id).collect();
             if !hidden.is_empty() {
-                eprintln!("luneo-wm: no luneod with luneo_wm_v1 v7 left: {} minimized window(s) restored", hidden.len());
+                eprintln!("luneo-wm: no luneod left: {} minimized window(s) restored", hidden.len());
             }
             for id in hidden {
                 wm.set_minimized(id, 0);
@@ -649,8 +599,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 mod tests {
     use super::server::luneo_wm_v1 as w;
 
-    /// Clients built against an older XML (KC's installed luneod) decode messages by opcode: a new
-    /// request or event goes at the end of the interface, never between (A-10 review).
+    /// Clients built against an older v18 XML decode messages by opcode: a new request or event
+    /// goes at the end of the interface, never between (A-10 review). v18 started over.
     #[test]
     fn opcodes_of_released_messages_stay() {
         let req = [
@@ -658,65 +608,62 @@ mod tests {
             (w::REQ_FOCUS_WINDOW_OPCODE, 1),
             (w::REQ_CLOSE_WINDOW_OPCODE, 2),
             (w::REQ_MOVE_WINDOW_OPCODE, 3),
-            (w::REQ_NAME_ISLAND_OPCODE, 4),
+            (w::REQ_NAME_WORKSPACE_OPCODE, 4),
             (w::REQ_GO_OPCODE, 5),
             (w::REQ_SWAP_OPCODE, 6),
             (w::REQ_MAP_OPCODE, 7),
-            (w::REQ_SET_WINDOW_SIZE_OPCODE, 8),
-            (w::REQ_BIND_OPCODE, 9),
-            (w::REQ_TEST_KEY_OPCODE, 10),
-            (w::REQ_UNBIND_OPCODE, 11),
-            (w::REQ_SET_FLOATING_OPCODE, 12),
-            (w::REQ_SET_FULLSCREEN_OPCODE, 13),
-            (w::REQ_SET_LAYOUT_OPCODE, 14),
-            (w::REQ_BIND_BUTTON_OPCODE, 15),
-            (w::REQ_TEST_MODS_OPCODE, 16),
-            (w::REQ_GET_WORLD_SURFACE_OPCODE, 17),
-            (w::REQ_SET_BIND_FLAGS_OPCODE, 18),
-            (w::REQ_EXPECT_LOCKER_OPCODE, 19),
-            (w::REQ_SET_MAXIMIZED_OPCODE, 20),
-            (w::REQ_DISABLE_OUTPUT_OPCODE, 21),
-            (w::REQ_SET_MINIMIZED_OPCODE, 22),
-            (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 23),
-            (w::REQ_QUERY_POINTER_OPCODE, 24),
-            (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 25),
-            (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 26),
-            (w::REQ_CANCEL_CAPTURE_OPCODE, 27),
-            (w::REQ_SET_ZOOM_OPCODE, 28),
-            (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 29),
-            (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 30),
-            (w::REQ_CLAIM_PROCESS_OPCODE, 31),
-            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 32),
-            (w::REQ_SHOW_TEST_SEATS_OPCODE, 33),
-            (w::REQ_RESET_WINDOW_SIZE_OPCODE, 34),
-            (w::REQ_SET_ISLAND_OUTPUT_OPCODE, 35),
+            (w::REQ_BIND_OPCODE, 8),
+            (w::REQ_TEST_KEY_OPCODE, 9),
+            (w::REQ_UNBIND_OPCODE, 10),
+            (w::REQ_SET_FLOATING_OPCODE, 11),
+            (w::REQ_SET_FULLSCREEN_OPCODE, 12),
+            (w::REQ_SET_LAYOUT_OPCODE, 13),
+            (w::REQ_BIND_BUTTON_OPCODE, 14),
+            (w::REQ_TEST_MODS_OPCODE, 15),
+            (w::REQ_GET_WORLD_SURFACE_OPCODE, 16),
+            (w::REQ_SET_BIND_FLAGS_OPCODE, 17),
+            (w::REQ_EXPECT_LOCKER_OPCODE, 18),
+            (w::REQ_SET_MAXIMIZED_OPCODE, 19),
+            (w::REQ_DISABLE_OUTPUT_OPCODE, 20),
+            (w::REQ_SET_MINIMIZED_OPCODE, 21),
+            (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 22),
+            (w::REQ_QUERY_POINTER_OPCODE, 23),
+            (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 24),
+            (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 25),
+            (w::REQ_CANCEL_CAPTURE_OPCODE, 26),
+            (w::REQ_SET_ZOOM_OPCODE, 27),
+            (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 28),
+            (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 29),
+            (w::REQ_CLAIM_PROCESS_OPCODE, 30),
+            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 31),
+            (w::REQ_SHOW_TEST_SEATS_OPCODE, 32),
+            (w::REQ_MOVE_WINDOW_TO_OPCODE, 33),
+            (w::REQ_SHOW_WORKSPACE_OPCODE, 34),
+            (w::REQ_RESET_LAYOUT_OPCODE, 35),
         ];
         let evt = [
-            (w::EVT_ISLAND_OPCODE, 0),
-            (w::EVT_ISLAND_REMOVED_OPCODE, 1),
+            (w::EVT_WORKSPACE_OPCODE, 0),
+            (w::EVT_WORKSPACE_REMOVED_OPCODE, 1),
             (w::EVT_WINDOW_OPCODE, 2),
             (w::EVT_WINDOW_PLACE_OPCODE, 3),
             (w::EVT_WINDOW_CLOSED_OPCODE, 4),
             (w::EVT_FOCUS_OPCODE, 5),
             (w::EVT_CAMERA_OPCODE, 6),
-            (w::EVT_FLIGHT_OPCODE, 7),
-            (w::EVT_MAP_STATE_OPCODE, 8),
-            (w::EVT_BIND_PRESSED_OPCODE, 9),
-            (w::EVT_WINDOW_STATE_OPCODE, 10),
-            (w::EVT_ISLAND_LAYOUT_OPCODE, 11),
-            (w::EVT_BIND_RELEASED_OPCODE, 12),
-            (w::EVT_WINDOW_URGENT_OPCODE, 13),
-            (w::EVT_OUTPUT_OPCODE, 14),
-            (w::EVT_OUTPUT_REMOVED_OPCODE, 15),
-            (w::EVT_DONE_OPCODE, 16),
-            (w::EVT_WINDOW_FLAGS_OPCODE, 17),
-            (w::EVT_POINTER_OPCODE, 18),
-            (w::EVT_KEY_CAPTURED_OPCODE, 19),
-            (w::EVT_CLAIM_DONE_OPCODE, 20),
-            (w::EVT_TEST_SEAT_OPCODE, 21),
-            (w::EVT_KEYBOARD_ROUTED_OPCODE, 22),
-            (w::EVT_ISLAND_OUTPUT_OPCODE, 23),
-            (w::EVT_WINDOW_HANDLE_OPCODE, 24),
+            (w::EVT_MAP_STATE_OPCODE, 7),
+            (w::EVT_BIND_PRESSED_OPCODE, 8),
+            (w::EVT_WINDOW_STATE_OPCODE, 9),
+            (w::EVT_BIND_RELEASED_OPCODE, 10),
+            (w::EVT_WINDOW_URGENT_OPCODE, 11),
+            (w::EVT_OUTPUT_OPCODE, 12),
+            (w::EVT_OUTPUT_REMOVED_OPCODE, 13),
+            (w::EVT_DONE_OPCODE, 14),
+            (w::EVT_WINDOW_FLAGS_OPCODE, 15),
+            (w::EVT_POINTER_OPCODE, 16),
+            (w::EVT_KEY_CAPTURED_OPCODE, 17),
+            (w::EVT_CLAIM_DONE_OPCODE, 18),
+            (w::EVT_TEST_SEAT_OPCODE, 19),
+            (w::EVT_KEYBOARD_ROUTED_OPCODE, 20),
+            (w::EVT_WINDOW_HANDLE_OPCODE, 21),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

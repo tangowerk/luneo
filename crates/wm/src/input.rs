@@ -380,14 +380,20 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::GoN(n)) => wm.go(&n.to_string()),
         Some(Action::Swap(d)) => wm.swap(d),
         Some(Action::Grid) => {
-            if let Some(i) = wm.island_now {
+            if let Some(i) = wm.ws_now {
                 wm.set_layout(i, "toggle");
+            }
+        }
+        Some(Action::SendN(n)) => {
+            let key = wm.active_key.clone();
+            if let (Some(id), false) = (wm.focused, key.is_empty()) {
+                let ws = wm.ws.at(&key, n);
+                wm.move_to_ws(id, ws, true);
             }
         }
         Some(Action::MapToggle) => crate::map::request(wm, 2),
         Some(Action::Screen(d)) => crate::screens::focus_dir(wm, d),
         Some(Action::SendScreen(d)) => crate::screens::send_dir(wm, d),
-        Some(Action::IslandScreen(d)) => crate::screens::island_dir(wm, d),
         Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
         Some(Action::SplitToggle) => crate::split::toggle(wm),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
@@ -398,7 +404,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
 
 use luneo_wmconf::binds::sym_lower as xkb_lower;
 
-/// luneo-wm's own keys (W2): islands, the map, outputs, the ways out. The list is
+/// luneo-wm's own keys (W2): workspaces, the map, outputs, the ways out. The list is
 /// `luneo_wmconf::BUILTIN_BINDS` (luneod's key lookup leaves these combinations out); luneod adds
 /// its own bindings over the protocol.
 fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
@@ -429,15 +435,14 @@ fn action_of(name: &str) -> Option<Action> {
         "send-screen-right" => Action::SendScreen((1, 0)),
         "send-screen-up" => Action::SendScreen((0, -1)),
         "send-screen-down" => Action::SendScreen((0, 1)),
-        "island-screen-left" => Action::IslandScreen((-1, 0)),
-        "island-screen-right" => Action::IslandScreen((1, 0)),
-        "island-screen-up" => Action::IslandScreen((0, -1)),
-        "island-screen-down" => Action::IslandScreen((0, 1)),
+        "swap-master" => Action::Swap("master"),
         "go-next" => Action::Go("next"),
         "go-prev" => Action::Go("prev"),
         _ => {
             if let Some(d) = name.strip_prefix("swap-") {
                 Action::Swap(dir(d)?)
+            } else if let Some(n) = name.strip_prefix("send-") {
+                Action::SendN(n.parse().ok().filter(|n| (1..=9).contains(n))?)
             } else {
                 let g = name.strip_prefix("go-")?;
                 match dir(g) {
@@ -611,7 +616,7 @@ enum Action {
     Map(u32),
     Screen((i32, i32)),
     SendScreen((i32, i32)),
-    IslandScreen((i32, i32)),
+    SendN(u32),
     Vt(i32),
     SplitToggle,
     Bind(usize, u32),
@@ -676,7 +681,9 @@ mod tests {
         assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Right, 0), Some(Action::Screen((1, 0))));
         assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_SHIFT, keysyms::KEY_Left, 0), Some(Action::SendScreen((-1, 0))));
         assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Down, 0), Some(Action::Screen((0, 1))));
-        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_CTRL, keysyms::KEY_Up, 0), Some(Action::IslandScreen((0, -1))));
+        assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_CTRL, keysyms::KEY_Up, 0), None);
+        assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_3, 0), Some(Action::SendN(3)));
+        assert_eq!(builtin(MOD_SUPER | MOD_CTRL, keysyms::KEY_Return, 0), Some(Action::Swap("master")));
         assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_ISO_Left_Tab, 0), Some(Action::Go("prev")));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_G, 0), Some(Action::Grid));
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), Some(Action::MapToggle));

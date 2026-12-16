@@ -127,7 +127,7 @@ impl XdgActivationHandler for Wm {
             // Its first commit places it, and a new window gets the focus then.
             return;
         }
-        // As luneod's focus_window: the camera flies to the window's island (the map lands on it).
+        // As luneod's focus_window: its monitor shows the window's workspace (the map lands on it).
         if self.map.is_some() {
             crate::map::land(self, Some(id));
         } else {

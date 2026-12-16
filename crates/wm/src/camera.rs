@@ -6,10 +6,9 @@
 
 use std::time::{Duration, Instant};
 
-/// A short hop to a window of the same island, a flight to another island, the map opening or
+/// A short hop, a flight, the map opening or
 /// closing (s).
 pub const HOP: f64 = 0.30;
-pub const FLY: f64 = 0.55;
 pub const ZOOM: f64 = 0.36;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -101,12 +100,6 @@ impl Camera {
     /// Where the camera ends up.
     pub fn target(&self) -> View {
         self.flight.as_ref().map_or(self.view, |f| f.to)
-    }
-}
-
-impl Flight {
-    pub fn elapsed(&self) -> Duration {
-        self.t0.elapsed()
     }
 }
 

@@ -1,13 +1,13 @@
-//! Several outputs (W5, SPEC 2026-12-15): every monitor has a strip of the world of its own
-//! (isles.rs `Strip`) and its camera never leaves it; an island lies on its monitor's strip only.
+//! Several outputs (W5, SPEC 2026-12-15/16): every monitor has a strip of the world of its own
+//! (wspaces.rs `Strip`) with its nine workspaces, and its camera shows one of them.
 //!
 //! `Wm::output` and `Wm::camera` stay what they were in W1–W4: the output the pointer is on and
-//! its camera; flights, the map and fullscreen happen there. Every other output keeps its own
-//! camera parked here, resting on an island of its strip. Moving the pointer onto another output
-//! swaps the cameras. Keys and new windows act on `Wm::active_key`, the monitor of the focused
-//! window (or the one clicked or switched to last): `to_active` makes that output `Wm::output`
-//! first (the pointer goes along). Focusing a window on another monitor's strip makes that
-//! monitor the active one.
+//! its camera; the map and fullscreen happen there. Every other output keeps its own camera
+//! parked here, resting on the workspace it shows. Moving the pointer onto another output swaps
+//! the cameras. Keys and new windows act on `Wm::active_key`, the monitor of the focused window
+//! (or the one clicked or switched to last): `to_active` makes that output `Wm::output` first
+//! (the pointer goes along). Focusing a window on another monitor's workspace makes that monitor
+//! the active one.
 //!
 //! Outputs sit in the screen layout where their `[[output]]` position puts them (W8), the others
 //! side by side left to right in the order they came; the pointer crosses between them there. In
@@ -19,7 +19,7 @@ use smithay::desktop::layer_map_for_output;
 use smithay::desktop::utils::send_frames_surface_tree;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle};
 
 use crate::camera::{Camera, View};
 use crate::state::Wm;
@@ -28,9 +28,8 @@ pub struct Screen {
     pub output: Output,
     /// The camera while this output isn't the active one (the active one's lives in `Wm::camera`).
     pub camera: Camera,
-    /// The island this camera rests on (the active one's: `Wm::island_now`); None: its strip
-    /// has no island (yet).
-    pub island: Option<u32>,
+    /// The workspace this camera rests on (the active one's: `Wm::ws_now`).
+    pub ws: Option<u32>,
 }
 
 impl Wm {
@@ -49,7 +48,7 @@ pub fn size_of(output: &Output) -> (i32, i32) {
     (size.w.round() as i32, size.h.round() as i32)
 }
 
-/// The key islands know a monitor by (`Island::home`): `desc:make model serial` when the
+/// The key workspaces know a monitor by (`Workspace::home`): `desc:make model serial` when the
 /// monitor has a serial number, else its connector.
 pub fn key_of(output: &Output) -> String {
     let p = output.physical_properties();
@@ -64,18 +63,24 @@ pub fn screen_of_key(wm: &Wm, key: &str) -> Option<usize> {
 
 /// The strip output `i` shows.
 fn strip_of_screen(wm: &Wm, i: usize) -> Option<usize> {
-    wm.isles.strip_index(&key_of(&wm.screens.get(i)?.output))
+    wm.ws.strip_index(&key_of(&wm.screens.get(i)?.output))
 }
 
-/// The screen that shows island `id` (its home's, else the fallback's: a guest).
-pub fn screen_of_island(wm: &Wm, id: u32) -> Option<usize> {
-    let k = wm.isles.strip_of(id)?;
-    screen_of_key(wm, &wm.isles.strips.get(k)?.key)
+/// The screen workspace `id` lies on (its home's, else the fallback's: a guest).
+pub fn screen_of_ws(wm: &Wm, id: u32) -> Option<usize> {
+    let k = wm.ws.strip_of(id)?;
+    screen_of_key(wm, &wm.ws.strips.get(k)?.key)
 }
 
-/// The strip of the output the pointer is on (`Wm::output`).
-pub fn active_screen_strip(wm: &Wm) -> Option<usize> {
-    strip_of_screen(wm, wm.active_screen()?)
+/// Whether an output shows workspace `id` now.
+pub fn shown(wm: &Wm, id: u32) -> bool {
+    let cur = wm.active_screen();
+    wm.screens.iter().enumerate().any(|(i, s)| if Some(i) == cur { wm.ws_now == Some(id) } else { s.ws == Some(id) })
+}
+
+/// The workspace output `i` shows.
+pub fn ws_of_screen(wm: &Wm, i: usize) -> Option<u32> {
+    if Some(i) == wm.active_screen() { wm.ws_now } else { wm.screens.get(i)?.ws }
 }
 
 /// The screen keys and new windows act on.
@@ -97,15 +102,15 @@ pub fn to_active(wm: &mut Wm) {
 pub fn clicked(wm: &mut Wm) {
     if let Some(o) = &wm.output {
         wm.active_key = key_of(o);
-        wm.isles.home_now = wm.active_key.clone();
+        wm.ws.home_now = wm.active_key.clone();
     }
 }
 
 /// Makes the monitor of screen `i` the active one (keys, new windows).
-fn set_active(wm: &mut Wm, i: usize) {
+pub fn set_active(wm: &mut Wm, i: usize) {
     if let Some(s) = wm.screens.get(i) {
         wm.active_key = key_of(&s.output);
-        wm.isles.home_now = wm.active_key.clone();
+        wm.ws.home_now = wm.active_key.clone();
     }
 }
 
@@ -281,11 +286,11 @@ pub fn activate(wm: &mut Wm, i: usize) {
     wm.camera.set(target);
     wm.apply_camera();
     wm.screens[cur].camera.set(target);
-    wm.screens[cur].island = wm.island_now;
-    wm.screens[i].island = parked_island(wm, i);
+    wm.screens[cur].ws = wm.ws_now;
+    wm.screens[i].ws = parked_ws(wm, i);
     let next = &wm.screens[i];
     wm.camera.set(next.camera.view);
-    wm.island_now = next.island;
+    wm.ws_now = next.ws;
     wm.output = Some(next.output.clone());
     wm.apply_camera();
     // Mixed scales: windows hear the scale of the output that shows them now.
@@ -299,23 +304,23 @@ pub fn activate(wm: &mut Wm, i: usize) {
 }
 
 /// A window rule names output `sel`: that output becomes the active one (pointer in its middle).
-/// Returns None when no output has that name, else the island it shows (None: none yet).
-pub fn show_output(wm: &mut Wm, sel: &str) -> Option<Option<u32>> {
-    let i = wm.screens.iter().position(|s| output_named(&s.output, sel))?;
+/// False when no output has that name.
+pub fn show_output(wm: &mut Wm, sel: &str) -> bool {
+    let Some(i) = wm.screens.iter().position(|s| output_named(&s.output, sel)) else { return false };
     set_active(wm, i);
     if Some(i) != wm.active_screen() {
         activate(wm, i);
         warp_center(wm);
     }
-    Some(wm.island_now.filter(|id| wm.isles.island(*id).is_some()))
+    true
 }
 
-/// Before the keyboard goes to window `id`: its monitor (the strip its island lies on) becomes
+/// Before the keyboard goes to window `id`: its monitor (the strip its workspace lies on) becomes
 /// the active one, and `Wm::output` (the pointer goes there), so only that monitor's camera moves.
 pub fn follow_focus(wm: &mut Wm, id: u32) {
-    let i = match wm.isles.island_of(id).map(|i| i.id) {
-        Some(island) => screen_of_island(wm, island),
-        // A floating window without an island: the output that shows it.
+    let i = match wm.ws.id_of(id) {
+        Some(ws) => screen_of_ws(wm, ws),
+        // A floating window without a workspace: the output that shows it.
         None => wm.win(id).and_then(|w| showing_output(wm, &w.window)).and_then(|o| wm.screens.iter().position(|s| s.output == o)),
     };
     let Some(i) = i else { return };
@@ -334,66 +339,53 @@ pub fn warp_center(wm: &mut Wm) {
     crate::input::pointer_to(wm, Point::from((w as f64 / 2.0, h as f64 / 2.0)), time);
 }
 
-/// The island a parked output shows: its own when it still lies on the output's strip, else the
-/// first island of that strip (None: the strip has none).
-fn parked_island(wm: &Wm, i: usize) -> Option<u32> {
+/// The workspace a parked output shows: its own when it still lies on the output's strip, else
+/// the strip's first.
+fn parked_ws(wm: &Wm, i: usize) -> Option<u32> {
     let k = strip_of_screen(wm, i)?;
     let s = &wm.screens[i];
-    s.island.filter(|id| wm.isles.strip_of(*id) == Some(k)).or_else(|| wm.isles.row(k).first().copied())
+    s.ws.filter(|id| wm.ws.strip_of(*id) == Some(k)).or_else(|| wm.ws.row(k).first().copied())
 }
 
-/// Where a camera rests on a strip without islands: its start.
-fn empty_view(wm: &Wm, i: usize) -> View {
-    let y = strip_of_screen(wm, i).and_then(|k| wm.isles.strips.get(k)).map_or(0.0, |s| s.y);
-    View { x: 0.0, y, zoom: 1.0 }
+/// The view a camera on workspace `id` rests at: the middle of its work area.
+fn ws_view(wm: &Wm, id: u32) -> Option<View> {
+    let w = wm.ws.get(id)?;
+    Some(View { x: w.origin.0, y: w.origin.1, zoom: 1.0 })
 }
 
-/// The view a camera on island `id` rests at: its front window in the middle.
-fn island_view(wm: &Wm, id: u32) -> Option<View> {
-    let front = wm.isles.island(id)?.front()?;
-    let (x, y) = wm.view_point(front)?;
-    Some(View { x, y, zoom: 1.0 })
-}
-
-/// After a relayout: every camera stays on an island of its own strip (its front window in the
-/// middle for parked ones), or rests on the strip's start when it has none. Returns the view the
-/// active camera must go to when its island left its strip (moved to another monitor, closed).
+/// After a relayout: every parked camera rests on a workspace of its own strip. Returns the view
+/// the active camera must go to when its workspace left its strip (its monitor came back) or
+/// none was shown yet.
 pub fn refit_parked(wm: &mut Wm) -> Option<View> {
     let cur = wm.active_screen();
     for i in 0..wm.screens.len() {
         if Some(i) == cur {
             continue;
         }
-        wm.screens[i].island = parked_island(wm, i);
-        let v = match wm.screens[i].island {
-            Some(id) => island_view(wm, id),
-            None => Some(empty_view(wm, i)),
-        };
-        if let Some(v) = v {
+        wm.screens[i].ws = parked_ws(wm, i);
+        if let Some(v) = wm.screens[i].ws.and_then(|id| ws_view(wm, id)) {
             wm.screens[i].camera.set(v);
         }
         place(wm, i);
     }
     let cur = cur?;
     let k = strip_of_screen(wm, cur)?;
-    if wm.island_now.is_some_and(|id| wm.isles.strip_of(id) == Some(k)) {
+    if wm.ws_now.is_some_and(|id| wm.ws.strip_of(id) == Some(k)) {
         return None;
     }
-    wm.screens[cur].island = wm.island_now;
-    wm.island_now = parked_island(wm, cur);
-    match wm.island_now {
-        Some(id) => island_view(wm, id),
-        None => Some(empty_view(wm, cur)),
-    }
+    wm.screens[cur].ws = wm.ws_now;
+    wm.ws_now = parked_ws(wm, cur);
+    wm.ws_dirty = true;
+    wm.ws_now.and_then(|id| ws_view(wm, id))
 }
 
-/// A new output: the first becomes the active one; later ones show an island no output shows
-/// yet, else an empty place of their own (KC 2026-12-14: no mirrored island unasked).
+/// A new output: the first becomes the active one; every one shows the first workspace of its
+/// strip.
 pub fn add(wm: &mut Wm, output: Output) {
     if wm.screens.iter().any(|s| s.output == output) {
         return;
     }
-    wm.screens.push(Screen { output: output.clone(), camera: Camera::new(), island: None });
+    wm.screens.push(Screen { output: output.clone(), camera: Camera::new(), ws: None });
     if wm.output.is_none() {
         wm.output = Some(output.clone());
         wm.active_key = key_of(&output);
@@ -401,30 +393,31 @@ pub fn add(wm: &mut Wm, output: Output) {
     } else {
         wm.send_scale_all();
     }
-    // A new strip: windows of islands that come home take this monitor's size; the camera
-    // rests on its first island, else on the empty strip.
+    // A new strip: workspaces that come home take this monitor's size; the camera rests on its
+    // first workspace.
     wm.arrange();
     let i = wm.screens.len() - 1;
     let k = strip_of_screen(wm, i);
-    let island = k.and_then(|k| wm.isles.row(k).first().copied());
-    let v = island.and_then(|id| island_view(wm, id)).unwrap_or_else(|| empty_view(wm, i));
+    let ws = k.and_then(|k| wm.ws.row(k).first().copied());
+    let v = ws.and_then(|id| ws_view(wm, id)).unwrap_or(View { x: 0.0, y: 0.0, zoom: 1.0 });
     if Some(i) == wm.active_screen() {
-        wm.island_now = island;
+        wm.ws_now = ws;
         wm.camera.set(v);
         wm.apply_camera();
     } else {
-        wm.screens[i].island = island;
+        wm.screens[i].ws = ws;
         wm.screens[i].camera.set(v);
         place(wm, i);
     }
+    wm.ws_dirty = true;
     advertise(wm);
     wm.camera_dirty = true;
     crate::proto::changed(wm);
     wm.schedule_redraw();
 }
 
-/// An output went away: its islands are guests on the largest remaining monitor's strip (they
-/// go home when it comes back); when it was the active one, another output takes over (with the
+/// An output went away: its workspaces with windows are guests on the largest remaining
+/// monitor's strip (they go home when it comes back); when it was the active one, another output takes over (with the
 /// pointer).
 pub fn remove(wm: &mut Wm, output: &Output) {
     let Some(i) = wm.screens.iter().position(|s| &s.output == output) else { return };
@@ -453,15 +446,9 @@ pub fn remove(wm: &mut Wm, output: &Output) {
             wm.active_key = wm.output.as_ref().map(key_of).unwrap_or_default();
         }
         wm.arrange();
-        // The window being worked on stays in view: its monitor's camera goes to it.
-        if let Some(id) = wm.focused {
-            follow_focus(wm, id);
-            if let Some(island) = wm.isles.island_of(id).map(|i| i.id) {
-                wm.island_now = Some(island);
-            }
-            if let Some(v) = wm.focus_view() {
-                wm.fly(v, crate::camera::FLY);
-            }
+        // The window being worked on stays in view: its monitor shows its workspace.
+        if let Some(ws) = wm.focused.and_then(|id| wm.ws.id_of(id)) {
+            wm.show_ws(ws);
         }
     }
     advertise(wm);
@@ -538,96 +525,29 @@ fn neighbour(wm: &Wm, from: usize, d: (i32, i32)) -> Option<usize> {
         .map(|(_, i)| i)
 }
 
-/// Focus to the monitor in direction `d` of the active one (luneo-wm's Super+Alt+arrows): its
-/// camera's island gets the keyboard; on an empty strip the keyboard stays, new windows open there.
+/// Focus to the monitor in direction `d` of the active one (luneo-wm's Super+Alt+arrows): the
+/// workspace it shows gets the keyboard (an empty one: new windows open there).
 pub fn focus_dir(wm: &mut Wm, d: (i32, i32)) {
     let Some(cur) = active_key_screen(wm) else { return };
     let Some(i) = neighbour(wm, cur, d) else { return };
     set_active(wm, i);
     to_active(wm);
-    let front = wm.island_now.and_then(|id| wm.isles.island(id)).and_then(|i| i.front());
-    if let Some(f) = front {
-        wm.focus_id(f);
+    if let Some(ws) = wm.ws_now {
+        wm.show_ws(ws);
     }
 }
 
-/// The focused window to the island the monitor in direction `d` shows (a new island there when
-/// it shows none); focus and pointer go with it (Super+Alt+Shift+arrows).
+/// The focused window to the workspace the monitor in direction `d` shows; focus and pointer go
+/// with it (Super+Alt+Shift+arrows).
 pub fn send_dir(wm: &mut Wm, d: (i32, i32)) {
     let Some(cur) = active_key_screen(wm) else { return };
     let Some(i) = neighbour(wm, cur, d) else { return };
     let Some(id) = wm.focused else { return };
-    if wm.win(id).is_none_or(|w| w.floating || w.fullscreen) {
+    if wm.win(id).is_none_or(|w| w.fullscreen || wm.ws.of(id).is_none()) {
         return;
     }
-    set_active(wm, i);
-    to_active(wm);
-    let island = match wm.island_now.filter(|id| wm.isles.island(*id).is_some()) {
-        Some(island) => island,
-        // An empty strip: the window starts an island there.
-        None => {
-            let island = wm.isles.create("");
-            wm.islands_dirty = true;
-            island
-        }
-    };
-    if wm.isles.island_of(id).is_some_and(|i| i.id == island) {
-        return;
-    }
-    // Onto that island by id: islands without a name can't be found by name.
-    move_to_island_id(wm, id, island);
-    wm.island_now = Some(island);
-    let serial = SERIAL_COUNTER.next_serial();
-    let window = wm.win(id).map(|w| w.window.clone());
-    wm.focus_window(window, serial);
-    if let Some(v) = wm.focus_view() {
-        wm.fly(v, crate::camera::HOP);
-    }
-}
-
-/// The island of the focused window moves to the monitor in direction `d`; focus and pointer go
-/// with it (Super+Ctrl+Alt+arrows).
-pub fn island_dir(wm: &mut Wm, d: (i32, i32)) {
-    let Some(cur) = active_key_screen(wm) else { return };
-    let Some(i) = neighbour(wm, cur, d) else { return };
-    let Some(island) = wm.focused.and_then(|id| wm.isles.island_of(id)).map(|i| i.id).or(wm.island_now) else { return };
-    let key = key_of(&wm.screens[i].output);
-    island_to(wm, island, &key);
-}
-
-/// Island `id` belongs to monitor `key` now; when it has the focus, focus and pointer go with it.
-pub fn island_to(wm: &mut Wm, id: u32, key: &str) {
-    if !wm.isles.set_home(id, key) {
-        return;
-    }
-    wm.islands_dirty = true;
-    wm.relayout();
-    let focused_here = wm.focused.is_some_and(|f| wm.isles.island_of(f).is_some_and(|i| i.id == id));
-    if focused_here {
-        let f = wm.focused.unwrap_or_default();
-        follow_focus(wm, f);
-        wm.island_now = Some(id);
-        if let Some(v) = wm.focus_view() {
-            wm.fly(v, crate::camera::FLY);
-        }
-    }
-    crate::proto::changed(wm);
-}
-
-/// `Wm::move_to_island` for an island known by id.
-fn move_to_island_id(wm: &mut Wm, id: u32, target: u32) {
-    let old = wm.isles.island_of(id).map(|i| i.id);
-    if let Some(gone) = wm.isles.remove(id) {
-        wm.removed_islands.push(gone);
-    }
-    wm.isles.add(target, id);
-    if old == wm.island_now {
-        wm.island_now = Some(target);
-    }
-    wm.windows_dirty.insert(id);
-    wm.islands_dirty = true;
-    wm.focus_dirty = true;
-    wm.relayout();
+    let Some(target) = ws_of_screen(wm, i).or_else(|| strip_of_screen(wm, i).and_then(|k| wm.ws.row(k).first().copied())) else { return };
+    wm.move_to_ws(id, target, true);
 }
 
 /// The output that shows `window`: the active one when it does, else the one showing most of
@@ -709,8 +629,7 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
         if !seen && (elsewhere || !active) {
             continue;
         }
-        // Seen here and on another output too (two cameras on one island, a window across the
-        // edge): only one of them paces it.
+        // Seen here and on another output too (a window across the edge): only one of them paces it.
         if seen && bbox.is_some_and(|b| paced_elsewhere(wm, output, window, b)) {
             continue;
         }
@@ -759,7 +678,7 @@ fn frame_rank(wm: &Wm, i: usize) -> FrameRank {
 }
 
 /// Whether another output that shows `bbox` paces it instead of `here`. Callbacks from both
-/// would let the client draw on either one's beat (W8 probe: a window on an island both
+/// would let the client draw on either one's beat (W8 probe: a window both
 /// monitors showed took a third of its frames from eDP-1's 60 Hz and stuttered on DP-2).
 fn paced_elsewhere(wm: &Wm, here: &Output, window: &smithay::desktop::Window, bbox: Rectangle<i32, Logical>) -> bool {
     let Some(me) = wm.screens.iter().position(|s| &s.output == here) else { return false };

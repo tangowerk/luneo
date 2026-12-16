@@ -1,5 +1,5 @@
 //! The X window manager (W10a, SPEC "W10 Gaming"): X windows of luneo-wm's own Xwayland
-//! (xwayland.rs) are windows like Wayland ones (islands, rules, focus, fullscreen), and the
+//! (xwayland.rs) are windows like Wayland ones (workspaces, rules, focus, fullscreen), and the
 //! helpers here answer for both kinds where the code used to ask an xdg toplevel.
 //!
 //! Coordinates: X places windows on one root window. luneo-wm tells each X window where it
@@ -262,12 +262,12 @@ pub fn world_of(wm: &Wm, p: Point<i32, Logical>) -> Point<i32, Logical> {
     g.loc + (p - out.current_location())
 }
 
-/// A fullscreen X window keeps covering the monitor its island lives on, also while the camera
+/// A fullscreen X window keeps covering the monitor its workspace lies on, also while the camera
 /// looks elsewhere: Wine drops fullscreen when the window stops covering a monitor, and asks for
 /// it again at once (it still sizes itself to the monitor), so off screen the two fought (W10).
 fn fullscreen_desk(wm: &Wm, x: &X11Surface, r: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-    let island = win_of(wm, x).and_then(|id| wm.isles.island_of(id)).map(|i| i.id);
-    let out = island.and_then(|i| crate::screens::screen_of_island(wm, i)).and_then(|i| wm.screens.get(i));
+    let ws = win_of(wm, x).and_then(|id| wm.ws.id_of(id));
+    let out = ws.and_then(|i| crate::screens::screen_of_ws(wm, i)).and_then(|i| wm.screens.get(i));
     match out.map(|s| &s.output) {
         Some(o) if crate::screens::size_of(o) == (r.size.w, r.size.h) => Rectangle::new(o.current_location(), r.size),
         _ => desk_of(wm, r),

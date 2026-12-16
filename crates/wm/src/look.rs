@@ -1,4 +1,4 @@
-//! luneo.toml `[look]` (W8): gaps of grid islands (isles.rs), rounded window corners, a window
+//! luneo.toml `[look]` (W8): gaps between tiles (wspaces.rs), rounded window corners, a window
 //! darkened behind its modal dialog, windows fading in and out.
 //!
 //! Corners and dimming are one texture shader over a window's surfaces (`Clip`): it cuts the

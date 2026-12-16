@@ -7,7 +7,7 @@
 //! focused client (vkbd.rs) and does not count.
 //!
 //! An inhibitor holds the idle timeouts (not the input-idle ones) while its surface is alive and
-//! on screen: a window some output shows, or a layer surface. A video player on another island
+//! on screen: a window some output shows, or a layer surface. A video player on another workspace
 //! lets the screen go off.
 
 use smithay::desktop::layer_map_for_output;

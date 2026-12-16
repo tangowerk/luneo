@@ -28,18 +28,20 @@ use client::luneo_wm_v1::{self, LuneoWmV1};
 
 const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
 
-  state                 islands, windows, focus, camera as JSON (default)
+  state                 workspaces, windows, focus, cameras as JSON (default)
   watch                 print every event as a JSON line
   focus ID | close ID   focus / close a window
-  move ID ISLAND        put a window on the island of that name
-  island-output ID OUTPUT  move an island to a monitor (ID 0: the focused one; connector or desc:…)
-  go l|r|u|d|next|prev|N
-  swap l|r|u|d          move the focused window one place
+  move ID NAME          put a window on the workspace of that name (else the lowest free one)
+  move-to ID WS [follow]  put a window on workspace WS (id; ID 0: the focused one)
+  show WS               show workspace WS (id) on its monitor
+  name WS NAME          name a workspace ('' takes the name away)
+  go l|r|u|d|next|prev|cycle|cycle_prev|1-9
+  swap l|r|u|d|master   move the focused window one place / make it the master
   map 0|1|2             close / open / toggle the map
-  size W H              island window size (0 0: default)
-  float ID 0|1|2        window back on its island / floating / toggle (ID 0: focused)
+  float ID 0|1|2        window back into the tiling / floating / toggle (ID 0: focused)
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
-  layout ISLAND islands|grid|toggle   an island's layout (ISLAND 0: the camera's)
+  layout WS master|grid|toggle   a workspace's layout (WS 0: the active monitor's)
+  reset-layout WS       the workspace's dividers back to the default (WS 0: the active monitor's)
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (px of the screen layout: outputs side by side)
@@ -53,7 +55,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         the key: an XKB keysym name or code:N (XKB keycode)
   try-bind 'SUPER + W' [FLAGS]  bind the keys for this client (set_bind_flags FLAGS, 8:
                         release), press them as `key` does, print the binding events it heard
-  maximize ID 0|1|2     maximized off / on / toggle on a grid island (ID 0: focused)
+  maximize ID 0|1|2     maximized off / on / toggle (ID 0: focused)
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
                         when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
@@ -62,7 +64,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   where                 where the pointer is (query_pointer): output, screen layout, world
   zoom NAME|'' FACTOR    desktop zoom around the pointer (1: off; '': the pointer's output;
                         luneod's only, or any client in a debug test guest)
-  focus-quiet ID        focus as an agent (no flight when on screen, tokens stay good)
+  focus-quiet ID        focus as an agent (tokens stay good)
                         (minimize, geometry, where, focus-quiet: luneod's only, or any client in a
                         debug test guest with its windows switch, scripts/wm-guest.sh)
   virtual-output NAME WxH [--scale S] [--app-id A] [--ready FILE] [--pid P]… [--exec CMD…]
@@ -93,17 +95,15 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
 --wait: after the command, wait until the camera rests (max 3 s), then print the state.";
 
 #[derive(Default, Clone)]
-struct Island {
+struct Workspace {
     id: u32,
-    name: String,
-    index: u32,
-    layout: String,
-    /// v15: the output it lies on, its home, guest, slot and whether that is the active monitor.
     output: String,
     home: String,
-    guest: bool,
     slot: u32,
-    active: bool,
+    name: String,
+    layout: String,
+    /// 1 guest, 2 shown, 4 on the active monitor.
+    flags: u32,
 }
 
 #[derive(Default, Clone)]
@@ -112,7 +112,7 @@ struct Window {
     app_id: String,
     title: String,
     pid: i32,
-    island: u32,
+    workspace: u32,
     place: (i32, i32, i32, i32),
     floating: bool,
     fullscreen: bool,
@@ -129,7 +129,7 @@ struct State {
     vptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
     vkbd_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     seat: Option<wl_seat::WlSeat>,
-    islands: Vec<Island>,
+    workspaces: Vec<Workspace>,
     windows: Vec<Window>,
     focus: (u32, u32),
     camera: Option<(String, i32, i32, i32, i32)>,
@@ -140,7 +140,6 @@ struct State {
     batch: Vec<String>,
     watch: bool,
     cameras: u32,
-    flights: Vec<(u32, u32, u32)>,
     /// bind_pressed / bind_released events (try-bind).
     bind_events: Vec<String>,
     /// Connected outputs (v6): name, description, modes, enabled.
@@ -175,21 +174,21 @@ fn esc(s: &str) -> String {
 
 impl State {
     fn json(&self) -> String {
-        let islands: Vec<String> = self
-            .islands
+        let spaces: Vec<String> = self
+            .workspaces
             .iter()
-            .map(|i| {
+            .map(|w| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"index\":{},\"layout\":{},\"output\":{},\"home\":{},\"guest\":{},\"slot\":{},\"active\":{}}}",
-                    i.id,
-                    esc(&i.name),
-                    i.index,
-                    esc(&i.layout),
-                    esc(&i.output),
-                    esc(&i.home),
-                    i.guest,
-                    i.slot,
-                    i.active
+                    "{{\"id\":{},\"output\":{},\"home\":{},\"slot\":{},\"name\":{},\"layout\":{},\"guest\":{},\"shown\":{},\"active\":{}}}",
+                    w.id,
+                    esc(&w.output),
+                    esc(&w.home),
+                    w.slot,
+                    esc(&w.name),
+                    esc(&w.layout),
+                    w.flags & 1 != 0,
+                    w.flags & 2 != 0,
+                    w.flags & 4 != 0
                 )
             })
             .collect();
@@ -198,12 +197,12 @@ impl State {
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{},\"handles\":[{}]}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"workspace\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{},\"handles\":[{}]}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
                     w.pid,
-                    w.island,
+                    w.workspace,
                     w.place.0,
                     w.place.1,
                     w.place.2,
@@ -225,9 +224,6 @@ impl State {
             .iter()
             .map(|(o, x, y, w, h)| format!("{{\"output\":{},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h}}}", esc(o)))
             .collect();
-        let flight = self.flights.last().map_or("null".into(), |(f, g, d)| {
-            format!("{{\"frames\":{f},\"max_gap_ms\":{g},\"duration_ms\":{d}}}")
-        });
         let outputs: Vec<String> = self
             .outputs
             .iter()
@@ -236,8 +232,8 @@ impl State {
             })
             .collect();
         format!(
-            "{{\"islands\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"island\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"flight\":{flight},\"outputs\":[{}]}}",
-            islands.join(","),
+            "{{\"workspaces\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"outputs\":[{}]}}",
+            spaces.join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
@@ -263,7 +259,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(16), qh, ())),
+                "luneo_wm_v1" if version >= crate::proto::VERSION => {
+                    st.wm = Some(registry.bind(name, crate::proto::VERSION, qh, ()))
+                }
                 "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
@@ -301,10 +299,16 @@ impl Dispatch<LuneoWmV1, ()> for State {
     fn event(st: &mut State, _: &LuneoWmV1, event: luneo_wm_v1::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         use luneo_wm_v1::Event as E;
         let line = match &event {
-            E::Island { id, name, index } => format!("{{\"event\":\"island\",\"id\":{id},\"name\":{},\"index\":{index}}}", esc(name)),
-            E::IslandRemoved { id } => format!("{{\"event\":\"island_removed\",\"id\":{id}}}"),
-            E::Window { id, app_id, title, pid, island } => format!(
-                "{{\"event\":\"window\",\"id\":{id},\"app_id\":{},\"title\":{},\"pid\":{pid},\"island\":{island}}}",
+            E::Workspace { id, output, home, slot, name, layout, flags } => format!(
+                "{{\"event\":\"workspace\",\"id\":{id},\"output\":{},\"home\":{},\"slot\":{slot},\"name\":{},\"layout\":{},\"flags\":{flags}}}",
+                esc(output),
+                esc(home),
+                esc(name),
+                esc(layout)
+            ),
+            E::WorkspaceRemoved { id } => format!("{{\"event\":\"workspace_removed\",\"id\":{id}}}"),
+            E::Window { id, app_id, title, pid, workspace } => format!(
+                "{{\"event\":\"window\",\"id\":{id},\"app_id\":{},\"title\":{},\"pid\":{pid},\"workspace\":{workspace}}}",
                 esc(app_id),
                 esc(title)
             ),
@@ -316,18 +320,14 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 *floating != 0,
                 *fullscreen != 0
             ),
-            E::IslandLayout { id, layout } => {
-                format!("{{\"event\":\"island_layout\",\"id\":{id},\"layout\":{}}}", esc(layout))
-            }
             E::WindowClosed { id } => format!("{{\"event\":\"window_closed\",\"id\":{id}}}"),
-            E::Focus { window, island } => format!("{{\"event\":\"focus\",\"window\":{window},\"island\":{island}}}"),
+            E::Focus { window, workspace } => {
+                format!("{{\"event\":\"focus\",\"window\":{window},\"workspace\":{workspace}}}")
+            }
             E::Camera { output, x, y, width, height } => format!(
                 "{{\"event\":\"camera\",\"output\":{},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height}}}",
                 esc(output)
             ),
-            E::Flight { frames, max_gap_ms, duration_ms } => {
-                format!("{{\"event\":\"flight\",\"frames\":{frames},\"max_gap_ms\":{max_gap_ms},\"duration_ms\":{duration_ms}}}")
-            }
             E::MapState { open } => format!("{{\"event\":\"map_state\",\"open\":{}}}", *open != 0),
             E::BindPressed { id } => format!("{{\"event\":\"bind_pressed\",\"id\":{id}}}"),
             E::BindReleased { id } => format!("{{\"event\":\"bind_released\",\"id\":{id}}}"),
@@ -359,31 +359,19 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::KeyboardRouted { keyboard, name, ok } => {
                 format!("{{\"event\":\"keyboard_routed\",\"keyboard\":{keyboard},\"name\":{},\"ok\":{}}}", esc(name), *ok != 0)
             }
-            E::IslandOutput { id, output, home, guest, slot, active } => format!(
-                "{{\"event\":\"island_output\",\"id\":{id},\"output\":{},\"home\":{},\"guest\":{},\"slot\":{slot},\"active\":{}}}",
-                esc(output),
-                esc(home),
-                *guest != 0,
-                *active != 0
-            ),
             E::WindowHandle { id, handle } => format!("{{\"event\":\"window_handle\",\"id\":{id},\"handle\":{}}}", esc(handle)),
             E::Done => String::new(),
         };
         match event {
-            E::Island { id, name, index } => match st.islands.iter_mut().find(|i| i.id == id) {
-                Some(i) => {
-                    i.name = name;
-                    i.index = index;
-                }
-                None => st.islands.push(Island { id, name, index, ..Default::default() }),
-            },
-            E::IslandRemoved { id } => st.islands.retain(|i| i.id != id),
-            E::IslandOutput { id, output, home, guest, slot, active } => {
-                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
-                    (i.output, i.home, i.guest, i.slot, i.active) = (output, home, guest != 0, slot, active != 0);
+            E::Workspace { id, output, home, slot, name, layout, flags } => {
+                let w = Workspace { id, output, home, slot, name, layout, flags };
+                match st.workspaces.iter_mut().find(|w| w.id == id) {
+                    Some(old) => *old = w,
+                    None => st.workspaces.push(w),
                 }
             }
-            E::Window { id, app_id, title, pid, island } => {
+            E::WorkspaceRemoved { id } => st.workspaces.retain(|w| w.id != id),
+            E::Window { id, app_id, title, pid, workspace } => {
                 let w = match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => w,
                     None => {
@@ -394,7 +382,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 w.app_id = app_id;
                 w.title = title;
                 w.pid = pid;
-                w.island = island;
+                w.workspace = workspace;
             }
             E::WindowPlace { id, x, y, width, height } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
@@ -412,18 +400,13 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     w.urgent = urgent != 0;
                 }
             }
-            E::IslandLayout { id, layout } => {
-                if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
-                    i.layout = layout;
-                }
-            }
             E::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
                     w.handles.push(handle);
                 }
             }
             E::WindowClosed { id } => st.windows.retain(|w| w.id != id),
-            E::Focus { window, island } => st.focus = (window, island),
+            E::Focus { window, workspace } => st.focus = (window, workspace),
             E::Camera { output, x, y, width, height } => {
                 match st.all_cameras.iter_mut().find(|c| c.0 == output) {
                     Some(c) => *c = (output.clone(), x, y, width, height),
@@ -432,7 +415,6 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 st.camera = Some((output, x, y, width, height));
                 st.cameras += 1;
             }
-            E::Flight { frames, max_gap_ms, duration_ms } => st.flights.push((frames, max_gap_ms, duration_ms)),
             E::MapState { open } => st.map = open != 0,
             E::BindPressed { .. } | E::BindReleased { .. } => st.bind_events.push(line.clone()),
             E::Done => {
@@ -442,7 +424,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     }
                     println!("{{\"event\":\"done\"}}");
                 }
-                st.islands.sort_by_key(|i| i.index);
+                st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
             }
             E::Output { name, description, modes, enabled } => {
                 st.outputs.retain(|o| o.0 != name);
@@ -619,7 +601,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     conn.display().get_registry(&qh, ());
     let mut st = State { watch: cmd == "watch", ..Default::default() };
     queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
-    let wm = st.wm.clone().ok_or("this compositor has no luneo_wm_v1 (not luneo-wm?)")?;
+    let wm = st.wm.clone().ok_or("this compositor has no luneo_wm_v1 v18 (not luneo-wm, or an older one?)")?;
     queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
     let a = |i: usize| args.get(i);
     let t0 = Instant::now();
@@ -631,12 +613,14 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         },
         "focus" => wm.focus_window(num(a(1))?),
         "close" => wm.close_window(num(a(1))?),
-        "move" => wm.move_window(num(a(1))?, a(2).ok_or("missing island")?.clone()),
-        "island-output" => wm.set_island_output(num(a(1))?, a(2).ok_or("missing output")?.clone()),
+        "move" => wm.move_window(num(a(1))?, a(2).ok_or("missing workspace name")?.clone()),
+        "move-to" => wm.move_window_to(num(a(1))?, num(a(2))?, a(3).is_some_and(|f| f == "follow") as u32),
+        "show" => wm.show_workspace(num(a(1))?),
+        "name" => wm.name_workspace(num(a(1))?, a(2).ok_or("missing name")?.clone()),
+        "reset-layout" => wm.reset_layout(num(a(1))?),
         "go" => wm.go(a(1).ok_or("missing target")?.clone()),
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
         "map" => wm.map(num(a(1))?),
-        "size" => wm.set_window_size(num(a(1))?, num(a(2))?),
         "float" => wm.set_floating(num(a(1))?, num(a(2))?),
         "fullscreen" => wm.set_fullscreen(num(a(1))?, num(a(2))?),
         "layout" => wm.set_layout(num(a(1))?, a(2).ok_or("missing layout")?.clone()),
@@ -951,7 +935,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
     }
     queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
     if wait {
-        // A camera event comes when a flight landed (or right away when nothing flew).
+        // A camera event comes when the camera rests (at once after a switch, after the map's zoom).
         let end = Instant::now() + Duration::from_secs(3);
         std::thread::sleep(Duration::from_millis(30));
         queue.roundtrip(&mut st).map_err(|e| e.to_string())?;

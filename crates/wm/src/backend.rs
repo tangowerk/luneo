@@ -364,9 +364,9 @@ fn scaled(
     elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom)))
 }
 
-/// The render id of an island's card on the map (kept, so damage tracking sees the same card).
-fn card_id(map: &Option<crate::map::MapState>, island: u32) -> Id {
-    map.as_ref().and_then(|m| m.card_ids.lock().unwrap().entry(island).or_insert_with(Id::new).clone().into()).unwrap_or_else(Id::new)
+/// The render id of a workspace's card on the map (kept, so damage tracking sees the same card).
+fn card_id(map: &Option<crate::map::MapState>, ws: u32) -> Id {
+    map.as_ref().and_then(|m| m.card_ids.lock().unwrap().entry(ws).or_insert_with(Id::new).clone().into()).unwrap_or_else(Id::new)
 }
 
 /// A fullscreen window on screen, front to back: overlay layers, the window (its popups), black
@@ -461,7 +461,8 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
 }
 
 /// What the map shows, front to back: top layers, a window being carried, world surfaces above
-/// the windows, the windows small and live, those below, a card under each island, the sky,
+/// the windows, the windows small and live, those below, a card under each workspace with
+/// windows (and the shown one), the sky,
 /// bottom layers.
 pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
     let Some(output) = wm.output.clone() else { return Vec::new() };
@@ -499,13 +500,17 @@ pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement>
     if wm.map.is_some() {
         let pad = crate::map::CARD_PAD;
         let selected = wm.map.as_ref().map_or(0, |m| m.selected);
-        for (i, isl) in wm.isles.islands.iter().enumerate() {
-            let Some(b) = isl.bounds(wm.isles.sizing()) else { continue };
+        let occupied = wm.ws.occupied();
+        let cards = occupied.iter().copied().chain(wm.ws_now.filter(|n| !occupied.contains(n)));
+        for id in cards {
+            let Some(w) = wm.ws.get(id) else { continue };
+            let b = w.bounds();
+            let i = occupied.iter().position(|o| *o == id).unwrap_or(usize::MAX);
             let tl = crate::map::to_screen(wm, Point::from((b.x - pad, b.y - pad)));
             let br = crate::map::to_screen(wm, Point::from((b.x + b.w + pad, b.y + b.h + pad)));
             let (p0, p1) = (phys(tl), phys(br));
             let rect = Rectangle::new(p0, (p1.x - p0.x, p1.y - p0.y).into());
-            let id = card_id(&wm.map, isl.id);
+            let id = card_id(&wm.map, w.id);
             let color = if i == selected { [0.13, 0.14, 0.18, 1.0] } else { [0.075, 0.08, 0.10, 1.0] };
             out.push(MapElement::from(SolidColorRenderElement::new(id, rect, CommitCounter::default(), color, Kind::Unspecified)));
         }
@@ -539,7 +544,7 @@ fn send_frames(wm: &mut Wm) {
     let Some(output) = wm.output.clone() else { return };
     let now = wm.start.elapsed();
     let throttle = Some(Duration::from_millis(995));
-    // Windows out of view (other islands) draw about once a second; in the map all are in view.
+    // Windows out of view (other workspaces) draw about once a second; in the map all are in view.
     let view = wm.space.output_geometry(&output).unwrap_or_default();
     let all = wm.map.is_some() || wm.camera.view.zoom < 1.0;
     // Under a fullscreen window nothing else is seen.

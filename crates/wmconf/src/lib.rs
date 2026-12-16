@@ -5,7 +5,7 @@
 //! - `[input]`: the XKB keymap, key repeat, touchpad and pointer settings (libinput).
 //! - `[look]`: gaps, rounded corners, dimming behind modal dialogs, fading.
 //! - `[[window_rule]]`: windows matched by app_id/class and title (regexes, whole string) get an
-//!   island, an output, fullscreen, floating or a size.
+//!   workspace, an output, fullscreen, floating or a size.
 //!
 //! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
 //! migration from `[hypr]`). Only these four sections are read: every other section of the file is
@@ -180,9 +180,11 @@ pub struct WindowRule {
     pub enabled: bool,
     #[serde(rename = "match")]
     pub matches: Match,
-    /// Name of the island the window goes to (created if missing).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub island: Option<String>,
+    /// The workspace the window goes to: 1–9 (the active monitor's), else a name (the workspace
+    /// of that name, else the lowest free one, named so). `island` is the key before 2026-12-16
+    /// (luneod rewrites it).
+    #[serde(default, alias = "island", skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
     /// An `[[output]]` name (connector or desc:…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
@@ -536,8 +538,8 @@ impl WmConfig {
             if r.matches.app_id.is_none() && r.matches.title.is_none() {
                 return err(format!("{at}: match needs app_id or title"));
             }
-            if r.island.as_deref().is_some_and(|s| s.trim().is_empty()) || r.output.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return err(format!("{at}: island and output must not be empty"));
+            if r.workspace.as_deref().is_some_and(|s| s.trim().is_empty()) || r.output.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return err(format!("{at}: workspace and output must not be empty"));
             }
         }
         Ok(())

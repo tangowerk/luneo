@@ -1,0 +1,933 @@
+//! Workspaces as a model (SPEC 2026-12-16 "Inseln verworfen"): every monitor has the workspaces
+//! 1–9, each window lies on one of them, tiled by its workspace's layout. No Wayland here:
+//! luneo-wm maps the result into its space.
+//!
+//! The world stays what it was for islands: every monitor has a strip of it (the strips one below
+//! the other in desk order), and its nine workspaces lie side by side in that strip, each the size
+//! of the monitor's work area. A camera shows one workspace; switching moves it at once. A
+//! workspace whose monitor is gone lies as a guest after the ninth on the fallback strip (the
+//! largest monitor's) and goes home when its monitor comes back.
+//!
+//! Layouts: master and stack (the default: the master left at 55 %, a new window on top of the
+//! stack, one window fills the area) and grid (luneo's equal grid, as grid.lua). A window can float
+//! above its workspace (its place is kept relative to the workspace) or be minimized (it keeps its
+//! place in the order).
+//!
+//! A workspace may carry a name: the folder of the windows on it (luneod's routing). A folder that
+//! has no workspace yet takes the lowest free one of the active monitor; a workspace that empties
+//! loses its name.
+
+use crate::gridsplit::{self, Split};
+
+/// Preferred tile width / height and the cost of an empty tile (as grid.lua).
+const GRID_TARGET: f64 = 1.3;
+const GRID_EMPTY: f64 = 0.25;
+/// Workspaces per monitor.
+pub const SLOTS: u32 = 9;
+/// The master's share of the width by default.
+pub const MASTER: f64 = 0.55;
+/// The master's share never goes below or above this.
+const MASTER_MIN: f64 = 0.1;
+
+/// Columns and rows of the grid for n windows in w × h: the shape whose tiles come closest to
+/// GRID_TARGET, with a penalty per empty tile; no empty last row.
+pub fn grid_shape(n: usize, w: f64, h: f64) -> (usize, usize) {
+    let (mut best, mut bc, mut br) = (f64::INFINITY, 1, n.max(1));
+    for cols in 1..=n.max(1) {
+        let rows = n.div_ceil(cols).max(1);
+        if (rows - 1) * cols < n.max(1) {
+            let r = (w / cols as f64) / (h / rows as f64);
+            let cost = (r / GRID_TARGET).ln().abs() + GRID_EMPTY * (rows * cols - n) as f64;
+            if cost < best - 1e-9 {
+                (best, bc, br) = (cost, cols, rows);
+            }
+        }
+    }
+    (bc, br)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn center(&self) -> (f64, f64) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+    pub fn union(&self, o: &Rect) -> Rect {
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
+    }
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// A workspace's layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    #[default]
+    Master,
+    Grid,
+}
+
+impl Layout {
+    pub fn name(self) -> &'static str {
+        match self {
+            Layout::Master => "master",
+            Layout::Grid => "grid",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Layout> {
+        match s {
+            "master" => Some(Layout::Master),
+            "grid" => Some(Layout::Grid),
+            _ => None,
+        }
+    }
+
+    /// The next one (Super+G for now: master ↔ grid).
+    pub fn next(self) -> Layout {
+        match self {
+            Layout::Master => Layout::Grid,
+            Layout::Grid => Layout::Master,
+        }
+    }
+}
+
+/// A tiled window and its order of arrival (Alt+Tab goes by it).
+#[derive(Debug, Clone)]
+pub struct Tile {
+    pub win: u32,
+    pub rank: u64,
+}
+
+/// A window floating above a workspace: its top-left relative to the workspace's origin.
+#[derive(Debug, Clone)]
+pub struct Float {
+    pub win: u32,
+    pub at: (f64, f64),
+    pub rank: u64,
+}
+
+/// A minimized window (A-10): out of the layout, it keeps its workspace and its place there.
+#[derive(Debug, Clone)]
+pub struct Hidden {
+    pub win: u32,
+    /// Its place in the tiling order (None: it floated).
+    pub index: Option<usize>,
+    /// Floating: its top-left relative to the workspace's origin.
+    pub float_at: Option<(f64, f64)>,
+    pub rank: u64,
+}
+
+/// Gaps between two tiles and between a tile and the edge of the work area (`[look]` gap and
+/// gap_out).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Gaps {
+    pub inner: f64,
+    pub outer: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub id: u32,
+    /// 1–9 on its monitor.
+    pub slot: u32,
+    /// The monitor it belongs to (`Strip::key`).
+    pub home: String,
+    /// Its folder (luneod's routing), empty: none.
+    pub name: String,
+    pub layout: Layout,
+    /// Tiled windows in layout order (master first).
+    pub tiles: Vec<Tile>,
+    pub floats: Vec<Float>,
+    pub hidden: Vec<Hidden>,
+    /// The window focused here last: it gets the keyboard when the workspace is shown.
+    pub last: Option<u32>,
+    /// The master's share of the width.
+    pub master: f64,
+    /// A grid's own dividers; None: equal tiles.
+    pub split: Option<Split>,
+    /// World position of the middle of its work area (set by the layout).
+    pub origin: (f64, f64),
+    /// Its work area's size at the last layout.
+    pub view: (i32, i32),
+    pub gaps: Gaps,
+}
+
+impl Workspace {
+    fn new(id: u32, home: &str, slot: u32) -> Workspace {
+        Workspace {
+            id,
+            slot,
+            home: home.to_string(),
+            name: String::new(),
+            layout: Layout::default(),
+            tiles: Vec::new(),
+            floats: Vec::new(),
+            hidden: Vec::new(),
+            last: None,
+            master: MASTER,
+            split: None,
+            origin: (0.0, 0.0),
+            view: (0, 0),
+            gaps: Gaps::default(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tiles.is_empty() && self.floats.is_empty() && self.hidden.is_empty()
+    }
+
+    pub fn index(&self, win: u32) -> Option<usize> {
+        self.tiles.iter().position(|t| t.win == win)
+    }
+
+    pub fn tiled(&self, win: u32) -> bool {
+        self.index(win).is_some()
+    }
+
+    pub fn float(&self, win: u32) -> Option<&Float> {
+        self.floats.iter().find(|f| f.win == win)
+    }
+
+    pub fn hidden(&self, win: u32) -> Option<&Hidden> {
+        self.hidden.iter().find(|h| h.win == win)
+    }
+
+    pub fn holds(&self, win: u32) -> bool {
+        self.tiled(win) || self.float(win).is_some() || self.hidden(win).is_some()
+    }
+
+    /// The work area relative to the origin, less the outer gap, plus the half inner gap each
+    /// tile gives up at its edges.
+    fn area(&self) -> Rect {
+        let (w, h) = (self.view.0 as f64, self.view.1 as f64);
+        // Never smaller than one pixel (wmconf caps the gaps; a tiny view still mustn't go negative).
+        let g = (self.gaps.outer - self.gaps.inner / 2.0).min((w.min(h) - 1.0) / 2.0);
+        Rect { x: -w / 2.0 + g, y: -h / 2.0 + g, w: w - 2.0 * g, h: h - 2.0 * g }
+    }
+
+    /// The work area in the world (what a camera on this workspace shows).
+    pub fn bounds(&self) -> Rect {
+        let (w, h) = (self.view.0 as f64, self.view.1 as f64);
+        Rect { x: self.origin.0 - w / 2.0, y: self.origin.1 - h / 2.0, w, h }
+    }
+
+    /// The grid's shape and its dividers (its own when they fit, else equal).
+    pub fn split_now(&self) -> ((usize, usize), Split) {
+        let n = self.tiles.len();
+        let a = self.area();
+        let shape = grid_shape(n, a.w, a.h);
+        let s = self.split.clone().filter(|s| s.fits(n, shape)).unwrap_or_else(|| Split::equal(n, shape));
+        (shape, s)
+    }
+
+    /// Row and column of a grid window's tile.
+    pub fn grid_pos(&self, win: u32) -> Option<(usize, usize)> {
+        let i = self.index(win)?;
+        let a = self.area();
+        let (cols, _) = grid_shape(self.tiles.len(), a.w, a.h);
+        Some((i / cols, i % cols))
+    }
+
+    /// The size of the tiling area (without the outer gap).
+    pub fn area_size(&self) -> (f64, f64) {
+        let a = self.area();
+        (a.w, a.h)
+    }
+
+    /// Tile i of the master layout relative to the origin.
+    fn master_tile(&self, i: usize) -> Rect {
+        let a = self.area();
+        let n = self.tiles.len();
+        let one = Split::equal(1, (1, 1));
+        if n <= 1 {
+            return gridsplit::tile(&one, (0, 0), a, self.gaps.inner);
+        }
+        let m = self.master.clamp(MASTER_MIN, 1.0 - MASTER_MIN);
+        let split = Split { n: 2, cols: vec![m, 1.0 - m], rows: vec![1.0], last: Vec::new() };
+        if i == 0 {
+            return gridsplit::tile(&split, (0, 0), a, self.gaps.inner);
+        }
+        // The stack: the right column, one row per window.
+        let k = n - 1;
+        let stack = Split { n: k, cols: vec![m, 1.0 - m], rows: vec![1.0 / k as f64; k], last: Vec::new() };
+        gridsplit::tile(&stack, (i - 1, 1), a, self.gaps.inner)
+    }
+
+    /// The window's rectangle in the world.
+    pub fn rect(&self, win: u32) -> Option<Rect> {
+        let i = self.index(win)?;
+        let t = match self.layout {
+            Layout::Master => self.master_tile(i),
+            Layout::Grid => {
+                let pos = self.grid_pos(win)?;
+                let (_, split) = self.split_now();
+                gridsplit::tile(&split, pos, self.area(), self.gaps.inner)
+            }
+        };
+        Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t })
+    }
+
+    /// A maximized window's rectangle in the world: the whole tiling area.
+    pub fn max_rect(&self, win: u32) -> Option<Rect> {
+        self.index(win)?;
+        let t = gridsplit::tile(&Split::equal(1, (1, 1)), (0, 0), self.area(), self.gaps.inner);
+        Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t })
+    }
+
+    /// The window that gets the keyboard when the workspace is shown: the one focused here last,
+    /// else the master, else a floating one.
+    pub fn front(&self) -> Option<u32> {
+        self.last
+            .filter(|w| self.tiled(*w) || self.float(*w).is_some())
+            .or_else(|| self.tiles.first().map(|t| t.win))
+            .or_else(|| self.floats.first().map(|f| f.win))
+    }
+}
+
+/// A monitor's strip of the world, as the last layout made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// The monitor: `desc:make model serial`, else its connector.
+    pub key: String,
+    /// Its work area.
+    pub view: (i32, i32),
+    /// The world y its workspaces have their middles on (set by the layout).
+    pub y: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct Workspaces {
+    pub list: Vec<Workspace>,
+    next_id: u32,
+    seq: u64,
+    /// Gaps (luneo.toml `[look]`).
+    pub gaps: Gaps,
+    /// The monitors' strips, top to bottom (desk order).
+    pub strips: Vec<Strip>,
+    /// The strip workspaces of a monitor that is gone lie on (as guests).
+    pub fallback: usize,
+    /// The active monitor (new windows, folders without a workspace).
+    pub home_now: String,
+}
+
+impl Workspaces {
+    pub fn get(&self, id: u32) -> Option<&Workspace> {
+        self.list.iter().find(|w| w.id == id)
+    }
+
+    fn get_mut(&mut self, id: u32) -> Option<&mut Workspace> {
+        self.list.iter_mut().find(|w| w.id == id)
+    }
+
+    /// Workspace `slot` of monitor `home` (made when it doesn't exist yet).
+    pub fn at(&mut self, home: &str, slot: u32) -> u32 {
+        if let Some(w) = self.list.iter().find(|w| w.home == home && w.slot == slot) {
+            return w.id;
+        }
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut w = Workspace::new(id, home, slot);
+        w.gaps = self.gaps;
+        if let Some(s) = self.strips.iter().find(|s| s.key == home) {
+            w.view = s.view;
+        }
+        self.list.push(w);
+        id
+    }
+
+    /// The workspace of `slot` on monitor `home`, if it exists.
+    pub fn find(&self, home: &str, slot: u32) -> Option<u32> {
+        self.list.iter().find(|w| w.home == home && w.slot == slot).map(|w| w.id)
+    }
+
+    /// The workspace a window lies on (tiled, floating or minimized there).
+    pub fn of(&self, win: u32) -> Option<&Workspace> {
+        self.list.iter().find(|w| w.holds(win))
+    }
+
+    pub fn id_of(&self, win: u32) -> Option<u32> {
+        self.of(win).map(|w| w.id)
+    }
+
+    /// The workspace of that name, else the lowest free one of the active monitor, named so now.
+    /// None: every workspace of the active monitor is taken.
+    pub fn named(&mut self, name: &str) -> Option<u32> {
+        if let Some(w) = self.list.iter().find(|w| !name.is_empty() && w.name == name) {
+            return Some(w.id);
+        }
+        let home = self.home_now.clone();
+        let free = (1..=SLOTS).find(|&s| self.find(&home, s).and_then(|id| self.get(id)).is_none_or(|w| w.is_empty() && w.name.is_empty()))?;
+        let id = self.at(&home, free);
+        if let Some(w) = self.get_mut(id) {
+            w.name = name.to_string();
+        }
+        Some(id)
+    }
+
+    /// Renames a workspace; refused (false) when another one has the name.
+    pub fn rename(&mut self, id: u32, name: &str) -> bool {
+        if self.list.iter().any(|w| w.id != id && !name.is_empty() && w.name == name) {
+            return false;
+        }
+        match self.get_mut(id) {
+            Some(w) if w.name != name => {
+                w.name = name.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn next_rank(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    /// Puts a window on a workspace: master layout on top of the stack, grid at the end.
+    pub fn add(&mut self, ws: u32, win: u32) {
+        self.remove(win);
+        let rank = self.next_rank();
+        let Some(w) = self.get_mut(ws) else { return };
+        let at = match w.layout {
+            Layout::Master => w.tiles.len().min(1),
+            Layout::Grid => w.tiles.len(),
+        };
+        w.tiles.insert(at, Tile { win, rank });
+    }
+
+    /// Takes a window off its workspace. Returns the workspace's id when that emptied it (it
+    /// loses its name then).
+    pub fn remove(&mut self, win: u32) -> Option<u32> {
+        let w = self.list.iter_mut().find(|w| w.holds(win))?;
+        w.tiles.retain(|t| t.win != win);
+        w.floats.retain(|f| f.win != win);
+        w.hidden.retain(|h| h.win != win);
+        if w.last == Some(win) {
+            w.last = None;
+        }
+        if w.is_empty() {
+            w.name.clear();
+            w.split = None;
+            return Some(w.id);
+        }
+        None
+    }
+
+    pub fn set_last(&mut self, win: u32) {
+        if let Some(w) = self.list.iter_mut().find(|w| w.tiled(win) || w.float(win).is_some()) {
+            w.last = Some(win);
+        }
+    }
+
+    /// The strip a workspace lies on: its monitor's, else (a guest) the fallback.
+    pub fn strip_of_ws(&self, w: &Workspace) -> Option<usize> {
+        if self.strips.is_empty() {
+            return None;
+        }
+        Some(self.strips.iter().position(|s| s.key == w.home).unwrap_or(self.fallback.min(self.strips.len() - 1)))
+    }
+
+    pub fn strip_of(&self, id: u32) -> Option<usize> {
+        self.strip_of_ws(self.get(id)?)
+    }
+
+    pub fn strip_index(&self, key: &str) -> Option<usize> {
+        self.strips.iter().position(|s| s.key == key)
+    }
+
+    /// Whether the workspace lies on another monitor's strip (its own is gone).
+    pub fn is_guest(&self, w: &Workspace) -> bool {
+        !self.strips.is_empty() && !self.strips.iter().any(|s| s.key == w.home)
+    }
+
+    /// Lays the workspaces out: every monitor's nine side by side on its strip (a work area's
+    /// width of room between two), the strips one below the other; guests of a gone monitor
+    /// (only those with windows) after the ninth of the fallback strip. Every monitor's nine
+    /// exist after it.
+    pub fn layout(&mut self, strips: Vec<Strip>) {
+        if strips.is_empty() {
+            return;
+        }
+        self.fallback = self.fallback.min(strips.len() - 1);
+        let fb = self.fallback;
+        for s in &strips {
+            for slot in 1..=SLOTS {
+                self.at(&s.key, slot);
+            }
+        }
+        // A guest workspace that emptied goes (its monitor makes it again when it comes back).
+        let keys: Vec<String> = strips.iter().map(|s| s.key.clone()).collect();
+        self.list.retain(|w| keys.contains(&w.home) || !w.is_empty());
+        let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max) * 1.5;
+        let mut strips = strips;
+        for (k, s) in strips.iter_mut().enumerate() {
+            s.y = k as f64 * apart;
+        }
+        let mut guests: Vec<usize> = (0..self.list.len()).filter(|&i| !keys.contains(&self.list[i].home)).collect();
+        guests.sort_by_key(|&i| (self.list[i].home.clone(), self.list[i].slot));
+        let gaps = self.gaps;
+        for (i, w) in self.list.iter_mut().enumerate() {
+            let (k, pos) = match keys.iter().position(|key| *key == w.home) {
+                Some(k) => (k, w.slot as usize - 1),
+                None => (fb, SLOTS as usize + guests.iter().position(|g| *g == i).unwrap_or(0)),
+            };
+            let s = &strips[k];
+            w.view = s.view;
+            w.gaps = gaps;
+            let pitch = s.view.0 as f64 * 1.5;
+            w.origin = ((pos as f64 * pitch).round(), s.y.round());
+            // Dividers made for another grid (a window more or less): equal tiles again.
+            if let Some(sp) = &w.split {
+                let n = w.tiles.len();
+                let a = w.area();
+                if !sp.fits(n, grid_shape(n, a.w, a.h)) {
+                    w.split = None;
+                }
+            }
+        }
+        self.strips = strips;
+    }
+
+    pub fn rect(&self, win: u32) -> Option<Rect> {
+        self.of(win)?.rect(win)
+    }
+
+    pub fn max_rect(&self, win: u32) -> Option<Rect> {
+        self.of(win)?.max_rect(win)
+    }
+
+    /// The nearest tiled window of the same workspace in direction `d`, by the windows' places.
+    pub fn toward(&self, win: u32, d: (i32, i32)) -> Option<u32> {
+        let ws = self.of(win)?;
+        let (fx, fy) = ws.rect(win)?.center();
+        let (dx, dy) = (d.0 as f64, d.1 as f64);
+        let mut best = None;
+        let mut bs = f64::INFINITY;
+        for t in ws.tiles.iter().filter(|t| t.win != win) {
+            let Some(r) = ws.rect(t.win) else { continue };
+            let (vx, vy) = (r.center().0 - fx, r.center().1 - fy);
+            let along = vx * dx + vy * dy;
+            let across = (vx * dy - vy * dx).abs();
+            if along > 1.0 && along + across * 2.0 < bs {
+                best = Some(t.win);
+                bs = along + across * 2.0;
+            }
+        }
+        best
+    }
+
+    /// The window trades places with its neighbour in direction `d`.
+    pub fn swap(&mut self, win: u32, d: (i32, i32)) {
+        let Some(other) = self.toward(win, d) else { return };
+        self.trade(win, other);
+    }
+
+    /// Two windows of one workspace trade places in the order.
+    fn trade(&mut self, a: u32, b: u32) {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(a) && w.tiled(b)) else { return };
+        let (i, j) = (w.index(a).expect("tile"), w.index(b).expect("tile"));
+        w.tiles.swap(i, j);
+    }
+
+    /// The window becomes the master (the master takes its place); the master itself trades
+    /// with the top of the stack.
+    pub fn swap_master(&mut self, win: u32) {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(win)) else { return };
+        let i = w.index(win).expect("tile");
+        let j = if i == 0 { 1 } else { 0 };
+        if j < w.tiles.len() {
+            w.tiles.swap(i, j);
+        }
+    }
+
+    /// Puts a window down at world point `p` on workspace `ws`: over another tile it takes that
+    /// one's place (on its own workspace the two trade places), else it goes where `add` puts it.
+    pub fn drop_at(&mut self, win: u32, ws: u32, p: (f64, f64)) {
+        let Some(target) = self.get(ws) else { return };
+        let hit = target.tiles.iter().map(|t| t.win).find(|&o| o != win && target.rect(o).is_some_and(|r| r.contains(p)));
+        if target.tiled(win) {
+            if let Some(o) = hit {
+                self.trade(win, o);
+            }
+            return;
+        }
+        let at = hit.and_then(|o| target.index(o));
+        self.add(ws, win);
+        if let (Some(at), Some(w)) = (at, self.get_mut(ws)) {
+            let i = w.index(win).expect("tile");
+            let t = w.tiles.remove(i);
+            w.tiles.insert(at.min(w.tiles.len()), t);
+        }
+    }
+
+    /// Takes a window out of the tiling to float at world point `at` (its top-left).
+    pub fn float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(win)) else { return };
+        let t = w.tiles.remove(w.index(win).expect("tile"));
+        let at = (at.0 - w.origin.0, at.1 - w.origin.1);
+        w.floats.push(Float { win, at, rank: t.rank });
+    }
+
+    /// A floating window back into the tiling (where `add` puts a new one).
+    pub fn unfloat(&mut self, win: u32) {
+        let Some(w) = self.list.iter_mut().find(|w| w.float(win).is_some()) else { return };
+        let f = w.floats.remove(w.floats.iter().position(|f| f.win == win).expect("float"));
+        let at = match w.layout {
+            Layout::Master => w.tiles.len().min(1),
+            Layout::Grid => w.tiles.len(),
+        };
+        w.tiles.insert(at, Tile { win, rank: f.rank });
+    }
+
+    /// Minimizes a window (A-10). Returns whether it was on a workspace.
+    pub fn hide(&mut self, win: u32) -> bool {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(win) || w.float(win).is_some()) else { return false };
+        let h = match w.index(win) {
+            Some(i) => {
+                let t = w.tiles.remove(i);
+                Hidden { win, index: Some(i), float_at: None, rank: t.rank }
+            }
+            None => {
+                let f = w.floats.remove(w.floats.iter().position(|f| f.win == win).expect("float"));
+                Hidden { win, index: None, float_at: Some(f.at), rank: f.rank }
+            }
+        };
+        if w.last == Some(win) {
+            w.last = None;
+        }
+        w.hidden.push(h);
+        true
+    }
+
+    /// A minimized window back: at its place in the order, or floating where it floated.
+    pub fn unhide(&mut self, win: u32) {
+        let Some(w) = self.list.iter_mut().find(|w| w.hidden(win).is_some()) else { return };
+        let h = w.hidden.remove(w.hidden.iter().position(|h| h.win == win).expect("hidden"));
+        match h.float_at {
+            Some(at) => w.floats.push(Float { win, at, rank: h.rank }),
+            None => {
+                let i = h.index.unwrap_or(w.tiles.len()).min(w.tiles.len());
+                w.tiles.insert(i, Tile { win, rank: h.rank });
+            }
+        }
+    }
+
+    /// Where a floating window's top-left lies in the world.
+    pub fn float_at(&self, win: u32) -> Option<(f64, f64)> {
+        let w = self.of(win)?;
+        let f = w.float(win)?;
+        Some((w.origin.0 + f.at.0, w.origin.1 + f.at.1))
+    }
+
+    /// Moves a floating (or minimized floating) window's top-left to a world point.
+    pub fn move_float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(w) = self.list.iter_mut().find(|w| w.float(win).is_some() || w.hidden(win).is_some()) else { return };
+        let rel = (at.0 - w.origin.0, at.1 - w.origin.1);
+        if let Some(f) = w.floats.iter_mut().find(|f| f.win == win) {
+            f.at = rel;
+        }
+        if let Some(h) = w.hidden.iter_mut().find(|h| h.win == win && h.float_at.is_some()) {
+            h.float_at = Some(rel);
+        }
+    }
+
+    /// A workspace's layout. Returns whether it changed.
+    pub fn set_layout(&mut self, ws: u32, layout: Layout) -> bool {
+        let Some(w) = self.get_mut(ws) else { return false };
+        let changed = w.layout != layout;
+        w.layout = layout;
+        changed
+    }
+
+    /// The divider next to a tiled window moved by `d` px from where it was when the drag began
+    /// (`start`): the master's width, or a grid's dividers.
+    pub fn resize_tile(&mut self, win: u32, start: &Resize, edges: (i32, i32), d: (f64, f64), min: (f64, f64)) {
+        let Some(w) = self.list.iter_mut().find(|w| w.tiled(win)) else { return };
+        let (aw, ah) = w.area_size();
+        match (w.layout, start) {
+            (Layout::Master, Resize::Master(m)) if w.tiles.len() > 1 => {
+                // The divider between master and stack: the master's right edge, a stack
+                // window's left edge.
+                let i = w.index(win).expect("tile");
+                let moves = (i == 0 && edges.0 == 1) || (i > 0 && edges.0 == -1);
+                if moves {
+                    let lo = (min.0 / aw.max(1.0)).max(MASTER_MIN);
+                    w.master = (m + d.0 / aw.max(1.0)).clamp(lo, 1.0 - lo);
+                }
+            }
+            (Layout::Grid, Resize::Grid(s)) => {
+                let Some(pos) = w.grid_pos(win) else { return };
+                w.split = Some(s.moved(pos, edges, d, (aw, ah), min));
+            }
+            _ => {}
+        }
+    }
+
+    /// What a resize drag starts from (`resize_tile`).
+    pub fn resize_start(&self, win: u32) -> Option<Resize> {
+        let w = self.list.iter().find(|w| w.tiled(win))?;
+        Some(match w.layout {
+            Layout::Master => Resize::Master(w.master),
+            Layout::Grid => Resize::Grid(w.split_now().1),
+        })
+    }
+
+    /// The workspace's dividers back to the default (master 55 %, equal grid tiles). Returns
+    /// whether anything changed.
+    pub fn reset_split(&mut self, ws: u32) -> bool {
+        let Some(w) = self.get_mut(ws) else { return false };
+        let changed = w.split.is_some() || (w.master - MASTER).abs() > 1e-9;
+        w.split = None;
+        w.master = MASTER;
+        changed
+    }
+
+    /// A monitor's workspaces in slot order (guests on the fallback strip after its own).
+    pub fn row(&self, strip: usize) -> Vec<u32> {
+        let mut v: Vec<&Workspace> = self.list.iter().filter(|w| self.strip_of_ws(w) == Some(strip)).collect();
+        v.sort_by_key(|w| (self.is_guest(w), w.home.clone(), w.slot));
+        v.into_iter().map(|w| w.id).collect()
+    }
+
+    /// Every workspace with windows, monitor by monitor in strip order (Super+Tab).
+    pub fn occupied(&self) -> Vec<u32> {
+        (0..self.strips.len()).flat_map(|k| self.row(k)).filter(|id| self.get(*id).is_some_and(|w| !w.is_empty())).collect()
+    }
+
+    /// The area of the world that holds windows.
+    pub fn bounds(&self) -> Option<Rect> {
+        self.list.iter().filter(|w| !w.is_empty()).map(|w| w.bounds()).reduce(|a, b| a.union(&b))
+    }
+}
+
+/// Where a resize drag of a tiled window starts from.
+#[derive(Debug, Clone)]
+pub enum Resize {
+    Master(f64),
+    Grid(Split),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEW: (i32, i32) = (1600, 900);
+
+    fn ws(n: u32) -> (Workspaces, u32) {
+        let mut s = Workspaces { home_now: "A".into(), ..Default::default() };
+        s.layout(vec![Strip { key: "A".into(), view: VIEW, y: 0.0 }]);
+        let id = s.find("A", 1).unwrap();
+        for w in 1..=n {
+            s.add(id, w);
+        }
+        s.layout(vec![Strip { key: "A".into(), view: VIEW, y: 0.0 }]);
+        (s, id)
+    }
+
+    fn apart(a: &Rect, b: &Rect) -> bool {
+        a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+    }
+
+    #[test]
+    fn nine_per_monitor_side_by_side() {
+        let (s, _) = ws(0);
+        assert_eq!(s.row(0).len(), 9);
+        let o: Vec<(f64, f64)> = s.row(0).iter().map(|id| s.get(*id).unwrap().origin).collect();
+        for k in 1..9 {
+            assert!(o[k].0 - o[k - 1].0 >= VIEW.0 as f64, "{o:?}");
+            assert_eq!(o[k].1, o[0].1);
+        }
+    }
+
+    #[test]
+    fn master_and_stack() {
+        let (s, id) = ws(1);
+        let w = s.get(id).unwrap();
+        // One window fills the area.
+        let r = s.rect(1).unwrap();
+        assert_eq!((r.w, r.h), (VIEW.0 as f64, VIEW.1 as f64));
+        assert_eq!((r.x, r.y), (w.origin.0 - 800.0, w.origin.1 - 450.0));
+        let (s, _) = ws(3);
+        // The newest window goes on top of the stack: 1 stays master, 3 above 2.
+        let (m, a, b) = (s.rect(1).unwrap(), s.rect(3).unwrap(), s.rect(2).unwrap());
+        assert!((m.w - 0.55 * 1600.0).abs() <= 1.0, "{m:?}");
+        assert_eq!(m.h, 900.0);
+        assert_eq!(a.x, m.x + m.w);
+        assert!(a.y < b.y && a.w == b.w && a.h == 450.0, "{a:?} {b:?}");
+        assert!(apart(&a, &b) && apart(&m, &a));
+    }
+
+    #[test]
+    fn swap_with_master() {
+        let (mut s, id) = ws(3);
+        let order = |s: &Workspaces| s.get(id).unwrap().tiles.iter().map(|t| t.win).collect::<Vec<_>>();
+        assert_eq!(order(&s), [1, 3, 2]);
+        s.swap_master(2);
+        assert_eq!(order(&s), [2, 3, 1]);
+        s.swap_master(2);
+        assert_eq!(order(&s), [3, 2, 1], "the master trades with the top of the stack");
+        // Directions: the master's right neighbour is in the stack.
+        assert!(matches!(s.toward(3, (1, 0)), Some(2 | 1)));
+        assert_eq!(s.toward(3, (-1, 0)), None);
+    }
+
+    #[test]
+    fn gaps_follow_look() {
+        let (mut s, _) = ws(2);
+        s.gaps = Gaps { inner: 10.0, outer: 5.0 };
+        s.layout(vec![Strip { key: "A".into(), view: VIEW, y: 0.0 }]);
+        let (a, b) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        let o = s.get(s.id_of(1).unwrap()).unwrap().origin;
+        assert_eq!(a.x - (o.0 - 800.0), 5.0);
+        assert_eq!(b.x - (a.x + a.w), 10.0);
+        assert_eq!((o.0 + 800.0) - (b.x + b.w), 5.0);
+    }
+
+    #[test]
+    fn grid_tiles_fill_without_overlap() {
+        let (mut s, id) = ws(5);
+        assert!(s.set_layout(id, Layout::Grid));
+        let rects: Vec<Rect> = (1..=5).map(|w| s.rect(w).unwrap()).collect();
+        let b = s.get(id).unwrap().bounds();
+        for (i, r) in rects.iter().enumerate() {
+            assert!(r.x >= b.x && r.x + r.w <= b.x + b.w && r.y >= b.y && r.y + r.h <= b.y + b.h, "{r:?}");
+            for o in &rects[i + 1..] {
+                assert!(apart(r, o), "{r:?} {o:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn huge_gaps_leave_tiles_positive() {
+        let (mut s, id) = ws(3);
+        s.gaps = Gaps { inner: 0.0, outer: 5000.0 };
+        s.layout(vec![Strip { key: "A".into(), view: VIEW, y: 0.0 }]);
+        for layout in [Layout::Master, Layout::Grid] {
+            s.set_layout(id, layout);
+            for w in 1..=3 {
+                let r = s.rect(w).unwrap();
+                assert!(r.w >= 1.0 && r.h >= 1.0, "{r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn folders_take_the_lowest_free_workspace() {
+        let (mut s, one) = ws(1);
+        let a = s.named("~/a").unwrap();
+        assert_eq!(s.get(a).unwrap().slot, 2, "1 holds a window");
+        assert_eq!(s.named("~/a"), Some(a), "the same folder, the same workspace");
+        // Named but still empty: the next folder takes another one.
+        let b = s.named("~/b").unwrap();
+        assert_eq!(s.get(b).unwrap().slot, 3);
+        s.add(a, 7);
+        assert_eq!(s.remove(7), Some(a));
+        assert!(s.get(a).unwrap().name.is_empty(), "emptied: the name goes");
+        assert_eq!(s.named("~/c").map(|id| s.get(id).unwrap().slot), Some(2));
+        // All nine taken: no place.
+        for slot in 1..=9 {
+            let id = s.find("A", slot).unwrap();
+            s.add(id, 100 + slot);
+        }
+        assert_eq!(s.named("~/d"), None);
+        assert!(s.get(one).is_some());
+    }
+
+    #[test]
+    fn rename_refuses_a_taken_name() {
+        let (mut s, one) = ws(1);
+        let a = s.named("~/a").unwrap();
+        assert!(!s.rename(one, "~/a"));
+        assert!(s.rename(one, "~/z"));
+        assert!(s.rename(a, ""));
+    }
+
+    #[test]
+    fn minimized_keeps_its_place() {
+        let (mut s, id) = ws(3);
+        assert!(s.hide(3));
+        assert!(s.rect(3).is_none());
+        assert_eq!(s.id_of(3), Some(id));
+        s.unhide(3);
+        assert_eq!(s.get(id).unwrap().index(3), Some(1));
+        // Floating, minimized, moved, back floating there.
+        let r = s.rect(2).unwrap();
+        s.float(2, (r.x + 10.0, r.y));
+        s.hide(2);
+        s.move_float(2, (300.0, 60.0));
+        s.unhide(2);
+        assert_eq!(s.float_at(2), Some((300.0, 60.0)));
+        s.unfloat(2);
+        assert!(s.get(id).unwrap().tiled(2));
+        assert!(!s.hide(99));
+    }
+
+    #[test]
+    fn drop_takes_the_place_under_the_point() {
+        let (mut s, one) = ws(3);
+        let two = s.find("A", 2).unwrap();
+        s.add(two, 10);
+        s.add(two, 11);
+        s.layout(vec![Strip { key: "A".into(), view: VIEW, y: 0.0 }]);
+        // Window 2 onto workspace 2's master: it takes the master's place.
+        let m = s.rect(10).unwrap();
+        s.drop_at(2, two, m.center());
+        assert_eq!(s.get(two).unwrap().tiles[0].win, 2);
+        assert!(!s.get(one).unwrap().holds(2));
+        // On its own workspace it trades places.
+        let r11 = s.rect(11).unwrap();
+        s.drop_at(2, two, r11.center());
+        let order: Vec<u32> = s.get(two).unwrap().tiles.iter().map(|t| t.win).collect();
+        assert_eq!(order, [11, 10, 2]);
+    }
+
+    #[test]
+    fn master_divider_moves_and_resets() {
+        let (mut s, id) = ws(2);
+        let start = s.resize_start(1).unwrap();
+        s.resize_tile(1, &start, (1, 1), (160.0, 0.0), (100.0, 100.0));
+        assert!((s.get(id).unwrap().master - 0.65).abs() < 1e-9);
+        // A stack window's left edge is the same divider.
+        let start = s.resize_start(2).unwrap();
+        s.resize_tile(2, &start, (-1, 1), (160.0, 0.0), (100.0, 100.0));
+        assert!((s.get(id).unwrap().master - 0.75).abs() < 1e-9);
+        assert!(s.reset_split(id));
+        assert!(!s.reset_split(id));
+    }
+
+    #[test]
+    fn a_gone_monitors_workspaces_are_guests_and_go_home() {
+        let mut s = Workspaces { home_now: "big".into(), ..Default::default() };
+        let two = vec![
+            Strip { key: "big".into(), view: (3440, 1400), y: 0.0 },
+            Strip { key: "lap".into(), view: (1280, 780), y: 0.0 },
+        ];
+        s.layout(two.clone());
+        let lap3 = s.find("lap", 3).unwrap();
+        s.add(lap3, 1);
+        let lap4 = s.find("lap", 4).unwrap();
+        s.fallback = 0;
+        s.layout(vec![two[0].clone()]);
+        assert!(s.get(lap4).is_none(), "an empty guest goes");
+        let g = s.get(lap3).unwrap();
+        assert!(s.is_guest(g));
+        assert_eq!(s.strip_of(lap3), Some(0));
+        assert_eq!(s.row(0).last(), Some(&lap3), "after the nine of its host");
+        assert_eq!(s.rect(1).map(|r| (r.w, r.h)), Some((3440.0, 1400.0)));
+        assert_eq!(s.occupied(), vec![lap3]);
+        s.layout(two);
+        assert_eq!(s.strip_of(lap3), Some(1));
+        assert_eq!(s.get(lap3).unwrap().slot, 3);
+        assert_eq!(s.row(1).len(), 9);
+    }
+}

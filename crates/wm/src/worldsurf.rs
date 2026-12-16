@@ -1,10 +1,10 @@
 //! World surfaces (W3, luneo_world_surface_v1): luneod's own surfaces placed in world
-//! coordinates (an island's info column, an agent's halo, the lines between windows, the sky).
+//! coordinates (luneod's own pieces that move with the windows).
 //! They move with the camera exactly as the windows do, so a flight or the map needs no work in
 //! luneod. Places, z, tiling and alpha apply at once (no commit): luneod fades a halo by alpha.
 //!
 //! Stacking, front to back: top/overlay layers, surfaces with z >= 0, windows, z < 0 (on the map
-//! the island cards lie under z > SKY_Z and over the rest), bottom/background layers.
+//! the workspace cards lie under z > SKY_Z and over the rest), bottom/background layers.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -27,7 +27,7 @@ use crate::state::Wm;
 
 /// The role name given to the wl_surface.
 const ROLE: &str = "luneo_world_surface";
-/// z at or below this is sky: on the map it lies under the island cards.
+/// z at or below this is sky: on the map it lies under the workspace cards.
 pub const SKY_Z: i32 = -1000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -200,7 +200,7 @@ pub fn elements(
             tiles(s, r, renderer, proj, view, os, target);
             continue;
         }
-        // Out of view: no elements (nebulae of other islands, columns far away).
+        // Out of view: no elements (far from the camera).
         let seen = match proj {
             Proj::Rest(out) => Rectangle::new(r.loc - out, r.size).overlaps(Rectangle::from_size(view)),
             Proj::Map { zoom, .. } => {
