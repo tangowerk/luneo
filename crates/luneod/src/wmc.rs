@@ -2,8 +2,8 @@
 //! luneo-wm owns windows, the workspaces 1–9 of every monitor and the cameras; luneod decides the
 //! policy (SPEC 2026-12-16):
 //!
-//! - which workspace a window belongs to: the one of the folder it works in (B-159,
-//!   crate::wsdir: rules, terminal folder, agent, title, open files, the window it came from);
+//! - nothing about where a window goes: luneo-wm opens it on the active workspace or where a
+//!   `[[window_rule]]` says (R2, KC 2026-12-16: no placing by folder any more);
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
 //!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
 //!   Hyprland dispatchers (`dsp = …`) those that mean something on luneo-wm (close, workspace
@@ -12,9 +12,7 @@
 //!   luneo-wm pointer bindings (W4).
 
 use std::collections::HashMap;
-use std::time::Duration;
 
-use calloop::timer::{TimeoutAction, Timer};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::{Connection, Proxy, QueueHandle};
@@ -22,7 +20,6 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 use crate::app::{App, GlobalData};
 
 mod binds;
-mod follow;
 pub mod pointer;
 
 use binds::Cmd;
@@ -44,10 +41,6 @@ pub use proto::luneo_wm_v1::{self as ev, LuneoWmV1 as Wm};
 
 pub const INTERFACE: &str = "luneo_wm_v1";
 
-/// How long after a window appeared its shell has settled in its directory.
-const SETTLE: Duration = Duration::from_millis(400);
-/// A pid that comes later than this after routing ran without it routes nothing any more.
-const LATE_PID: Duration = Duration::from_millis(1600);
 
 /// A workspace as luneo-wm announces it (SPEC 2026-12-16): 1–9 on every monitor.
 #[derive(Debug, Clone, Default)]
@@ -95,14 +88,6 @@ pub struct Window {
     /// Hidden by luneo-wm (window_flags bit 8): not drawn, not placed, no input; it keeps its
     /// workspace and comes back with set_minimized 0 or a focus.
     pub minimized: bool,
-    /// Routing found no pid yet (an X window whose pid came too late, A-11): the workspace it was on
-    /// and until when a `window` event bringing the pid routes it once more (not after the user
-    /// moved it, not long after it opened).
-    pub pid_wait: Option<(u32, std::time::Instant)>,
-    /// A terminal's folder as last seen (wmc::follow): None not looked at yet, Some(None) none.
-    pub dir: Option<Option<String>>,
-    /// A look at its folder is due (wmc::follow).
-    pub dir_check: bool,
     /// What apps pass to the portals as its parent_window (window_handle, v16, B-173).
     pub handles: Vec<String>,
     /// Its content type says game (window_flags bit 16, W10b).
@@ -130,14 +115,8 @@ pub struct State {
     pub fly_until: Option<std::time::Instant>,
     /// A window came or went in this batch.
     windows_changed: bool,
-    /// The first `done` came: windows announced before it were there before luneod (a restart)
-    /// and keep their workspaces; only later ones are routed.
-    synced: bool,
     /// A window was minimized or restored in this batch.
     minimized_changed: bool,
-    /// Windows that changed workspace in this batch: they take their folder's name along
-    /// (wmc::follow::claim) once the batch's workspace names are in.
-    moved: Vec<u32>,
     /// The pointer as luneo-wm last reported it (v7 query_pointer).
     pub pointer: pointer::State,
     /// Events other than `pointer` since the last `done`: a batch that is only a pointer answer
@@ -317,22 +296,6 @@ pub fn ws_key(st: &State, id: u32) -> String {
     st.workspaces.iter().find(|w| w.id == id).map_or_else(|| id.to_string(), |w| w.slot.to_string())
 }
 
-/// A free workspace (empty, no name) on monitor `sel` (connector or desc:…), lowest slot first.
-fn free_on(st: &State, sel: &str) -> Option<u32> {
-    let sel = sel.trim();
-    let out = st.outputs.iter().filter(|o| o.enabled).find(|o| {
-        o.name == sel || sel.strip_prefix("desc:").is_some_and(|d| !o.desc.is_empty() && o.desc.starts_with(d.trim()))
-    })?;
-    let mut free: Vec<&Workspace> = st
-        .workspaces
-        .iter()
-        .filter(|w| w.output == out.name && !w.guest && w.name.is_empty())
-        .filter(|w| !st.windows.iter().any(|x| x.workspace == w.id))
-        .collect();
-    free.sort_by_key(|w| w.slot);
-    free.first().map(|w| w.id)
-}
-
 /// The output keys and new windows act on (the active monitor, SPEC 2026-12-15): a workspace's
 /// output marked active, else the active camera's.
 pub fn active_monitor(st: &State) -> Option<String> {
@@ -350,202 +313,6 @@ pub fn expect_locker(app: &App, pid: u32) {
         // Now, not with the loop's next flush: luneo-lock may connect and ask to lock first.
         app.flush_wayland();
     }
-}
-
-/// A new window: once its shell settled, it goes to its workspace (`route`: false for the windows
-/// luneo-wm lists when luneod connects; they stay where they are, the user may have moved them).
-fn window_new(app: &mut App, id: u32, route_it: bool) {
-    let _ = app.handle().insert_source(Timer::from_duration(SETTLE), move |_, _, app: &mut App| {
-        if route_it {
-            route(app, id);
-        }
-        // Its folder from now on (a terminal follows a `cd`).
-        follow::soon(app, id);
-        TimeoutAction::Drop
-    });
-}
-
-fn ppid(pid: i64) -> Option<i64> {
-    let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok().filter(|&p: &i64| p > 1)
-}
-
-/// Whether a `[[window_rule]]` places this window (workspace or output): luneo-wm put it there,
-/// so luneod's routing leaves it alone.
-pub fn placed_by_rule(rules: &[luneo_wmconf::WindowRule], app_id: &str, title: &str) -> bool {
-    rules.iter().any(|r| r.applies(app_id, title) && (r.workspace.is_some() || r.output.is_some()))
-}
-
-/// Where a new window goes (B-159, SPEC 2026-12-16): the workspace of its folder. The first
-/// source that names one wins: `[[workspace.rule]]`, a terminal's folder (its agent's first), an
-/// agent session in it, a path in its title, the files it has open, the window it came from.
-/// Nothing found: it stays where luneo-wm put it (the active workspace); alone on a workspace
-/// without a name it names it Home (unless Home is elsewhere). Later only a terminal's `cd`
-/// moves it (wmc::follow).
-fn route(app: &mut App, id: u32) {
-    let st = &mut app.core.wm;
-    let Some(wm) = st.wm.clone() else { return };
-    let Some(w) = st.windows.iter_mut().find(|w| w.id == id) else { return };
-    // An X window whose pid luneo-wm couldn't learn in time: routed when it comes.
-    w.pid_wait = (w.pid <= 0).then(|| (w.workspace, std::time::Instant::now() + LATE_PID));
-    let w = w.clone();
-    if w.workspace == 0 || placed_by_rule(&app.core.config.window_rule, &w.app_id, &w.title) {
-        return;
-    }
-    // MCP exec with a workspace put this process tree there (capture/launch.rs exec_on).
-    if w.pid > 0 && app.cap.launch.placed.iter().any(|p| crate::capture::launch::descends(w.pid as u32, *p)) {
-        return;
-    }
-    let rule = crate::wsdir::rule_of(&app.core.config.workspace.rule, &w.app_id, &w.title);
-    let monitor = rule.map(|r| r.monitor.clone()).filter(|m| !m.trim().is_empty());
-    let layout = rule.map(|r| r.layout.trim().to_string()).filter(|l| !l.is_empty());
-    let to = match crate::wsdir::rule(&app.core.config.workspace.rule, &w.app_id, &w.title) {
-        Some(crate::wsdir::Choice::Focused) => return,
-        Some(crate::wsdir::Choice::Dir(d)) => Some(Dest::Dir(d)),
-        None => {
-            // A terminal's folder: where it goes, and what it follows from here (wmc::follow).
-            let term = follow::term_dir(&w);
-            if crate::launch::is_terminal(&w.app_id)
-                && let Some(x) = app.core.wm.windows.iter_mut().find(|x| x.id == id)
-            {
-                x.dir = Some(term.clone());
-            }
-            // Starting in ~ or ~/projects says nothing (Super+Enter opens every terminal in ~).
-            match term.filter(|d| d != crate::wsdir::HOME && d != "~/projects") {
-                Some(d) => Some(Dest::Dir(d)),
-                None => dest(app, &w),
-            }
-        }
-    };
-    let st = &app.core.wm;
-    let here = st.workspaces.iter().find(|x| x.id == w.workspace).cloned().unwrap_or_default();
-    let alone = st.windows.iter().filter(|o| o.workspace == w.workspace).count() == 1;
-    let to = match to {
-        Some(Dest::Ws(i)) => {
-            if i != w.workspace {
-                wm.move_window_to(id, i, 1);
-            }
-            return;
-        }
-        Some(Dest::Dir(d)) => d,
-        // Nothing names a folder: a window alone on a workspace without a name names it Home,
-        // unless Home is elsewhere already.
-        None if alone && here.name.is_empty() && !st.workspaces.iter().any(|x| x.name == crate::wsdir::HOME) => {
-            wm.name_workspace(here.id, crate::wsdir::HOME.into());
-            return;
-        }
-        None => return,
-    };
-    go(app, id, to, monitor.as_deref(), layout.as_deref());
-}
-
-/// Puts window `id` on the workspace of folder `to`: alone on a workspace without a name it names
-/// that one, else it moves there (luneo-wm: the workspace of that name, else the lowest free one
-/// of the active monitor, which takes the name). `monitor` (a rule's): a new workspace for the
-/// folder lies on that monitor when it is connected and has a free one; `layout` (a rule's): a new
-/// workspace for the folder starts with it.
-fn go(app: &mut App, id: u32, to: String, monitor: Option<&str>, layout: Option<&str>) {
-    let st = &app.core.wm;
-    let Some(wm) = st.wm.clone() else { return };
-    let Some(w) = st.windows.iter().find(|w| w.id == id) else { return };
-    let here = st.workspaces.iter().find(|x| x.id == w.workspace).cloned().unwrap_or_default();
-    if here.name == to {
-        return;
-    }
-    let alone = st.windows.iter().filter(|o| o.workspace == w.workspace).count() == 1;
-    let exists = st.workspaces.iter().any(|x| x.name == to);
-    let pinned = monitor.filter(|_| !exists).and_then(|m| free_on(st, m));
-    let lay = |ws: u32| {
-        if let Some(l) = layout {
-            wm.set_layout(ws, l.to_string());
-        }
-    };
-    match pinned {
-        Some(free) if free != here.id || !alone => {
-            wm.name_workspace(free, to);
-            lay(free);
-            wm.move_window_to(id, free, 1);
-        }
-        _ if !exists && here.name.is_empty() && alone => {
-            wm.name_workspace(here.id, to);
-            lay(here.id);
-        }
-        // A new workspace with the rule's layout: the one luneo-wm would take (the lowest free
-        // one of the active monitor), named and laid out before the window comes.
-        _ if !exists && layout.is_some() => match active_monitor(st).and_then(|m| free_on(st, &m)) {
-            Some(free) => {
-                wm.name_workspace(free, to);
-                lay(free);
-                wm.move_window_to(id, free, 1);
-            }
-            None => wm.move_window(id, to),
-        },
-        _ => wm.move_window(id, to),
-    }
-}
-
-/// Workspaces named after their project by an older luneod ("luneo") take their folder's name
-/// ("~/projects/luneo") when that folder exists and no workspace has it yet.
-fn rename_old(st: &State) {
-    let Some(wm) = st.wm.as_ref() else { return };
-    for x in &st.workspaces {
-        if let Some(to) = crate::wsdir::migrated_key(&x.name).filter(|k| !st.workspaces.iter().any(|o| &o.name == k)) {
-            wm.name_workspace(x.id, to);
-        }
-    }
-}
-
-/// A window's workspace as routing finds it.
-#[derive(Debug, PartialEq)]
-enum Dest {
-    /// The workspace of this folder name.
-    Dir(String),
-    /// The workspace of the window it came from (luneo-wm's id).
-    Ws(u32),
-}
-
-/// luneo's own guesses for a window's workspace (after the rules and a terminal's folder).
-fn dest(app: &App, w: &Window) -> Option<Dest> {
-    use crate::wsdir::{auto, of_open_files, of_title};
-    let st = &app.core.wm;
-    let addr = format!("0x{:x}", w.id);
-    if let Some(s) = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str()))
-        && let Some(d) = auto(&crate::wsdir::expand(&s.dir))
-    {
-        return Some(Dest::Dir(d));
-    }
-    if let Some(d) = of_title(&w.title).and_then(|d| auto(&d)) {
-        return Some(Dest::Dir(d));
-    }
-    if w.pid <= 0 {
-        return None;
-    }
-    if let Some(d) = of_open_files(w.pid as i64).and_then(|d| auto(&d)) {
-        return Some(Dest::Dir(d));
-    }
-    // The window whose process is an ancestor of this one.
-    let mut p = ppid(w.pid as i64);
-    for _ in 0..32 {
-        let pid = p?;
-        if let Some(o) = st.windows.iter().find(|o| o.id != w.id && o.pid as i64 == pid && o.workspace != 0) {
-            return Some(Dest::Ws(o.workspace));
-        }
-        p = ppid(pid);
-    }
-    None
-}
-
-/// Sets a window's pid from a `window` event (its workspace already updated); true when routing
-/// waited for it (it ran while the pid was 0) and it came now, in time, with the window still on
-/// the workspace it was on then (a window the user moved meanwhile stays): route once more. The
-/// wait ends with the first real pid either way.
-fn pid_came(w: &mut Window, pid: i32, now: std::time::Instant) -> bool {
-    let fresh = w.pid <= 0 && pid > 0;
-    w.pid = pid;
-    if !fresh {
-        return false;
-    }
-    w.pid_wait.take().is_some_and(|(ws, until)| ws == w.workspace && now <= until)
 }
 
 /// Starts (`on`) or ends luneo-wm's key capture for Setup → Keys record mode (v8, A-11): the
@@ -788,31 +555,20 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::WorkspaceRemoved { id } => st.workspaces.retain(|w| w.id != id),
             ev::Event::Window { id, app_id, title, pid, workspace } => {
                 let new = !st.windows.iter().any(|w| w.id == id);
-                let mut reroute = false;
                 match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => {
                         w.app_id = app_id;
                         w.title = title;
-                        if w.workspace != workspace && workspace != 0 && !st.moved.contains(&id) {
-                            st.moved.push(id);
-                        }
                         w.workspace = workspace;
-                        reroute = pid_came(w, pid, std::time::Instant::now());
+                        w.pid = pid;
                     }
                     None => st.windows.push(Window { id, app_id, title, pid, workspace, ..Default::default() }),
                 }
                 if new {
                     app.core.wm.windows_changed = true;
-                    let synced = app.core.wm.synced;
-                    window_new(app, id, synced);
                     crate::winpill::changed(app);
                 } else {
                     crate::winpill::title_changed(app, &format!("0x{id:x}"));
-                    // A shell sets the title at its prompt: maybe after a `cd`.
-                    follow::soon(app, id);
-                }
-                if reroute {
-                    route(app, id);
                 }
             }
             ev::Event::WindowPlace { id, x, y, width, height } => {
@@ -858,16 +614,11 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
-                st.synced = true;
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
-                rename_old(st);
-                for id in std::mem::take(&mut st.moved) {
-                    follow::claim(app, id);
-                }
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);
@@ -954,31 +705,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_late_x11_pid_routes_once() {
-        let t = std::time::Instant::now();
-        let until = t + LATE_PID;
-        // Before routing ran (inside the settle time) the pid just comes: the settle routes it.
-        let mut w = Window { id: 1, pid: 0, workspace: 2, ..Default::default() };
-        assert!(!pid_came(&mut w, 0, t));
-        assert!(!pid_came(&mut w, 4242, t));
-        // Routing ran while the pid was 0: the first real pid routes again, once.
-        let mut w = Window { id: 1, pid: 0, workspace: 2, pid_wait: Some((2, until)), ..Default::default() };
-        assert!(!pid_came(&mut w, 0, t), "still 0");
-        assert!(pid_came(&mut w, 4242, t));
-        assert_eq!(w.pid, 4242);
-        assert!(!pid_came(&mut w, 4242, t), "title change: no new routing");
-        assert!(!pid_came(&mut w, 0, t));
-        assert!(!pid_came(&mut w, 4243, t), "only once");
-        // The user moved it meanwhile: it stays where it is.
-        let mut w = Window { id: 1, pid: 0, workspace: 3, pid_wait: Some((2, until)), ..Default::default() };
-        assert!(!pid_came(&mut w, 4242, t));
-        assert!(w.pid_wait.is_none());
-        // Too late: nothing moves any more.
-        let mut w = Window { id: 1, pid: 0, workspace: 2, pid_wait: Some((2, until)), ..Default::default() };
-        assert!(!pid_came(&mut w, 4242, until + Duration::from_millis(1)));
-    }
-
-    #[test]
     fn flags_make_the_window_model() {
         let mut w = Window::default();
         apply_flags(&mut w, FLAG_FLOATING | FLAG_MINIMIZED);
@@ -1039,21 +765,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rules_monitor_gives_the_lowest_free_workspace_there() {
-        let ws = |id, output: &str, slot, name: &str| Workspace { id, output: output.into(), slot, name: name.into(), ..Default::default() };
-        let out = |name: &str, desc: &str| crate::wmout::Info { name: name.into(), desc: desc.into(), enabled: true, ..Default::default() };
-        let st = State {
-            outputs: vec![out("DP-1", "Dell U1"), out("DP-2", "LG X")],
-            workspaces: vec![ws(1, "DP-1", 1, ""), ws(2, "DP-2", 1, ""), ws(3, "DP-2", 2, "chat"), ws(4, "DP-2", 3, ""), ws(5, "DP-2", 4, "")],
-            windows: vec![Window { id: 9, workspace: 2, ..Default::default() }],
-            ..Default::default()
-        };
-        assert_eq!(free_on(&st, "DP-2"), Some(4), "slot 1 has a window, slot 2 a name");
-        assert_eq!(free_on(&st, "desc:LG"), Some(4));
-        assert_eq!(free_on(&st, "HDMI-A-1"), None, "not connected");
-    }
-
-    #[test]
     fn recent_window_prefers_last_focused() {
         let w = |id, app_id: &str| Window { id, app_id: app_id.into(), ..Default::default() };
         let st = State { windows: vec![w(1, "firefox"), w(2, "kitty"), w(3, "firefox")], recent: vec![2, 3, 1], ..Default::default() };
@@ -1061,19 +772,6 @@ mod tests {
         assert_eq!(recent_window(&st, |a| a == "gimp").map(|w| w.id), None);
         let st = State { windows: vec![w(5, "firefox")], ..Default::default() };
         assert_eq!(recent_window(&st, |a| a == "firefox").map(|w| w.id), Some(5), "never focused still counts");
-    }
-
-    #[test]
-    fn rules_with_workspace_or_output_stop_routing() {
-        let c = crate::config::Config::parse(
-            "[[window_rule]]\nname = \"g\"\nmatch = { app_id = \"game\" }\nworkspace = \"games\"\n\
-             [[window_rule]]\nname = \"f\"\nmatch = { app_id = \"calc\" }\nfloating = true\n\
-             [[window_rule]]\nname = \"o\"\nenabled = false\nmatch = { title = \"off\" }\noutput = \"DP-1\"\n",
-        )
-        .unwrap();
-        assert!(placed_by_rule(&c.window_rule, "game", "x"));
-        assert!(!placed_by_rule(&c.window_rule, "calc", "x"), "floating only: still routed");
-        assert!(!placed_by_rule(&c.window_rule, "kitty", "off"), "disabled rule");
     }
 
 }

@@ -309,13 +309,6 @@ pub const ACTIONS: &[Def] = &[
         run: ws_layout,
     },
     Def {
-        name: "workspace.rule",
-        class: Class::Reversible,
-        summary: "Workspaces: new windows of an app (app id, exactly) open on a workspace: dir = a folder (~/…), home, focused, or any other name (a workspace without a folder); no dir removes the app's rule ([[workspace.rule]] in luneo.toml)",
-        schema: schema::<WsRuleParams>,
-        run: ws_rule,
-    },
-    Def {
         name: "workspace.note",
         class: Class::Reversible,
         summary: "Workspaces: pin a note to a workspace (default the focused one; workspace = its folder or #<id>)",
@@ -887,7 +880,6 @@ const GUEST_SAFE: &[&str] = &[
     "workspace.go",
     "workspace.dir",
     "workspace.layout",
-    "workspace.rule",
     "workspace.note",
     "workspace.unnote",
     "workspace.list",
@@ -2567,15 +2559,6 @@ struct WsLayoutParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WsRuleParams {
-    /// The app id (Wayland) or class (X11), exactly as desktop_state shows it.
-    app: String,
-    /// Where its new windows go: a folder (~/…), home, focused or a workspace name; none removes the rule.
-    dir: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct WsNoteParams {
     /// The note's text (up to 400 characters).
     text: String,
@@ -2689,28 +2672,6 @@ fn folder_name(dir: &str) -> Result<String, Error> {
         return Err(failed(format!("no folder {dir}")));
     }
     Ok(crate::wsdir::tilde(&crate::wsdir::root(&d)))
-}
-
-fn ws_rule(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsRuleParams = params(p)?;
-    let dir = p.dir.as_deref().map(str::trim).filter(|d| !d.is_empty());
-    if p.app.trim().is_empty() {
-        return Err(Error::new(code::INVALID_PARAMS, "app must not be empty"));
-    }
-    let path = app.core.config_path.clone().unwrap_or_else(config::path);
-    let text = config::read(&path).map_err(failed)?;
-    let (new_text, old) = config::set_workspace_rule(&text, &p.app, dir).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-    let changed = new_text != text;
-    if !dry && changed {
-        write_config(app, &path, &text, new_text)?;
-    }
-    let shown = |d: Option<&str>| d.map_or("no rule".to_string(), |d| format!("workspace {}", crate::wsdir::label(d)));
-    Ok(Outcome {
-        effect: format!("new {} windows: {} → {}", p.app, shown(old.as_deref()), shown(dir)),
-        inverse: changed.then(|| call("workspace.rule", json!({ "app": p.app, "dir": old }))),
-        key: Some(format!("workspace.rule:{}", p.app)),
-        state: json!({ "app": p.app, "dir": dir }),
-    })
 }
 
 /// A workspace as people know it: its folder's name, else its key on its monitor.

@@ -65,13 +65,12 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "workspace",
-        intro: "Workspaces: every monitor has the workspaces 1-9; a workspace with windows of a folder (its git repository's root) is named after it. Go between workspaces and their windows, open the map, bind a workspace to a folder, set its layout (master and stack, grid), set where an app's new windows open, pin notes and a list to a workspace.",
+        intro: "Workspaces: every monitor has the workspaces 1-9; Go between workspaces and their windows, open the map, bind a workspace to a folder (names it), set its layout (master and stack, grid, dwindle, columns), pin notes and a list to a workspace.",
         ops: &[
             ("go", "workspace_go"),
             ("map", "workspace_map"),
             ("dir", "workspace_dir"),
             ("layout", "workspace_layout"),
-            ("rule", "workspace_rule"),
             ("note", "workspace_note"),
             ("unnote", "workspace_unnote"),
             ("list", "workspace_list"),

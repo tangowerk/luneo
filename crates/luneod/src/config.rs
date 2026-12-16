@@ -57,8 +57,6 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
-    /// Workspaces bound to folders (B-159): `[[workspace.rule]]` picks a window's workspace.
-    pub workspace: crate::wsdir::WorkspaceCfg,
     /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
     /// legacy `[[hypr.bind]]`/terminal-tag readers until step 19 of W9-1 drops it.
     #[schemars(with = "serde_json::Map<String, Json>")]
@@ -108,7 +106,7 @@ pub const STARTS_PROGRAMS: &[&str] = &[
 /// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
 pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
 
-const NO_WORKSPACES: &str = "luneo-wm has the workspaces 1–9 on every monitor; folders name them";
+const NO_WORKSPACES: &str = "luneo-wm has the workspaces 1–9 on every monitor";
 
 /// Keys this luneod no longer has (W9, docs/w9-inventory.md 3.2): dotted path and what `luneo
 /// doctor` says when the file sets one. Accepted and ignored for one version (the file still
@@ -122,6 +120,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.island_size", "workspaces tile their windows (SPEC 2026-12-16)"),
     ("desktop.island_sky", "no sky behind the workspaces any more (SPEC 2026-12-16)"),
     ("games.calm", "workspaces switch at once, games or not (SPEC 2026-12-16)"),
+    ("workspace", "luneo doesn't place windows by folder any more: window rules place apps (SPEC 2026-12-16 R2)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -1048,12 +1047,6 @@ impl Config {
             }
         }
         cfg.theme()?;
-        for (i, r) in cfg.workspace.rule.iter().enumerate() {
-            let l = r.layout.trim();
-            if !l.is_empty() && !luneo_wmconf::LAYOUTS.contains(&l) {
-                return Err(format!("workspace.rule[{i}].layout: expected {} or nothing", luneo_wmconf::LAYOUTS.join(", ")));
-            }
-        }
         for (i, t) in cfg.template.iter().enumerate() {
             let abs = |p: &str| p.starts_with('/') || p.starts_with("~/");
             if t.src.is_empty() || t.src.split('/').any(|c| c == "..") {
@@ -1713,46 +1706,6 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
 
 /// Adds (`mute`) or removes a plain mute rule `[[notify.rule]] app = "<app>" mute = true`.
 /// Returns the new text (unchanged if there was nothing to do).
-/// Sets (Some) or removes (None) the plain `[[workspace.rule]]` of app id `app` (one with `app`
-/// and `dir` only; rules with a title stay as they are). Returns the new text and the old rule's
-/// dir.
-pub fn set_workspace_rule(text: &str, app: &str, dir: Option<&str>) -> Result<(String, Option<String>), String> {
-    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
-    let is_plain = |t: &toml_edit::Table| {
-        t.get("app").and_then(|v| v.as_str()) == Some(app) && t.iter().all(|(k, _)| k == "app" || k == "dir")
-    };
-    let ws = doc.entry("workspace").or_insert(Item::Table(toml_edit::Table::new()));
-    let ws = ws.as_table_like_mut().ok_or("workspace is not a table")?;
-    if ws.get("rule").is_none() {
-        if dir.is_none() {
-            return Ok((text.to_string(), None));
-        }
-        ws.insert("rule", Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
-    }
-    let rules =
-        ws.get_mut("rule").and_then(|i| i.as_array_of_tables_mut()).ok_or("workspace.rule is not [[workspace.rule]]")?;
-    let at = rules.iter().position(is_plain);
-    let old = at.and_then(|i| rules.get(i)).and_then(|t| t.get("dir")).and_then(|v| v.as_str()).map(str::to_string);
-    match (at, dir) {
-        (Some(i), Some(d)) => {
-            if let Some(t) = rules.get_mut(i) {
-                t.insert("dir", toml_edit::value(d));
-            }
-        }
-        (None, Some(d)) => {
-            let mut t = toml_edit::Table::new();
-            t.insert("app", toml_edit::value(app));
-            t.insert("dir", toml_edit::value(d));
-            rules.push(t);
-        }
-        (Some(i), None) => {
-            rules.remove(i);
-        }
-        (None, None) => return Ok((text.to_string(), None)),
-    }
-    Ok((doc.to_string(), old))
-}
-
 pub fn set_mute_rule(text: &str, app: &str, mute: bool) -> Result<String, String> {
     let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
     let is_plain = |t: &toml_edit::Table| {
@@ -2019,7 +1972,6 @@ mod tests {
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
-        ("workspace", "rules: app id, title part, folder, monitor; no commands"),
         ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),
         ("autostart", "commands run at login"),
@@ -2093,11 +2045,6 @@ mod tests {
     /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
-        ("workspace.rule[].app", false, "an app id to match"),
-        ("workspace.rule[].title", false, "a title part to match"),
-        ("workspace.rule[].dir", false, "a folder, focused or home: where the window goes"),
-        ("workspace.rule[].monitor", false, "a connector or desc: selector: where a new workspace for it opens"),
-        ("workspace.rule[].layout", false, "a layout name for a new workspace"),
         ("look.layout", false, "a layout name (wmconf checks it)"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
@@ -2229,18 +2176,6 @@ mod tests {
 
     #[test]
     fn mute_rules_add_and_remove() {
-        let (t, old) = set_workspace_rule("# c\n[workspace]\n", "kitty", Some("chat")).unwrap();
-        assert_eq!(old, None);
-        assert!(t.starts_with("# c\n") && t.contains("[[workspace.rule]]\napp = \"kitty\"\ndir = \"chat\""), "{t}");
-        let (t2, old) = set_workspace_rule(&t, "kitty", Some("~/projects/x")).unwrap();
-        assert_eq!(old.as_deref(), Some("chat"));
-        assert_eq!(t2.matches("[[workspace.rule]]").count(), 1);
-        let (t3, old) = set_workspace_rule(&t2, "kitty", None).unwrap();
-        assert_eq!(old.as_deref(), Some("~/projects/x"));
-        assert!(!t3.contains("kitty"));
-        // A rule with a title is not the app's plain rule.
-        let titled = "[[workspace.rule]]\napp = \"kitty\"\ntitle = \"x\"\ndir = \"a\"\n";
-        assert_eq!(set_workspace_rule(titled, "kitty", None).unwrap(), (titled.to_string(), None));
         let t = set_mute_rule("# c\n[notify]\ndnd = true\n", "Spotify", true).unwrap();
         let c = Config::parse(&t).unwrap();
         assert_eq!(c.notify.rule.len(), 1);

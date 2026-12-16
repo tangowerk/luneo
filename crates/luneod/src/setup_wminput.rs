@@ -23,9 +23,10 @@ const R_NATURAL: usize = 4;
 const R_SPEED: usize = 5;
 const R_ACCEL: usize = 6;
 const R_LEFT: usize = 7;
-const R_RATE: usize = 8;
-const R_DELAY: usize = 9;
-const ROWS: usize = 10;
+const R_FOCUS: usize = 8;
+const R_RATE: usize = 9;
+const R_DELAY: usize = 10;
+const ROWS: usize = 11;
 
 /// The `[input]` key of each row.
 const KEYS: [&str; ROWS] = [
@@ -37,6 +38,7 @@ const KEYS: [&str; ROWS] = [
     "pointer_speed",
     "accel_profile",
     "left_handed",
+    "focus_follows_mouse",
     "repeat_rate",
     "repeat_delay",
 ];
@@ -49,6 +51,7 @@ const LABELS: [&str; ROWS] = [
     "Pointer speed",
     "Acceleration",
     "Left-handed",
+    "Focus follows mouse",
     "Key repeat rate",
     "Key repeat delay",
 ];
@@ -63,6 +66,7 @@ fn what_of(row: usize) -> &'static str {
         R_SPEED => "how far the pointer moves",
         R_ACCEL => "adaptive: faster movements go further · flat: games",
         R_LEFT => "swaps the left and right buttons",
+        R_FOCUS => "the window under the pointer gets the keyboard, no click needed",
         R_RATE => "repeats per second while a key is held",
         _ => "how long a key is held before it repeats",
     }
@@ -108,6 +112,7 @@ fn value(i: &Input, row: usize) -> Json {
         R_SPEED => json!(i.pointer_speed),
         R_ACCEL => json!(i.accel_profile),
         R_LEFT => json!(i.left_handed),
+        R_FOCUS => json!(i.focus_follows_mouse),
         R_RATE => json!(i.repeat_rate),
         _ => json!(i.repeat_delay),
     }
@@ -181,7 +186,7 @@ fn reset(app: &mut App, row: usize) {
 }
 
 fn is_toggle(row: usize) -> bool {
-    matches!(row, R_TAP | R_CLICKFINGER | R_DWT | R_NATURAL | R_LEFT)
+    matches!(row, R_TAP | R_CLICKFINGER | R_DWT | R_NATURAL | R_LEFT | R_FOCUS)
 }
 
 /// Rows whose value cycles through names (← and → both switch).
@@ -288,7 +293,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let bf = ui(t, t.fs_body, false);
     let nf = num_font(t, t.fs_body);
     let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
-    // Ten rows and three headings: a bit tighter than the Look page.
+    // Eleven rows and three headings: a bit tighter than the Look page.
     let row_h = ROW_H + 10.0;
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
@@ -338,6 +343,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         R_NATURAL => ("One setting for touchpads and mice.", "luneo's Hyprland setup had one for each; the migration took the touchpad's"),
         R_SPEED | R_ACCEL => ("libinput's speed and acceleration for every pointer device.", "-1 … 1, 0 is libinput's default · Shift+←→ in steps of 0.5"),
         R_LEFT => ("Mice and touchpads: the primary button is on the right.", "applies to every pointer device that offers it"),
+        R_FOCUS => ("Moving the pointer onto a window focuses it.", "not while the panel has the keyboard · a window partly out of sight takes a click"),
         _ => ("Held keys repeat after the delay at this rate.", "the keyboard layout is under Input → Keyboard layout"),
     };
     let l1 = fit(c, l1, bf, lw - 40.0);
