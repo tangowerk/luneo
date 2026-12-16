@@ -119,6 +119,8 @@ struct Window {
     urgent: bool,
     /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized.
     flags: u32,
+    /// window_handle (v16): what apps pass to the portals as its parent_window.
+    handles: Vec<String>,
 }
 
 #[derive(Default)]
@@ -196,7 +198,7 @@ impl State {
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{}}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"island\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{},\"handles\":[{}]}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -210,7 +212,8 @@ impl State {
                     w.fullscreen,
                     w.urgent,
                     w.flags,
-                    w.flags & 8 != 0
+                    w.flags & 8 != 0,
+                    w.handles.iter().map(|h| esc(h)).collect::<Vec<_>>().join(",")
                 )
             })
             .collect();
@@ -260,7 +263,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
         }
         if let wl_registry::Event::Global { name, interface, version } = event {
             match interface.as_str() {
-                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(15), qh, ())),
+                "luneo_wm_v1" => st.wm = Some(registry.bind(name, version.min(16), qh, ())),
                 "zwp_virtual_keyboard_manager_v1" => st.vkbd_mgr = Some(registry.bind(name, 1, qh, ())),
                 "wl_output" if version >= 4 => {
                     let o: wl_output::WlOutput = registry.bind(name, 4, qh, ());
@@ -363,6 +366,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 *guest != 0,
                 *active != 0
             ),
+            E::WindowHandle { id, handle } => format!("{{\"event\":\"window_handle\",\"id\":{id},\"handle\":{}}}", esc(handle)),
             E::Done => String::new(),
         };
         match event {
@@ -411,6 +415,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::IslandLayout { id, layout } => {
                 if let Some(i) = st.islands.iter_mut().find(|i| i.id == id) {
                     i.layout = layout;
+                }
+            }
+            E::WindowHandle { id, handle } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
+                    w.handles.push(handle);
                 }
             }
             E::WindowClosed { id } => st.windows.retain(|w| w.id != id),

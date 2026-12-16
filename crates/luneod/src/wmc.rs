@@ -89,6 +89,8 @@ pub struct Window {
     pub dir: Option<Option<String>>,
     /// A look at its folder is due (wmc::follow).
     pub dir_check: bool,
+    /// What apps pass to the portals as its parent_window (window_handle, v16, B-173).
+    pub handles: Vec<String>,
 }
 
 #[derive(Default)]
@@ -668,6 +670,23 @@ pub fn fullscreen_on(st: &State, output: &str) -> bool {
     })
 }
 
+/// The window a portal's `parent_window` names (`wayland:<xdg-foreign handle>` or `x11:<hex id>`,
+/// luneo_wm_v1 v16), None for an empty or unknown one.
+pub fn window_of_handle(app: &App, parent: &str) -> Option<u32> {
+    let want = portal_handle(parent)?;
+    app.core.wm.windows.iter().find(|w| w.handles.iter().any(|h| portal_handle(h).as_ref() == Some(&want))).map(|w| w.id)
+}
+
+/// A parent_window in one spelling: X ids as numbers (apps write them with or without 0x, in
+/// either case).
+fn portal_handle(h: &str) -> Option<(bool, String)> {
+    match h.split_once(':')? {
+        ("wayland", w) if !w.is_empty() => Some((false, w.to_string())),
+        ("x11", x) => u32::from_str_radix(x.trim_start_matches("0x"), 16).ok().filter(|n| *n != 0).map(|n| (true, n.to_string())),
+        _ => None,
+    }
+}
+
 /// The output the user works on: Hyprland's focused monitor, luneo-wm's active output (its
 /// camera event, `App::output`).
 pub fn active_output(app: &App) -> Option<String> {
@@ -837,6 +856,11 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::winpill::geometry_changed(app);
             }
             ev::Event::Flight { .. } | ev::Event::WindowUrgent { .. } => {}
+            ev::Event::WindowHandle { id, handle } => {
+                if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
+                    w.handles.push(handle);
+                }
+            }
             ev::Event::WindowFlags { id, flags } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     let minimized = flags & FLAG_MINIMIZED != 0;
@@ -874,6 +898,15 @@ impl Dispatch2<Wm, App> for GlobalData {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn portal_handles_match_in_any_spelling() {
+        assert_eq!(super::portal_handle("x11:3a00004"), super::portal_handle("x11:0x3A00004"));
+        assert_eq!(super::portal_handle("wayland:ab12"), Some((false, "ab12".into())));
+        assert_eq!(super::portal_handle(""), None);
+        assert_eq!(super::portal_handle("wayland:"), None);
+        assert_eq!(super::portal_handle("x11:0"), None);
+    }
+
     use super::*;
 
     #[test]

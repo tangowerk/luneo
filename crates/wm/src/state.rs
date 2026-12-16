@@ -199,6 +199,8 @@ pub struct Wm {
     pub look: crate::look::Look,
     /// xdg-activation tokens (A-07, activation.rs).
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
+    /// xdg-foreign exports: which window a portal's parent_window names (B-173, foreign.rs).
+    pub foreign: crate::foreign::Foreign,
     /// The last time a person moved the keyboard to another client, and to which (activation.rs).
     pub user_focus: Option<(Serial, Option<smithay::reexports::wayland_server::backend::ClientId>)>,
     /// Keys of pressed bindings flagged release: (keycode, client, binding id, input device id);
@@ -315,6 +317,7 @@ impl Wm {
             conf,
             look: Default::default(),
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
+            foreign: crate::foreign::Foreign::new(&dh),
             user_focus: None,
             quiet_focus: false,
             minimize_seq: 0,

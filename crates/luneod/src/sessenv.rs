@@ -44,6 +44,9 @@ pub const DEFAULT_ENV: &[(&str, &str)] = &[
     // Qt's portal theme: file dialogs go through the FileChooser portal (luneo's own dialog),
     // dark/light follows the portal's color-scheme. gtk3 would open GTK 3's dialog inside the app.
     ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
+    // GTK 3 apps open files through the FileChooser portal too (luneo's own dialog, B-173), not
+    // GTK's dialog inside the app; Setup → Environment turns it off (`GTK_USE_PORTAL = false`).
+    ("GTK_USE_PORTAL", "1"),
     ("MOZ_ENABLE_WAYLAND", "1"),
     ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
     ("OZONE_PLATFORM", "wayland"),
@@ -395,6 +398,8 @@ mod tests {
         let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
         let e = env_with_icons(&Table::new(), |_| false, Some("Papirus"));
         assert_eq!(get(&e, "QT_QPA_PLATFORMTHEME").as_deref(), Some("xdgdesktopportal"));
+        assert_eq!(get(&e, "GTK_USE_PORTAL").as_deref(), Some("1"));
+        assert_eq!(get(&env_with_icons(&t("GTK_USE_PORTAL = false"), |_| false, None), "GTK_USE_PORTAL"), None);
         assert_eq!(get(&e, QT_ICONS).as_deref(), Some("Papirus"));
         assert_eq!(get(&env_with_icons(&Table::new(), |_| false, Some("hicolor")), QT_ICONS).as_deref(), Some("Adwaita"));
         assert_eq!(get(&env_with_icons(&Table::new(), |_| false, None), QT_ICONS).as_deref(), Some("Adwaita"));

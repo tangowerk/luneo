@@ -782,7 +782,7 @@ impl App {
 
     /// Binds luneo-wm's private interface (B-133).
     pub fn bind_wm(&self) -> Result<crate::wmc::Wm, String> {
-        self.registry_state.bind_one(&self.qh, 1..=15, GlobalData).map_err(|e| e.to_string())
+        self.registry_state.bind_one(&self.qh, 1..=16, GlobalData).map_err(|e| e.to_string())
     }
 
     /// Binds the CTM control (hyprland-ctm-control-v1, served by luneo-wm; nightlight, B-083).

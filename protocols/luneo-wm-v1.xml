@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="15">
+  <interface name="luneo_wm_v1" version="16">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -671,6 +671,18 @@
       <arg name="guest" type="uint"/>
       <arg name="slot" type="uint"/>
       <arg name="active" type="uint"/>
+    </event>
+
+    <event name="window_handle" since="16">
+      <description summary="a handle that names a window to the portals (B-173)">
+        Sent after a window's window event to v16 clients, once for each handle: handle is what
+        an app passes to the xdg-desktop-portal as parent_window for this window:
+        "wayland:" and an xdg-foreign handle it exported (v1 or v2; a new export sends the
+        window again), or "x11:" and an X window's id in hex. A handle stays valid until the
+        window closes or its export is destroyed; no event says when an export goes.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="handle" type="string"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

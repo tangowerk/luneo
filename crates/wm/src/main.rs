@@ -9,6 +9,7 @@ mod grab;
 mod camera;
 mod ctm;
 mod edid;
+mod foreign;
 mod idle;
 mod lock;
 mod look;

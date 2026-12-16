@@ -124,6 +124,9 @@ pub struct Dlg {
     /// Hit areas of the last frame (view.rs).
     pub hits: Vec<(view::Hit, [f32; 4])>,
     pub pv: Option<preview::Preview>,
+    /// The agent whose input the dialog took last (its pill shows in the head); None after the
+    /// user's own input.
+    pub agent: Option<String>,
 }
 
 #[derive(Default)]
@@ -327,6 +330,7 @@ fn next(app: &mut App) {
         err: None,
         hits: Vec::new(),
         pv: None,
+        agent: None,
     };
     app.ui.fc.open = Some(d);
     go(app, start, None);
@@ -361,12 +365,12 @@ fn place(app: &App, parent: &str) -> Option<(String, (f32, f32), (f32, f32))> {
     Some((out.name.clone(), size, (x.round(), y.round())))
 }
 
-/// The asking window's address: the portal's `parent_window` when luneo can resolve it, else
-/// the focused window.
-fn parent_window(app: &App, _parent: &str) -> Option<String> {
-    // xdg_foreign handles ("wayland:…") and X ids ("x11:…") come with luneo-wm's xdg_foreign
-    // (B-173 step 5); until then the window that had the focus when the app asked.
-    crate::capture::wmlayout::active_window(app)
+/// The asking window's address: the one the portal's `parent_window` names (luneo-wm reports
+/// xdg-foreign exports and X ids, luneo_wm_v1 v16), else the focused window.
+fn parent_window(app: &App, parent: &str) -> Option<String> {
+    crate::wmc::window_of_handle(app, parent)
+        .map(crate::isleworld::addr)
+        .or_else(|| crate::capture::wmlayout::active_window(app))
 }
 
 /// The folder to start in: the app's, the current file's, else the asking window's island
@@ -865,6 +869,8 @@ pub fn state(app: &App) -> serde_json::Value {
                 preview::Look::Folder(v, n) => json!({ "folder": v.len(), "count": n }),
             }),
             "error": d.err,
+            "parent": d.req.parent,
+            "agent": d.agent,
         })
     });
     json!({ "open": open, "queued": st.queue.len(), "answered": st.answered })

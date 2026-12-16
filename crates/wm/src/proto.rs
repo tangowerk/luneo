@@ -85,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(15, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(16, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -196,6 +196,19 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     }
     if res.version() >= 7 {
         res.window_flags(id, window_flags(w));
+    }
+    if res.version() >= 16 {
+        for h in handles(wm, w) {
+            res.window_handle(id, h);
+        }
+    }
+}
+
+/// What apps pass to the portals as this window's parent_window (window_handle, v16).
+fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
+    match w.window.x11_surface() {
+        Some(x) => vec![format!("x11:{:x}", x.window_id())],
+        None => w.surface().map(|s| wm.foreign.handles_of(&s)).unwrap_or_default(),
     }
 }
 
@@ -684,6 +697,7 @@ mod tests {
             (w::EVT_TEST_SEAT_OPCODE, 21),
             (w::EVT_KEYBOARD_ROUTED_OPCODE, 22),
             (w::EVT_ISLAND_OUTPUT_OPCODE, 23),
+            (w::EVT_WINDOW_HANDLE_OPCODE, 24),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");

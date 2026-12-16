@@ -142,8 +142,17 @@ pub fn draw(app: &mut App) {
             let who = fit(c, &d.req.app_id, small, 160.0);
             x += c.text(x, HEAD / 2.0, &who, small, t.faint) + 12.0;
         }
+        // An agent at the wheel (SPEC B-173): who is acting, right in the head.
+        let mut qr = w - PAD;
+        if let Some(a) = &d.agent {
+            let label = fit(c, &format!("● {a} is using the dialog"), tiny, 240.0);
+            let pw = c.measure(&label, tiny) + 20.0;
+            qr -= pw + 10.0;
+            c.rect(w - PAD - pw, 14.0, pw, HEAD - 28.0, t.active);
+            c.text(w - PAD - pw + 10.0, HEAD / 2.0, &label, tiny, t.on_accent);
+        }
         let qx = x.max(PAD);
-        let qw = w - qx - PAD;
+        let qw = qr - qx;
         c.border(qx, 10.0, qw, HEAD - 20.0, 0.0, 1.0, if d.focus == Focus::List && !d.q.is_empty() { t.accent } else { t.line });
         c.text(qx + 10.0, HEAD / 2.0, "›", body, t.accent);
         let tx = qx + 30.0;
@@ -532,6 +541,19 @@ thread_local! {
 }
 
 pub fn input(app: &mut App, ev: &Input) -> bool {
+    // Keys, clicks and scrolls an agent just sent show its pill; the user's own hide it.
+    let mine = match ev {
+        Input::Key(_) => matches!(app.kb_role, Some(Role::FileChooser(_))),
+        Input::Click(r, ..) | Input::Scroll(r, ..) => matches!(r, Role::FileChooser(_)),
+        _ => false,
+    };
+    if mine {
+        let by = crate::capture::control::input_origin(app);
+        if let Some(d) = app.ui.fc.open.as_mut().filter(|d| d.agent != by) {
+            d.agent = by;
+            draw(app);
+        }
+    }
     match ev {
         Input::Key(k) if matches!(app.kb_role, Some(Role::FileChooser(_))) => key(app, k),
         Input::Click(Role::FileChooser(_), x, y) => click(app, *x, *y),

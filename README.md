@@ -17,6 +17,9 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
 - **Lock and idle**: lock screen with fingerprint, polkit agent, idle chain, screensaver.
 - **Capture**: screenshots, OCR, annotation editor, screen recording (Vulkan Video, VA-API or
   x264) with webcam picture.
+- **File dialogs**: luneo's own open/save dialog for every app that asks through the portal
+  (GTK, Qt, Chrome, Firefox, Flatpak) over the window that asked: preview, Recent, island
+  folders, file search; agents with access can use it too (docs/file-chooser.md).
 - **Setup**: sorted by topic (look, windows, desktop, input, power, assistants, system) with
   monitors, key binds, window rules, luneo-wm's look and input, hot corners, idle chain, AI
   providers; typing searches every setting. Everything lives in `luneo.toml`.
