@@ -454,14 +454,14 @@ fn wm_lines(app: &App, detail: bool) -> String {
         st.workspaces
             .iter()
             .find(|i| i.id == id)
-            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {} \"{}\"", i.output, i.slot, i.name))
+            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {} \"{}\" (id {})", i.output, i.slot, i.name, i.id))
     };
     let used = |id: u32| st.windows.iter().any(|w| w.workspace == id);
     let names: Vec<String> = st
         .workspaces
         .iter()
         .filter(|i| i.shown || used(i.id) || !i.name.is_empty())
-        .map(|i| format!("{} {} \"{}\" ({}{})", i.output, i.slot, i.name, i.layout, if i.shown { ", shown" } else { "" }))
+        .map(|i| format!("{} {} \"{}\" (id {}, {}{})", i.output, i.slot, i.name, i.id, i.layout, if i.shown { ", shown" } else { "" }))
         .collect();
     let mut s = format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", names.join(", "));
     let placed = crate::capture::wmlayout::wm_clients(app);

@@ -420,13 +420,20 @@ pub fn focused_address(app: &App) -> Option<String> {
     Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"))
 }
 
-/// A workspace named by its id → its id; else by its name → that workspace's id, or None (moving
-/// a window to a name no workspace has takes the lowest free one, which takes the name).
+/// A workspace named by its id → its id; by monitor and number as desktop_state shows it
+/// ("DP-2 3" or "DP-2:3") → that one; else by its name → that workspace's id, or None (moving a
+/// window to a name no workspace has takes the lowest free one, which takes the name).
 pub fn ws_by(st: &State, ws: &str) -> Option<u32> {
-    match ws.parse::<u32>() {
-        Ok(n) => st.workspaces.iter().any(|w| w.id == n).then_some(n),
-        Err(_) => st.workspaces.iter().find(|w| w.name == ws).map(|w| w.id),
+    if let Ok(n) = ws.parse::<u32>() {
+        return st.workspaces.iter().any(|w| w.id == n).then_some(n);
     }
+    let on = ws.rsplit_once([' ', ':']).and_then(|(o, n)| Some((o.trim(), n.parse::<u32>().ok()?)));
+    if let Some((o, n)) = on
+        && let Some(w) = st.workspaces.iter().find(|w| (w.output == o || w.home == o) && w.slot == n)
+    {
+        return Some(w.id);
+    }
+    st.workspaces.iter().find(|w| w.name == ws).map(|w| w.id)
 }
 
 /// The window `id` trades places with when it swaps in direction `d` (l r u d): the one luneo-wm
@@ -770,6 +777,11 @@ mod tests {
         assert_eq!(ws_by(&st, "games"), Some(7));
         assert_eq!(ws_by(&st, "9"), None, "an unknown id");
         assert_eq!(ws_by(&st, "~/x"), None, "a name no workspace has");
+        let ws = |id, output: &str, slot| Workspace { id, output: output.into(), home: output.into(), slot, ..Default::default() };
+        let st = State { workspaces: vec![ws(1, "DP-2", 1), ws(10, "eDP-1", 1), ws(12, "eDP-1", 3)], ..Default::default() };
+        assert_eq!(ws_by(&st, "eDP-1 3"), Some(12), "monitor and number as desktop_state shows them");
+        assert_eq!(ws_by(&st, "eDP-1:1"), Some(10));
+        assert_eq!(ws_by(&st, "DP-2 4"), None, "a number that monitor doesn't have in the list");
     }
 
     #[test]

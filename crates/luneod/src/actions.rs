@@ -1265,8 +1265,9 @@ struct WindowAddrParams {
 struct WindowMoveParams {
     /// Window address (0x…).
     address: String,
-    /// Workspace: its id, its name, or a folder ("~/projects/x": that folder's workspace, the
-    /// lowest free one when none has it); default the focused monitor's.
+    /// Workspace: its id (desktop_state shows it), monitor and number ("DP-2 3"), its name, or a
+    /// folder ("~/projects/x": that folder's workspace, the lowest free one when none has it);
+    /// default the focused monitor's.
     workspace: Option<String>,
 }
 
@@ -2576,9 +2577,8 @@ struct WsListParams {
     /// Heading, e.g. "Backlog · luneo".
     #[serde(default)]
     title: String,
-    /// Up to 12 short lines; none removes the list.
-    #[serde(default)]
-    items: Vec<String>,
+    /// Up to 12 short lines; [] removes the list (required: a call without it changes nothing).
+    items: Option<Vec<String>>,
     workspace: Option<String>,
     by: Option<String>,
 }
@@ -2620,12 +2620,15 @@ fn ws_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn ws_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WsListParams = params(p)?;
+    let Some(items) = p.items else {
+        return Err(Error::new(code::INVALID_PARAMS, "items: the lines to pin ([] removes the list; desktop_state lists the workspaces)"));
+    };
     if dry {
-        return Ok(Outcome { effect: format!("would show {} items", p.items.len()), inverse: None, key: None, state: Json::Null });
+        return Ok(Outcome { effect: format!("would show {} items", items.len()), inverse: None, key: None, state: Json::Null });
     }
     let by = p.by.unwrap_or_default();
-    let n = p.items.len();
-    let (key, old) = crate::wsnotes::set_list(app, p.workspace, &p.title, p.items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let n = items.len();
+    let (key, old) = crate::wsnotes::set_list(app, p.workspace, &p.title, items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     let inverse = match old {
         Some(l) => json!({ "title": l.title, "items": l.items, "workspace": key, "by": l.by }),
         None => json!({ "items": [], "workspace": key }),

@@ -54,7 +54,7 @@ for arg in sys.argv[1:]:
         continue
     for c in r["result"].get("content", []):
         if c.get("type") == "text":
-            print(f"{name}: {c['text'][:600]}")
+            print(f"{name}: {c['text'][:int(os.environ.get('GUEST_MCP_MAX', '600'))]}")
         elif c.get("type") == "image" and os.environ.get("GUEST_MCP_IMG"):
             # GUEST_MCP_IMG=DIR keeps the images: DIR/<call number>-<k>.png
             shots += 1
