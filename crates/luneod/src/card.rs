@@ -1237,7 +1237,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             let h = h.clone();
             crate::chatview::click(app, &h);
         }
-        Some(h @ (Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_))) => {
+        Some(h @ (Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel)) => {
             crate::chats::press(app, &h, x, y);
             refresh(app);
         }
@@ -1625,9 +1625,9 @@ pub fn scroll(app: &mut App, dy: f32) {
         return;
     }
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Chats) {
-        let px = app.pointer_at.as_ref().filter(|p| p.role == Role::Card).map_or(0.0, |p| p.x as f32);
+        let (px, py) = app.pointer_at.as_ref().filter(|p| p.role == Role::Card).map_or((0.0, 0.0), |p| (p.x as f32, p.y as f32));
         let right = app.ui.chats.list_right.get();
-        crate::chats::scroll(app, px, dy, right);
+        crate::chats::scroll(app, px, py, dy, right);
         refresh(app);
         return;
     }

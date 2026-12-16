@@ -69,7 +69,12 @@ pub struct Req {
     pub folder: Option<PathBuf>,
     pub file: Option<PathBuf>,
     pub files: Vec<PathBuf>,
+    /// Asked by luneo itself ([`ask`]): gets the chosen paths (none: cancelled) instead of a D-Bus answer.
+    pub done: Option<Done>,
 }
+
+/// What luneo's own caller does with the answer.
+pub type Done = Box<dyn FnOnce(&mut App, Vec<PathBuf>)>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Focus {
@@ -240,6 +245,7 @@ fn parse(m: &Message, kind: Kind) -> Result<Req, String> {
         folder: opt(&o, "current_folder").and_then(|a| model::path_of(&bytes(a))),
         file: opt(&o, "current_file").and_then(|a| model::path_of(&bytes(a))),
         files,
+        done: None,
     })
 }
 
@@ -262,6 +268,37 @@ pub fn request(app: &mut App, m: &Message, kind: Kind) -> Result<Option<Message>
     Ok(None)
 }
 
+/// luneo's own file question (the chats' attach button): files to open, `done` gets the chosen paths
+/// (empty when cancelled). `app_id` names the asker (its last folder is a place and the start).
+pub fn ask(app: &mut App, title: &str, app_id: &str, multiple: bool, done: Done) {
+    if crate::lock::is_locked(app) {
+        return done(app, Vec::new());
+    }
+    let req = Req {
+        ret: None,
+        handle: String::new(),
+        kind: Kind::Open,
+        app_id: app_id.into(),
+        parent: String::new(),
+        title: title.into(),
+        accept: String::new(),
+        multiple,
+        directory: false,
+        filters: Vec::new(),
+        filter: None,
+        choices: Vec::new(),
+        name: String::new(),
+        folder: recent::last_folder(app_id),
+        file: None,
+        files: Vec::new(),
+        done: Some(done),
+    };
+    app.ui.fc.queue.push_back(req);
+    if app.ui.fc.open.is_none() {
+        next(app);
+    }
+}
+
 /// The app gave up (Request.Close): its dialog closes without an answer.
 pub fn closed(app: &mut App, handle: &str) -> bool {
     let st = &mut app.ui.fc;
@@ -279,8 +316,12 @@ pub fn closed(app: &mut App, handle: &str) -> bool {
 
 /// The portal frontend went away: everything ends unanswered.
 pub fn frontend_gone(app: &mut App) {
-    app.ui.fc.queue.clear();
-    take(app);
+    // luneo's own questions stay.
+    app.ui.fc.queue.retain(|r| r.done.is_some());
+    if app.ui.fc.open.as_ref().is_some_and(|d| d.req.done.is_none()) {
+        take(app);
+        next(app);
+    }
 }
 
 /// Opens the next queued request.
@@ -791,7 +832,11 @@ fn accept(app: &mut App, paths: Vec<PathBuf>) {
     if let Some(f) = d.req.filter.and_then(|i| d.req.filters.get(i)) {
         res.insert("current_filter".into(), crate::capture::portal::v((f.name.clone(), f.raw.clone())));
     }
-    finish(app, d.req, OK, res);
+    let mut req = d.req;
+    if let Some(done) = req.done.take() {
+        done(app, paths);
+    }
+    finish(app, req, OK, res);
     next(app);
 }
 
@@ -815,6 +860,9 @@ fn finish(app: &mut App, mut req: Req, code: u32, res: PropMap) {
     app.ui.fc.answered += 1;
     if let Some(ret) = req.ret.take() {
         crate::capture::portal::answer(app, ret, code, res);
+    }
+    if let Some(done) = req.done.take() {
+        done(app, Vec::new());
     }
 }
 

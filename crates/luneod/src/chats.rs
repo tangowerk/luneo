@@ -78,6 +78,9 @@ pub struct Ui {
     drag_wait: Option<String>,
     /// Text selected in the messages (mouse, Ctrl+A in the message area).
     pub(crate) msel: crate::chatsel::Sel,
+    /// The emoji picker above the input (chatemoji.rs) and where it was painted (for the wheel).
+    pub emoji: Option<crate::chatemoji::Picker>,
+    emoji_at: std::cell::Cell<[f32; 4]>,
 }
 
 impl Ui {
@@ -91,6 +94,8 @@ const LIST_W: f32 = 470.0;
 const ROW_H: f32 = 58.0;
 const AVATAR: f32 = 38.0;
 const INPUT_H: f32 = 40.0;
+/// Extra room for a day label between two messages of different days.
+const DAY_H: f32 = 26.0;
 /// Lines the input grows to before it scrolls.
 const INPUT_LINES: usize = 6;
 
@@ -219,6 +224,36 @@ fn insert(app: &mut App, text: &str) {
     let i = cur(app);
     draft(app).insert_str(i, text);
     app.ui.chats.cur = Some(i + text.len());
+}
+
+/// Text from the emoji picker into the open chat's draft, at the cursor.
+pub(crate) fn insert_text(app: &mut App, text: &str) {
+    app.ui.chats.focus = Focus::Chat;
+    insert(app, text);
+}
+
+/// The 📎 button / Ctrl+U: luneo's file dialog, the chosen files become attachments of the open chat.
+fn pick_files(app: &mut App) {
+    let chat = app.ui.chats.sel.clone();
+    if chat.is_empty() {
+        return;
+    }
+    app.ui.chats.emoji = None;
+    crate::filechooser::ask(
+        app,
+        "Attach files",
+        "Chats",
+        true,
+        Box::new(move |app, paths| {
+            if !paths.is_empty() {
+                attach(app, &chat, paths);
+            }
+            // The dialog held the keyboard; luneo-wm hands it to the window below, not back to the
+            // (on-demand) panel: a fresh map of the card takes it back.
+            crate::card::take_keyboard(app);
+            crate::card::refresh(app);
+        }),
+    );
 }
 
 /// Ctrl+C / Ctrl+X on a selection in the input: copied (and cut). False: nothing selected.
@@ -395,6 +430,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             }
             true
         }
+        Focus::Chat if crate::chatemoji::is_open(app) => crate::chatemoji::key(app, k),
         Focus::Chat => {
             app.core.voicenote.error = None;
             // Typing, sending or leaving while a suggestion is written: the user's input wins.
@@ -444,6 +480,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Escape => app.ui.chats.focus = Focus::List,
                 Keysym::Tab => suggest(app),
                 Keysym::r | Keysym::R if k.ctrl => voice_toggle(app),
+                Keysym::e | Keysym::E if k.ctrl => crate::chatemoji::toggle(app),
+                Keysym::u | Keysym::U if k.ctrl => pick_files(app),
                 Keysym::Left if draft(app).is_empty() => app.ui.chats.focus = Focus::List,
                 // Without Shift an arrow ends a selection at its side.
                 Keysym::Left | Keysym::Right if !k.shift && selection(app).is_some() => {
@@ -1076,6 +1114,8 @@ pub fn input_state(app: &App) -> serde_json::Value {
         "chars": d.chars().count(),
         "cursor": d[..cur(app)].chars().count(),
         "selected": selection(app).map_or(0, |(lo, hi)| d[lo..hi].chars().count()),
+        "emoji": crate::chatemoji::state(app),
+        "attached": c.attach.get(&c.sel).map_or(0, Vec::len),
     })
 }
 
@@ -1198,7 +1238,18 @@ fn animate(app: &mut App) {
 }
 
 /// Wheel: over the list it scrolls the list, over the chat the messages.
-pub fn scroll(app: &mut App, x: f32, dy: f32, list_right: f32) {
+pub fn scroll(app: &mut App, x: f32, y: f32, dy: f32, list_right: f32) {
+    // Over the emoji picker: its grid, a row per notch.
+    let [ex, ey, ew, eh] = app.ui.chats.emoji_at.get();
+    if crate::chatemoji::is_open(app) && x >= ex && x < ex + ew && y >= ey && y < ey + eh {
+        app.ui.chats.wheel += dy;
+        let rows = (app.ui.chats.wheel / 15.0).trunc() as i64;
+        app.ui.chats.wheel -= rows as f32 * 15.0;
+        for _ in 0..rows.unsigned_abs() {
+            crate::chatemoji::scroll(app, rows > 0);
+        }
+        return;
+    }
     if x >= list_right {
         // Messages: in pixels, also the small steps of fine wheels and touchpads.
         scroll_msgs(app, -dy * WHEEL_PX);
@@ -1234,6 +1285,16 @@ pub fn click(app: &mut App, h: &Hit) {
             app.ui.chats.pick = None;
             voice_toggle(app);
         }
+        Hit::ChatEmoji => {
+            app.ui.chats.focus = Focus::Chat;
+            crate::chatemoji::toggle(app);
+        }
+        Hit::ChatFile => {
+            app.ui.chats.focus = Focus::Chat;
+            pick_files(app);
+        }
+        Hit::ChatEmojiCell(i) => crate::chatemoji::click(app, *i),
+        Hit::ChatEmojiPanel => {}
         Hit::ChatMedia(id) => {
             let chat = app.ui.chats.sel.clone();
             crate::chatview::open(app, &chat, id);
@@ -1269,14 +1330,15 @@ pub fn hint(app: &App) -> String {
         Focus::Chat if crate::voicenote::recording_for(app, &app.ui.chats.sel) => {
             "recording a voice message · enter or ctrl+r sends it · esc drops it".into()
         }
+        Focus::Chat if crate::chatemoji::is_open(app) => "type to search · arrows choose · enter inserts · esc closes".into(),
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
         Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · alt+↑↓ or shift+click more · esc done".into(),
         Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
             "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
         }
         Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
-        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+r voice · ctrl+o media · pgup older · esc back".into(),
-        Focus::Chat => "enter send · shift+enter new line · ctrl+r voice · ctrl+o media · pgup older · esc back".into(),
+        Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+e emoji · ctrl+u attach · ctrl+r voice · ctrl+o media · esc back".into(),
+        Focus::Chat => "enter send · shift+enter new line · ctrl+e emoji · ctrl+u attach · ctrl+r voice · ctrl+o media · esc back".into(),
     }
 }
 
@@ -1579,8 +1641,10 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
 
     // Input at the bottom: grows with the draft up to INPUT_LINES lines, then scrolls with the cursor.
     let focus = app.ui.chats.focus == Focus::Chat;
-    let ix = x + 14.0;
-    let iw = w - 28.0;
+    // ☺ and 📎 left of the input (like WhatsApp), then the input.
+    let bx0 = x + 14.0;
+    let ix = bx0 + 2.0 * (INPUT_H + 6.0);
+    let iw = w - 28.0 - 2.0 * (INPUT_H + 6.0);
     let r = (t.radius * 0.7).min(8.0);
     // The suggest chip at the input's right end.
     let sug_f = ui(t, t.fs_small, true);
@@ -1612,6 +1676,20 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let box_h = INPUT_H.max(nvis as f32 * ilh + 20.0);
     let iy = y + h - box_h - 12.0;
     *app.ui.chats.lines.borrow_mut() = spans.clone();
+    {
+        let by0 = iy + box_h - INPUT_H;
+        let picking = crate::chatemoji::is_open(app);
+        let bf = ui(t, t.fs_body + 3.0, false);
+        for (k, (glyph, hit)) in [("☺", Hit::ChatEmoji), ("📎", Hit::ChatFile)].into_iter().enumerate() {
+            let bx1 = bx0 + k as f32 * (INPUT_H + 6.0);
+            let on = picking && k == 0;
+            c.rrect(bx1, by0, INPUT_H, INPUT_H, r, if on { t.surface_hi } else { t.surface_2 });
+            c.border(bx1, by0, INPUT_H, INPUT_H, r, t.border, if on { t.accent } else { t.line_strong });
+            let gw = c.measure(glyph, bf);
+            c.text(bx1 + (INPUT_H - gw) / 2.0, by0 + INPUT_H / 2.0, glyph, bf, if on { t.accent } else { t.text });
+            hits.push(bx1, by0, INPUT_H, INPUT_H, hit);
+        }
+    }
     {
         let mx = ix + iw + 8.0;
         let my = iy + box_h - INPUT_H;
@@ -1782,6 +1860,19 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let bw = (tw.max(metaw + 10.0).max(if thumb.is_some() { 240.0 } else { 0.0 }) + 24.0).min(bubble_max);
         let bh = 12.0 + who_h + img_h + lines.len() as f32 * lh + 14.0;
         let bx = if m.mine { x + w - 16.0 - bw } else { x + 16.0 };
+        // A new day between this message and the newer one: its label gets a line of its own, below this
+        // message (it used to sit in the 10 px gap and overlap both bubbles).
+        let day = local_time(m.ts).map(|t| t.yday + t.year * 400);
+        let new_day = matches!((day, day_of_prev), (Some(d), Some(p)) if d != p);
+        day_of_prev = day;
+        if new_day {
+            let label = day_label(list[k + 1].ts);
+            let lw2 = c.measure(&label, sf);
+            let ly = by + 10.0 - (10.0 + DAY_H) / 2.0;
+            c.rrect(x + (w - lw2) / 2.0 - 10.0, ly - 10.0, lw2 + 20.0, 20.0, 10.0, t.surface_2);
+            c.text(x + (w - lw2) / 2.0, ly, &label, sf, t.muted);
+            by -= DAY_H;
+        }
         let y0 = by - bh;
         if by < clip_top {
             break;
@@ -1792,23 +1883,11 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         if y0 > clip_bot {
             skip += 1;
-            day_of_prev = local_time(m.ts).map(|t| t.yday + t.year * 400);
             by = y0 - 10.0;
             continue;
         }
         vis_lo = vis_lo.min(k);
         vis_hi = vis_hi.max(k + 1);
-        // A day line between days.
-        let day = local_time(m.ts).map(|t| t.yday + t.year * 400);
-        if let (Some(d), Some(prev)) = (day, day_of_prev)
-            && d != prev
-        {
-            // drawn below this message (between it and the newer one)
-            let label = day_label(list[k + 1].ts);
-            let lw2 = c.measure(&label, sf);
-            c.text(x + (w - lw2) / 2.0, by + 2.0, &label, sf, t.faint);
-        }
-        day_of_prev = day;
         let (fill, edge) = if m.mine { (Rgba(0x0d, 0x1a, 0x10, 255), Rgba(0x1d, 0x3a, 0x24, 255)) } else { (t.surface_hi, t.line) };
         let is_picked = pick.is_some_and(|(lo, hi)| (lo..=hi).contains(&k));
         if is_picked {
@@ -1920,6 +1999,13 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let s = format!("↓ {skip} newer");
         let sw = c.measure(&s, sf);
         c.text(x + (w - sw) / 2.0, iy - 6.0, &s, sf, t.accent);
+    }
+    // The emoji picker over the messages, above the ☺ button.
+    if crate::chatemoji::is_open(app) {
+        let (pw, ph) = crate::chatemoji::size();
+        let bottom = iy - 8.0;
+        crate::chatemoji::paint(c, t, app, bx0, bottom, hits);
+        app.ui.chats.emoji_at.set([bx0, bottom - ph, pw, ph]);
     }
 }
 

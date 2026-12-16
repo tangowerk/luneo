@@ -105,6 +105,12 @@ pub enum Hit {
     ChatMsg(String),
     /// An attachment chip above the input: remove it.
     ChatAttach(usize),
+    /// The ☺ and 📎 buttons left of the input: the emoji picker, attaching files.
+    ChatEmoji,
+    ChatFile,
+    /// A cell of the emoji picker (index into its shown emoji), and the picker's own area.
+    ChatEmojiCell(usize),
+    ChatEmojiPanel,
     /// The chats' media viewer: backdrop (closes), arrows, play/pause, the progress track.
     ViewerClose,
     ViewerPrev,
