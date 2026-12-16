@@ -100,8 +100,8 @@ enum Pend {
     Chats,
     Open(String, bool),
     Send(String),
-    /// A file sent.
-    SendFile,
+    /// A file sent: (chat, file) to put back when it fails; None for a voice message.
+    SendFile(Option<(String, PathBuf)>),
     Thumb(String),
     Media(String),
     /// A voice message downloaded for its transcript: (chat, id).
@@ -678,7 +678,7 @@ fn reply(app: &mut App, v: Json) {
                 eprintln!("luneod: whatsapp: {}", e.message);
             }
         }
-        Pend::SendFile => {
+        Pend::SendFile(back) => {
             app.core.whatsapp.sending.retain(|(r, _, _)| *r != req);
             if ok {
                 if let (Some(id), Some(p)) = (v["id"].as_str(), v["path"].as_str()) {
@@ -691,6 +691,24 @@ fn reply(app: &mut App, v: Json) {
                 let e = v["error"].as_str().unwrap_or("failed").to_string();
                 app.core.whatsapp.error = Some(format!("send: {e}"));
                 eprintln!("luneod: whatsapp sending a file failed: {e}");
+                let what = match back {
+                    Some((chat, f)) => {
+                        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        crate::chats::send_failed(app, &chat, f, &e);
+                        format!("{name}: {e}")
+                    }
+                    None => format!("voice message: {e}"),
+                };
+                crate::notify::notify(
+                    app,
+                    crate::notify::Request {
+                        app: "WhatsApp".into(),
+                        summary: "File not sent".into(),
+                        body: crate::notify::markup::escape(&what),
+                        icon: "dialog-warning".into(),
+                        ..Default::default()
+                    },
+                );
             }
             changed(app);
         }
@@ -934,7 +952,7 @@ pub fn send_file(app: &mut App, chat: &str, path: &std::path::Path, caption: &st
         return Err("WhatsApp is off".into());
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "caption": caption }), Pend::SendFile)
+    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "caption": caption }), Pend::SendFile(Some((chat.to_string(), path.to_path_buf()))))
         .ok_or("luneo-wa does not answer")?;
     let shown = if caption.is_empty() { format!("📎 {name}") } else { format!("📎 {name}\n{caption}") };
     app.core.whatsapp.sending.push((req, chat.to_string(), shown));
@@ -947,7 +965,7 @@ pub fn send_voice(app: &mut App, chat: &str, path: &std::path::Path, len: std::t
     if !running(app) {
         return Err("WhatsApp is off".into());
     }
-    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "voice": true }), Pend::SendFile)
+    let req = send(app, json!({ "cmd": "send_file", "chat": chat, "path": path, "voice": true }), Pend::SendFile(None))
         .ok_or("luneo-wa does not answer")?;
     let s = len.as_secs();
     app.core.whatsapp.sending.push((req, chat.to_string(), format!("🎤 {}:{:02}", s / 60, s % 60)));

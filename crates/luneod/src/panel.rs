@@ -96,6 +96,10 @@ pub enum Hit {
     ChatMsg(String),
     /// An attachment chip above the input: remove it.
     ChatAttach(usize),
+    /// "shrink" on a too big video's chip.
+    ChatShrink(usize),
+    /// The send button next to the attachments.
+    ChatSendFiles,
     /// The ☺ and 📎 buttons left of the input: the emoji picker, attaching files.
     ChatEmoji,
     ChatFile,

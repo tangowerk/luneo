@@ -66,6 +66,8 @@ pub struct Ui {
     pub viewer: Option<crate::chatview::Viewer>,
     /// Files to send with the next Enter, per chat.
     pub attach: std::collections::HashMap<String, Vec<std::path::PathBuf>>,
+    /// Attached videos too big for WhatsApp being shrunk.
+    pub shrink: crate::chatshrink::Shrink,
     /// Messages picked for copying: (anchor, head) ids, the range between them.
     pick: Option<(String, String)>,
     /// A press on a media message: opens it on release, drags it out when moved.
@@ -524,7 +526,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 }
                 Keysym::Return | Keysym::KP_Enter if k.shift => insert(app, "\n"),
                 Keysym::Return | Keysym::KP_Enter if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
-                    send_attachments(app)
+                    enter_files(app)
                 }
                 Keysym::Return | Keysym::KP_Enter => {
                     let text = std::mem::take(draft(app));
@@ -543,8 +545,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 // At the start of the input BackSpace takes the last attachment back.
                 Keysym::BackSpace if cur(app) == 0 && app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
                     let sel = app.ui.chats.sel.clone();
-                    if let Some(a) = app.ui.chats.attach.get_mut(&sel) {
-                        a.pop();
+                    if let Some(f) = app.ui.chats.attach.get_mut(&sel).and_then(|a| a.pop()) {
+                        crate::chatshrink::forget(app, &sel, &f);
                     }
                 }
                 Keysym::BackSpace => {
@@ -854,27 +856,56 @@ fn pasted_image(mime: &str, data: &[u8]) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-/// Sends the chat's attachments, the draft as the first one's caption.
-fn send_attachments(app: &mut App) {
+/// Enter (or the send button) with attachments: a file too large stops it, too big videos are
+/// shrunk first (then they go out by themselves), else everything is sent.
+fn enter_files(app: &mut App) {
     let chat = app.ui.chats.sel.clone();
-    let files = app.ui.chats.attach.remove(&chat).unwrap_or_default();
-    let mut caption = std::mem::take(draft(app)).trim().to_string();
-    app.ui.chats.cur = None;
-    app.ui.chats.anchor = None;
+    if let Some(e) = crate::chatshrink::blocked(app, &chat) {
+        app.ui.chats.suggest_error = Some(e);
+        return;
+    }
+    if crate::chatshrink::pending(app, &chat) {
+        crate::chatshrink::shrink_then_send(app, &chat);
+        return;
+    }
+    send_attachments(app, &chat);
+}
+
+/// Sends `chat`'s attachments, its draft as the first one's caption.
+pub(crate) fn send_attachments(app: &mut App, chat: &str) {
+    let files = app.ui.chats.attach.remove(chat).unwrap_or_default();
+    let mut caption = app.ui.chats.drafts.get_mut(chat).map(std::mem::take).unwrap_or_default().trim().to_string();
+    let open = app.ui.chats.sel == chat;
+    if open {
+        app.ui.chats.cur = None;
+        app.ui.chats.anchor = None;
+    }
+    app.ui.chats.suggest_error = None;
     for (k, f) in files.iter().enumerate() {
-        if let Err(e) = crate::whatsapp::send_file(app, &chat, f, &caption) {
+        if let Err(e) = crate::whatsapp::send_file(app, chat, f, &caption) {
             eprintln!("luneod: whatsapp: {e}");
             app.ui.chats.suggest_error = Some(format!("not sent: {e}"));
             // Nothing went out: everything back.
             if k == 0 {
-                app.ui.chats.attach.insert(chat.clone(), files.clone());
-                *draft(app) = caption;
+                app.ui.chats.attach.insert(chat.to_string(), files.clone());
+                app.ui.chats.drafts.insert(chat.to_string(), caption);
                 return;
             }
         }
         caption.clear();
     }
-    reset_scroll(app);
+    if open {
+        reset_scroll(app);
+    }
+}
+
+/// A file luneo-wa could not send: back on the chat's chips (the chat may be another by now).
+pub(crate) fn send_failed(app: &mut App, chat: &str, f: std::path::PathBuf, e: &str) {
+    let list = app.ui.chats.attach.entry(chat.to_string()).or_default();
+    if f.is_file() && !list.contains(&f) {
+        list.push(f);
+    }
+    app.ui.chats.suggest_error = Some(format!("not sent: {e}"));
 }
 
 /// Index range of the picked messages in the open chat.
@@ -1305,9 +1336,17 @@ pub fn click(app: &mut App, h: &Hit) {
             if let Some(a) = app.ui.chats.attach.get_mut(&sel)
                 && *i < a.len()
             {
-                a.remove(*i);
+                let f = a.remove(*i);
+                crate::chatshrink::forget(app, &sel, &f);
             }
         }
+        Hit::ChatShrink(i) => {
+            let sel = app.ui.chats.sel.clone();
+            if let Some(f) = app.ui.chats.attach.get(&sel).and_then(|a| a.get(*i)).cloned() {
+                crate::chatshrink::request(app, &sel, &f);
+            }
+        }
+        Hit::ChatSendFiles => enter_files(app),
         _ => {}
     }
 }
@@ -1334,7 +1373,11 @@ pub fn hint(app: &App) -> String {
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
         Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · alt+↑↓ or shift+click more · esc done".into(),
         Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
-            "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
+            if crate::chatshrink::pending(app, &app.ui.chats.sel) {
+                "enter shrinks the video for WhatsApp and sends it · backspace takes the last one back · esc back".into()
+            } else {
+                "enter sends the files (the text as caption) · backspace takes the last one back · esc back".into()
+            }
         }
         Focus::Chat if showing_suggestion(app) => "suggestion: edit freely · enter sends · tab another one · esc back".into(),
         Focus::Chat if suggest_on(app) => "enter send · tab suggest a reply · ctrl+e emoji · ctrl+u attach · ctrl+r voice · ctrl+o media · esc back".into(),
@@ -1715,13 +1758,27 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let above = if files.is_empty() { iy } else { iy - 44.0 };
     if !files.is_empty() {
         let (mut ax, ay, ah) = (ix, iy - 40.0, 32.0);
+        // The send button at the right end of the row.
+        let send = "Send ➤";
+        let sw = c.measure(send, sf) + 24.0;
+        let right = ix + iw + chip_w - sw - 6.0;
         for (k, f) in files.iter().enumerate() {
+            use crate::chatshrink::State;
             let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let name = fit(c, &name, sf, 180.0);
             let img = image_mime(f).map(|_| app.images.file(f));
             let tw = c.measure(&name, sf);
-            let cw = 10.0 + if img.is_some() { ah - 8.0 + 8.0 } else { c.measure("📎", sf) + 6.0 } + tw + 26.0;
-            if ax + cw > ix + iw + chip_w {
+            // A too big video: its size and "shrink" (or the progress); a file that can't go: its size.
+            let (status, shrink) = match crate::chatshrink::state(app, &chat.id, f) {
+                State::Fine => (String::new(), false),
+                State::TooBig(b) => (format!("{} · shrink", crate::capture::convert::size_text(b)), true),
+                State::TooLarge(b) => (format!("{} · too large", crate::capture::convert::size_text(b)), false),
+                State::Waiting => ("waiting to shrink".into(), false),
+                State::Running(p) => (format!("shrinking {p} %"), false),
+            };
+            let stw = if status.is_empty() { 0.0 } else { c.measure(&status, sf) + 10.0 };
+            let cw = 10.0 + if img.is_some() { ah - 8.0 + 8.0 } else { c.measure("📎", sf) + 6.0 } + tw + stw + 26.0;
+            if ax + cw > right {
                 let more = format!("+{}", files.len() - k);
                 c.text(ax + 4.0, ay + ah / 2.0, &more, sf, t.muted);
                 break;
@@ -1737,10 +1794,21 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
                 tx += c.measure("📎", sf) + 6.0;
             }
             c.text(tx, ay + ah / 2.0, &name, sf, t.text);
+            if !status.is_empty() {
+                let sx = tx + tw + 10.0;
+                c.text(sx, ay + ah / 2.0, &status, sf, if shrink { t.warn } else { t.muted });
+                if shrink {
+                    hits.push(sx - 4.0, ay, stw, ah, Hit::ChatShrink(k));
+                }
+            }
             c.text(ax + cw - 18.0, ay + ah / 2.0, "×", sf, t.muted);
             hits.push(ax + cw - 24.0, ay, 24.0, ah, Hit::ChatAttach(k));
             ax += cw + 6.0;
         }
+        let sx = right + 6.0;
+        c.rrect(sx, ay, sw, ah, ah / 2.0, t.accent);
+        c.text(sx + 12.0, ay + ah / 2.0, send, sf, t.on_accent);
+        hits.push(sx, ay, sw, ah, Hit::ChatSendFiles);
     }
     // Above the input: the suggestion's origin or an error.
     let note_y = above - 12.0;
@@ -1751,6 +1819,9 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     } else if let Some(e) = app.ui.chats.suggest_error.as_ref().filter(|_| focus) {
         let s = fit(c, e, sf, iw);
         c.text(ix + 4.0, note_y, &s, sf, t.warn);
+    } else if app.ui.chats.shrink.send_after.contains(&chat.id) {
+        let s = fit(c, &format!("the video is shrunk to fit WhatsApp's {} MB · it is sent when ready", crate::capture::convert::WA_VIDEO_MAX / 1_000_000), sf, iw);
+        c.text(ix + 4.0, note_y, &s, sf, t.accent);
     } else if showing_suggestion(app) {
         let mark = if app.core.config.whatsapp.mark_ai { ", unchanged with 🤖" } else { "" };
         let s = fit(c, &format!("✦ suggestion by {provider} · only enter sends it{mark}"), sf, iw);

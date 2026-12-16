@@ -136,6 +136,7 @@ pub mod osd;
 pub mod palette;
 pub mod card;
 pub mod chats;
+pub mod chatshrink;
 pub mod chatctl;
 pub mod chatemoji;
 pub mod chatsel;

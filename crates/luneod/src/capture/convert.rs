@@ -1,4 +1,6 @@
-//! Converting a finished recording: "GIF" and "Small MP4" actions of the "Recording saved" toast.
+//! Converting a finished recording: "GIF" and "Small MP4" actions of the "Recording saved" toast,
+//! and videos attached to a chat that are larger than WhatsApp takes ([`Kind::Chat`], driven by
+//! `chatshrink`: no toasts, the chip shows the progress, the result lands in the cache).
 //!
 //! One ffmpeg child at a time, watched by calloop (stdout = `-progress pipe:1`, pidfd for the
 //! exit). A GIF takes two passes (palette, then the GIF) so the progress is real and memory does
@@ -22,6 +24,8 @@ use crate::notify::Request;
 pub enum Kind {
     Gif,
     SmallMp4,
+    /// An MP4 that fits [`WA_VIDEO_MAX`] (bitrate from the length).
+    Chat,
 }
 
 impl Kind {
@@ -29,9 +33,16 @@ impl Kind {
         match self {
             Kind::Gif => "GIF",
             Kind::SmallMp4 => "Small MP4",
+            Kind::Chat => "WhatsApp video",
         }
     }
 }
+
+/// The largest video WhatsApp sends as a video (its FAQ: 64 MB on all platforms; larger ones only
+/// as a document). Counted in decimal megabytes to stay on the safe side.
+pub const WA_VIDEO_MAX: u64 = 64_000_000;
+/// Share of [`WA_VIDEO_MAX`] a chat video aims at: x264's average bitrate drifts a few percent.
+const WA_AIM: f64 = 0.88;
 
 const GIF_FPS: u32 = 15;
 const GIF_WIDTH: u32 = 960;
@@ -57,6 +68,12 @@ struct Job {
     buf: Vec<u8>,
     percent: u8,
     cancelled: bool,
+    /// Where the result goes (next to the source; for a chat video the cache).
+    out_dir: PathBuf,
+    /// A chat video: the chat it is attached to (no toasts, `chatshrink` gets the result).
+    chat: Option<String>,
+    /// A chat video: share of the aimed size (lowered when a pass came out too large).
+    factor: f64,
 }
 
 impl Job {
@@ -82,14 +99,14 @@ pub struct Convert {
 // ---------------------------------------------------------------------------------------------
 // Pure helpers (tested)
 
-/// `name.gif` / `name-small.mp4` next to the source; an existing file is never overwritten (`-2`, `-3` …).
-pub fn out_path(src: &Path, kind: Kind, exists: impl Fn(&Path) -> bool) -> PathBuf {
+/// `name.gif` / `name-small.mp4` / `name-whatsapp.mp4` in `dir`; an existing file is never overwritten (`-2`, `-3` …).
+pub fn out_path(src: &Path, dir: &Path, kind: Kind, exists: impl Fn(&Path) -> bool) -> PathBuf {
     let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "recording".into());
     let (suffix, ext) = match kind {
         Kind::Gif => ("", "gif"),
         Kind::SmallMp4 => ("-small", "mp4"),
+        Kind::Chat => ("-whatsapp", "mp4"),
     };
-    let dir = src.parent().unwrap_or(Path::new("."));
     let mut n = 1;
     loop {
         let num = if n == 1 { String::new() } else { format!("-{n}") };
@@ -143,6 +160,47 @@ pub fn mp4_args(src: &Path, out: &Path) -> Vec<String> {
     a
 }
 
+/// A chat video's encoding for `secs` of length: (video kbit/s, audio kbit/s, longest side), the
+/// sizes summing to `factor` × [`WA_AIM`] × [`WA_VIDEO_MAX`]. None: too long to look like anything.
+pub fn chat_plan(secs: f64, factor: f64) -> Option<(u32, u32, u32)> {
+    if secs <= 0.0 {
+        return None;
+    }
+    let total = WA_VIDEO_MAX as f64 * WA_AIM * factor * 8.0 / 1000.0 / secs;
+    let audio = if total >= 1500.0 { 96 } else if total >= 500.0 { 64 } else { 48 };
+    // ~3 % for the MP4 container.
+    let video = ((total - audio as f64) * 0.97).floor();
+    if video < 120.0 {
+        return None;
+    }
+    let side = match video as u32 {
+        3000.. => 1920,
+        1400.. => 1280,
+        600.. => 960,
+        _ => 640,
+    };
+    Some((video as u32, audio, side))
+}
+
+/// The longest chat video [`chat_plan`] still encodes, in minutes (for the message).
+pub fn chat_max_minutes() -> u32 {
+    (1..=600).take_while(|m| chat_plan(*m as f64 * 60.0, 1.0).is_some()).last().unwrap_or(0)
+}
+
+/// H.264 at the bitrate of [`chat_plan`], at most 30 fps, AAC, moov at the front.
+pub fn chat_args(src: &Path, out: &Path, secs: f64, factor: f64) -> Option<Vec<String>> {
+    let (v, au, side) = chat_plan(secs, factor)?;
+    let mut a = base(src);
+    let vf = format!("scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2");
+    a.extend(["-map", "0:v:0", "-map", "0:a:0?", "-fpsmax", "30"].map(String::from));
+    a.extend(["-vf".into(), vf, "-c:v".into(), "libx264".into(), "-preset".into(), "fast".into()]);
+    a.extend(["-b:v".into(), format!("{v}k"), "-maxrate".into(), format!("{}k", v * 3 / 2), "-bufsize".into(), format!("{}k", v * 2)]);
+    a.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2"].map(String::from));
+    a.extend(["-b:a".into(), format!("{au}k"), "-movflags".into(), "+faststart".into(), "-f".into(), "mp4".into(), "-y".into()]);
+    a.push(out.to_string_lossy().into_owned());
+    Some(a)
+}
+
 /// Seconds of media time in a `-progress` block line (`out_time_us=…`, microseconds), if it is one.
 pub fn progress_secs(line: &str) -> Option<f64> {
     let v = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms="))?;
@@ -184,6 +242,10 @@ fn toast(app: &mut App, replaces: u32, summary: &str, body: &str, actions: Vec<(
 /// The progress notification (replaces the previous one; its id may change when the old one was gone).
 fn show_progress(app: &mut App) {
     let Some(j) = app.cap.convert.job.as_ref() else { return };
+    if j.chat.is_some() {
+        crate::card::refresh(app);
+        return;
+    }
     let body = if j.duration <= 0.0 || j.pass == 1 {
         format!("{}\nPreparing …\nClose to cancel", j.shown)
     } else {
@@ -196,10 +258,9 @@ fn show_progress(app: &mut App) {
     }
 }
 
-/// A private directory next to `src` that this call created (`create_dir` fails on anything existing).
-fn private_dir(src: &Path) -> Result<PathBuf, String> {
+/// A private directory in `parent` that this call created (`create_dir` fails on anything existing).
+fn private_dir(parent: &Path) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let parent = src.parent().unwrap_or(Path::new("."));
     for n in 0..100 {
         let d = parent.join(format!(".luneo-convert-{}-{n}", std::process::id()));
         match std::fs::DirBuilder::new().mode(0o700).create(&d) {
@@ -211,8 +272,40 @@ fn private_dir(src: &Path) -> Result<PathBuf, String> {
     Err("no free temporary directory".into())
 }
 
-/// Starts converting `src`. Errors are shown as a toast by `start_or_toast`.
+/// Starts converting `src` next to it. Errors are shown as a toast by `start_or_toast`.
 pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
+    let out_dir = src.parent().unwrap_or(Path::new(".")).to_path_buf();
+    start_job(app, src, kind, out_dir, None)
+}
+
+/// Starts shrinking a video attached to `chat` into `~/.cache/luneo/whatsapp`; the result (or the
+/// error) goes to `chatshrink::done`.
+pub fn start_chat(app: &mut App, src: &Path, chat: &str) -> Result<(), String> {
+    let out_dir = crate::chatshrink::cache_dir().ok_or("no cache directory")?;
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    start_job(app, src, Kind::Chat, out_dir, Some(chat.to_string()))
+}
+
+/// True while a conversion runs (one at a time).
+pub fn busy(app: &App) -> bool {
+    app.cap.convert.job.is_some()
+}
+
+/// The chat video being shrunk from `src`: its percent.
+pub fn chat_progress(app: &App, src: &Path) -> Option<u8> {
+    app.cap.convert.job.as_ref().filter(|j| j.chat.is_some() && j.src == src).map(|j| j.percent)
+}
+
+/// Stops shrinking `src` (its chip was removed). True when it was running.
+pub fn cancel_chat(app: &mut App, src: &Path) -> bool {
+    if app.cap.convert.job.as_ref().is_some_and(|j| j.chat.is_some() && j.src == src) {
+        cancel(app);
+        return true;
+    }
+    false
+}
+
+fn start_job(app: &mut App, src: &Path, kind: Kind, out_dir: PathBuf, chat: Option<String>) -> Result<(), String> {
     if app.cap.convert.job.is_some() {
         return Err("A conversion is already running".into());
     }
@@ -222,9 +315,9 @@ pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
     if !src.is_file() {
         return Err(format!("{} does not exist any more", src.display()));
     }
-    let shown = out_path(src, kind, |p| p.exists()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let dir = private_dir(src)?;
-    remember_dir(src.parent().unwrap_or(Path::new(".")));
+    let shown = out_path(src, &out_dir, kind, |p| p.exists()).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dir = private_dir(&out_dir)?;
+    remember_dir(&out_dir);
     app.cap.convert.next += 1;
     let id = app.cap.convert.next;
     app.cap.convert.job = Some(Job {
@@ -235,34 +328,48 @@ pub fn start(app: &mut App, src: &Path, kind: Kind) -> Result<(), String> {
         src: src.to_path_buf(),
         dir,
         shown,
-        pass: if kind == Kind::Gif { 1 } else { 2 },
+        // A chat video waits for its length (pass 0): the bitrate depends on it.
+        pass: match kind {
+            Kind::Gif => 1,
+            Kind::SmallMp4 => 2,
+            Kind::Chat => 0,
+        },
         nid: 0,
         duration: 0.0,
         buf: Vec::new(),
         percent: 0,
         cancelled: false,
+        out_dir,
+        chat,
+        factor: 1.0,
     });
     show_progress(app);
-    probe_duration(app, id);
-    if let Err(e) = run_pass(app) {
+    if !probe_duration(app, id) && kind == Kind::Chat {
+        finish_failed(app, "ffprobe could not be started");
+        return Ok(());
+    }
+    if kind != Kind::Chat
+        && let Err(e) = run_pass(app)
+    {
         finish_failed(app, &e);
     }
     Ok(())
 }
 
-/// ffprobe as a watched child (stdout into the job's directory): the percent appears once it is known.
-fn probe_duration(app: &mut App, id: u64) {
-    let Some(j) = app.cap.convert.job.as_ref().filter(|j| j.id == id) else { return };
+/// ffprobe as a watched child (stdout into the job's directory): the percent appears once it is
+/// known; a chat video starts its pass then. False: it did not start.
+fn probe_duration(app: &mut App, id: u64) -> bool {
+    let Some(j) = app.cap.convert.job.as_ref().filter(|j| j.id == id) else { return false };
     let file = j.dir.join("probe");
-    let Ok(out) = std::fs::File::create(&file) else { return };
+    let Ok(out) = std::fs::File::create(&file) else { return false };
     let mut cmd = crate::spawn::command("ffprobe");
     cmd.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
         .arg(&j.src)
         .stdin(Stdio::null())
         .stdout(Stdio::from(out))
         .stderr(Stdio::null());
-    let Ok(child) = cmd.spawn() else { return };
-    let _ = crate::spawn::watch(
+    let Ok(child) = cmd.spawn() else { return false };
+    crate::spawn::watch(
         app,
         child,
         Some(Box::new(move |app: &mut App, code| {
@@ -272,8 +379,25 @@ fn probe_duration(app: &mut App, id: u64) {
             {
                 j.duration = d.max(0.0);
             }
+            if j.pass == 0 && !j.cancelled {
+                let (secs, src) = (j.duration, j.src.clone());
+                if secs <= 0.0 {
+                    finish_failed(app, &format!("{}: not a video ffmpeg can read", src.display()));
+                } else if chat_plan(secs, 1.0).is_none() {
+                    finish_failed(app, &format!("too long to fit {} MB (at most about {} minutes)", WA_VIDEO_MAX / 1_000_000, chat_max_minutes()));
+                } else {
+                    if let Some(j) = app.cap.convert.job.as_mut() {
+                        j.pass = 2;
+                    }
+                    if let Err(e) = run_pass(app) {
+                        finish_failed(app, &e);
+                    }
+                }
+            } else if j.pass == 0 {
+                remove_job(app, "cancelled");
+            }
         })),
-    );
+    )
 }
 
 fn run_pass(app: &mut App) -> Result<(), String> {
@@ -281,6 +405,7 @@ fn run_pass(app: &mut App) -> Result<(), String> {
     let args = match (job.kind, job.pass) {
         (Kind::Gif, 1) => gif_palette_args(&job.src, &job.palette()),
         (Kind::Gif, _) => gif_args(&job.src, &job.palette(), &job.out()),
+        (Kind::Chat, _) => chat_args(&job.src, &job.out(), job.duration, job.factor).ok_or("the video is too long")?,
         _ => mp4_args(&job.src, &job.out()),
     };
     let stderr = std::fs::File::create(job.log()).map(Stdio::from).unwrap_or_else(|_| Stdio::null());
@@ -379,16 +504,32 @@ fn exited(app: &mut App, id: u64, pid: u32, code: Option<i32>) {
         }
         return;
     }
+    // A chat video over the limit: again, smaller by the overshoot (twice at most).
+    let size = std::fs::metadata(j.out()).map_or(0, |m| m.len());
+    if j.kind == Kind::Chat && size > WA_VIDEO_MAX {
+        let j = app.cap.convert.job.as_mut().expect("checked");
+        if j.factor < 0.6 {
+            finish_failed(app, &format!("still {} after shrinking", size_text(size)));
+            return;
+        }
+        j.factor *= (WA_VIDEO_MAX as f64 * WA_AIM / size as f64).min(0.9);
+        j.percent = 0;
+        show_progress(app);
+        if let Err(e) = run_pass(app) {
+            finish_failed(app, &e);
+        }
+        return;
+    }
     finish_ok(app);
 }
 
 /// Moves the finished temp output to its final free name (never replacing a file) and reports it.
 fn finish_ok(app: &mut App) {
     let Some(j) = app.cap.convert.job.as_ref() else { return };
-    let (src, kind, tmp) = (j.src.clone(), j.kind, j.out());
+    let (src, kind, tmp, out_dir) = (j.src.clone(), j.kind, j.out(), j.out_dir.clone());
     let mut linked = Err("no free file name".to_string());
     for _ in 0..100 {
-        let out = out_path(&src, kind, |p| p.symlink_metadata().is_ok());
+        let out = out_path(&src, &out_dir, kind, |p| p.symlink_metadata().is_ok());
         match place(&tmp, &out) {
             Ok(()) => {
                 linked = Ok(out);
@@ -405,6 +546,10 @@ fn finish_ok(app: &mut App) {
         Ok(out) => {
             let j = app.cap.convert.job.take().expect("checked");
             let _ = std::fs::remove_dir_all(&j.dir);
+            if let Some(chat) = j.chat {
+                crate::chatshrink::done(app, &chat, &j.src, Ok(out));
+                return;
+            }
             let bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
             let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let actions = vec![("default", "Open"), ("folder", "Folder"), ("copyfile", "Copy file")];
@@ -416,6 +561,7 @@ fn finish_ok(app: &mut App) {
                     app.cap.convert.done.remove(&min);
                 }
             }
+            crate::chatshrink::pump(app);
         }
         Err(e) => finish_failed(app, &e),
     }
@@ -425,13 +571,24 @@ fn finish_ok(app: &mut App) {
 fn remove_job(app: &mut App, what: &str) {
     let Some(j) = app.cap.convert.job.take() else { return };
     let _ = std::fs::remove_dir_all(&j.dir);
+    if let Some(chat) = j.chat {
+        crate::chatshrink::done(app, &chat, &j.src, Err(what.to_string()));
+        return;
+    }
     toast(app, j.nid, &format!("{} {what}", j.kind.label()), "", Vec::new(), None, false);
+    crate::chatshrink::pump(app);
 }
 
 fn finish_failed(app: &mut App, msg: &str) {
     let Some(j) = app.cap.convert.job.take() else { return };
     let _ = std::fs::remove_dir_all(&j.dir);
+    if let Some(chat) = j.chat {
+        crate::chatshrink::done(app, &chat, &j.src, Err(msg.to_string()));
+        return;
+    }
     toast(app, j.nid, &format!("{} failed", j.kind.label()), msg, Vec::new(), None, false);
+    // A chat video may have waited for this one.
+    crate::chatshrink::pump(app);
 }
 
 /// Kills the running conversion at once (SIGKILL: ffmpeg would flush first, and the output is
@@ -618,12 +775,14 @@ mod tests {
     #[test]
     fn names_never_overwrite() {
         let src = Path::new("/home/user/Videos/rec 1.mp4");
-        assert_eq!(out_path(src, Kind::Gif, |_| false), PathBuf::from("/home/user/Videos/rec 1.gif"));
-        assert_eq!(out_path(src, Kind::SmallMp4, |_| false), PathBuf::from("/home/user/Videos/rec 1-small.mp4"));
+        let dir = Path::new("/home/user/Videos");
+        assert_eq!(out_path(src, dir, Kind::Chat, |_| false), PathBuf::from("/home/user/Videos/rec 1-whatsapp.mp4"));
+        assert_eq!(out_path(src, dir, Kind::Gif, |_| false), PathBuf::from("/home/user/Videos/rec 1.gif"));
+        assert_eq!(out_path(src, dir, Kind::SmallMp4, |_| false), PathBuf::from("/home/user/Videos/rec 1-small.mp4"));
         let taken = ["/home/user/Videos/rec 1.gif", "/home/user/Videos/rec 1-2.gif"];
-        let p = out_path(src, Kind::Gif, |p| taken.contains(&p.to_str().unwrap()));
+        let p = out_path(src, dir, Kind::Gif, |p| taken.contains(&p.to_str().unwrap()));
         assert_eq!(p, PathBuf::from("/home/user/Videos/rec 1-3.gif"));
-        let p = out_path(src, Kind::SmallMp4, |p| p.to_str() == Some("/home/user/Videos/rec 1-small.mp4"));
+        let p = out_path(src, dir, Kind::SmallMp4, |p| p.to_str() == Some("/home/user/Videos/rec 1-small.mp4"));
         assert_eq!(p, PathBuf::from("/home/user/Videos/rec 1-small-2.mp4"));
     }
 
@@ -675,9 +834,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let base = std::env::temp_dir().join(format!("luneo-convert-test-{}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();
-        let src = base.join("a.mp4");
-        let d1 = private_dir(&src).unwrap();
-        let d2 = private_dir(&src).unwrap();
+        let d1 = private_dir(&base).unwrap();
+        let d2 = private_dir(&base).unwrap();
+        assert_eq!(d1.parent(), Some(base.as_path()));
         assert_ne!(d1, d2);
         assert_eq!(std::fs::metadata(&d1).unwrap().permissions().mode() & 0o777, 0o700);
         std::fs::remove_dir_all(&base).unwrap();

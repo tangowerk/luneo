@@ -425,6 +425,7 @@ pub fn run() -> Result<(), String> {
     crate::whatsapp::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();
+    crate::chatshrink::sweep();
     private_cache();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);

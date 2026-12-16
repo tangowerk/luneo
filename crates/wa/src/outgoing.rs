@@ -9,6 +9,9 @@ use std::time::{Duration, Instant};
 
 /// Largest file sent (read into memory for encryption).
 pub const MAX_BYTES: u64 = 100 << 20;
+/// Largest video sent as a video (WhatsApp's FAQ: 64 MB); larger ones go out as documents.
+/// luneod shrinks bigger videos before they get here.
+pub const VIDEO_MAX: u64 = 64_000_000;
 
 pub struct Prepared {
     /// image, video, audio, voice (a voice note: Opus in Ogg, played with a waveform), document
@@ -325,7 +328,7 @@ pub fn prepare(path: &Path) -> Result<Prepared, String> {
     if mime.starts_with("video/") {
         let (size, secs) = probe(path);
         // WhatsApp plays MP4 (H.264/AAC); other containers go out as documents.
-        if mime == "video/mp4" && size.is_some() {
+        if mime == "video/mp4" && size.is_some() && meta.len() <= VIDEO_MAX {
             return Ok(Prepared {
                 kind: "video",
                 mime: mime.into(),
