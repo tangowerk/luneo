@@ -262,9 +262,43 @@ pub fn update(wm: &mut Wm) {
     }
 }
 
-/// The focused window holds back luneo-wm's keys and the bindings without the `always` flag.
-pub fn shortcuts_inhibited(wm: &Wm) -> bool {
-    !wm.lock.locked && wm.map.is_none() && rescue_keys_known(wm) && wm.constraints.inhibitors.iter().any(|i| i.is_active())
+/// Which of luneo's keys the focused window holds back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Inhibit {
+    /// None: every binding works.
+    Off,
+    /// luneo-wm's keys and the bindings without the `always` flag go to the window.
+    All,
+    /// As All, but Super combinations stay luneo's (games, W10b).
+    KeepSuper,
+}
+
+/// What the focused window holds back: its shortcuts inhibitor (A-06), and for games (W10b) the
+/// window rule's `super_keys` (unset: luneo keeps Super).
+pub fn inhibit(wm: &Wm) -> Inhibit {
+    if wm.lock.locked || wm.map.is_some() || !rescue_keys_known(wm) {
+        return Inhibit::Off;
+    }
+    let client = wm.constraints.inhibitors.iter().any(|i| i.is_active());
+    let win = wm.constraints.keyboard.as_ref().and_then(|s| wm.window_for_surface(s)).and_then(|w| wm.win_by_window(&w));
+    let rule = win.and_then(|w| crate::rules::effects(&wm.conf.cur, &w.app_id, &w.title).super_keys);
+    inhibit_of(client, rule, win.is_some_and(is_game))
+}
+
+fn inhibit_of(client: bool, rule: Option<luneo_wmconf::SuperKeys>, game: bool) -> Inhibit {
+    use luneo_wmconf::SuperKeys;
+    match (rule, client) {
+        (Some(SuperKeys::App), _) => Inhibit::All,
+        (_, false) => Inhibit::Off,
+        (Some(SuperKeys::Luneo), true) => Inhibit::KeepSuper,
+        (None, true) if game => Inhibit::KeepSuper,
+        (None, true) => Inhibit::All,
+    }
+}
+
+/// A game: its content type says so, or Steam started it (`steam_app_*`, also Proton's X windows).
+pub fn is_game(w: &crate::world::Win) -> bool {
+    w.game || w.app_id.starts_with("steam_app_")
 }
 
 /// Inhibitors are honoured only while luneod has a binding flagged `lock` and `always`
@@ -321,6 +355,19 @@ mod tests {
 
     fn p(x: f64, y: f64) -> Point<f64, Logical> {
         Point::from((x, y))
+    }
+
+    #[test]
+    fn games_keep_super_for_luneo_unless_a_rule_gives_it_away() {
+        use luneo_wmconf::SuperKeys::{App, Luneo};
+        // A window without an inhibitor holds nothing back, unless its rule hands Super over.
+        assert_eq!(inhibit_of(false, None, true), Inhibit::Off);
+        assert_eq!(inhibit_of(false, Some(App), false), Inhibit::All);
+        // An inhibitor: a game keeps luneo's Super combinations, any other window gets them.
+        assert_eq!(inhibit_of(true, None, true), Inhibit::KeepSuper);
+        assert_eq!(inhibit_of(true, None, false), Inhibit::All);
+        assert_eq!(inhibit_of(true, Some(Luneo), false), Inhibit::KeepSuper);
+        assert_eq!(inhibit_of(true, Some(App), true), Inhibit::All);
     }
 
     #[test]

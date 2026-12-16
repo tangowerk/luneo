@@ -20,6 +20,7 @@ pub struct Effects {
     pub fullscreen: Option<bool>,
     pub floating: Option<bool>,
     pub size: Option<(i32, i32)>,
+    pub super_keys: Option<luneo_wmconf::SuperKeys>,
     /// Names of the rules that matched (log).
     pub names: Vec<String>,
 }
@@ -50,6 +51,7 @@ pub fn effects(cfg: &WmConfig, app_id: &str, title: &str) -> Effects {
         e.fullscreen = e.fullscreen.or(r.fullscreen);
         e.floating = e.floating.or(r.floating);
         e.size = e.size.or(r.size.map(|s| (s.w as i32, s.h as i32)));
+        e.super_keys = e.super_keys.or(r.super_keys);
         e.names.push(r.name.clone());
     }
     e

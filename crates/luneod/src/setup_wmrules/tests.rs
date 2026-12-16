@@ -38,6 +38,7 @@ fn rule_of(name: &str, app_id: &str) -> WindowRule {
         fullscreen: None,
         floating: Some(true),
         size: Some(Size { w: 1280, h: 800 }),
+        super_keys: None,
     }
 }
 

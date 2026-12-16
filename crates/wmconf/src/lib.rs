@@ -194,6 +194,22 @@ pub struct WindowRule {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>"))]
     pub size: Option<Size>,
+    /// Who gets Super combinations while the window has the keyboard and holds back shortcuts
+    /// (W10b). Unset: luneo for games (content type game, `steam_app_*`), the window otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub super_keys: Option<SuperKeys>,
+}
+
+/// `super_keys` of a window rule.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SuperKeys {
+    /// luneo's Super bindings work even when the window holds back shortcuts.
+    Luneo,
+    /// The window gets Super combinations (luneo keeps only its rescue, lock, volume and media
+    /// keys), also when it doesn't ask to hold back shortcuts.
+    App,
 }
 
 /// `match = { app_id = "…", title = "…" }`: every pattern given must match. `app_id` is the

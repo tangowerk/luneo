@@ -185,7 +185,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     let map_open = wm.map.is_some();
     let locked = wm.lock.locked;
-    let inhibited = crate::constraints::shortcuts_inhibited(wm);
+    let inhibit = crate::constraints::inhibit(wm);
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
             // A hold-to-talk binding: its client hears the key go up (whatever came between).
@@ -221,7 +221,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             lookup_locked(&binds, m, base, raw, code)
         } else if map_open {
             Some(Action::Map(raw))
-        } else if inhibited {
+        } else if held_back(inhibit, m) {
             lookup_inhibited(&binds, m, base, raw, code)
         } else {
             lookup(&binds, m, base, raw, code)
@@ -307,6 +307,17 @@ fn lookup_locked(binds: &[(usize, Bind)], m: u32, base: u32, raw: u32, code: u32
     client_bind(&locked, m, base, raw, code)
 }
 
+/// Whether a combination with modifiers `m` goes the inhibited way (a game keeps luneo's Super
+/// combinations, W10b).
+fn held_back(i: crate::constraints::Inhibit, m: u32) -> bool {
+    use crate::constraints::Inhibit;
+    match i {
+        Inhibit::Off => false,
+        Inhibit::All => true,
+        Inhibit::KeepSuper => m & MOD_SUPER == 0,
+    }
+}
+
 /// The binding for a key while the focused window inhibits shortcuts (A-06): luneo-wm's rescue
 /// keys (Ctrl+Alt+Return terminal, Super+Shift+Escape quit), then only bindings luneod marked
 /// `always` or `locked` (lock, the agent kill switch, volume and media keys). luneo-wm's other
@@ -340,7 +351,7 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
         lookup_locked(&binds, mods, sym, sym, keycode)
     } else if wm.map.is_some() {
         Some(Action::Map(sym))
-    } else if crate::constraints::shortcuts_inhibited(wm) {
+    } else if held_back(crate::constraints::inhibit(wm), mods) {
         lookup_inhibited(&binds, mods, sym, sym, keycode)
     } else {
         lookup(&binds, mods, sym, sym, keycode)

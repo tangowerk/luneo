@@ -1,7 +1,7 @@
 //! Setup → luneo-wm → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
 //! simple rows (name, app_id and title as whole-string regexes, island, output, fullscreen,
-//! floating, size, enabled). A new rule can be filled from the focused or another open window.
+//! floating, size, Super keys, enabled). A new rule can be filled from the focused or another open window.
 //! Every change goes through the `wm.rules` action (journal, `luneo undo` puts a removed rule back
 //! where it was); the rule is built as a `luneo_wmconf::WindowRule`, so a bad regex or size is an
 //! inline error and nothing is written.
@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::str::FromStr;
 
 use luneo_render::Canvas;
-use luneo_wmconf::{Match, Pattern, Size, WindowRule};
+use luneo_wmconf::{Match, Pattern, Size, SuperKeys, WindowRule};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml_edit::{DocumentMut, Item};
@@ -191,12 +191,36 @@ enum F {
     Fullscreen,
     Floating,
     Size,
+    SuperKeys,
     Enabled,
     Buttons,
 }
 
-const FIELDS: [F; 11] =
-    [F::Name, F::AppId, F::Title, F::FromWindow, F::Island, F::Output, F::Fullscreen, F::Floating, F::Size, F::Enabled, F::Buttons];
+const FIELDS: [F; 12] = [
+    F::Name,
+    F::AppId,
+    F::Title,
+    F::FromWindow,
+    F::Island,
+    F::Output,
+    F::Fullscreen,
+    F::Floating,
+    F::Size,
+    F::SuperKeys,
+    F::Enabled,
+    F::Buttons,
+];
+
+/// The Super keys choices, in cycle order (W10b).
+const SUPER: [Option<SuperKeys>; 3] = [None, Some(SuperKeys::Luneo), Some(SuperKeys::App)];
+
+fn super_label(v: Option<SuperKeys>) -> &'static str {
+    match v {
+        None => "not set (luneo for games)",
+        Some(SuperKeys::Luneo) => "luneo",
+        Some(SuperKeys::App) => "the app",
+    }
+}
 
 fn label(f: F) -> &'static str {
     match f {
@@ -209,6 +233,7 @@ fn label(f: F) -> &'static str {
         F::Fullscreen => "Fullscreen",
         F::Floating => "Floating",
         F::Size => "Size",
+        F::SuperKeys => "Super keys",
         F::Enabled => "Enabled",
         F::Buttons => "",
     }
@@ -230,6 +255,7 @@ struct Form {
     size: String,
     fullscreen: Option<bool>,
     floating: Option<bool>,
+    super_keys: Option<SuperKeys>,
     enabled: bool,
     field: usize,
     /// Choice on the Fill from window line.
@@ -270,6 +296,7 @@ impl Form {
             F::Size => self.size.clone(),
             F::Fullscreen => tri(self.fullscreen),
             F::Floating => tri(self.floating),
+            F::SuperKeys => super_label(self.super_keys).into(),
             F::Enabled => if self.enabled { "yes" } else { "no" }.into(),
             _ => String::new(),
         }
@@ -345,6 +372,11 @@ fn summary(r: &WindowRule) -> String {
     }
     if let Some(s) = r.size {
         fx.push(format!("size {s}"));
+    }
+    match r.super_keys {
+        Some(SuperKeys::Luneo) => fx.push("Super keys luneo".into()),
+        Some(SuperKeys::App) => fx.push("Super keys to the app".into()),
+        None => {}
     }
     let fx = if fx.is_empty() { "no effect".to_string() } else { fx.join(", ") };
     format!("{} → {fx}", m.join(" · "))
@@ -436,6 +468,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         size: r.and_then(|r| r.size).map(|s| s.to_string()).unwrap_or_default(),
         fullscreen: r.and_then(|r| r.fullscreen),
         floating: r.and_then(|r| r.floating),
+        super_keys: r.and_then(|r| r.super_keys),
         enabled: r.is_none_or(|r| r.enabled),
         windows: windows(app),
         islands,
@@ -497,6 +530,7 @@ fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
         fullscreen: f.fullscreen,
         floating: f.floating,
         size,
+        super_keys: f.super_keys,
     })
 }
 
@@ -532,6 +566,10 @@ fn cycle(f: &mut Form, field: F, d: i64) {
         F::Output => f.output = step(&f.outputs, &f.output),
         F::Fullscreen => f.fullscreen = tri(f.fullscreen),
         F::Floating => f.floating = tri(f.floating),
+        F::SuperKeys => {
+            let i = SUPER.iter().position(|x| *x == f.super_keys).unwrap_or(0) as i64;
+            f.super_keys = SUPER[(i + d).rem_euclid(SUPER.len() as i64) as usize];
+        }
         F::Enabled => f.enabled = !f.enabled,
         F::FromWindow if !f.windows.is_empty() => f.pick = (f.pick as i64 + d).rem_euclid(f.windows.len() as i64) as usize,
         F::Buttons => f.button = 1 - f.button.min(1),
@@ -569,7 +607,7 @@ fn form_key(app: &mut App, k: &KeyIn) {
         Keysym::Left | Keysym::Right if !matches!(field, F::Name | F::AppId | F::Title | F::Size) => {
             cycle(&mut f, field, if k.sym == Keysym::Right { 1 } else { -1 });
         }
-        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::Enabled) => cycle(&mut f, field, 1),
+        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::SuperKeys | F::Enabled) => cycle(&mut f, field, 1),
         Keysym::Return | Keysym::KP_Enter if field == F::FromWindow => fill_from_window(app, &mut f),
         Keysym::Return | Keysym::KP_Enter if field == F::Buttons && f.button == 1 => {
             note(app, "", false);
@@ -706,6 +744,7 @@ pub fn hint(app: &App) -> &'static str {
             F::FromWindow => "←→ choose a window · enter fill in · ↑↓ line · esc cancel",
             F::Island | F::Output => "←→ choose or type · ↑↓ line · enter save · esc cancel",
             F::Fullscreen | F::Floating | F::Enabled => "space or ←→ change · ↑↓ line · enter save · esc cancel",
+            F::SuperKeys => "who gets Super combinations while the app holds back shortcuts · space or ←→ change",
             F::Buttons => "←→ choose · enter · esc cancel",
             _ => "type · ↑↓ line · enter save · esc cancel",
         },
