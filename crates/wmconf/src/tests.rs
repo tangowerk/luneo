@@ -182,3 +182,13 @@ fn round_trips_through_toml() {
     assert_eq!(parse(&text).unwrap(), c, "{text}");
     assert!(text.contains("mode = \"1920x1200@60\""), "{text}");
 }
+
+#[test]
+fn games_tearing_reads_only_its_key() {
+    // luneod's game-mode keys in the same section are left alone.
+    assert!(parse("").unwrap().games.tearing, "tearing on by default");
+    let c = parse("[games]\nmode = true\npower_profile = \"performance\"\ntearing = false\n").unwrap();
+    assert!(!c.games.tearing);
+    let c = parse("[[window_rule]]\nname = \"wow\"\nmatch = { app_id = \"wow\" }\ntearing = false\n").unwrap();
+    assert_eq!(c.window_rules[0].tearing, Some(false));
+}

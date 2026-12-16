@@ -1,7 +1,7 @@
 //! Setup → luneo-wm → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
 //! simple rows (name, app_id and title as whole-string regexes, workspace, output, fullscreen,
-//! floating, size, Super keys, enabled). A new rule can be filled from the focused or another open window.
+//! floating, size, Super keys, tearing, enabled). A new rule can be filled from the focused or another open window.
 //! Every change goes through the `wm.rules` action (journal, `luneo undo` puts a removed rule back
 //! where it was); the rule is built as a `luneo_wmconf::WindowRule`, so a bad regex or size is an
 //! inline error and nothing is written.
@@ -192,11 +192,12 @@ enum F {
     Floating,
     Size,
     SuperKeys,
+    Tearing,
     Enabled,
     Buttons,
 }
 
-const FIELDS: [F; 12] = [
+const FIELDS: [F; 13] = [
     F::Name,
     F::AppId,
     F::Title,
@@ -207,6 +208,7 @@ const FIELDS: [F; 12] = [
     F::Floating,
     F::Size,
     F::SuperKeys,
+    F::Tearing,
     F::Enabled,
     F::Buttons,
 ];
@@ -234,6 +236,7 @@ fn label(f: F) -> &'static str {
         F::Floating => "Floating",
         F::Size => "Size",
         F::SuperKeys => "Super keys",
+        F::Tearing => "Tearing",
         F::Enabled => "Enabled",
         F::Buttons => "",
     }
@@ -256,6 +259,7 @@ struct Form {
     fullscreen: Option<bool>,
     floating: Option<bool>,
     super_keys: Option<SuperKeys>,
+    tearing: Option<bool>,
     enabled: bool,
     field: usize,
     /// Choice on the Fill from window line.
@@ -297,6 +301,10 @@ impl Form {
             F::Fullscreen => tri(self.fullscreen),
             F::Floating => tri(self.floating),
             F::SuperKeys => super_label(self.super_keys).into(),
+            F::Tearing => match self.tearing {
+                None => "not set (Games page)".into(),
+                v => tri(v),
+            },
             F::Enabled => if self.enabled { "yes" } else { "no" }.into(),
             _ => String::new(),
         }
@@ -376,6 +384,11 @@ fn summary(r: &WindowRule) -> String {
     match r.super_keys {
         Some(SuperKeys::Luneo) => fx.push("Super keys luneo".into()),
         Some(SuperKeys::App) => fx.push("Super keys to the app".into()),
+        None => {}
+    }
+    match r.tearing {
+        Some(true) => fx.push("tearing".into()),
+        Some(false) => fx.push("no tearing".into()),
         None => {}
     }
     let fx = if fx.is_empty() { "no effect".to_string() } else { fx.join(", ") };
@@ -473,6 +486,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         fullscreen: r.and_then(|r| r.fullscreen),
         floating: r.and_then(|r| r.floating),
         super_keys: r.and_then(|r| r.super_keys),
+        tearing: r.and_then(|r| r.tearing),
         enabled: r.is_none_or(|r| r.enabled),
         windows: windows(app),
         workspaces,
@@ -535,6 +549,7 @@ fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
         floating: f.floating,
         size,
         super_keys: f.super_keys,
+        tearing: f.tearing,
     })
 }
 
@@ -570,6 +585,7 @@ fn cycle(f: &mut Form, field: F, d: i64) {
         F::Output => f.output = step(&f.outputs, &f.output),
         F::Fullscreen => f.fullscreen = tri(f.fullscreen),
         F::Floating => f.floating = tri(f.floating),
+        F::Tearing => f.tearing = tri(f.tearing),
         F::SuperKeys => {
             let i = SUPER.iter().position(|x| *x == f.super_keys).unwrap_or(0) as i64;
             f.super_keys = SUPER[(i + d).rem_euclid(SUPER.len() as i64) as usize];
@@ -611,7 +627,7 @@ fn form_key(app: &mut App, k: &KeyIn) {
         Keysym::Left | Keysym::Right if !matches!(field, F::Name | F::AppId | F::Title | F::Size) => {
             cycle(&mut f, field, if k.sym == Keysym::Right { 1 } else { -1 });
         }
-        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::SuperKeys | F::Enabled) => cycle(&mut f, field, 1),
+        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::SuperKeys | F::Tearing | F::Enabled) => cycle(&mut f, field, 1),
         Keysym::Return | Keysym::KP_Enter if field == F::FromWindow => fill_from_window(app, &mut f),
         Keysym::Return | Keysym::KP_Enter if field == F::Buttons && f.button == 1 => {
             note(app, "", false);
@@ -748,6 +764,7 @@ pub fn hint(app: &App) -> &'static str {
             F::FromWindow => "←→ choose a window · enter fill in · ↑↓ line · esc cancel",
             F::Workspace | F::Output => "←→ choose or type · ↑↓ line · enter save · esc cancel",
             F::Fullscreen | F::Floating | F::Enabled => "space or ←→ change · ↑↓ line · enter save · esc cancel",
+            F::Tearing => "a fullscreen game that asks for it shows frames at once (may tear) · space or ←→ change",
             F::SuperKeys => "who gets Super combinations while the app holds back shortcuts · space or ←→ change",
             F::Buttons => "←→ choose · enter · esc cancel",
             _ => "type · ↑↓ line · enter save · esc cancel",

@@ -5,11 +5,13 @@
 //! - `[input]`: the XKB keymap, key repeat, touchpad and pointer settings (libinput).
 //! - `[look]`: gaps, rounded corners, dimming behind modal dialogs, fading.
 //! - `[[window_rule]]`: windows matched by app_id/class and title (regexes, whole string) get an
-//!   workspace, an output, fullscreen, floating or a size.
+//!   workspace, an output, fullscreen, floating, a size, Super keys or tearing.
+//! - `[games]`: only `tearing` (W10c); the section is luneod's (game mode), its other keys are
+//!   left to luneod.
 //!
 //! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
-//! migration from `[hypr]`). Only these four sections are read: every other section of the file is
-//! ignored, an unknown key inside one of them is an error naming the key and its line.
+//! migration from `[hypr]`). Only these sections are read: every other section of the file is
+//! ignored, an unknown key inside one of the first four is an error naming the key and its line.
 //!
 //! [`binds`]: luneo-wm's own key bindings (not in the file), one list for luneo-wm and luneod.
 
@@ -35,6 +37,24 @@ pub struct WmConfig {
     pub look: Look,
     #[serde(default, rename = "window_rule", skip_serializing_if = "Vec::is_empty")]
     pub window_rules: Vec<WindowRule>,
+    #[serde(default)]
+    pub games: Games,
+}
+
+/// `[games]` as far as luneo-wm reads it (luneod owns the section and its other keys).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Games {
+    /// A fullscreen game that asks for tearing (wp_tearing_control async) gets its frames on screen
+    /// at once, without waiting for the vblank (W10c). A window rule can turn it off per game.
+    pub tearing: bool,
+}
+
+impl Default for Games {
+    fn default() -> Self {
+        Games { tearing: true }
+    }
 }
 
 /// `[[output]]`
@@ -218,6 +238,10 @@ pub struct WindowRule {
     /// (W10b). Unset: luneo for games (content type game, `steam_app_*`), the window otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub super_keys: Option<SuperKeys>,
+    /// Tearing for this window when it asks for it and fills its monitor (W10c); unset: `[games]
+    /// tearing`. `false` keeps a game on vsynced flips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tearing: Option<bool>,
 }
 
 /// `super_keys` of a window rule.

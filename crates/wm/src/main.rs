@@ -44,6 +44,7 @@ mod session;
 mod split;
 mod state;
 mod syncobj;
+mod tear;
 mod toplevels;
 mod tseat;
 mod udev;

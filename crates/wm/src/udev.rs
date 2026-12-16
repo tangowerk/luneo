@@ -7,8 +7,8 @@
 //! Per-output options come from luneo.toml's `[[output]]` (W8: mode, scale, VRR, enabled; the
 //! position is screens.rs's), matched by connector or `desc:` (make, model and serial from the
 //! EDID, edid.rs); a reload applies them live. `LUNEO_WM_OUTPUTS` overrides them for tests, e.g.
-//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen; `tearing`
-//! is accepted but not available yet, see docs/w5-luneo-wm.md).
+//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen; `tearing=off`
+//! forbids async flips there). Fullscreen games that ask for tearing get async flips (tear.rs, W10c).
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -86,7 +86,8 @@ pub struct OutputCfg {
     pub mode: Option<(u16, u16, Option<u32>)>,
     pub scale: Option<f64>,
     pub vrr: Option<Vrr>,
-    pub tearing: bool,
+    /// `tearing=off`: no async flips on this output (tests; `[games] tearing` is the switch).
+    pub tearing: Option<bool>,
 }
 
 /// Parses `NAME:key=value,…;NAME:…`.
@@ -112,7 +113,7 @@ pub fn parse_outputs(s: &str) -> HashMap<String, OutputCfg> {
                         _ => Some(Vrr::Off),
                     }
                 }
-                "tearing" => c.tearing = matches!(v, "on" | "1" | "true"),
+                "tearing" => c.tearing = Some(matches!(v, "on" | "1" | "true")),
                 _ => eprintln!("luneo-wm: LUNEO_WM_OUTPUTS: unknown option {k:?} for {name}"),
             }
         }
@@ -134,6 +135,7 @@ struct Want {
     /// Off by luneo.toml (`enabled = false`) / by luneod's disable_output: `enabled` is neither.
     config_off: bool,
     runtime_off: bool,
+    /// Async flips allowed on this output (LUNEO_WM_OUTPUTS `tearing=off` forbids them).
     tearing: bool,
 }
 
@@ -152,7 +154,7 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
         enabled: c.is_none_or(|c| c.enabled) && !wm.outputs.runtime_off(name),
         config_off: c.is_some_and(|c| !c.enabled),
         runtime_off: wm.outputs.runtime_off(name),
-        tearing: false,
+        tearing: true,
     };
     if let Some(e) = env.get(name) {
         w.mode = e.mode.or(w.mode);
@@ -161,7 +163,7 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
             w.vrr = v;
             w.vrr_asked = true;
         }
-        w.tearing = e.tearing;
+        w.tearing = e.tearing.unwrap_or(w.tearing);
     }
     w
 }
@@ -232,6 +234,10 @@ struct Head {
     ctm_blob: Option<u64>,
     /// Per-surface dmabuf feedback with this output's scanout formats (scanfb.rs).
     feedback: Option<crate::scanfb::Feedback>,
+    /// Async flips of a fullscreen game (W10c).
+    tear: crate::tear::HeadTear,
+    /// The presentation feedback of the async flip in flight.
+    tear_feedback: Option<OutputPresentationFeedback>,
 }
 
 fn stats_log() -> bool {
@@ -272,6 +278,11 @@ struct Gpu {
     render_node: DrmNode,
     token: RegistrationToken,
     renderer: GlesRenderer,
+    /// The KMS device and GBM for async flips past the DrmCompositor (tear.rs).
+    fd: DrmDeviceFd,
+    gbm: GbmDevice<DrmDeviceFd>,
+    /// The device flips asynchronously in atomic commits.
+    tear_cap: bool,
     manager: DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>,
     heads: Vec<Head>,
 }
@@ -412,6 +423,9 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
     let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
     let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
     let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(render_node));
+    let tear_cap = crate::tear::supported(&fd);
+    eprintln!("luneo-wm: async page flips (tearing) {}", if tear_cap { "supported" } else { "not supported" });
+    let tear_gbm = gbm.clone();
     let manager = DrmOutputManager::new(
         drm,
         allocator,
@@ -443,7 +457,7 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
         .map_err(|e| format!("drm source: {e}"))?;
     eprintln!("luneo-wm: GPU {} (render node {render_node})", path.display());
     let Some(u) = wm.udev.as_mut() else { return Ok(()) };
-    u.gpu = Some(Gpu { node, render_node, token, renderer, manager, heads: Vec::new() });
+    u.gpu = Some(Gpu { node, render_node, token, renderer, fd: fd.clone(), gbm: tear_gbm, tear_cap, manager, heads: Vec::new() });
     scan(wm);
     Ok(())
 }
@@ -684,8 +698,8 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
     let vrr_support =
         drm.with_compositor(|c| c.vrr_supported(info.handle())).unwrap_or(VrrSupport::NotSupported);
     let vrr = vrr_for(&name, &cfg, vrr_support);
-    if cfg.tearing {
-        eprintln!("luneo-wm: {name}: tearing asked for; not available in this build (docs/w5-luneo-wm.md)");
+    if !cfg.tearing {
+        eprintln!("luneo-wm: {name}: no tearing (LUNEO_WM_OUTPUTS)");
     }
     let global = output.create_global::<Wm>(&wm.dh);
     let refresh = Duration::from_secs_f64(1000.0 / wl_mode.refresh.max(1) as f64);
@@ -718,6 +732,8 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
         off: false,
         ctm_blob: None,
         feedback,
+        tear: Default::default(),
+        tear_feedback: None,
     });
     if vrr == Vrr::On {
         if let Some(h) = gpu.heads.last_mut() {
@@ -870,6 +886,8 @@ fn resume(wm: &mut Wm) {
             h.queued = false;
             h.dirty = true;
             h.drm.reset_buffers();
+            h.tear.forget();
+            h.tear_feedback = None;
         }
     }
     crate::lock::forget_frames(wm);
@@ -900,20 +918,27 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     let fading = crate::look::animating(wm);
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
-    match h.drm.frame_submitted() {
-        Ok(Some(mut fb)) => {
-            // The frame is on screen: its surfaces hear when (the vblank's time and sequence).
-            let time: Time<Monotonic> = match meta.map(|m| m.time) {
-                Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => t.into(),
-                _ => Clock::<Monotonic>::new().now(),
-            };
-            let refresh = if h.vrr_on { Refresh::variable(h.refresh) } else { Refresh::fixed(h.refresh) };
-            let seq = meta.map_or(0, |m| m.sequence as u64);
-            use wp_presentation_feedback::Kind;
-            fb.presented(time, refresh, seq, Kind::Vsync | Kind::HwClock | Kind::HwCompletion);
+    // The frame is on screen: its surfaces hear when (the vblank's time and sequence).
+    let time: Time<Monotonic> = match meta.map(|m| m.time) {
+        Some(DrmEventTime::Monotonic(t)) if !t.is_zero() => t.into(),
+        _ => Clock::<Monotonic>::new().now(),
+    };
+    let refresh = if h.vrr_on { Refresh::variable(h.refresh) } else { Refresh::fixed(h.refresh) };
+    let seq = meta.map_or(0, |m| m.sequence as u64);
+    use wp_presentation_feedback::Kind;
+    if h.tear.pending.is_some() {
+        // Our async flip (tear.rs): the DrmCompositor queued nothing, it is not told.
+        h.tear.async_shown();
+        if let Some(mut fb) = h.tear_feedback.take() {
+            fb.presented(time, refresh, seq, Kind::HwClock | Kind::HwCompletion);
         }
-        Ok(None) => {}
-        Err(e) => eprintln!("luneo-wm: frame_submitted: {e}"),
+    } else {
+        match h.drm.frame_submitted() {
+            Ok(Some(mut fb)) => fb.presented(time, refresh, seq, Kind::Vsync | Kind::HwClock | Kind::HwCompletion),
+            Ok(None) => {}
+            Err(e) => eprintln!("luneo-wm: frame_submitted: {e}"),
+        }
+        h.tear.vsync_shown();
     }
     let now = Instant::now();
     // Frames rendered back to back (one per vblank): how evenly they reach the screen.
@@ -936,7 +961,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
             "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
-             render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}]",
+             tear={} render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}]",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
@@ -945,6 +970,7 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
             h.vrr_on,
             s.scanout,
             s.composed,
+            std::mem::take(&mut h.tear.count),
             s.render_sum.as_secs_f64() * 1000.0 / s.rendered.max(1) as f64,
             s.render_max.as_secs_f64() * 1000.0,
             s.why_format,
@@ -1036,16 +1062,34 @@ fn render_output(wm: &mut Wm, output: &Output) {
     if crate::backend::debug() {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
     }
+    // A fullscreen game that asks for tearing: its buffer and the frame as tear.rs compares it.
+    let tear = fs_id.as_ref().and_then(|fs| tear_input(wm, output, fs, &elements));
+    if let Some(t) = &tear {
+        if try_async(wm, output, t) {
+            return;
+        }
+    }
     let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
+    if h.tear.need_full {
+        // Async frames went past the DrmCompositor: it commits every plane again (tear.rs).
+        if let Err(e) = h.drm.with_compositor(|c| c.reset_state()) {
+            eprintln!("luneo-wm: reset after tearing {}: {e}", output.name());
+        }
+    }
     if h.vrr == Vrr::Fullscreen && h.vrr_on != fullscreen {
         h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(fullscreen)).is_ok() && fullscreen;
     }
     let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
     let mut scanout = false;
+    let mut primary: Option<Id> = None;
     let mut why: Option<Option<RenderingReason>> = None;
     let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| {
-        scanout = matches!(r.primary_element, PrimaryPlaneElement::Element(_));
+        if let PrimaryPlaneElement::Element(e) = &r.primary_element {
+            use smithay::backend::renderer::element::Element as _;
+            scanout = true;
+            primary = Some(e.id().clone());
+        }
         if let Some(id) = &fs_id {
             if let Some(RenderElementPresentationState::Rendering { reason }) =
                 r.states.element_render_state(id.clone()).map(|s| s.presentation_state)
@@ -1110,6 +1154,11 @@ fn render_output(wm: &mut Wm, output: &Output) {
     };
     let queued = outcome == Frame::Queued;
     h.queued = queued;
+    if queued {
+        // The base the next async frames compare to: this frame, if it scanned the game out.
+        let base = tear.filter(|t| primary.as_ref() == Some(&t.fs)).map(|t| (t.fs, t.snaps, t.kind, t.allowed));
+        h.tear.vsynced(base);
+    }
     let took = started.elapsed();
     h.stats.render_sum += took;
     h.stats.render_max = h.stats.render_max.max(took);
@@ -1162,6 +1211,73 @@ fn render_output(wm: &mut Wm, output: &Output) {
         }
         TimeoutAction::Drop
     });
+}
+
+/// What tear.rs needs of a frame that shows a fullscreen window asking for tearing.
+struct TearInput {
+    fs: Id,
+    buffer: smithay::backend::renderer::utils::Buffer,
+    kind: crate::tear::BufKind,
+    snaps: Vec<crate::tear::Snap>,
+    /// Config, window rule and output allow it.
+    allowed: bool,
+}
+
+fn tear_input(wm: &Wm, output: &Output, fs: &Id, elements: &[DrmElement]) -> Option<TearInput> {
+    use smithay::backend::renderer::element::Element as _;
+    let gpu = wm.udev.as_ref()?.gpu.as_ref()?;
+    let h = gpu.heads.iter().find(|h| &h.output == output)?;
+    if !gpu.tear_cap || !h.want.tearing || !wm.conf.cur.games.tearing || wm.lock.locked {
+        return None;
+    }
+    let w = wm.fullscreen_shown()?;
+    let surface = WaylandFocus::wl_surface(&w.window)?;
+    if !crate::present::wants_tearing(&surface) {
+        return None;
+    }
+    let (buffer, kind) = crate::tear::surface_buffer(&surface)?;
+    let scale = output.current_scale().fractional_scale().into();
+    let snaps = elements
+        .iter()
+        .map(|e| crate::tear::Snap { id: e.id().clone(), commit: e.current_commit(), geo: e.geometry(scale), src: e.src() })
+        .collect();
+    let allowed = crate::rules::effects(&wm.conf.cur, &w.app_id, &w.title).tearing.unwrap_or(true);
+    Some(TearInput { fs: fs.clone(), buffer, kind, snaps, allowed })
+}
+
+/// Shows a pure game frame with an async flip (tear.rs). False: it goes the vsynced way.
+fn try_async(wm: &mut Wm, output: &Output, t: &TearInput) -> bool {
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return false };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return false };
+    if h.off || h.vrr == Vrr::Fullscreen && !h.vrr_on || !h.tear.may(&t.fs, &t.snaps, &t.kind) {
+        return false;
+    }
+    let plane = h.drm.with_compositor(|c| c.plane());
+    match h.tear.flip(&gpu.fd, &gpu.gbm, plane, &t.fs, t.buffer.clone(), t.snaps.clone()) {
+        Ok(true) => {}
+        Ok(false) => return false,
+        Err(e) => {
+            eprintln!("luneo-wm: tearing {}: {e}", output.name());
+            return false;
+        }
+    }
+    h.queued = true;
+    h.chained = true;
+    h.stats.scanout += 1;
+    // The game's presentation feedback answers at the flip's event (zero copy, no vsync).
+    let mut states = smithay::backend::renderer::element::RenderElementStates { states: Default::default() };
+    states.states.insert(
+        t.fs.clone(),
+        smithay::backend::renderer::element::RenderElementState {
+            visible_area: (t.kind.w * t.kind.h).max(1) as usize,
+            presentation_state: RenderElementPresentationState::ZeroCopy,
+        },
+    );
+    let fb = crate::present::take(wm, output, &states);
+    if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+        h.tear_feedback = Some(fb);
+    }
+    true
 }
 
 /// One output ("" = all) renders again at the next redraw.
@@ -1416,7 +1532,7 @@ mod tests {
         assert_eq!(c["DP-2"].mode, Some((3440, 1440, Some(100_000))));
         assert_eq!(c["DP-2"].vrr, Some(Vrr::Fullscreen));
         assert_eq!(c["eDP-1"].scale, Some(1.5));
-        assert!(c["eDP-1"].tearing);
+        assert_eq!(c["eDP-1"].tearing, Some(true));
         assert_eq!(c["X"], OutputCfg::default());
         assert!(parse_outputs("").is_empty());
     }

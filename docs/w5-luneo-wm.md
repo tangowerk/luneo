@@ -69,9 +69,8 @@ with luneod inside. The nested (winit) backend stays for development and the wm 
   a fullscreen window is shown alone on that output (games, video) and off on the desktop, where
   luneo-wm draws only on changes anyway. Only on outputs whose connector says `vrr_capable`
   (else logged and off).
-- `tearing=on`: accepted and logged, **not available**: Smithay 0.7's DrmCompositor has no
-  async page flips and no `wp_tearing_control` handler. Needs a Smithay update (async flips
-  landed upstream after 0.7) or our own atomic commit with `DRM_MODE_PAGE_FLIP_ASYNC`; W6+.
+- `tearing=off`: no async flips on that output. Since W10c fullscreen games that ask for tearing get
+  them by default (docs/w10c-tearing.md).
 
 ## Direct scanout
 
@@ -191,7 +190,7 @@ log out of Hyprland (or Ctrl+Alt+F3 and log in), then
 8. **VRR**: `LUNEO_WM_OUTPUTS="DP-2:mode=3440x1440@100,vrr=fullscreen"`: log says
    `vrr Fullscreen (Supported…)`; a fullscreen game: the monitor's OSD shows the refresh
    following the fps, `stats … vrr=true`; back on the desktop `vrr=false`. `vrr=on` keeps it on.
-9. **Tearing**: not available in this build (logged); nothing to test.
+9. **Tearing**: see docs/w10c-tearing.md.
 10. **Input latency**: typing and pointer feel as on Hyprland (same machine, same app); if in
     doubt, a 240 fps phone video of a key press vs. the glyph, Hyprland vs. luneo-wm.
 11. **Session**: "luneo" in greetd's/the login manager's list (luneo-git installed): log in,

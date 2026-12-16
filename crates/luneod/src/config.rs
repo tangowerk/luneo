@@ -490,11 +490,14 @@ pub struct GamesCfg {
     pub power_profile: String,
     /// Have Feral's gamemoded tune the system for the game (needs the gamemode package).
     pub gamemode: bool,
+    /// A fullscreen game that asks for tearing gets its frames on screen at once (luneo-wm reads
+    /// this key too, W10c); `[[window_rule]] tearing` decides per game.
+    pub tearing: bool,
 }
 
 impl Default for GamesCfg {
     fn default() -> Self {
-        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false }
+        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false, tearing: true }
     }
 }
 
@@ -1023,7 +1026,13 @@ impl Config {
     /// Parses and validates (theme name, overrides, ranges).
     /// The luneo-wm sections as luneo-wm reads them.
     pub fn wm(&self) -> luneo_wmconf::WmConfig {
-        luneo_wmconf::WmConfig { outputs: self.output.clone(), input: self.input.clone(), look: self.look.clone(), window_rules: self.window_rule.clone() }
+        luneo_wmconf::WmConfig {
+            outputs: self.output.clone(),
+            input: self.input.clone(),
+            look: self.look.clone(),
+            window_rules: self.window_rule.clone(),
+            games: luneo_wmconf::Games { tearing: self.games.tearing },
+        }
     }
 
     pub fn parse(text: &str) -> Result<Config, String> {

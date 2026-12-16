@@ -1,6 +1,5 @@
 //! Frame timing for clients (A-10): wp_presentation (when a frame reached the screen),
-//! wp_tearing_control_v1 (accepted, the hint is kept but not used: Smithay 0.7's DrmCompositor
-//! has no async page flips) and wp_cursor_shape_v1 (named cursors without a client theme).
+//! wp_tearing_control_v1 (the hint decides async page flips for fullscreen games, tear.rs) and wp_cursor_shape_v1 (named cursors without a client theme).
 //!
 //! Presentation feedback: after an output's frame is rendered, the feedback of every surface that
 //! frame drew is taken (`take`) and answered when the frame is on screen: on DRM at its vblank
@@ -89,7 +88,12 @@ pub fn discard(wm: &Wm, window: &smithay::desktop::Window) {
     fb.discarded();
 }
 
-/// What a surface asked for with wp_tearing_control_v1 (kept for when async flips come).
+/// Whether a surface asked for async presentation (wp_tearing_control_v1).
+pub fn wants_tearing(surface: &WlSurface) -> bool {
+    with_states(surface, |s| s.data_map.get::<Mutex<TearingHint>>().is_some_and(|h| h.lock().unwrap().tearing))
+}
+
+/// What a surface asked for with wp_tearing_control_v1 (tear.rs reads it).
 #[derive(Default)]
 pub struct TearingHint {
     /// A tearing control object exists for the surface.
@@ -143,8 +147,8 @@ impl Dispatch<WpTearingControlManagerV1, ()> for Wm {
 /// The surface a tearing control belongs to (None: a refused duplicate).
 type WeakSurface = Option<smithay::reexports::wayland_server::Weak<WlSurface>>;
 
-/// The hint applies with the surface's next commit; luneo-wm keeps only the latest (nothing uses it
-/// yet), so it is stored at once.
+/// The hint applies with the surface's next commit; luneo-wm keeps only the latest, stored at once
+/// (a game sets it once, before its first fullscreen frame).
 fn with_hint(surface: &WeakSurface, f: impl FnOnce(&mut TearingHint)) {
     let Some(Ok(surface)) = surface.as_ref().map(|s| s.upgrade()) else { return };
     with_states(&surface, |s| {

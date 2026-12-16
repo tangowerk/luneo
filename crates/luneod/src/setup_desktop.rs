@@ -21,7 +21,7 @@ enum Row {
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
-    /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode (W10b).
+    /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode (W10b), 4 tearing (W10c).
     Game(usize),
     /// `[crash] toasts`.
     Crash,
@@ -94,22 +94,24 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
-const GAME_KEYS: [&str; 4] = ["mode", "quiet", "power_profile", "gamemode"];
+const GAME_KEYS: [&str; 5] = ["mode", "quiet", "power_profile", "gamemode", "tearing"];
 
 /// A `[games]` switch (all but power_profile, 2).
 fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
     match i {
         0 => c.mode,
         1 => c.quiet,
-        _ => c.gamemode,
+        3 => c.gamemode,
+        _ => c.tearing,
     }
 }
 
-const GAME_TEXTS: [(&str, &str); 4] = [
+const GAME_TEXTS: [(&str, &str); 5] = [
     ("Game mode", "while a game fills a monitor and has the focus (Steam games, apps that say they are games)"),
     ("Keep quiet", "no toasts and no luneo sounds during a game; do not disturb stays as it is"),
     ("Power profile during a game", "the one before comes back when the game ends or loses the focus"),
     ("Feral GameMode", "gamemoded tunes CPU, GPU and I/O for the game (needs the gamemode package)"),
+    ("Tearing when a game asks", "frames go on screen at once instead of at the next refresh (less lag, may tear); window rules per game"),
 ];
 
 const AGENT_KEYS: [&str; 4] = ["toast_waiting", "toast_done", "sound", "show_pointer"];
@@ -570,7 +572,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
-        Row::Game(0) => Some("Games · Super keys, monitor and fullscreen per game: Window rules"),
+        Row::Game(0) => Some("Games · Super keys, monitor, fullscreen and tearing per game: Window rules"),
         Row::Crash => Some("Crashes"),
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
