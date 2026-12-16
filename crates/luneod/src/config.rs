@@ -37,6 +37,8 @@ pub struct Config {
     pub agents: AgentsCfg,
     /// Power profile on AC and on battery (B-052).
     pub power: PowerCfg,
+    /// Game mode while a fullscreen game has the focus (W10b).
+    pub games: GamesCfg,
     /// Crash notifications (B-051).
     pub crash: CrashCfg,
     /// File search in the panel (B-126).
@@ -473,6 +475,30 @@ pub struct PowerCfg {
 impl Default for PowerCfg {
     fn default() -> Self {
         PowerCfg { profile_ac: "balanced".into(), profile_battery: "power-saver".into() }
+    }
+}
+
+/// `[games]`: game mode (W10b) while a game (content type game or `steam_app_*`) fills a monitor
+/// and has the focus. Each part has its own switch.
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GamesCfg {
+    /// Game mode at all.
+    pub mode: bool,
+    /// Toasts and luneo's sounds stay quiet (as do not disturb, which stays as it is).
+    pub quiet: bool,
+    /// power-profiles-daemon profile during game mode (power-saver, balanced, performance); the
+    /// one before comes back after. Empty: leave it alone.
+    pub power_profile: String,
+    /// Have Feral's gamemoded tune the system for the game (needs the gamemode package).
+    pub gamemode: bool,
+    /// The camera on the game's monitor jumps instead of flying (Super+Tab out of a game).
+    pub calm: bool,
+}
+
+impl Default for GamesCfg {
+    fn default() -> Self {
+        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false, calm: true }
     }
 }
 
@@ -1981,6 +2007,7 @@ mod tests {
         ("desktop", "desktop.terminal starts programs"),
         ("agents", "toasts (sensitive in ai::mcp)"),
         ("power", "profile names"),
+        ("games", "game mode switches and a power profile name"),
         ("crash", "toasts"),
         ("files", "search folders"),
         ("drives", "automount"),
@@ -2118,6 +2145,7 @@ mod tests {
         ("palette.web_search", false, "an http(s) URL template (checked at parse); searches go there (sensitive in ai::mcp)"),
         ("panel.vpn_devices[]", false, "network device names"),
         ("power.profile_ac", false, "a power profile name"),
+        ("games.power_profile", false, "a power profile name"),
         ("power.profile_battery", false, "a power profile name"),
         ("template[].dest", true, "a file luneo writes (the template section runs reload)"),
         ("template[].reload", true, "a shell command"),

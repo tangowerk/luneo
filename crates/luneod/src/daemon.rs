@@ -62,6 +62,8 @@ pub struct Core {
     pub agents: crate::agents::State,
     /// Power profile per power source (B-052).
     pub power: crate::power::State,
+    /// Game mode (W10b).
+    pub games: crate::games::State,
     /// Crash watch (B-051).
     pub crash: crate::crash::State,
     /// Wired network health (adapter reset).
@@ -151,6 +153,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.power != app.core.config.power {
         crate::power::config_changed(app);
+    }
+    if old.games != app.core.config.games {
+        crate::games::config_changed(app);
     }
     app.core.config_text = text;
     let focus_changed = old.focus.gray != app.core.config.focus.gray
@@ -301,6 +306,7 @@ pub fn introspect(app: &App) -> Json {
         "ui": ui::state(app),
         "agents": crate::agents::state(app),
         "power": crate::power::state(app),
+        "games": crate::games::state(app),
         "crash": crate::crash::state(app),
         "wired": crate::wired::state(app),
         "charge": crate::charge::state(app),

@@ -91,6 +91,8 @@ pub struct Window {
     pub dir_check: bool,
     /// What apps pass to the portals as its parent_window (window_handle, v16, B-173).
     pub handles: Vec<String>,
+    /// Its content type says game (window_flags bit 16, W10b).
+    pub game: bool,
 }
 
 #[derive(Default)]
@@ -196,6 +198,7 @@ const FLAG_FLOATING: u32 = 1;
 const FLAG_FULLSCREEN: u32 = 2;
 const FLAG_MAXIMIZED: u32 = 4;
 const FLAG_MINIMIZED: u32 = 8;
+const FLAG_GAME: u32 = 16;
 
 /// A window's states from its window_flags.
 fn apply_flags(w: &mut Window, flags: u32) {
@@ -203,6 +206,7 @@ fn apply_flags(w: &mut Window, flags: u32) {
     w.fullscreen = flags & FLAG_FULLSCREEN != 0;
     w.maximized = flags & FLAG_MAXIMIZED != 0;
     w.minimized = flags & FLAG_MINIMIZED != 0;
+    w.game = flags & FLAG_GAME != 0;
 }
 
 /// Whether the window with this address (`0x<id>`) is minimized.
@@ -835,6 +839,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::isleworld::changed(app);
                 crate::corners::wm_changed(app);
+                crate::games::sync(app);
                 // The panel's side column and the palette list minimized windows.
                 if std::mem::take(&mut app.core.wm.minimized_changed) {
                     crate::minimize::refresh(app);

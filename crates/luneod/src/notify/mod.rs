@@ -676,7 +676,7 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     let sorted_quiet = cfg.triage
         && !critical
         && app.core.items.get(&id).and_then(|i| i.notif.as_ref()).is_some_and(|n| n.triage == triage::Triage::Quiet);
-    let quiet = rule.mute || level == Level::Low || sorted_quiet || (!critical && (cfg.dnd || (cfg.fullscreen_quiet && fullscreen(app))));
+    let quiet = rule.mute || level == Level::Low || sorted_quiet || (!critical && (crate::games::quiet(app) || (cfg.fullscreen_quiet && fullscreen(app))));
     let toast = news && !quiet;
 
     // Expiry: the app's timeout (0 / -1: stays until dismissed); transient ones leave with the toast.
@@ -897,6 +897,8 @@ pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &
         "it is sorted as quiet (media, transfers …): panel only; a [[notify.rule]] with triage = \"later\" changes that"
     } else if level != Level::Critical && cfg.dnd {
         "do not disturb is on"
+    } else if level != Level::Critical && crate::games::quiet(app) {
+        "game mode keeps it quiet ([games] quiet)"
     } else if level != Level::Critical && cfg.fullscreen_quiet && fullscreen(app) {
         "the focused window is fullscreen (quiet while fullscreen)"
     } else if crate::card::is_open(app) {

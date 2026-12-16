@@ -18,7 +18,7 @@
     built against an older version must keep working (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="16">
+  <interface name="luneo_wm_v1" version="17">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -459,6 +459,15 @@
       </description>
       <arg name="island" type="uint"/>
       <arg name="output" type="string"/>
+    </request>
+
+    <request name="set_calm" since="17">
+      <description summary="camera moves on a monitor jump instead of flying (game mode, W10b)">
+        on 1: on output (a connector name) the camera goes to its target at once instead of
+        flying, until on 0 or until the client goes away. luneod's only (its game mode).
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="on" type="uint"/>
     </request>
 
     <event name="island">

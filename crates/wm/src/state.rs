@@ -201,6 +201,8 @@ pub struct Wm {
     pub activation: smithay::wayland::xdg_activation::XdgActivationState,
     /// xdg-foreign exports: which window a portal's parent_window names (B-173, foreign.rs).
     pub foreign: crate::foreign::Foreign,
+    /// Outputs whose camera jumps instead of flying (set_calm, luneod's game mode, W10b).
+    pub calm: std::collections::HashSet<String>,
     /// Protocols games use (W10b, games.rs).
     #[allow(dead_code)] // owns the globals
     pub games: crate::games::Games,
@@ -322,6 +324,7 @@ impl Wm {
             activation: smithay::wayland::xdg_activation::XdgActivationState::new::<Wm>(&dh),
             foreign: crate::foreign::Foreign::new(&dh),
             games: crate::games::Games::new(&dh),
+            calm: Default::default(),
             user_focus: None,
             quiet_focus: false,
             minimize_seq: 0,

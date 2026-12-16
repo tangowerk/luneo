@@ -782,7 +782,7 @@ fn toast(app: &mut App, s: &Session, what: &str) {
     crate::status::add_item(app, item);
     if app.core.config.agents.sound
         && app.core.config.notify.sound
-        && !app.core.config.notify.dnd
+        && !crate::games::quiet(app)
         && let Some(p) = crate::notify::bundled("notify")
     {
         crate::notify::play_file(app, &p);

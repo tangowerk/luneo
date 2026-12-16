@@ -85,7 +85,7 @@ impl Proto {
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
         // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
-        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(16, ()), clients: Vec::new(), scheduled: false }
+        Proto { global: dh.create_global::<D, LuneoWmV1, ()>(17, ()), clients: Vec::new(), scheduled: false }
     }
 }
 
@@ -544,6 +544,18 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.reset_window_size(id);
             }
+            // v17 (W10b): luneod's only (game mode).
+            R::SetCalm { output, on } => {
+                if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) {
+                    if on != 0 {
+                        wm.calm.insert(output);
+                    } else {
+                        wm.calm.remove(&output);
+                    }
+                } else {
+                    eprintln!("luneo-wm: set_calm from a client that isn't luneod: ignored");
+                }
+            }
             // v15 (SPEC 2026-12-15): any client (as move_window).
             R::SetIslandOutput { island, output } => {
                 let id = if island == 0 {
@@ -605,6 +617,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         let had_restorer = restorer_bound(wm);
         let had_zoomer = zoomer_bound(wm);
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
+        // Game mode ends with luneod (it sets it again when it comes back).
+        if !wm.proto.clients.iter().any(|c| c.luneod) {
+            wm.calm.clear();
+        }
         // Nobody left who could take a zoom back (luneod restarts, crashed): it ends (A-12).
         if had_zoomer && !zoomer_bound(wm) {
             crate::zoom::reset(wm);

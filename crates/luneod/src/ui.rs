@@ -220,7 +220,7 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
         let urgent = it.urgency == Urgency::Urgent;
         // Do not disturb holds every toast but urgent ones; notifications decide that in
         // notify::show, items (agents, system notices) here.
-        if !urgent && it.notif.is_none() && app.core.config.notify.dnd {
+        if !urgent && it.notif.is_none() && crate::games::quiet(app) {
             card::items_changed(app);
             sync_toasts(app);
             ipc::broadcast(app, "items", json!(app.core.items.all()));

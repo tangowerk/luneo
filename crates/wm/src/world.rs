@@ -775,7 +775,13 @@ impl Wm {
 
     /// Starts a flight (or a hop) to `to`.
     pub fn fly(&mut self, to: View, dur: f64) {
-        if self.camera.fly(to, dur) {
+        // Game mode (set_calm): the camera jumps.
+        let calm = self.output.as_ref().is_some_and(|o| self.calm.contains(&o.name()));
+        if calm {
+            self.camera.set(to);
+            self.schedule_redraw();
+        }
+        if !calm && self.camera.fly(to, dur) {
             self.schedule_redraw();
         } else {
             self.apply_camera();

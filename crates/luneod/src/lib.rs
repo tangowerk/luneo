@@ -30,6 +30,7 @@ pub mod ctm;
 pub mod corners;
 pub mod drives;
 pub mod focusfx;
+pub mod games;
 pub mod saver;
 pub mod shmbuf;
 pub mod islandir;
