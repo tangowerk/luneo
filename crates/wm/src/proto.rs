@@ -74,7 +74,7 @@ pub struct Bound {
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3).
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -139,10 +139,22 @@ pub fn bind_released(res: &LuneoWmV1, id: u32) {
 }
 
 pub fn map_state(wm: &mut Wm, open: bool) {
+    // With its own done: no camera moves with the map any more to carry one (R4).
     for c in &wm.proto.clients {
         c.res.map_state(open as u32);
+        c.res.done();
     }
     changed(wm);
+}
+
+/// The map's cards (map_card, v20), then done.
+pub fn map_cards(wm: &mut Wm, cards: &[(String, u32, [i32; 4], u32)]) {
+    for c in &wm.proto.clients {
+        for (out, ws, r, f) in cards {
+            c.res.map_card(out.clone(), *ws, r[0], r[1], r[2], r[3], *f);
+        }
+        c.res.done();
+    }
 }
 
 /// What a workspace event says (proto.rs sends one when it changed).
@@ -240,11 +252,12 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
 fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
     let output = wm.output.as_ref().map(|o| o.name()).unwrap_or_default();
     let p = crate::screens::pointer_global(wm);
-    // As input does: at rest the output's place in the space, on the map (zoomed) the map's camera.
+    // As input does: the output's place in the space; on the map the point of the card under it.
     let at = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)).map(|g| g.loc.to_f64());
-    let world = match at {
-        Some(loc) if (wm.camera.view.zoom - 1.0).abs() < 1e-6 => wm.pointer_screen + loc,
-        _ => crate::map::to_world(wm, wm.pointer_screen),
+    let world = match (wm.map.is_some(), at) {
+        (true, _) => crate::map::pointer_world(wm).unwrap_or_default(),
+        (false, Some(loc)) => wm.pointer_screen + loc,
+        (false, None) => wm.pointer_screen,
     };
     res.pointer(output, p.x.round() as i32, p.y.round() as i32, world.x.round() as i32, world.y.round() as i32);
     res.done();

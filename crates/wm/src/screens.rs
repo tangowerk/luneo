@@ -62,7 +62,7 @@ pub fn screen_of_key(wm: &Wm, key: &str) -> Option<usize> {
 }
 
 /// The strip output `i` shows.
-fn strip_of_screen(wm: &Wm, i: usize) -> Option<usize> {
+pub fn strip_of_screen(wm: &Wm, i: usize) -> Option<usize> {
     wm.ws.strip_index(&key_of(&wm.screens.get(i)?.output))
 }
 
@@ -242,8 +242,15 @@ pub fn pointer_to_global(wm: &mut Wm, p: Point<f64, Logical>, time: u32) {
             crate::input::pointer_to(wm, local, time);
             return;
         }
-        if wm.drag.is_some() || wm.map.is_some() {
-            // A resize or the map keeps the pointer on its output.
+        if wm.map.is_some() {
+            // The map lies on every monitor: the pointer goes over, the selection follows it.
+            activate(wm, i);
+            set_active(wm, i);
+            crate::input::pointer_to(wm, local, time);
+            return;
+        }
+        if wm.drag.is_some() {
+            // A resize keeps the pointer on its output.
             let geo = wm.output.as_ref().map(|o| size_of(o)).unwrap_or_default();
             let (rects, _) = layout(wm);
             let o = wm.active_screen().and_then(|a| rects.get(a)).map_or(Point::default(), |r| r.loc.to_f64());
@@ -288,9 +295,6 @@ pub fn activate(wm: &mut Wm, i: usize) {
     let Some(cur) = wm.active_screen() else { return };
     if cur == i || i >= wm.screens.len() {
         return;
-    }
-    if wm.map.is_some() {
-        crate::map::land(wm, None);
     }
     let target = wm.camera.target();
     wm.camera.set(target);
@@ -395,6 +399,8 @@ pub fn add(wm: &mut Wm, output: Output) {
     if wm.screens.iter().any(|s| s.output == output) {
         return;
     }
+    // The map's grids were made for the monitors before.
+    crate::map::request(wm, 0);
     wm.screens.push(Screen { output: output.clone(), camera: Camera::new(), ws: None });
     if wm.output.is_none() {
         wm.output = Some(output.clone());
@@ -431,6 +437,7 @@ pub fn add(wm: &mut Wm, output: Output) {
 /// pointer).
 pub fn remove(wm: &mut Wm, output: &Output) {
     let Some(i) = wm.screens.iter().position(|s| &s.output == output) else { return };
+    crate::map::request(wm, 0);
     let was_active = wm.output.as_ref() == Some(output);
     if was_active && wm.screens.len() > 1 {
         let other = if i == 0 { 1 } else { 0 };
@@ -485,6 +492,7 @@ pub fn config_changed(wm: &mut Wm) {
 
 /// An output's mode or scale changed: its layers, the lock, window sizes and scales follow.
 pub fn output_resized(wm: &mut Wm, output: &Output) {
+    crate::map::request(wm, 0);
     layer_map_for_output(output).arrange();
     wm.send_scale_all();
     crate::lock::output_changed(wm, output);
@@ -622,20 +630,28 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
     let throttle = Some(Duration::from_millis(995));
     let active = wm.output.as_ref() == Some(output);
     let view = wm.space.output_geometry(output).unwrap_or_default();
-    let all = active && (wm.map.is_some() || wm.camera.view.zoom < 1.0);
-    let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
+    let map = wm.map.is_some();
+    let me = wm.screens.iter().position(|s| &s.output == output).unwrap_or(usize::MAX);
+    let all = map || (active && wm.camera.view.zoom < 1.0);
+    let fs = if active && !map { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
     let mut released = crate::games::Released::for_output(output);
     let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
         wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
     for window in wm.space.elements() {
         let bbox = wm.space.element_bbox(window);
+        // The map: each monitor shows the windows of its own workspaces.
         let seen = match &fs {
+            _ if map => crate::map::shows(wm, me, window),
             Some(f) => f == window,
             None => all || bbox.is_some_and(|b| b.overlaps(view)),
         };
         // A window another output shows gets its frames there; one no output shows, here (when
         // active), throttled.
-        let elsewhere = bbox.is_some_and(|b| others.iter().any(|o| b.overlaps(*o)));
+        let elsewhere = if map {
+            (0..wm.screens.len()).any(|i| i != me && crate::map::shows(wm, i, window))
+        } else {
+            bbox.is_some_and(|b| others.iter().any(|o| b.overlaps(*o)))
+        };
         if !seen && (elsewhere || !active) {
             continue;
         }
@@ -691,6 +707,10 @@ fn frame_rank(wm: &Wm, i: usize) -> FrameRank {
 /// would let the client draw on either one's beat (W8 probe: a window both
 /// monitors showed took a third of its frames from eDP-1's 60 Hz and stuttered on DP-2).
 fn paced_elsewhere(wm: &Wm, here: &Output, window: &smithay::desktop::Window, bbox: Rectangle<i32, Logical>) -> bool {
+    // On the map one monitor shows each window.
+    if wm.map.is_some() {
+        return false;
+    }
     let Some(me) = wm.screens.iter().position(|s| &s.output == here) else { return false };
     let mine = frame_rank(wm, me);
     // The active output shows every window in the map (or zoomed out), only the fullscreen one

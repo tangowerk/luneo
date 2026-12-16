@@ -1289,9 +1289,8 @@ pub fn elements(
         let zoom = crate::zoom::factor(wm, output);
         out.extend(cursor_elements(wm, renderer, scale, zoom));
     }
-    let zoomed = active && (wm.camera.view.zoom - 1.0).abs() > 1e-6;
-    let shown = if zoomed {
-        crate::backend::map_elements(wm, renderer)
+    let shown = if wm.map.is_some() {
+        crate::backend::map_elements(wm, renderer, output)
     } else if active && wm.fullscreen_shown().is_some() {
         crate::backend::fullscreen_elements(wm, renderer, fs_bg)
     } else {

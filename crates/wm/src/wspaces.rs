@@ -61,11 +61,6 @@ impl Rect {
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
-    pub fn union(&self, o: &Rect) -> Rect {
-        let x = self.x.min(o.x);
-        let y = self.y.min(o.y);
-        Rect { x, y, w: (self.x + self.w).max(o.x + o.w) - x, h: (self.y + self.h).max(o.y + o.h) - y }
-    }
     pub fn contains(&self, (x, y): (f64, f64)) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
@@ -841,11 +836,6 @@ impl Workspaces {
     /// Every workspace with windows, monitor by monitor in strip order (Super+Tab).
     pub fn occupied(&self) -> Vec<u32> {
         (0..self.strips.len()).flat_map(|k| self.row(k)).filter(|id| self.get(*id).is_some_and(|w| !w.is_empty())).collect()
-    }
-
-    /// The area of the world that holds windows.
-    pub fn bounds(&self) -> Option<Rect> {
-        self.list.iter().filter(|w| !w.is_empty()).map(|w| w.bounds()).reduce(|a, b| a.union(&b))
     }
 }
 

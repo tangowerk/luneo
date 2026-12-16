@@ -580,17 +580,6 @@ impl Wm {
         self.schedule_redraw();
     }
 
-    /// Starts a flight to `to` (the map opening and closing; workspaces switch with `jump`).
-    pub fn fly(&mut self, to: View, dur: f64) {
-        if self.camera.fly(to, dur) {
-            self.schedule_redraw();
-        } else {
-            self.apply_camera();
-            self.camera_dirty = true;
-            crate::proto::changed(self);
-        }
-    }
-
     /// The camera goes to `to` at once (a workspace switch: no animation).
     pub fn jump(&mut self, to: View) {
         let moved = self.camera.flying() || self.camera.view != to;

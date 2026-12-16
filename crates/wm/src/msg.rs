@@ -136,6 +136,8 @@ struct State {
     /// Every output's camera (W5), in the order they came (the active one is `camera`).
     all_cameras: Vec<(String, i32, i32, i32, i32)>,
     map: bool,
+    /// The open map's cards (map_card): output, workspace, x, y, w, h, flags.
+    cards: Vec<(String, u32, i32, i32, i32, i32, u32)>,
     /// Events since the last `done` (watch prints them).
     batch: Vec<String>,
     watch: bool,
@@ -231,14 +233,22 @@ impl State {
                 format!("{{\"name\":{},\"description\":{},\"modes\":{},\"enabled\":{e}}}", esc(n), esc(d), esc(m))
             })
             .collect();
+        let cards: Vec<String> = self
+            .cards
+            .iter()
+            .map(|(o, ws, x, y, w, h, f)| {
+                format!("{{\"output\":{},\"workspace\":{ws},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h},\"flags\":{f}}}", esc(o))
+            })
+            .collect();
         format!(
-            "{{\"workspaces\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"outputs\":[{}]}}",
+            "{{\"workspaces\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"cards\":[{}],\"outputs\":[{}]}}",
             spaces.join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
             cameras.join(","),
             self.map,
+            cards.join(","),
             outputs.join(",")
         )
     }
@@ -329,6 +339,10 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 esc(output)
             ),
             E::MapState { open } => format!("{{\"event\":\"map_state\",\"open\":{}}}", *open != 0),
+            E::MapCard { output, workspace, x, y, width, height, flags } => format!(
+                "{{\"event\":\"map_card\",\"output\":{},\"workspace\":{workspace},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height},\"flags\":{flags}}}",
+                esc(output)
+            ),
             E::BindPressed { id } => format!("{{\"event\":\"bind_pressed\",\"id\":{id}}}"),
             E::BindReleased { id } => format!("{{\"event\":\"bind_released\",\"id\":{id}}}"),
             E::WindowUrgent { id, urgent } => {
@@ -417,7 +431,16 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 st.camera = Some((output, x, y, width, height));
                 st.cameras += 1;
             }
-            E::MapState { open } => st.map = open != 0,
+            E::MapState { open } => {
+                st.map = open != 0;
+                if !st.map {
+                    st.cards.clear();
+                }
+            }
+            E::MapCard { output, workspace, x, y, width, height, flags } => {
+                st.cards.retain(|c| c.1 != workspace);
+                st.cards.push((output, workspace, x, y, width, height, flags));
+            }
             E::BindPressed { .. } | E::BindReleased { .. } => st.bind_events.push(line.clone()),
             E::Done => {
                 if st.watch {

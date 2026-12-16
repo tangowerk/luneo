@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="19">
+  <interface name="luneo_wm_v1" version="20">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -694,6 +694,25 @@
         while it is held. No other key or modifier is told.
       </description>
       <arg name="held" type="uint"/>
+    </event>
+
+    <event name="map_card" since="20">
+      <description summary="a workspace's card on the open map (R4)">
+        Sent for every card while the map is open, when it opens and whenever a card changes
+        (selection, drop target), then done. The map shows each monitor's workspaces as a 3×3 grid
+        (guests after them); x, y, width, height are the card in the output's logical px (the
+        workspace's picture; its label goes in the room above). flags: 1 selected (pointer or
+        keys), 2 shown on its monitor now, 4 a carried window would drop here. luneo-wm draws the
+        windows into the cards above the bottom layers; the client draws plates and labels on a
+        bottom layer. map_state 0 ends the map.
+      </description>
+      <arg name="output" type="string"/>
+      <arg name="workspace" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="flags" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

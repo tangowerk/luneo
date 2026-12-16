@@ -1,7 +1,11 @@
-//! The map (Super+^): the camera zooms out until every workspace with windows fits, every window
-//! still drawing live. Click a window to land on it, drag it onto another workspace (onto a tile:
-//! it takes that place), drag elsewhere to pan, scroll to zoom, ←/→ choose a workspace, Enter
-//! lands, Esc goes back. R4 (SPEC 2026-12-16) makes it the live overview of all workspaces.
+//! The map (Super+^, R4, SPEC 2026-12-16 "R4-Karte"): it opens at once on every monitor, each
+//! showing its nine workspaces as a 3×3 grid of cards (empty ones too, guests of a gone monitor
+//! after them), every window drawn live in its card. Click a window: land on it; click a card:
+//! show that workspace; drag a window onto another card (over the monitor's edge too): it moves
+//! there (onto a tile: it takes that place). ←↑→↓ choose a card (on to the next monitor at the
+//! edge), Enter shows it, 1–9 the active monitor's workspace, Esc or ^ closes. luneod draws the
+//! plates, numbers and names below the windows (map_card events); without it luneo-wm draws plain
+//! plates. No camera moves: the cameras stay where they were.
 
 use std::collections::HashMap;
 
@@ -11,47 +15,154 @@ use smithay::input::keyboard::keysyms;
 use smithay::input::pointer::AxisFrame;
 use smithay::utils::{Logical, Point};
 
-use crate::camera::{self, View};
 use crate::state::Wm;
+use crate::wspaces::Rect;
 
-/// Zoom range of the map.
-const S_MIN: f64 = 0.05;
-const S_MAX: f64 = 0.5;
-/// A press that moves less than this (screen px) is a click.
+/// Room around the grid, between two cards, and above each card for its label (logical px).
+pub const MARGIN: f64 = 56.0;
+pub const GAP: f64 = 28.0;
+pub const LABEL: f64 = 30.0;
+const COLS: usize = 3;
+/// A press that moves less than this (px) is a click.
 const CLICK: f64 = 6.0;
 const BTN_LEFT: u32 = 0x110;
-/// How far a workspace's card reaches beyond its work area (world px).
-pub const CARD_PAD: f64 = 60.0;
+
+/// Card flags of the map_card event.
+pub const SELECTED: u32 = 1;
+pub const SHOWN: u32 = 2;
+pub const DROP: u32 = 4;
+
+/// A workspace's card: on screen `screen`, `rect` in that output's logical px.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Card {
+    pub ws: u32,
+    pub screen: usize,
+    pub rect: Rect,
+}
 
 pub struct Drag {
-    /// The window carried (None: panning).
+    /// The window carried (None: a press on a card or beside them).
     pub win: Option<u32>,
+    /// Where the press was (screen layout).
     pub start: Point<f64, Logical>,
-    pub last: Point<f64, Logical>,
     pub moved: bool,
-    /// Where the window's top-left lies relative to the pointer (world px).
-    pub grab: Point<f64, Logical>,
+    /// The window's top-left from the pointer, and the scale, of the card it was taken from.
+    pub off: Point<f64, Logical>,
+    pub k: f64,
 }
 
 pub struct MapState {
-    /// The workspace chosen with the keys (index in `Workspaces::occupied`).
-    pub selected: usize,
+    /// The card chosen by pointer or keys (a workspace id).
+    pub selected: Option<u32>,
     pub drag: Option<Drag>,
-    /// Render ids for the workspace cards (damage tracking).
-    pub card_ids: std::sync::Mutex<HashMap<u32, Id>>,
+    /// Render ids of luneo-wm's own plates (damage tracking).
+    pub plates: std::sync::Mutex<HashMap<u32, Id>>,
+    /// The cards last told to the clients.
+    sent: Vec<(String, u32, [i32; 4], u32)>,
 }
 
-/// The view that shows the whole world in the work area.
-fn overview(wm: &Wm) -> View {
-    let z = wm.zone();
-    let shown = wm.ws_now.and_then(|w| wm.ws.get(w)).map(|w| w.bounds());
-    let Some(b) = wm.ws.bounds().map(|b| shown.map_or(b, |s| b.union(&s))).or(shown) else {
-        return View { zoom: S_MAX, ..wm.camera.view };
-    };
-    let margin = 0.88;
-    let s = (z.size.w as f64 * margin / b.w).min(z.size.h as f64 * margin / b.h).clamp(S_MIN, S_MAX);
-    let (x, y) = b.center();
-    View { x, y, zoom: s }
+/// The cards' rectangles of a monitor of `out` logical px whose work area is `view`, for `n`
+/// workspaces: three columns, as large as fit with the label room above each, centred.
+pub fn grid(out: (f64, f64), view: (i32, i32), n: usize) -> Vec<Rect> {
+    if n == 0 || view.0 <= 0 || view.1 <= 0 {
+        return Vec::new();
+    }
+    let rows = n.div_ceil(COLS);
+    let aspect = view.0 as f64 / view.1 as f64;
+    let w_max = (out.0 - 2.0 * MARGIN - (COLS - 1) as f64 * GAP) / COLS as f64;
+    let h_max = (out.1 - 2.0 * MARGIN - rows as f64 * LABEL - (rows - 1) as f64 * GAP) / rows as f64;
+    let w = w_max.min(h_max * aspect).max(8.0).floor();
+    let h = (w / aspect).floor();
+    let bw = COLS as f64 * w + (COLS - 1) as f64 * GAP;
+    let bh = rows as f64 * (LABEL + h) + (rows - 1) as f64 * GAP;
+    let (x0, y0) = (((out.0 - bw) / 2.0).round(), ((out.1 - bh) / 2.0).round());
+    (0..n)
+        .map(|i| {
+            let (c, r) = ((i % COLS) as f64, (i / COLS) as f64);
+            Rect { x: x0 + c * (w + GAP), y: y0 + r * (LABEL + h + GAP) + LABEL, w, h }
+        })
+        .collect()
+}
+
+/// Every monitor's cards.
+pub fn cards(wm: &Wm) -> Vec<Card> {
+    let mut v = Vec::new();
+    for (i, s) in wm.screens.iter().enumerate() {
+        let Some(k) = crate::screens::strip_of_screen(wm, i) else { continue };
+        let row = wm.ws.row(k);
+        let (w, h) = crate::screens::size_of(&s.output);
+        let view = wm.ws.strips[k].view;
+        for (ws, rect) in row.iter().zip(grid((w as f64, h as f64), view, row.len())) {
+            v.push(Card { ws: *ws, screen: i, rect });
+        }
+    }
+    v
+}
+
+/// A card's workspace in the world and the scale world → card.
+fn frame(wm: &Wm, c: &Card) -> Option<(Rect, f64)> {
+    let b = wm.ws.get(c.ws)?.bounds();
+    (b.w > 0.0).then(|| (b, c.rect.w / b.w))
+}
+
+/// World point → output point on card `c`.
+pub fn to_card(b: &Rect, k: f64, c: &Card, p: Point<f64, Logical>) -> Point<f64, Logical> {
+    Point::from((c.rect.x + (p.x - b.x) * k, c.rect.y + (p.y - b.y) * k))
+}
+
+fn from_card(b: &Rect, k: f64, c: &Card, p: Point<f64, Logical>) -> Point<f64, Logical> {
+    Point::from((b.x + (p.x - c.rect.x) / k, b.y + (p.y - c.rect.y) / k))
+}
+
+/// The card under an output point of screen `screen` (its label counts).
+fn card_at(cards: &[Card], screen: usize, p: Point<f64, Logical>) -> Option<Card> {
+    cards.iter().copied().find(|c| {
+        c.screen == screen && p.x >= c.rect.x && p.x < c.rect.x + c.rect.w && p.y >= c.rect.y - LABEL && p.y < c.rect.y + c.rect.h
+    })
+}
+
+/// Windows of a workspace, front first.
+pub fn windows_of(wm: &Wm, ws: u32) -> Vec<smithay::desktop::Window> {
+    wm.space
+        .elements()
+        .rev()
+        .filter(|w| wm.win_by_window(w).is_some_and(|x| x.placed && wm.ws.id_of(x.id) == Some(ws)))
+        .cloned()
+        .collect()
+}
+
+/// The window under an output point of card `c` (topmost first).
+fn window_at(wm: &Wm, c: &Card, p: Point<f64, Logical>) -> Option<u32> {
+    let (b, k) = frame(wm, c)?;
+    if !c.rect.contains((p.x, p.y)) {
+        return None;
+    }
+    let world = from_card(&b, k, c, p);
+    windows_of(wm, c.ws).iter().find_map(|window| {
+        let w = wm.win_by_window(window)?;
+        let mut g = wm.space.element_geometry(window)?.to_f64();
+        let hh = wm.header_h(w) as f64;
+        g.loc.y -= hh;
+        g.size.h += hh;
+        g.contains(world).then_some(w.id)
+    })
+}
+
+/// Whether the map shows window `window` on screen `screen` (frame callbacks).
+pub fn shows(wm: &Wm, screen: usize, window: &smithay::desktop::Window) -> bool {
+    let Some(w) = wm.win_by_window(window) else { return false };
+    if wm.map.as_ref().and_then(|m| m.drag.as_ref()).is_some_and(|d| d.moved && d.win == Some(w.id)) {
+        return wm.active_screen() == Some(screen);
+    }
+    wm.ws.id_of(w.id).and_then(|ws| crate::screens::screen_of_ws(wm, ws)) == Some(screen)
+}
+
+/// The world point under the pointer on the map (query_pointer).
+pub fn pointer_world(wm: &Wm) -> Option<Point<f64, Logical>> {
+    let i = wm.active_screen()?;
+    let c = card_at(&cards(wm), i, wm.pointer_screen)?;
+    let (b, k) = frame(wm, &c)?;
+    Some(from_card(&b, k, &c, wm.pointer_screen))
 }
 
 /// 0 close, 1 open, 2 toggle.
@@ -68,201 +179,303 @@ pub fn request(wm: &mut Wm, state: u32) {
         // Nothing opens behind the lock (it would be waiting after the unlock).
         return;
     }
-    if open {
-        // A window carried with the pointer lands where it is (the map takes the release).
-        crate::grab::end(wm);
-        // The map opens on the active monitor (SPEC 2026-12-15).
-        crate::screens::to_active(wm);
-        let selected = wm.ws_now.and_then(|i| wm.ws.occupied().iter().position(|w| *w == i)).unwrap_or(0);
-        wm.map = Some(MapState { selected, drag: None, card_ids: Default::default() });
-        // Pointer focus leaves the windows: they are pictures now.
-        let pointer = wm.seat.get_pointer().expect("seat pointer");
-        let loc = pointer.current_location();
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        let time = wm.start.elapsed().as_millis() as u32;
-        pointer.motion(wm, None, &smithay::input::pointer::MotionEvent { location: loc, serial, time });
-        pointer.frame(wm);
-        let v = overview(wm);
-        wm.fly(v, camera::ZOOM);
-        crate::proto::map_state(wm, true);
-    } else {
-        land(wm, wm.focused);
+    if !open {
+        return land(wm, None);
     }
+    // A window carried with the pointer lands where it is (the map takes the release).
+    crate::grab::end(wm);
+    // A camera on its way lands now: the map never moves them.
+    if wm.camera.flying() {
+        let t = wm.camera.target();
+        wm.jump(t);
+    }
+    wm.map = Some(MapState { selected: wm.ws_now, drag: None, plates: Default::default(), sent: Vec::new() });
+    // Pointer focus leaves the windows: they are pictures now.
+    let pointer = wm.seat.get_pointer().expect("seat pointer");
+    let loc = pointer.current_location();
+    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+    let time = wm.start.elapsed().as_millis() as u32;
+    pointer.motion(wm, None, &smithay::input::pointer::MotionEvent { location: loc, serial, time });
+    pointer.frame(wm);
+    hover(wm);
+    crate::proto::map_state(wm, true);
+    send(wm);
+    wm.schedule_redraw();
 }
 
-/// Closes the map and lands on a window (None: where the camera was before).
+/// Closes the map; with a window: its monitor shows its workspace and it takes the focus.
 pub fn land(wm: &mut Wm, win: Option<u32>) {
     if wm.map.take().is_none() {
         return;
     }
     crate::proto::map_state(wm, false);
-    let target = win.filter(|w| wm.win(*w).is_some()).or(wm.focused);
-    // The zoom must be 1 before focus_view answers; the flight starts from the map's view.
-    let from = wm.camera.view;
-    wm.camera.set(View { zoom: 1.0, ..from });
-    let before = wm.active_screen();
-    if let Some(t) = target {
-        wm.focus_id(t);
-        // Focused already (on another strip): its monitor still takes over.
-        crate::screens::follow_focus(wm, t);
-    }
-    // The window lies on another monitor's strip: that monitor shows it, the map's monitor rests
-    // on a workspace of its own strip again.
-    if wm.active_screen() != before {
-        if let Some(v) = crate::screens::refit_parked(wm).or_else(|| wm.focus_view()) {
-            wm.jump(v);
+    if let Some(id) = win.filter(|w| wm.win(*w).is_some()) {
+        if let Some(ws) = wm.ws.id_of(id) {
+            wm.show_ws(ws);
         }
-        wm.schedule_redraw();
-        return;
+        wm.focus_id(id);
+        crate::screens::follow_focus(wm, id);
     }
-    let to = wm.focus_view().unwrap_or(View { zoom: 1.0, ..from });
-    wm.camera.set(from);
-    wm.fly(to, camera::ZOOM);
+    pointer_back(wm);
     wm.schedule_redraw();
 }
 
-/// Screen (output) point → world point under the map's camera.
-pub fn to_world(wm: &Wm, p: Point<f64, Logical>) -> Point<f64, Logical> {
-    let z = wm.zone();
-    let v = wm.camera.view;
-    let cx = z.loc.x as f64 + z.size.w as f64 / 2.0;
-    let cy = z.loc.y as f64 + z.size.h as f64 / 2.0;
-    Point::from(((p.x - cx) / v.zoom + v.x, (p.y - cy) / v.zoom + v.y))
-}
-
-/// World point → screen point.
-pub fn to_screen(wm: &Wm, p: Point<f64, Logical>) -> Point<f64, Logical> {
-    let z = wm.zone();
-    let v = wm.camera.view;
-    let cx = z.loc.x as f64 + z.size.w as f64 / 2.0;
-    let cy = z.loc.y as f64 + z.size.h as f64 / 2.0;
-    Point::from(((p.x - v.x) * v.zoom + cx, (p.y - v.y) * v.zoom + cy))
-}
-
-/// The tiled window at a world point (topmost first).
-fn window_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
-    wm.wins.iter().rev().filter(|w| w.placed && !w.floating).find_map(|w| {
-        let r = wm.ws.rect(w.id)?;
-        r.contains((p.x, p.y)).then_some(w.id)
-    })
-}
-
-pub fn pointer(wm: &mut Wm, screen: Point<f64, Logical>) {
-    let zoom = wm.camera.view.zoom;
-    let Some(m) = wm.map.as_mut() else { return };
-    let Some(d) = m.drag.as_mut() else { return };
-    let delta = screen - d.last;
-    d.last = screen;
-    if (screen - d.start).x.hypot((screen - d.start).y) > CLICK {
-        d.moved = true;
+/// Closes the map showing workspace `ws` on its monitor.
+fn go(wm: &mut Wm, ws: u32) {
+    if wm.map.take().is_none() {
+        return;
     }
-    if d.win.is_none() && d.moved {
-        // Panning moves the camera with the pointer.
-        let v = wm.camera.view;
-        wm.camera.set(View { x: v.x - delta.x / zoom, y: v.y - delta.y / zoom, ..v });
+    crate::proto::map_state(wm, false);
+    wm.show_ws(ws);
+    pointer_back(wm);
+    wm.schedule_redraw();
+}
+
+/// The pointer is over windows again: the one under it hears it.
+fn pointer_back(wm: &mut Wm) {
+    let screen = wm.pointer_screen;
+    crate::input::pointer_to(wm, screen, wm.start.elapsed().as_millis() as u32);
+}
+
+/// The selection follows the pointer over the cards.
+fn hover(wm: &mut Wm) {
+    let Some(i) = wm.active_screen() else { return };
+    let Some(c) = card_at(&cards(wm), i, wm.pointer_screen) else { return };
+    if let Some(m) = wm.map.as_mut() {
+        m.selected = Some(c.ws);
     }
+}
+
+pub fn pointer(wm: &mut Wm, _screen: Point<f64, Logical>) {
+    let at = crate::screens::pointer_global(wm);
+    if let Some(d) = wm.map.as_mut().and_then(|m| m.drag.as_mut()) {
+        if (at - d.start).x.hypot((at - d.start).y) > CLICK {
+            d.moved = true;
+        }
+    }
+    hover(wm);
+    send(wm);
     wm.schedule_redraw();
 }
 
 pub fn button(wm: &mut Wm, button: u32, state: ButtonState) {
-    if button != BTN_LEFT || wm.camera.flying() {
+    if button != BTN_LEFT {
         return;
     }
-    let screen = wm.pointer_screen;
+    let Some(i) = wm.active_screen() else { return };
+    let p = wm.pointer_screen;
+    let cs = cards(wm);
+    let card = card_at(&cs, i, p);
     match state {
         ButtonState::Pressed => {
-            let p = to_world(wm, screen);
-            let win = window_at(wm, p);
-            // The window's top-left from the pointer.
-            let grab = win.and_then(|w| wm.ws.rect(w)).map_or(Point::default(), |r| Point::from((r.x - p.x, r.y - p.y)));
+            let win = card.as_ref().and_then(|c| window_at(wm, c, p));
+            let (mut off, mut k) = (Point::default(), 1.0);
+            if let (Some(w), Some(c)) = (win, card.as_ref()) {
+                if let (Some((b, kk)), Some(window)) = (frame(wm, c), wm.win(w).map(|x| x.window.clone())) {
+                    if let Some(loc) = wm.space.element_location(&window) {
+                        let tl = to_card(&b, kk, c, (loc - window.geometry().loc).to_f64());
+                        off = tl - p;
+                        k = kk;
+                    }
+                }
+            }
+            let start = crate::screens::pointer_global(wm);
             if let Some(m) = wm.map.as_mut() {
-                m.drag = Some(Drag { win, start: screen, last: screen, moved: false, grab });
+                m.drag = Some(Drag { win, start, moved: false, off, k });
             }
         }
         ButtonState::Released => {
             let Some(d) = wm.map.as_mut().and_then(|m| m.drag.take()) else { return };
-            match (d.win, d.moved) {
-                (Some(w), false) => land(wm, Some(w)),
-                (Some(w), true) => drop_window(wm, w),
-                // A click on a workspace's card picks it (Enter lands there).
-                (None, false) => {
-                    let p = to_world(wm, screen);
-                    let occupied = wm.ws.occupied();
-                    let hit = card_at(wm, p).and_then(|id| occupied.iter().position(|o| *o == id));
-                    if let (Some(idx), Some(m)) = (hit, wm.map.as_mut()) {
-                        m.selected = idx;
-                    }
-                    wm.schedule_redraw();
-                }
-                (None, true) => wm.schedule_redraw(),
+            match (d.win, d.moved, card) {
+                (Some(w), false, _) => land(wm, Some(w)),
+                (Some(w), true, Some(c)) => drop_window(wm, w, &c, p),
+                (Some(_), true, None) => {}
+                (None, false, Some(c)) => go(wm, c.ws),
+                // A click beside the cards closes the map.
+                (None, false, None) => land(wm, None),
+                (None, true, _) => {}
             }
+            send(wm);
+            wm.schedule_redraw();
         }
     }
 }
 
-/// The workspace card under a world point (the card reaches CARD_PAD around its work area).
-fn card_at(wm: &Wm, p: Point<f64, Logical>) -> Option<u32> {
-    wm.ws.list.iter().find_map(|w| {
-        let b = w.bounds();
-        (p.x >= b.x - CARD_PAD && p.x < b.x + b.w + CARD_PAD && p.y >= b.y - CARD_PAD && p.y < b.y + b.h + CARD_PAD)
-            .then_some(w.id)
-    })
-}
-
-/// A window let go on the map: onto the workspace under the pointer (over a tile: that place);
-/// elsewhere it stays.
-fn drop_window(wm: &mut Wm, win: u32) {
-    let p = to_world(wm, wm.pointer_screen);
+/// A window let go on card `c` at output point `p`: onto that workspace (over a tile: its place).
+fn drop_window(wm: &mut Wm, win: u32, c: &Card, p: Point<f64, Logical>) {
+    let Some((b, k)) = frame(wm, c) else { return };
+    let world = from_card(&b, k, c, p);
     let old = wm.ws.id_of(win);
-    if let Some(target) = card_at(wm, p) {
-        wm.ws.drop_at(win, target, (p.x, p.y));
-        if Some(target) != old {
+    if wm.win(win).is_some_and(|w| w.floating) {
+        if old != Some(c.ws) {
+            wm.move_to_ws(win, c.ws, false);
+        }
+    } else {
+        wm.ws.drop_at(win, c.ws, (world.x, world.y));
+        if old != Some(c.ws) {
             wm.windows_dirty.insert(win);
             wm.ws_dirty = true;
         }
     }
     wm.relayout();
-    // The world grew or shrank: the map keeps it all in view.
-    let v = overview(wm);
-    wm.fly(v, camera::HOP);
 }
 
-pub fn axis(wm: &mut Wm, frame: &AxisFrame) {
-    let dy = frame.axis.1;
-    if dy == 0.0 || wm.camera.flying() {
-        return;
+pub fn axis(_wm: &mut Wm, _frame: &AxisFrame) {}
+
+/// The card one step in direction (dx, dy) from the selected one: within its grid, else on the
+/// monitor that way (same row or column, its near edge).
+fn step(wm: &Wm, d: (i32, i32)) -> Option<u32> {
+    let cs = cards(wm);
+    let sel = wm.map.as_ref()?.selected;
+    let cur = sel.and_then(|s| cs.iter().position(|c| c.ws == s)).or_else(|| (!cs.is_empty()).then_some(0))?;
+    let c = cs[cur];
+    let mine: Vec<&Card> = cs.iter().filter(|x| x.screen == c.screen).collect();
+    let j = mine.iter().position(|x| x.ws == c.ws)?;
+    let (col, row) = ((j % COLS) as i32, (j / COLS) as i32);
+    let rows = mine.len().div_ceil(COLS) as i32;
+    let (nc, nr) = (col + d.0, row + d.1);
+    if (0..COLS as i32).contains(&nc) && (0..rows).contains(&nr) {
+        let k = (nr * COLS as i32 + nc) as usize;
+        return Some(mine.get(k.min(mine.len() - 1))?.ws);
     }
-    // Zoom about the pointer: the world point under it stays put.
-    let screen = wm.pointer_screen;
-    let before = to_world(wm, screen);
-    let v = wm.camera.view;
-    let zoom = (v.zoom * (-dy / 200.0).exp()).clamp(S_MIN, S_MAX * 2.0);
-    wm.camera.set(View { zoom, ..v });
-    let after = to_world(wm, screen);
-    let v = wm.camera.view;
-    wm.camera.set(View { x: v.x + before.x - after.x, y: v.y + before.y - after.y, ..v });
-    wm.schedule_redraw();
+    // The next monitor that way: nearest by the centres of the screen layout.
+    let (rects, _) = crate::screens::layout(wm);
+    let here = rects.get(c.screen)?.to_f64();
+    let (hx, hy) = (here.loc.x + here.size.w / 2.0, here.loc.y + here.size.h / 2.0);
+    let next = (0..wm.screens.len())
+        .filter(|&i| i != c.screen)
+        .filter_map(|i| {
+            let r = rects.get(i)?.to_f64();
+            let (vx, vy) = (r.loc.x + r.size.w / 2.0 - hx, r.loc.y + r.size.h / 2.0 - hy);
+            let along = vx * d.0 as f64 + vy * d.1 as f64;
+            (along > 0.0).then(|| (along + (vx * d.1 as f64 - vy * d.0 as f64).abs() * 2.0, i))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?
+        .1;
+    let theirs: Vec<&Card> = cs.iter().filter(|x| x.screen == next).collect();
+    let trows = theirs.len().div_ceil(COLS) as i32;
+    let (tc, tr) = match d {
+        (1, 0) => (0, row.min(trows - 1)),
+        (-1, 0) => (COLS as i32 - 1, row.min(trows - 1)),
+        (0, 1) => (col, 0),
+        _ => (col, trows - 1),
+    };
+    let k = (tr * COLS as i32 + tc) as usize;
+    Some(theirs.get(k.min(theirs.len().checked_sub(1)?))?.ws)
 }
 
 pub fn key(wm: &mut Wm, sym: u32) {
-    let occupied = wm.ws.occupied();
-    let n = occupied.len();
-    let Some(m) = wm.map.as_mut() else { return };
+    if wm.map.is_none() {
+        return;
+    }
+    let dir = match sym {
+        keysyms::KEY_Left | keysyms::KEY_h => Some((-1, 0)),
+        keysyms::KEY_Right | keysyms::KEY_l => Some((1, 0)),
+        keysyms::KEY_Up | keysyms::KEY_k => Some((0, -1)),
+        keysyms::KEY_Down | keysyms::KEY_j => Some((0, 1)),
+        _ => None,
+    };
+    if let Some(d) = dir {
+        if let Some(ws) = step(wm, d) {
+            if let Some(m) = wm.map.as_mut() {
+                m.selected = Some(ws);
+            }
+            send(wm);
+            wm.schedule_redraw();
+        }
+        return;
+    }
     match sym {
         keysyms::KEY_Escape | keysyms::KEY_asciicircum | keysyms::KEY_grave | keysyms::KEY_dead_circumflex
         | keysyms::KEY_dead_grave => land(wm, None),
-        keysyms::KEY_Return | keysyms::KEY_KP_Enter => {
-            let front = occupied.get(m.selected).and_then(|id| wm.ws.get(*id)).and_then(|w| w.front());
-            land(wm, front);
+        keysyms::KEY_Return | keysyms::KEY_KP_Enter | keysyms::KEY_space => {
+            match wm.map.as_ref().and_then(|m| m.selected) {
+                Some(ws) => go(wm, ws),
+                None => land(wm, None),
+            }
         }
-        keysyms::KEY_Left | keysyms::KEY_Up if n > 0 => {
-            m.selected = (m.selected + n - 1) % n;
-            wm.schedule_redraw();
-        }
-        keysyms::KEY_Right | keysyms::KEY_Down | keysyms::KEY_Tab if n > 0 => {
-            m.selected = (m.selected + 1) % n;
-            wm.schedule_redraw();
+        s if (keysyms::KEY_1..=keysyms::KEY_9).contains(&s) => {
+            let slot = s - keysyms::KEY_1 + 1;
+            let cs = cards(wm);
+            let Some(i) = wm.active_screen() else { return };
+            if let Some(c) = cs.iter().filter(|c| c.screen == i).nth(slot as usize - 1) {
+                go(wm, c.ws);
+            }
         }
         _ => {}
+    }
+}
+
+/// Tells the clients the cards (map_card + done) when they changed.
+pub fn send(wm: &mut Wm) {
+    let Some(m) = wm.map.as_ref() else { return };
+    let drop = m.drag.as_ref().filter(|d| d.moved && d.win.is_some()).and_then(|_| {
+        let i = wm.active_screen()?;
+        card_at(&cards(wm), i, wm.pointer_screen).map(|c| c.ws)
+    });
+    let selected = m.selected;
+    let now: Vec<(String, u32, [i32; 4], u32)> = cards(wm)
+        .iter()
+        .map(|c| {
+            let mut f = 0;
+            if selected == Some(c.ws) {
+                f |= SELECTED;
+            }
+            if crate::screens::shown(wm, c.ws) {
+                f |= SHOWN;
+            }
+            if drop == Some(c.ws) {
+                f |= DROP;
+            }
+            let r = c.rect;
+            (wm.screens[c.screen].output.name(), c.ws, [r.x as i32, r.y as i32, r.w as i32, r.h as i32], f)
+        })
+        .collect();
+    if wm.map.as_ref().is_some_and(|m| m.sent == now) {
+        return;
+    }
+    crate::proto::map_cards(wm, &now);
+    if let Some(m) = wm.map.as_mut() {
+        m.sent = now;
+    }
+}
+
+/// Whether a client draws the cards (luneod bound): else luneo-wm draws plain plates.
+pub fn drawn_by_client(wm: &Wm) -> bool {
+    wm.proto.clients.iter().any(|c| c.luneod)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_by_three_fits_and_keeps_the_aspect() {
+        let r = grid((3440.0, 1440.0), (3440, 1440), 9);
+        assert_eq!(r.len(), 9);
+        let last = r[8];
+        assert!(last.x + last.w <= 3440.0 - MARGIN + 1.0 && last.y + last.h <= 1440.0 - MARGIN + 1.0, "{last:?}");
+        assert!(r[0].y - LABEL >= MARGIN - 1.0);
+        for c in &r {
+            assert!((c.w / c.h - 3440.0 / 1440.0).abs() < 0.02, "{c:?}");
+        }
+        // Rows and columns line up.
+        assert_eq!(r[0].y, r[2].y);
+        assert_eq!(r[0].x, r[3].x);
+        assert!(r[1].x >= r[0].x + r[0].w + GAP - 0.5);
+    }
+
+    #[test]
+    fn guests_add_a_row() {
+        let r = grid((1600.0, 900.0), (1600, 900), 11);
+        assert_eq!(r.len(), 11);
+        assert!(r[9].y > r[6].y);
+        assert!(r[10].y + r[10].h <= 900.0);
+    }
+
+    #[test]
+    fn nothing_for_nothing() {
+        assert!(grid((1600.0, 900.0), (0, 0), 9).is_empty());
+        assert!(grid((1600.0, 900.0), (1600, 900), 0).is_empty());
     }
 }

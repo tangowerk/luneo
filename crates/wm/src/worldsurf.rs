@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
-use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
@@ -261,11 +260,8 @@ impl RenderElement<GlesRenderer> for Tile {
 /// How world points become screen points for this frame.
 #[derive(Clone, Copy)]
 pub enum Proj {
-    /// At rest or flying: the output's integer place in the world (as the windows are drawn).
+    /// The output's integer place in the world (as the windows are drawn).
     Rest(Point<i32, Logical>),
-    /// The map: crate::map::to_screen, scaled by zoom; `origin` is the world point at the
-    /// screen's top-left (for the tiles' parallax).
-    Map { zoom: f64, origin: Point<f64, Logical> },
 }
 
 /// World surfaces' elements, front to back, split into those above the windows, those below
@@ -295,11 +291,6 @@ pub fn elements(
         // Out of view: no elements (far from the camera).
         let seen = match proj {
             Proj::Rest(out) => Rectangle::new(r.loc - out, r.size).overlaps(Rectangle::from_size(view)),
-            Proj::Map { zoom, .. } => {
-                let p = crate::map::to_screen(wm, r.loc.to_f64());
-                let (w, h) = (r.size.w as f64 * zoom, r.size.h as f64 * zoom);
-                p.x + w > 0.0 && p.y + h > 0.0 && p.x < view.w as f64 && p.y < view.h as f64
-            }
         };
         if !seen {
             continue;
@@ -320,19 +311,6 @@ pub fn elements(
                     .map(MapElement::from),
                 );
             }
-            Proj::Map { zoom, .. } => {
-                let p = crate::map::to_screen(wm, r.loc.to_f64());
-                let at = Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));
-                let elems = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    &s.surface,
-                    at,
-                    os,
-                    s.alpha,
-                    Kind::Unspecified,
-                );
-                target.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom))));
-            }
         }
     }
     (above, below, sky)
@@ -352,7 +330,6 @@ fn tiles(
     // The world point at the screen's top-left; the tiles move d times as far.
     let cam = match proj {
         Proj::Rest(o) => o.to_f64(),
-        Proj::Map { origin, .. } => origin,
     };
     let (tw, th) = (r.size.w as f64, r.size.h as f64);
     // Screen place of the tile at index (0, 0).

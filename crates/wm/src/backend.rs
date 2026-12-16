@@ -13,7 +13,7 @@ use smithay::desktop::layer_map_for_output;
 use smithay::desktop::space::render_output;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
-use smithay::backend::renderer::element::utils::RescaleRenderElement;
+use smithay::backend::renderer::element::utils::{CropRenderElement, RescaleRenderElement};
 use smithay::backend::renderer::element::{AsRenderElements, Id, Kind};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Scale as UScale};
@@ -167,6 +167,7 @@ smithay::backend::renderer::element::render_elements! {
     Tiled=crate::worldsurf::Tile,
     Win=crate::look::Clip,
     ScaledWin=RescaleRenderElement<crate::look::Clip>,
+    CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip>>,
     Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>>,
 }
 
@@ -355,20 +356,6 @@ pub fn nested_mode(output: &Output, mode: Mode, scale: f64) {
     output.set_preferred(mode);
 }
 
-/// A window's surfaces drawn at `zoom` around its top-left `at`.
-fn scaled(
-    elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
-    at: Point<i32, Physical>,
-    zoom: f64,
-) -> impl Iterator<Item = MapElement> {
-    elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom)))
-}
-
-/// The render id of a workspace's card on the map (kept, so damage tracking sees the same card).
-fn card_id(map: &Option<crate::map::MapState>, ws: u32) -> Id {
-    map.as_ref().and_then(|m| m.card_ids.lock().unwrap().entry(ws).or_insert_with(Id::new).clone().into()).unwrap_or_else(Id::new)
-}
-
 /// A fullscreen window on screen, front to back: overlay layers, the window (its popups), black
 /// behind it. Nothing else is drawn: W5's direct scanout hooks in here (one opaque surface of
 /// output size and no overlay surface: put its buffer on the primary plane instead of composing).
@@ -464,62 +451,60 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
     out
 }
 
-/// What the map shows, front to back: top layers, a window being carried, world surfaces above
-/// the windows, the windows small and live, those below, a card under each workspace with
-/// windows (and the shown one), the sky,
-/// bottom layers.
-pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<MapElement> {
-    let Some(output) = wm.output.clone() else { return Vec::new() };
+/// What the map shows on `output`, front to back: top layers, a window being carried (on the
+/// pointer's output), each card's windows small, live and cut to the card, luneo-wm's own plates
+/// when no luneod draws them, bottom layers (luneod's plates and labels, the background).
+pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
     let os = output.current_scale().fractional_scale();
-    let zoom = wm.camera.view.zoom;
+    let Some(screen) = wm.screens.iter().position(|s| &s.output == output) else { return Vec::new() };
     let mut out: Vec<MapElement> = Vec::new();
-    let (top, bottom) = layer_elements(wm, &output, renderer, os);
-    let origin = crate::map::to_world(wm, Point::from((0.0, 0.0)));
-    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, &output, crate::worldsurf::Proj::Map { zoom, origin });
+    let (top, bottom) = layer_elements(wm, output, renderer, os);
     out.extend(top);
     let phys = |p: Point<f64, Logical>| Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));
-    let drag = wm.map.as_ref().and_then(|m| m.drag.as_ref()).filter(|d| d.moved).and_then(|d| d.win.map(|w| (w, d.grab)));
-    if let Some((id, grab)) = drag {
-        if let Some(w) = wm.win(id) {
-            let world = crate::map::to_world(wm, wm.pointer_screen) + grab - w.window.geometry().loc.to_f64();
-            let at = phys(crate::map::to_screen(wm, world));
-            out.extend(scaled(w.window.render_elements(renderer, at, UScale::from(os), 0.9), at, zoom));
+    let drag = wm.map.as_ref().and_then(|m| m.drag.as_ref()).filter(|d| d.moved).and_then(|d| d.win.map(|w| (w, d.off, d.k)));
+    if let Some((id, off, k)) = drag.filter(|_| wm.active_screen() == Some(screen)) {
+        if let Some(window) = wm.win(id).map(|w| w.window.clone()) {
+            let at = phys(wm.pointer_screen + off);
+            let elems = crate::look::window_elements(wm, renderer, &window, at, os);
+            out.extend(elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, k))));
         }
     }
-    let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
-    {
-    }
-    out.extend(above);
-    for window in &windows {
-        if drag.is_some_and(|(id, _)| wm.win(id).is_some_and(|w| &w.window == window)) {
+    let cards: Vec<crate::map::Card> = crate::map::cards(wm).into_iter().filter(|c| c.screen == screen).collect();
+    let card_px = |c: &crate::map::Card| {
+        Rectangle::<i32, Physical>::new(
+            phys(Point::from((c.rect.x, c.rect.y))),
+            ((c.rect.w * os).round() as i32, (c.rect.h * os).round() as i32).into(),
+        )
+    };
+    for c in &cards {
+        let Some(b) = wm.ws.get(c.ws).map(|w| w.bounds()) else { continue };
+        if b.w <= 0.0 {
             continue;
         }
-        let Some(loc) = wm.space.element_location(window) else { continue };
-        let world = (loc - window.geometry().loc).to_f64();
-        let at = phys(crate::map::to_screen(wm, world));
-        let elems = crate::look::window_elements(wm, renderer, window, at, os);
-        out.extend(elems.into_iter().map(move |e| MapElement::from(RescaleRenderElement::from_element(e, at, zoom))));
-    }
-    out.extend(below);
-    if wm.map.is_some() {
-        let pad = crate::map::CARD_PAD;
-        let selected = wm.map.as_ref().map_or(0, |m| m.selected);
-        let occupied = wm.ws.occupied();
-        let cards = occupied.iter().copied().chain(wm.ws_now.filter(|n| !occupied.contains(n)));
-        for id in cards {
-            let Some(w) = wm.ws.get(id) else { continue };
-            let b = w.bounds();
-            let i = occupied.iter().position(|o| *o == id).unwrap_or(usize::MAX);
-            let tl = crate::map::to_screen(wm, Point::from((b.x - pad, b.y - pad)));
-            let br = crate::map::to_screen(wm, Point::from((b.x + b.w + pad, b.y + b.h + pad)));
-            let (p0, p1) = (phys(tl), phys(br));
-            let rect = Rectangle::new(p0, (p1.x - p0.x, p1.y - p0.y).into());
-            let id = card_id(&wm.map, w.id);
-            let color = if i == selected { [0.13, 0.14, 0.18, 1.0] } else { [0.075, 0.08, 0.10, 1.0] };
-            out.push(MapElement::from(SolidColorRenderElement::new(id, rect, CommitCounter::default(), color, Kind::Unspecified)));
+        let k = c.rect.w / b.w;
+        let crop = card_px(c);
+        for window in crate::map::windows_of(wm, c.ws) {
+            if drag.is_some_and(|(id, _, _)| wm.win(id).is_some_and(|w| w.window == window)) {
+                continue;
+            }
+            let Some(loc) = wm.space.element_location(&window) else { continue };
+            let world = (loc - window.geometry().loc).to_f64();
+            let at = phys(crate::map::to_card(&b, k, c, world));
+            let elems = crate::look::window_elements(wm, renderer, &window, at, os);
+            out.extend(elems.into_iter().filter_map(|e| {
+                let scaled = RescaleRenderElement::from_element(e, at, k);
+                CropRenderElement::from_element(scaled, UScale::from(os), crop).map(MapElement::from)
+            }));
         }
     }
-    out.extend(sky);
+    if !crate::map::drawn_by_client(wm) {
+        let selected = wm.map.as_ref().and_then(|m| m.selected);
+        for c in &cards {
+            let id = wm.map.as_ref().map_or_else(Id::new, |m| m.plates.lock().unwrap().entry(c.ws).or_insert_with(Id::new).clone());
+            let color = if selected == Some(c.ws) { [0.13, 0.14, 0.18, 1.0] } else { [0.075, 0.08, 0.10, 1.0] };
+            out.push(MapElement::from(SolidColorRenderElement::new(id, card_px(c), CommitCounter::default(), color, Kind::Unspecified)));
+        }
+    }
     out.extend(bottom);
     out
 }

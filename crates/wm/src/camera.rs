@@ -6,11 +6,6 @@
 
 use std::time::{Duration, Instant};
 
-/// A short hop, a flight, the map opening or
-/// closing (s).
-pub const HOP: f64 = 0.30;
-pub const ZOOM: f64 = 0.36;
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
     /// World point in the middle of the work area.
@@ -49,8 +44,9 @@ impl Camera {
         Camera { view: View { x: 0.0, y: 0.0, zoom: 1.0 }, flight: None }
     }
 
-    /// Flies to `to` in `dur` seconds (from wherever the camera is now, also mid-flight).
+    /// Flies to `to` in `dur` seconds (only the tests fly since the map opens at once, R4) (from wherever the camera is now, also mid-flight).
     /// Returns false when the camera is there already.
+    #[cfg(test)]
     pub fn fly(&mut self, to: View, dur: f64) -> bool {
         let target = self.flight.as_ref().map_or(self.view, |f| f.to);
         if self.flight.is_none() && close(self.view, to) {
@@ -103,6 +99,7 @@ impl Camera {
     }
 }
 
+#[cfg(test)]
 fn close(a: View, b: View) -> bool {
     (a.x - b.x).abs() < 0.5 && (a.y - b.y).abs() < 0.5 && (a.zoom - b.zoom).abs() < 1e-4
 }
