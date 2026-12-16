@@ -84,9 +84,61 @@ fn check(app: &mut App, id: u32) {
     }
 }
 
+/// The folder a window belongs to: its rule's, its terminal's or its agent session's; None for a
+/// window without one (Home counts as a folder).
+fn folder_of(app: &App, w: &Window) -> Option<String> {
+    match crate::wsdir::rule(&app.core.config.workspace.rule, &w.app_id, &w.title) {
+        Some(crate::wsdir::Choice::Dir(d)) => return Some(d),
+        Some(crate::wsdir::Choice::Focused) => return None,
+        None => {}
+    }
+    if crate::launch::is_terminal(&w.app_id) {
+        return match &w.dir {
+            Some(d) => d.clone(),
+            None => term_dir(w),
+        };
+    }
+    let addr = format!("0x{:x}", w.id);
+    let s = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str()))?;
+    crate::wsdir::auto(&crate::wsdir::expand(&s.dir))
+}
+
+/// Window `id` changed workspace (Super+Shift+N, a drag, a move by luneod): the workspace it
+/// lands on takes the window's folder name when it has no name and no other workspace has that
+/// name (the one it left lost it by emptying). Without this a project's only window moved to
+/// another slot and back left both without a name, and the next terminal of that project
+/// opened a workspace of its own.
+pub(super) fn claim(app: &mut App, id: u32) {
+    let st = &app.core.wm;
+    let Some(wm) = st.wm.clone() else { return };
+    let Some(w) = st.windows.iter().find(|w| w.id == id && w.workspace != 0) else { return };
+    let Some(here) = st.workspaces.iter().find(|x| x.id == w.workspace) else { return };
+    if !here.name.is_empty() {
+        return;
+    }
+    let Some(dir) = folder_of(app, w) else { return };
+    if wants(&dir, &st.workspaces.iter().map(|x| x.name.as_str()).collect::<Vec<_>>()) {
+        wm.name_workspace(here.id, dir);
+    }
+}
+
+/// Whether a window of folder `dir` names its unnamed workspace, given every workspace's name.
+fn wants(dir: &str, names: &[&str]) -> bool {
+    !dir.is_empty() && !names.contains(&dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_moved_window_names_its_workspace_once() {
+        // The folder's workspace was emptied by the move: the new one takes the name.
+        assert!(wants("~/projects/a", &["", "", "~"]));
+        // Another workspace still holds the folder (other windows of it stayed): no second name.
+        assert!(!wants("~/projects/a", &["~/projects/a", ""]));
+        assert!(!wants("", &[""]));
+    }
 
     #[test]
     fn only_a_new_folder_moves() {

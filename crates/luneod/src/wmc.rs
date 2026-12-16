@@ -135,6 +135,9 @@ pub struct State {
     synced: bool,
     /// A window was minimized or restored in this batch.
     minimized_changed: bool,
+    /// Windows that changed workspace in this batch: they take their folder's name along
+    /// (wmc::follow::claim) once the batch's workspace names are in.
+    moved: Vec<u32>,
     /// The pointer as luneo-wm last reported it (v7 query_pointer).
     pub pointer: pointer::State,
     /// Events other than `pointer` since the last `done`: a batch that is only a pointer answer
@@ -769,6 +772,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                     Some(w) => {
                         w.app_id = app_id;
                         w.title = title;
+                        if w.workspace != workspace && workspace != 0 && !st.moved.contains(&id) {
+                            st.moved.push(id);
+                        }
                         w.workspace = workspace;
                         reroute = pid_came(w, pid, std::time::Instant::now());
                     }
@@ -838,6 +844,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
                 rename_old(st);
+                for id in std::mem::take(&mut st.moved) {
+                    follow::claim(app, id);
+                }
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);
