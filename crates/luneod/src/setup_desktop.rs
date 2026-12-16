@@ -1,6 +1,6 @@
 //! luneo's own behaviour settings (M12f, SPEC 2026-12-05), split by topic since 2026-12-11 into
 //! the pages in [`PAGES`]: Desktop (islands, hot corners, panel, zoom), Effects, Power & lid,
-//! Agents, Programs & drives. Written through `config.set` /
+//! Agents, Programs & drives, Games (W10b). Written through `config.set` /
 //! `config.unset` (journalled).
 
 use serde_json::{Value as Json, json};
@@ -21,6 +21,8 @@ enum Row {
     Agent(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
+    /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode, 4 calm (W10b).
+    Game(usize),
     /// `[crash] toasts`.
     Crash,
     /// `[drives] automount`.
@@ -91,6 +93,26 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
+const GAME_KEYS: [&str; 5] = ["mode", "quiet", "power_profile", "gamemode", "calm"];
+
+/// A `[games]` switch (all but power_profile, 2).
+fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
+    match i {
+        0 => c.mode,
+        1 => c.quiet,
+        3 => c.gamemode,
+        _ => c.calm,
+    }
+}
+
+const GAME_TEXTS: [(&str, &str); 5] = [
+    ("Game mode", "while a game fills a monitor and has the focus (Steam games, apps that say they are games)"),
+    ("Keep quiet", "no toasts and no luneo sounds during a game; do not disturb stays as it is"),
+    ("Power profile during a game", "the one before comes back when the game ends or loses the focus"),
+    ("Feral GameMode", "gamemoded tunes CPU, GPU and I/O for the game (needs the gamemode package)"),
+    ("Jump instead of fly", "Super+Tab out of a fullscreen game and back: the camera jumps on its monitor"),
+];
+
 const AGENT_KEYS: [&str; 4] = ["toast_waiting", "toast_done", "sound", "show_pointer"];
 
 fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
@@ -117,7 +139,7 @@ impl Page {
 }
 
 /// The Setup pages this module draws (KC 2026-12-11: the old Desktop page split by topic).
-pub const PAGES: [&str; 5] = ["desktop", "effects", "power", "agents", "session"];
+pub const PAGES: [&str; 6] = ["desktop", "effects", "power", "agents", "session", "games"];
 
 /// Rows of the open page.
 fn rows(app: &App) -> Vec<Row> {
@@ -144,6 +166,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
+        "games" => (0..GAME_KEYS.len()).map(Row::Game).collect(),
         _ => Vec::new(),
     }
 }
@@ -159,6 +182,8 @@ fn changed(app: &App, r: Row) -> bool {
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
+        Row::Game(2) => app.core.config.games.power_profile != crate::config::GamesCfg::default().power_profile,
+        Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
@@ -198,6 +223,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
+        Row::Game(i) => s(GAME_TEXTS[i].0, GAME_TEXTS[i].1),
     }
 }
 
@@ -280,6 +306,16 @@ fn change(app: &mut App, r: Row, d: i64) {
             let key = if i == 0 { "profile_ac" } else { "profile_battery" };
             set(app, &format!("power.{key}"), (v != power_val(&def, i)).then_some(json!(v)));
         }
+        Row::Game(2) => {
+            let cur = app.core.config.games.power_profile.clone();
+            let v = cycle(&PROFILES, PROFILES.iter().copied().find(|p| *p == cur).unwrap_or(""), d);
+            let def = crate::config::GamesCfg::default().power_profile;
+            set(app, "games.power_profile", (v != def).then_some(json!(v)));
+        }
+        Row::Game(i) => {
+            let v = !game_on(&app.core.config.games, i);
+            set(app, &format!("games.{}", GAME_KEYS[i]), (v != game_on(&Default::default(), i)).then_some(json!(v)));
+        }
         Row::PanelShared => {
             let v = !app.core.config.panel.shared;
             set(app, "panel.shared", (v != crate::config::PanelCfg::default().shared).then_some(json!(v)));
@@ -359,6 +395,11 @@ fn reset(app: &mut App, r: Row) {
         Row::ZoomStep => "zoom_step",
         Row::Agent(i) => {
             set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::Game(i) => {
+            set(app, &format!("games.{}", GAME_KEYS[i]), None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -530,6 +571,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
         Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
+        Row::Game(0) => Some("Games · Super keys, monitor and fullscreen per game: Window rules"),
         Row::Crash => Some("Crashes"),
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
@@ -701,6 +743,24 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
                 what(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
                 toggle(c, t, vx, ly, app.core.config.crash.toasts);
+            }
+            Row::Game(2) => {
+                let v = app.core.config.games.power_profile.as_str();
+                c.text(lx + 36.0, ly, GAME_TEXTS[2].0, label_f, t.text);
+                what(c, GAME_TEXTS[2].1);
+                chooser(c, profile_label(v));
+                meaning(c, match v {
+                    "power-saver" => "quieter and cooler",
+                    "balanced" => "the usual middle",
+                    "performance" => "fastest, louder and warmer",
+                    _ => "luneo doesn't touch the profile",
+                });
+            }
+            Row::Game(i) => {
+                let (l, w) = GAME_TEXTS[i];
+                c.text(lx + 36.0, ly, l, label_f, t.text);
+                what(c, w);
+                toggle(c, t, vx, ly, game_on(&app.core.config.games, i));
             }
             Row::Power(i) => {
                 let v = power_val(&app.core.config.power, i);

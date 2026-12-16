@@ -81,10 +81,11 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 23] = [
+const NAV: [Nav; 24] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
+    nav("games", "Games", ""),
     nav("keyboard", "Keyboard layout", "Input"),
     nav("keys", "Keys", ""),
     nav("wmlook", "Look", "luneo-wm"),
