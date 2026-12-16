@@ -1,5 +1,5 @@
 //! Window headers (R3, B-176, SPEC 2026-12-16 „R3-Kopfleiste“, mockups/r3-header variant A): a
-//! 22 px bar above each tiled or floating window with the folder it works in, git, its notes and
+//! 30 px bar above each tiled or floating window with the folder it works in, git, its notes and
 //! its agent. luneod draws each bar as a world surface that luneo-wm keeps above its window
 //! (luneo_wm_v1 v19 set_header: the space is taken from the window, the bar is drawn and stacked
 //! with it). Bars are drawn only when what they show changes, never per frame.

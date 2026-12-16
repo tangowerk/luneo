@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – window header, taller and bolder</title>
+<style>
+
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --ui: "Adwaita Sans", sans-serif;
+}
+body.ember { --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d; --on-accent: #000; --warn: #d35f5f; --ok: #8ec07c;
+  --wait: #e6c20d; --win: rgba(10,10,10,.97); --blur: none; }
+body.lunar { --surface: #17181b; --surface-2: #1e1f23; --surface-hi: #2a2c31; --line: #2c2e33; --line-strong: #3b3e44;
+  --text: #e6e6e3; --muted: #8d8f94; --faint: #6e7177; --accent: #c9d3e6; --on-accent: #101114; --warn: #e5826b; --ok: #a7c4a0;
+  --wait: #e6d08a; --win: rgba(23,24,27,.98); --blur: none; }
+body.glass { --surface: rgba(24,26,34,.58); --surface-2: rgba(255,255,255,.06); --surface-hi: rgba(255,255,255,.12);
+  --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.16); --text: #f2f3f7; --muted: #a4a9b6; --faint: #7a8090;
+  --accent: #8fb0ff; --on-accent: #0c1020; --warn: #ff8a78; --ok: #8fe0b0; --wait: #ffe08a; --win: rgba(16,18,24,.92);
+  --blur: blur(18px); }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; align-items: center; padding: 8px 16px;
+  background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .lbl { color: #888; margin-right: 4px; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 32px; }
+.v h2 { font: 600 15px var(--ui); color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1280px; line-height: 1.5; }
+.v p b { color: #ddd; }
+
+.screen { position: relative; width: 1280px; height: 600px; background: #303640 url(../m1/wall.jpg) center/cover;
+  overflow: hidden; font-family: var(--font); color: var(--text); }
+.tile { position: absolute; display: flex; flex-direction: column; }
+.app { flex: 1; min-height: 0; overflow: hidden; background: var(--win); backdrop-filter: var(--blur); font-size: 12px;
+  line-height: 1.55; padding: 10px 14px; color: var(--text); }
+.app .dim { color: var(--muted); } .app .acc { color: var(--accent); } .app .ok { color: var(--ok); }
+.app.web { background: #f3f1ec; color: #333; font-family: var(--ui); padding: 0; }
+.app.web .bar { height: 30px; background: #e3e0d8; display: flex; align-items: center; padding: 0 10px; font-size: 12px; color: #666; }
+.app.web .pg { padding: 16px 20px; font-size: 14px; line-height: 1.5; }
+.app.web .pg h4 { margin: 0 0 8px; font-size: 18px; }
+
+.rest { display: contents; }
+.hd { z-index: 5; }
+.dot + span { margin-left: 5px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.working { background: var(--accent); }
+.dot.waiting { background: var(--wait); }
+.dot.idle { background: var(--faint); }
+.w-working { color: var(--accent); } .w-waiting { color: var(--wait); } .w-idle { color: var(--muted); }
+.k { color: var(--muted); }
+.sep-dot { color: var(--faint); }
+.git .ch { color: var(--wait); } .git .up { color: var(--muted); }
+.btn { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; height: 18px; border-radius: 4px;
+  background: var(--surface-hi); color: var(--text); font-size: 11px; white-space: nowrap; cursor: default; }
+.btn:hover { background: var(--accent); color: var(--on-accent); }
+.btn .kbd { color: var(--muted); font-size: 10px; }
+.note { background: #e8d36a; color: #2b2610; font: 12px var(--font); padding: 8px 10px 6px; border-radius: 2px; line-height: 1.4;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35); white-space: pre-wrap; }
+.note .age { color: #7a6c2a; font-size: 10px; margin-top: 4px; }
+
+
+:root { --hh: 30px; }
+.tile { border-radius: 10px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.tile > .app { border-radius: 0; }
+.hd { height: var(--hh); flex: none; display: flex; align-items: center; gap: 8px; white-space: nowrap; position: relative;
+  font: 12.5px var(--ui); }
+.hd .sp { flex: 1; }
+.hd .fold { font-weight: 700; }
+.hd .k { color: var(--muted); }
+.ico { font-family: "JetBrainsMono Nerd Font"; }
+
+/* 0 · today: 22 px, flat */
+.Z .tile { border: 2px solid var(--line-strong); border-radius: 8px; box-shadow: none; }
+.Z .tile.focus { border-color: var(--accent); }
+.Z .hd { height: 22px; padding: 0 8px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 11.5px; }
+.Z .tile.focus .hd .fold { color: var(--accent); }
+
+/* P · pills */
+.P .tile { border: 1px solid var(--line); }
+.P .tile.focus { border-color: color-mix(in srgb, var(--accent) 70%, transparent); }
+.P .hd { padding: 0 6px; background: var(--surface-2); gap: 6px; }
+.P .pill { display: inline-flex; align-items: center; gap: 6px; height: calc(var(--hh) - 10px); padding: 0 10px;
+  border-radius: 999px; background: var(--surface-hi); color: var(--text); }
+.P .pill.fold { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.P .tile.focus .pill.fold { background: var(--accent); color: var(--on-accent); }
+.P .tile.focus .pill.fold .k { color: var(--on-accent); opacity: .7; }
+.P .pill.ag.working { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.P .pill.ag.waiting { background: color-mix(in srgb, var(--wait) 18%, transparent); color: var(--wait); }
+.P .badge { min-width: 18px; height: 18px; border-radius: 9px; background: var(--surface-hi); color: var(--muted);
+  display: inline-flex; align-items: center; justify-content: center; padding: 0 5px; font-size: 11px; }
+
+/* E · accent edge, like a tab */
+.E .tile { border: 1px solid var(--line); }
+.E .hd { padding: 0 12px 0 14px; background: var(--surface); border-bottom: 1px solid var(--line); gap: 10px; }
+.E .tile.focus .hd { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, var(--surface)) 0, var(--surface) 55%);
+  border-bottom: 2px solid var(--accent); }
+.E .tile.focus .hd::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0;
+  background: var(--accent); }
+.E .crumb { color: var(--faint); }
+.E .hd .fold { font-size: 13.5px; }
+.E .tile.focus .hd .fold { color: var(--text); }
+.E .div { width: 1px; height: 14px; background: var(--line-strong); }
+.E .stat { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+
+/* F · floating capsules over the window */
+.F .tile { border: 1px solid var(--line); }
+.F .tile.focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.F .hd { padding: 0 5px; background: var(--win); gap: 6px; }
+.F .cap { display: inline-flex; align-items: center; gap: 8px; height: calc(var(--hh) - 8px); padding: 0 12px; border-radius: 999px;
+  background: var(--surface-2); border: 1px solid var(--line-strong); }
+.F .tile.focus .cap.main { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 15%, transparent); }
+.F .tile.focus .cap.main .fold { color: var(--accent); }
+.F .dotsep { width: 3px; height: 3px; border-radius: 50%; background: var(--faint); }
+</style>
+</head>
+<body class="ember rest">
+<header class="ctl">
+  <span class="lbl">Theme</span>
+  <button data-g="theme" data-v="ember" class="on">Ember</button>
+  <button data-g="theme" data-v="lunar">Lunar</button>
+  <button data-g="theme" data-v="glass">Glass</button>
+  <span class="sep"></span>
+  <span class="lbl">Height</span>
+  <button data-g="h" data-v="h28">28 px</button>
+  <button data-g="h" data-v="h30" class="on">30 px</button>
+  <button data-g="h" data-v="h34">34 px</button>
+</header>
+<style>body.h28 { --hh: 28px } body.h30 { --hh: 30px } body.h34 { --hh: 34px }</style>
+<div class="stage">
+  <div class="v"><h2>Today · 22 px, flat bar</h2><p>For comparison: what runs now.</p><div class="screen Z" id="Z"></div></div>
+  <div class="v"><h2>P · Pills</h2><p>Taller bar, every piece is a rounded pill. The focused window's folder pill is filled in the
+    accent, the others tinted. The agent state is a coloured pill, notes a small round badge. Modern, a bit playful.</p><div class="screen P" id="P"></div></div>
+  <div class="v"><h2>E · Accent edge, like a tab</h2><p>Calm bar, bigger folder name with its path as a breadcrumb. The focused
+    window gets an accent stripe on the left, a soft accent glow fading to the right and an accent line under the bar. Status in
+    small capitals. Clear which window is active from across the screen.</p><div class="screen E" id="E"></div></div>
+  <div class="v"><h2>F · Floating capsules</h2><p>No bar: the window's own background, with two capsules floating in it: folder
+    and git left, notes and agent right. The focused window's capsule has an accent ring. Light, the most "progressive".</p><div class="screen F" id="F"></div></div>
+</div>
+<script>
+const W = [
+  { id: 'm', focus: true, x: 8, y: 8, w: 628, h: 584, fold: 'luneo', icon: '󰉋', branch: 'main', ch: 7, up: 35,
+    agent: 'working', agentName: 'Claude', notes: ['refactoring?\n\nkreide\npapier\ncyberterminal'], app: 'kitty',
+    body: `<span class="dim">~/projects/luneo</span> <span class="acc">main</span> <span class="dim">±7</span><br>
+<span class="acc">●</span> Reading crates/wm/src/input.rs<br><span class="acc">●</span> Edit crates/wm/src/input.rs (+21 −9)<br>
+<span class="dim">  ⎿ hover_focus: the monitor the pointer comes onto becomes active</span><br>
+<span class="acc">●</span> Bash cargo test --release -p luneo-wm<br><span class="dim">  ⎿ test result: </span><span class="ok">ok</span><span class="dim">. 98 passed; 0 failed</span><br><br>
+<span class="acc">✻ Building…</span> <span class="dim">(12s · esc to interrupt)</span>` },
+  { id: 't', x: 644, y: 8, w: 628, h: 288, fold: 'badline', icon: '󰉋', branch: 'feat/scroll', ch: 2, up: 0,
+    agent: 'waiting', agentName: 'Claude', notes: [], app: 'kitty',
+    body: `<span class="dim">~/projects/badline</span> <span class="acc">feat/scroll</span><br><br>
+Do you want to make this edit to raster.rs?<br>&nbsp;<span class="acc">❯ 1. Yes</span><br>&nbsp;&nbsp; 2. Yes, and don't ask again<br>&nbsp;&nbsp; 3. No` },
+  { id: 'b', x: 644, y: 304, w: 628, h: 288, fold: null, app: 'Chrome', title: 'tangowerk/luneo · GitHub', notes: [],
+    web: true },
+];
+const hint = (k) => `<span class="kbd">${k}</span>`;
+const git = (w) => `<span class="git"><span class="k"> </span>${w.branch}${w.ch ? ` <span class="ch">±${w.ch}</span>` : ''}${w.up ? ` <span class="up">↑${w.up}</span>` : ''}</span>`;
+const agent = (w) => w.agent ? `<span class="dot ${w.agent}"></span><span class="w-${w.agent}">${w.agent === 'waiting' ? 'needs you' : w.agent}</span>` : '';
+const notesTxt = (w) => w.notes.length ? `<span class="k">󰎞 ${w.notes.length}</span>` : '';
+const noteEls = (w) => w.notes.map(n => `<div class="note">${n}<div class="age">42 h 5 min</div></div>`).join('');
+const appBody = (w) => w.web
+  ? `<div class="app web"><div class="bar">github.com/tangowerk/luneo</div><div class="pg"><h4>tangowerk/luneo</h4>Desktop layer for Arch Linux: own compositor luneo-wm, daemon luneod and CLI.<br><br><span style="color:#888">main · 5 commits ahead</span></div></div>`
+  : `<div class="app">${w.body}</div>`;
+const name = (w) => w.fold ? `<span class="fold">${w.fold}</span>` : `<span class="fold">${w.app}</span><span class="k">${w.title}</span>`;
+const actsA = (w) => `<span class="acts">${w.fold ? `<span class="btn">󰎞 Notes ${w.notes.length} ${hint('N')}</span><span class="btn">+ Note</span><span class="btn">Folder › ${hint('F')}</span>` : `<span class="btn">Folder › ${hint('F')}</span>`}<span class="btn">Move › ${hint('M')}</span></span>`;
+
+
+const ic = (s) => `<span class="ico k">${s}</span>`;
+const ag = (w) => w.agent ? `<span class="dot ${w.agent}"></span><span class="w-${w.agent}">${w.agent === 'waiting' ? 'needs you' : w.agent}</span>` : '';
+const g = (w) => `${ic('')} ${w.branch}${w.ch ? ` <span style="color:var(--wait)">±${w.ch}</span>` : ''}${w.up ? ` <span class="k">↑${w.up}</span>` : ''}`;
+const tile = (w, hd) => `<div class="tile ${w.id}${w.focus ? ' focus' : ''}" style="left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px"><div class="hd">${hd}</div>${appBody(w)}</div>`;
+function Z(w) { return tile(w, w.fold ? `${ic(w.icon)}<span class="fold">${w.fold}</span><span class="git">${g(w)}</span><span class="sp"></span>${w.notes.length ? `<span class="k">󰎞 ${w.notes.length}</span>` : ''}${ag(w)}`
+  : `${ic('')}<span class="fold">${w.app}</span><span class="k">${w.title}</span>`); }
+function P(w) { return tile(w, w.fold ? `<span class="pill fold">${ic(w.icon)}<b>${w.fold}</b></span><span class="pill">${g(w)}</span><span class="sp"></span>${w.notes.length ? `<span class="badge">󰎞 ${w.notes.length}</span>` : ''}${w.agent ? `<span class="pill ag ${w.agent}">${ag(w)}</span>` : ''}`
+  : `<span class="pill fold">${ic('')}<b>${w.app}</b></span><span class="k" style="padding-left:4px">${w.title}</span>`); }
+function E(w) { return tile(w, w.fold ? `<span class="crumb">~/projects /</span><span class="fold">${w.fold}</span><span class="div"></span><span class="git">${g(w)}</span><span class="sp"></span>${w.notes.length ? `<span class="k">󰎞 ${w.notes.length}</span><span class="div"></span>` : ''}${w.agent ? `<span class="stat">${ag(w)}</span>` : ''}`
+  : `<span class="fold">${w.app}</span><span class="div"></span><span class="k">${w.title}</span>`); }
+function F(w) { return tile(w, w.fold ? `<span class="cap main">${ic(w.icon)}<span class="fold">${w.fold}</span><span class="dotsep"></span><span class="git">${g(w)}</span></span><span class="sp"></span>${(w.notes.length || w.agent) ? `<span class="cap">${w.notes.length ? `<span class="k">󰎞 ${w.notes.length}</span>` : ''}${w.notes.length && w.agent ? '<span class="dotsep"></span>' : ''}${ag(w)}</span>` : ''}`
+  : `<span class="cap main">${ic('')}<span class="fold">${w.app}</span><span class="dotsep"></span><span class="k">${w.title}</span></span>`); }
+for (const [id, f] of [['Z', Z], ['P', P], ['E', E], ['F', F]]) document.getElementById(id).innerHTML = W.map(f).join('');
+document.querySelectorAll('header.ctl button').forEach(b => b.onclick = () => {
+  const gr = b.dataset.g;
+  document.querySelectorAll(`button[data-g=${gr}]`).forEach(o => { o.classList.remove('on'); document.body.classList.remove(o.dataset.v); });
+  b.classList.add('on'); document.body.classList.add(b.dataset.v);
+});
+document.body.classList.add('h30');
+</script>
+</body>
+</html>
