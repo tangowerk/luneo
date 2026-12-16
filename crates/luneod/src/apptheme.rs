@@ -527,7 +527,11 @@ fn gtk(app: &mut App, p: &Palette) {
     }
     let dark = p.get("mode").is_none_or(|m| m == "dark");
     let accent = gtk_accent(p.get("accent").map_or("#000000", |s| s.as_str()));
-    let want = format!("{} {accent}", if dark { "dark" } else { "light" });
+    // "Adwaita" (GTK's built-in theme) in both modes: 'Adwaita-dark' needs gnome-themes-extra; without
+    // it GTK 3 falls back to light Adwaita under luneo's light text, and Qt's gtk3 theme takes that
+    // light palette (gtkini.rs). Dark comes from color-scheme and settings.ini's prefer-dark.
+    // The theme name is part of `want`, so sessions that set 'Adwaita-dark' before set it again.
+    let want = format!("{} {accent} Adwaita", if dark { "dark" } else { "light" });
     app.core.apptheme.gtk = Some(want.clone());
     if applied().get("gtk") == Some(&want) {
         return;
@@ -553,7 +557,7 @@ fn gtk(app: &mut App, p: &Palette) {
     };
     let cmds = [
         set("color-scheme", if dark { "prefer-dark" } else { "prefer-light" }),
-        set("gtk-theme", if dark { "Adwaita-dark" } else { "Adwaita" }),
+        set("gtk-theme", "Adwaita"),
         set("accent-color", accent),
     ];
     for c in cmds {

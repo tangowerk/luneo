@@ -41,7 +41,9 @@ pub const DEFAULT_ENV: &[(&str, &str)] = &[
     ("XCURSOR_SIZE", "24"),
     ("GDK_BACKEND", "wayland,x11,*"),
     ("QT_QPA_PLATFORM", "wayland;xcb"),
-    ("QT_QPA_PLATFORMTHEME", "gtk3"),
+    // Qt's portal theme: file dialogs go through the FileChooser portal (luneo's own dialog),
+    // dark/light follows the portal's color-scheme. gtk3 would open GTK 3's dialog inside the app.
+    ("QT_QPA_PLATFORMTHEME", "xdgdesktopportal"),
     ("MOZ_ENABLE_WAYLAND", "1"),
     ("ELECTRON_OZONE_PLATFORM_HINT", "wayland"),
     ("OZONE_PLATFORM", "wayland"),
@@ -210,9 +212,22 @@ fn restore_argv(k: &str, earlier: Option<&str>) -> Vec<String> {
     }
 }
 
+/// Qt's icon theme under the portal theme (its generic base theme has none): luneo's icon theme.
+const QT_ICONS: &str = "QT_QPA_SYSTEM_ICON_THEME";
+
+/// [`env`] plus [`QT_ICONS`] = `icons` (the user's `[env]` value or `false` wins, so does the session's).
+fn env_with_icons(user: &Table, present: impl Fn(&str) -> bool, icons: Option<&str>) -> Vec<(String, String)> {
+    let mut vars = env(user, &present);
+    let icons = icons.filter(|t| !t.is_empty() && *t != "hicolor").unwrap_or("Adwaita");
+    if !user.contains_key(QT_ICONS) && !present(QT_ICONS) {
+        vars.push((QT_ICONS.into(), icons.into()));
+    }
+    vars
+}
+
 /// Applies `[env]` on luneo-wm: at start and after each config change.
 pub fn apply(app: &mut App) {
-    let vars = env(&app.core.config.env, |k| std::env::var_os(k).is_some());
+    let vars = env_with_icons(&app.core.config.env, |k| std::env::var_os(k).is_some(), app.images.theme());
     let changed = match VARS.write() {
         Ok(mut v) if *v != vars => {
             *v = vars.clone();
@@ -373,6 +388,19 @@ mod tests {
         // A default doesn't replace a value the session has; with no value it fills the gap.
         assert_eq!(get("XCURSOR_SIZE"), None);
         assert_eq!(env(&Table::new(), |k| k != "XCURSOR_SIZE").iter().find(|(k, _)| k == "XCURSOR_SIZE").map(|(_, v)| v.as_str()), Some("24"));
+    }
+
+    #[test]
+    fn qt_gets_the_portal_theme_and_luneos_icons() {
+        let get = |e: &[(String, String)], k: &str| e.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        let e = env_with_icons(&Table::new(), |_| false, Some("Papirus"));
+        assert_eq!(get(&e, "QT_QPA_PLATFORMTHEME").as_deref(), Some("xdgdesktopportal"));
+        assert_eq!(get(&e, QT_ICONS).as_deref(), Some("Papirus"));
+        assert_eq!(get(&env_with_icons(&Table::new(), |_| false, Some("hicolor")), QT_ICONS).as_deref(), Some("Adwaita"));
+        assert_eq!(get(&env_with_icons(&Table::new(), |_| false, None), QT_ICONS).as_deref(), Some("Adwaita"));
+        assert_eq!(get(&env_with_icons(&t("QT_QPA_SYSTEM_ICON_THEME = false"), |_| false, Some("X")), QT_ICONS), None);
+        assert_eq!(get(&env_with_icons(&t("QT_QPA_SYSTEM_ICON_THEME = 'Y'"), |_| false, Some("X")), QT_ICONS).as_deref(), Some("Y"));
+        assert_eq!(get(&env_with_icons(&Table::new(), |k| k == QT_ICONS, Some("X")), QT_ICONS), None);
     }
 
     #[test]
