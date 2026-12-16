@@ -502,7 +502,9 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
 /// the map is open, a layer surface has the keyboard (panel, palette) or lies under the pointer
 /// above the windows, nor for a window only partly in sight (a column at the edge would scroll
 /// under the pointer): a click takes that one. Warps (a focus moving the pointer) don't count:
-/// only real motion calls this (screens::pointer_to_global).
+/// only real motion calls this (screens::pointer_to_global). The monitor the pointer comes onto
+/// becomes the active one (keys, new windows); with no window to take under the pointer there,
+/// the keyboard goes to that workspace's front window (none: it leaves the windows).
 pub fn hover_focus(wm: &mut Wm) {
     if !wm.conf.cur.input.focus_follows_mouse
         || wm.lock.locked
@@ -521,20 +523,33 @@ pub fn hover_focus(wm: &mut Wm) {
     }
     let pos = pointer.current_location();
     let Some(output) = wm.output.clone() else { return };
+    let crossed = crate::screens::key_of(&output) != wm.active_key;
+    if crossed && let Some(i) = wm.active_screen() {
+        crate::screens::set_active(wm, i);
+        crate::proto::changed(wm);
+    }
     let geo = wm.space.output_geometry(&output).unwrap_or_default();
     let above = {
         let map = layer_map_for_output(&output);
         [Layer::Overlay, Layer::Top].into_iter().any(|l| crate::layers::under(&map, l, pos - geo.loc.to_f64(), &wm.mapped_layers).is_some())
     };
-    if above {
-        return;
+    let hovered = (!above)
+        .then(|| wm.space.element_under(pos).map(|(w, _)| w.clone()))
+        .flatten()
+        .filter(|w| wm.win_by_window(w).is_some() && wm.space.element_geometry(w).is_some_and(|r| geo.contains_rect(r)));
+    match hovered {
+        Some(window) => {
+            if wm.win_by_window(&window).map(|w| w.id) != wm.focused {
+                wm.focus_window(Some(window), SERIAL_COUNTER.next_serial());
+            }
+        }
+        None if crossed => match wm.ws_now.and_then(|ws| wm.ws.get(ws)).and_then(|w| w.front()) {
+            Some(f) => wm.focus_id(f),
+            None if wm.focused.is_some() => wm.focus_window(None, SERIAL_COUNTER.next_serial()),
+            None => {}
+        },
+        None => {}
     }
-    let Some(window) = wm.space.element_under(pos).map(|(w, _)| w.clone()) else { return };
-    let Some(id) = wm.win_by_window(&window).map(|w| w.id) else { return };
-    if wm.focused == Some(id) || wm.space.element_geometry(&window).is_none_or(|r| !geo.contains_rect(r)) {
-        return;
-    }
-    wm.focus_window(Some(window), SERIAL_COUNTER.next_serial());
 }
 
 /// A cursor shape belongs to the client under the pointer: when the pointer moves to another

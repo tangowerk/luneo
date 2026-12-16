@@ -5,9 +5,9 @@
 //! its camera; the map and fullscreen happen there. Every other output keeps its own camera
 //! parked here, resting on the workspace it shows. Moving the pointer onto another output swaps
 //! the cameras. Keys and new windows act on `Wm::active_key`, the monitor of the focused window
-//! (or the one clicked or switched to last): `to_active` makes that output `Wm::output` first
-//! (the pointer goes along). Focusing a window on another monitor's workspace makes that monitor
-//! the active one.
+//! (or the one clicked, switched to or, with focus following the mouse, moved onto last): `to_active`
+//! makes that output `Wm::output` first (the pointer goes along). Focusing a window on another
+//! monitor's workspace makes that monitor the active one.
 //!
 //! Outputs sit in the screen layout where their `[[output]]` position puts them (W8), the others
 //! side by side left to right in the order they came; the pointer crosses between them there. In
