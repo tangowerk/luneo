@@ -221,6 +221,9 @@ pub struct DesktopCfg {
     /// Window pill top right of each monitor: what the focused window there is and does
     /// (title bar replacement, B-114). Click or Super+I opens its card with the window actions.
     pub window_pill: bool,
+    /// A slim bar above each window: the folder it works in, git, its notes and its agent; the
+    /// pointer on it opens notes, folder and move (R3). Needs luneo-wm v19.
+    pub window_header: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -525,6 +528,7 @@ impl Default for DesktopCfg {
             app_scopes: true,
             terminal: String::new(),
             window_pill: true,
+            window_header: true,
         }
     }
 }

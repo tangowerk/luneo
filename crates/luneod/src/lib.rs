@@ -36,6 +36,7 @@ pub mod shmbuf;
 pub mod wsdir;
 pub mod wsmigrate;
 pub mod wsnotes;
+pub mod header;
 pub mod worldsurf;
 pub mod filechooser;
 pub mod textedit;

@@ -311,7 +311,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "workspace.note",
         class: Class::Reversible,
-        summary: "Workspaces: pin a note to a workspace (default the focused one; workspace = its folder or #<id>)",
+        summary: "Workspaces: pin a note to a folder or workspace (default the folder the focused window works in, as its header shows, else the focused workspace; workspace = a folder ~/… or #<id>)",
         schema: schema::<WsNoteParams>,
         run: ws_note,
     },
@@ -468,6 +468,13 @@ pub const ACTIONS: &[Def] = &[
         summary: "Focus a window (switches to its workspace)",
         schema: schema::<WindowAddrParams>,
         run: window_focus,
+    },
+    Def {
+        name: "window.folder",
+        class: Class::Reversible,
+        summary: "The folder a window's header shows (its notes, git), picked by hand: dir a path (~/…; inside a git checkout its root), empty: found by luneo again (agent, terminal, title, open files)",
+        schema: schema::<WindowFolderParams>,
+        run: window_folder,
     },
     Def {
         name: "window.move",
@@ -870,6 +877,7 @@ const GUEST_SAFE: &[&str] = &[
     "window.info",
     "window.focus",
     "window.move",
+    "window.folder",
     "window.swap",
     "window.set",
     "window.close",
@@ -2864,6 +2872,55 @@ fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error
 }
 
 /// On luneo-wm (B-133) a window's address is `0x<its luneo-wm id>`.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WindowFolderParams {
+    /// Window address (0x…).
+    address: String,
+    /// A folder (~/… or /…); empty: luneo finds it again.
+    #[serde(default)]
+    dir: String,
+}
+
+fn window_folder(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowFolderParams = params(p)?;
+    let id = wm_id(app, &p.address)?;
+    let dir = p.dir.trim();
+    let to = if dir.is_empty() {
+        None
+    } else {
+        let full = crate::wsdir::expand(dir);
+        if !full.is_dir() {
+            return Err(Error::new(code::INVALID_PARAMS, format!("no folder {dir}")));
+        }
+        Some(crate::wsdir::tilde(&crate::wsdir::root(&full)))
+    };
+    let old = app.ui.header.folders.manual.get(&id).cloned().unwrap_or_default();
+    let label = wm_label(app, id);
+    let effect = match &to {
+        Some(d) => format!("{label} works in {d}"),
+        None => format!("{label}: folder found by luneo again"),
+    };
+    if dry {
+        return Ok(Outcome { effect: format!("would set: {effect}"), inverse: None, key: None, state: Json::Null });
+    }
+    match &to {
+        Some(d) => {
+            app.ui.header.folders.manual.insert(id, d.clone());
+        }
+        None => {
+            app.ui.header.folders.manual.remove(&id);
+        }
+    }
+    crate::header::changed(app);
+    Ok(Outcome {
+        effect,
+        inverse: Some(call("window.folder", json!({ "address": p.address, "dir": old }))),
+        key: None,
+        state: json!({ "address": p.address, "dir": to }),
+    })
+}
+
 fn wm_id(app: &App, address: &str) -> Result<u32, Error> {
     let hex = address.strip_prefix("0x").unwrap_or(address);
     let id = u32::from_str_radix(hex, 16).map_err(|_| Error::new(code::INVALID_PARAMS, format!("invalid window address {address:?}")))?;

@@ -112,6 +112,10 @@ gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .
   divider or a column's edge, Super+left-drag swaps two windows; dragged over a monitor's edge
   a window moves to the other monitor. Setup → Look sets the layout a workspace starts with
   (`[look] layout`). The focus follows the mouse (Setup → luneo-wm → Input to turn it off).
+- **Window headers**: a slim bar above each window shows the folder it works in (its agent's,
+  its terminal's, from its title or open files; Folder › picks one by hand), git, the folder's
+  notes and the agent's state. The pointer on it opens the notes, + Note, Folder › and Move ›;
+  holding Super shows the buttons in every bar (docs/r3-window-header.md).
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;

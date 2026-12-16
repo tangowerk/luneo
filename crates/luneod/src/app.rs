@@ -112,6 +112,10 @@ pub enum Role {
     World(String),
     /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
     FileChooser(String),
+    /// The drop-down under a window header on an output (R3, crate::header::drop).
+    HeaderDrop(String),
+    /// A note being written, on an output (R3, crate::header::note).
+    NoteEdit(String),
 }
 
 /// The shell role object of a surface.

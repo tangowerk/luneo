@@ -1,7 +1,8 @@
 //! Notes and a list per workspace (B-131, `workspace.note`, `workspace.list`; agents write them
 //! through MCP). They are kept under the workspace's folder (its name), else `#<id>`, in
-//! `$XDG_STATE_HOME/luneo/workspace-notes.json`. R3 (SPEC 2026-12-16) shows them in the header
-//! above each window; until then the palette lists them.
+//! `$XDG_STATE_HOME/luneo/workspace-notes.json`. The window headers (R3, crate::header) show the
+//! notes of their window's folder; without a workspace given, a note goes to the focused window's
+//! folder.
 
 use std::collections::HashMap;
 
@@ -122,6 +123,8 @@ pub(crate) fn merge_notes(all: &mut HashMap<String, Notes>, key: &str, old: Note
 }
 
 fn save_notes(app: &mut App) {
+    // The headers count each folder's notes (R3).
+    crate::header::changed(app);
     let all = notes(app).clone();
     let path = notes_path();
     if let Some(d) = path.parent() {
@@ -135,8 +138,12 @@ fn save_notes(app: &mut App) {
     }
 }
 
-/// The key of the workspace the active monitor shows: its folder, else `#<id>`.
+/// Where a note goes by default: the folder the focused window's header shows (R3), else the
+/// workspace the active monitor shows (its folder, else `#<id>`).
 pub fn focused_key(app: &App) -> Option<String> {
+    if let Some(f) = crate::header::drawn(app, app.core.wm.focus.0).and_then(|b| b.folder.clone()) {
+        return Some(f);
+    }
     let ws = app.core.wm.focus.1;
     (ws != 0).then(|| key(app, ws))
 }

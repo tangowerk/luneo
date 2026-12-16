@@ -24,6 +24,8 @@ pub enum DirFor {
     Ws(u32),
     /// A window (luneo-wm id): Enter moves it to that folder's workspace (window.move).
     Window(u32),
+    /// A window's folder as its header shows it (R3, window.folder).
+    WinFolder(u32),
 }
 
 /// Opens the panel's folder mode for `what` (an open panel switches to it).
@@ -91,7 +93,7 @@ fn target(app: &App) -> Option<DirFor> {
     let t = app.ui.pal.dir_for.unwrap_or(DirFor::Ws(st.focus.1));
     match t {
         DirFor::Ws(id) => st.workspaces.iter().any(|i| i.id == id).then_some(t),
-        DirFor::Window(id) => st.windows.iter().any(|w| w.id == id).then_some(t),
+        DirFor::Window(id) | DirFor::WinFolder(id) => st.windows.iter().any(|w| w.id == id).then_some(t),
     }
 }
 
@@ -100,6 +102,7 @@ fn own_ws(app: &App, t: DirFor) -> u32 {
     match t {
         DirFor::Ws(id) => id,
         DirFor::Window(id) => app.core.wm.windows.iter().find(|w| w.id == id).map_or(0, |w| w.workspace),
+        DirFor::WinFolder(_) => 0,
     }
 }
 
@@ -115,6 +118,12 @@ fn hint(app: &App, t: Option<DirFor>) -> String {
             let what = w.map(|w| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() }).unwrap_or_default();
             let what: String = what.chars().take(40).collect();
             format!("Move {what} to a workspace: pick or type a path (~/…)")
+        }
+        Some(DirFor::WinFolder(id)) => {
+            let w = st.windows.iter().find(|w| w.id == id);
+            let what = w.map(|w| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() }).unwrap_or_default();
+            let what: String = what.chars().take(40).collect();
+            format!("Folder of {what}: pick one or type a path (~/…)")
         }
         None => "No such workspace or window any more".into(),
     }
@@ -141,6 +150,7 @@ fn pick(t: DirFor, dir: &str) -> super::Run {
     match t {
         DirFor::Ws(id) => call("workspace.dir", json!({ "workspace": id, "dir": dir })),
         DirFor::Window(id) => call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": dir })),
+        DirFor::WinFolder(id) => call("window.folder", json!({ "address": format!("0x{id:x}"), "dir": dir })),
     }
 }
 
@@ -172,7 +182,22 @@ fn list(app: &App, t: DirFor) -> Vec<Entry> {
     // The workspaces with windows or a folder: a window moves onto one, a workspace on the same
     // folder merges.
     let used = |id: u32| st.windows.iter().any(|w| w.workspace == id);
-    for i in st.workspaces.iter().filter(|i| !i.name.is_empty() || used(i.id)) {
+    // A window's folder: the folders other windows' headers show come first.
+    if let DirFor::WinFolder(id) = t {
+        let mut shown: Vec<String> = st
+            .windows
+            .iter()
+            .filter(|w| w.id != id)
+            .filter_map(|w| crate::header::drawn(app, w.id).and_then(|b| b.folder.clone()))
+            .collect();
+        shown.sort();
+        shown.dedup();
+        for d in shown {
+            v.push(dir_entry(t, &d, format!("{d} · another window works there")));
+            seen.push(d);
+        }
+    }
+    for i in st.workspaces.iter().filter(|i| !matches!(t, DirFor::WinFolder(_)) && (!i.name.is_empty() || used(i.id))) {
         if i.id == own {
             // Its own folder isn't on offer again.
             if wsdir::is_dir(&i.name) {
@@ -187,7 +212,7 @@ fn list(app: &App, t: DirFor) -> Vec<Entry> {
             }
             DirFor::Ws(_) if wsdir::is_dir(&i.name) => (shown(&i.name, i.slot), pick(t, &i.name)),
             // A workspace without a folder can't be picked as one.
-            DirFor::Ws(_) => continue,
+            DirFor::Ws(_) | DirFor::WinFolder(_) => continue,
         };
         let merge = if matches!(t, DirFor::Ws(_)) { " · the workspaces merge" } else { "" };
         let where_ = if wsdir::is_dir(&i.name) { i.name.clone() } else { "no folder".into() };

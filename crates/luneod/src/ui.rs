@@ -52,6 +52,8 @@ pub struct Ui {
     pub saver: crate::saver::State,
     /// Notes and lists per workspace (B-131).
     pub notes: crate::wsnotes::State,
+    /// Window headers (R3).
+    pub header: crate::header::State,
     /// The portal's file chooser (B-173).
     pub fc: crate::filechooser::State,
     pub files: crate::files::State,
@@ -178,8 +180,10 @@ pub fn redraw(app: &mut App, role: &Role) {
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
-        // Drawn by their owner when what they show changes (none since R1).
-        Role::World(..) => {}
+        // Drawn by their owner when what they show changes: the headers (R3).
+        Role::World(..) => crate::header::redraw(app, role),
+        Role::NoteEdit(..) => crate::header::note::configured(app),
+        Role::HeaderDrop(..) => crate::header::drop::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -629,6 +633,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             run_menu(app);
         }
         Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
+        Hit::Header(..) | Hit::HeaderBar(_) | Hit::HeaderNote(..) | Hit::HeaderSession(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
@@ -849,6 +854,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::winpill::input(app, &ev) {
+        return;
+    }
+    if crate::header::note::input(app, &ev) || crate::header::input(app, &ev) {
         return;
     }
     match ev {

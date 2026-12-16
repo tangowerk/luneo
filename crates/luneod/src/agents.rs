@@ -24,7 +24,7 @@ use crate::items::{Item, Kind, Target, Urgency};
 use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Phase {
     Working,
     NeedsYou,
@@ -393,6 +393,8 @@ pub fn scan(app: &mut App, notify: bool) {
         crate::card::refresh(app);
     }
     crate::winpill::changed(app);
+    // Headers show each window's agent (R3; they repaint only what differs).
+    crate::header::changed(app);
     crate::state::touch(app);
 }
 

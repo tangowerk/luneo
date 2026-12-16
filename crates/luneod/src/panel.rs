@@ -145,6 +145,12 @@ pub enum Hit {
     PairYes,
     PairNo,
     KeepRevert,
+    /// A window header (R3): a button (window id), the bar itself, a note in its drop-down
+    /// (window id, note id), the agent's session (pid).
+    Header(u32, crate::header::draw::Btn),
+    HeaderBar(u32),
+    HeaderNote(u32, u64),
+    HeaderSession(i64),
 }
 
 /// Per-row interaction state of the feed (keyboard).

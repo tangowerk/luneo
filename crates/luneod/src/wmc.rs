@@ -69,8 +69,8 @@ const WS_GUEST: u32 = 1;
 const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
-/// The luneo_wm_v1 version luneod speaks (v18 started over without islands).
-pub const VERSION: u32 = 18;
+/// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
+pub const VERSION: u32 = 19;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -92,6 +92,8 @@ pub struct Window {
     pub handles: Vec<String>,
     /// Its content type says game (window_flags bit 16, W10b).
     pub game: bool,
+    /// luneo-wm shows its header above it (window_flags bit 32, v19, R3).
+    pub header: bool,
 }
 
 #[derive(Default)]
@@ -173,6 +175,7 @@ const FLAG_FULLSCREEN: u32 = 2;
 const FLAG_MAXIMIZED: u32 = 4;
 const FLAG_MINIMIZED: u32 = 8;
 const FLAG_GAME: u32 = 16;
+const FLAG_HEADER: u32 = 32;
 
 /// A window's states from its window_flags.
 fn apply_flags(w: &mut Window, flags: u32) {
@@ -181,6 +184,7 @@ fn apply_flags(w: &mut Window, flags: u32) {
     w.maximized = flags & FLAG_MAXIMIZED != 0;
     w.minimized = flags & FLAG_MINIMIZED != 0;
     w.game = flags & FLAG_GAME != 0;
+    w.header = flags & FLAG_HEADER != 0;
 }
 
 /// Whether the window with this address (`0x<id>`) is minimized.
@@ -526,6 +530,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. } | ev::Event::ClaimDone { .. }
                 | ev::Event::TestSeat { .. }
                 | ev::Event::KeyboardRouted { .. }
+                | ev::Event::SuperHeld { .. }
         ) {
             st.batch_events += 1;
         }
@@ -630,6 +635,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::corners::wm_changed(app);
                 crate::games::sync(app);
+                crate::header::changed(app);
                 // The panel's side column and the palette list minimized windows.
                 if std::mem::take(&mut app.core.wm.minimized_changed) {
                     crate::minimize::refresh(app);
@@ -651,6 +657,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::winpill::geometry_changed(app);
             }
             ev::Event::WindowUrgent { .. } => {}
+            ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
             ev::Event::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
                     w.handles.push(handle);

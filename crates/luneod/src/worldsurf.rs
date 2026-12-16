@@ -1,7 +1,7 @@
 //! World surfaces (W3, luneo_world_surface_v1): luneod's own surfaces that luneo-wm places in the
-//! world, so they move with the windows exactly (on the map too). Nothing uses them since the
-//! islands went (R1, SPEC 2026-12-16): the island column, halos, lines and sky were drawn this
-//! way. R3's header above each window (SPEC 2026-12-16) is meant to use them again.
+//! world, so they move with the windows exactly (on the map too). The window headers (R3,
+//! crate::header) are world surfaces luneo-wm keeps above their windows (set_header, v19); the
+//! islands' column, halos, lines and sky were drawn this way until R1.
 
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use wayland_client::protocol::wl_surface::WlSurface;
