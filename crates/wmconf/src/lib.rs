@@ -8,6 +8,8 @@
 //!   workspace, an output, fullscreen, floating, a size, Super keys or tearing.
 //! - `[games]`: only `tearing` (W10c); the section is luneod's (game mode), its other keys are
 //!   left to luneod.
+//! - `[focus]`: grey/darker inactive windows and the focus flash (B-152); luneod's section too
+//!   (Setup → Desktop → Focus), its other keys are left to luneod.
 //!
 //! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
 //! migration from `[hypr]`). Only these sections are read: every other section of the file is
@@ -39,6 +41,32 @@ pub struct WmConfig {
     pub window_rules: Vec<WindowRule>,
     #[serde(default)]
     pub games: Games,
+    #[serde(default)]
+    pub focus: Focus,
+}
+
+/// `[focus]` as far as luneo-wm reads it (B-152; luneod owns the section).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Focus {
+    /// Windows without the focus towards grey, percent (fullscreen ones keep their colours).
+    pub gray: u8,
+    /// Windows without the focus darker, percent.
+    pub dark: u8,
+    /// The window that gets the focus lights up briefly.
+    pub flash: bool,
+    /// How light, percent.
+    pub flash_pct: u8,
+    /// For how long (ms).
+    pub flash_ms: u32,
+}
+
+impl Default for Focus {
+    /// KC's choice of 2026-12-05 (B-099): grey, not darker, a 20 % flash for 100 ms.
+    fn default() -> Self {
+        Focus { gray: 100, dark: 0, flash: true, flash_pct: 20, flash_ms: 100 }
+    }
 }
 
 /// `[games]` as far as luneo-wm reads it (luneod owns the section and its other keys).

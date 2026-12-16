@@ -661,12 +661,14 @@ impl Wm {
         if self.focused == id {
             return;
         }
+        let coloured = self.focused.or_else(|| self.history.last().copied());
         self.focused = id;
         self.focus_dirty = true;
         let Some(id) = id else {
             crate::proto::changed(self);
             return;
         };
+        crate::look::focus_changed(self, id, coloured);
         self.history.retain(|h| *h != id);
         self.history.push(id);
         self.set_urgent(id, false);

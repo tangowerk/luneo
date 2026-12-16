@@ -1032,6 +1032,13 @@ impl Config {
             look: self.look.clone(),
             window_rules: self.window_rule.clone(),
             games: luneo_wmconf::Games { tearing: self.games.tearing },
+            focus: luneo_wmconf::Focus {
+                gray: self.focus.gray,
+                dark: self.focus.dark,
+                flash: self.focus.flash,
+                flash_pct: self.focus.flash_pct,
+                flash_ms: self.focus.flash_ms,
+            },
         }
     }
 

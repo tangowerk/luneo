@@ -46,8 +46,6 @@ pub struct Ui {
     pub music: crate::music::State,
     /// Chats mode (B-116).
     pub chats: crate::chats::Ui,
-    /// Focus effects (B-099).
-    pub focusfx: crate::focusfx::State,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
     /// Notes and lists per workspace (B-131).
@@ -176,7 +174,6 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Card | Role::Catcher => card::redraw(app),
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
-        Role::Flash => crate::focusfx::redraw(app),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),

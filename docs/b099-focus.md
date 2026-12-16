@@ -20,3 +20,15 @@ configurable in luneo.
   `flash_ms`; Hyprland fades it in and out (layer rule `luneo-flash`).
 - Checked live 2026-12-05: after `reloadshaders` inactive windows (kitty, a C64 emulator) turned
   grey, the focused one kept its colours. The flash needs a real focus change (KC).
+
+## On luneo-wm (B-152, 2026-12-16)
+
+luneo-wm draws all of it from `[focus]` (it reads `gray`, `dark`, `flash`, `flash_pct`, `flash_ms`;
+wmconf `Focus`, the section stays luneod's): one shader with the rounded corners (crates/wm look.rs).
+KC's choices: fullscreen windows keep their colours (videos, games, direct scanout), the change is
+instant (no fade), the flash stays. In colour is the focused window, else the last focused one (the
+panel or another layer with the keyboard doesn't grey everything); giving the keyboard back to the same
+window doesn't flash. Setup → Effects: grey (0/25/50/75/100 %), darker (0–50 %), flash on/off; flash
+strength and time only in luneo.toml. luneod's flash layer surface (`luneo_flash`) is gone.
+Guest-checked: inactive window black and white, focused in colour, flash (40 %, 4 s) on a focus change
+and off afterwards, colours kept while the panel is open, no flash when it closes.

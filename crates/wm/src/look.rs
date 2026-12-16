@@ -1,9 +1,11 @@
 //! luneo.toml `[look]` (W8): gaps between tiles (wspaces.rs), rounded window corners, a window
-//! darkened behind its modal dialog, windows fading in and out.
+//! darkened behind its modal dialog, windows fading in and out; `[focus]` (B-152): windows without
+//! the focus grey and/or darker (fullscreen ones keep their colours), the window that gets the
+//! focus lights up for `flash_ms`. The change is instant (KC 2026-12-16).
 //!
-//! Corners and dimming are one texture shader over a window's surfaces (`Clip`): it cuts the
-//! surfaces to the window geometry with rounded corners and darkens them. A window that needs
-//! neither keeps Smithay's own shader (and direct scanout). Fading is the elements' alpha; a
+//! Corners, dimming, grey and the flash are one texture shader over a window's surfaces (`Clip`):
+//! it cuts the surfaces to the window geometry with rounded corners and recolours them. A window
+//! that needs none of it keeps Smithay's own shader (and direct scanout). Fading is the elements' alpha; a
 //! closing window's last texture (kept while it is drawn, `Last`: a client that quits takes its
 //! buffers along first) fades out where it was (`Ghost`). Nothing here animates
 //! at rest: fades ask for frames only while they run.
@@ -46,13 +48,19 @@ uniform float tint;
 uniform vec4 clip;
 uniform float radius;
 uniform float dim;
+uniform float gray;
+uniform float light;
 
 void main() {
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
     color = vec4(color.rgb, 1.0);
 #endif
+    // Premultiplied: grey keeps the luma, the flash goes towards white as far as alpha reaches.
+    float luma = dot(color.rgb, vec3(0.2126, 0.7152, 0.0722));
+    color.rgb = mix(color.rgb, vec3(luma), gray);
     color.rgb *= 1.0 - dim;
+    color.rgb = mix(color.rgb, vec3(color.a), light);
     // Distance outside the rounded rectangle (negative inside), half a pixel of antialiasing.
     vec2 p = gl_FragCoord.xy;
     vec2 c = clamp(p, clip.xy + radius, clip.zw - radius);
@@ -73,13 +81,15 @@ pub struct Look {
     /// with: a new look (dimmed, another radius) is a new id, so damage tracking redraws them.
     /// Per window: (Smithay's surface id, our id, look key); rebuilt at each draw, so ids of
     /// surfaces no longer drawn (a destroyed subsurface) go away.
-    ids: HashMap<u32, Vec<(Id, Id, (u32, u32))>>,
+    ids: HashMap<u32, Vec<(Id, Id, (u32, u32, u32, u32))>>,
     /// Windows fading in: since when.
     fades: HashMap<u32, Instant>,
     /// Each window's last drawn picture (its main surface): what fades out when it closes. A
     /// client that quits takes its buffers along before luneo-wm hears the window is gone.
     last: HashMap<u32, Last>,
     ghosts: Vec<Ghost>,
+    /// The window lit by the focus flash, and since when.
+    flash: Option<(u32, Instant)>,
 }
 
 /// A window's main surface as last drawn: the texture (shared with Smithay's surface state, no
@@ -192,8 +202,13 @@ fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
             return Some(p.clone());
         }
     }
-    let uniforms =
-        [UniformName::new("clip", UniformType::_4f), UniformName::new("radius", UniformType::_1f), UniformName::new("dim", UniformType::_1f)];
+    let uniforms = [
+        UniformName::new("clip", UniformType::_4f),
+        UniformName::new("radius", UniformType::_1f),
+        UniformName::new("dim", UniformType::_1f),
+        UniformName::new("gray", UniformType::_1f),
+        UniformName::new("light", UniformType::_1f),
+    ];
     match renderer.compile_custom_texture_shader(SHADER, &uniforms) {
         Ok(p) => {
             wm.look.program = Some((ctx, p.clone()));
@@ -217,9 +232,11 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     let win = wm.win_by_window(window).map(|w| (w.id, w.fullscreen, w.dimmed));
     let (id, fullscreen, dimmed) = win.unwrap_or((0, false, false));
     let alpha = alpha_in(wm, id);
+    let tone = tone(wm, id, fullscreen);
     let look = &wm.conf.cur.look;
     let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os };
-    let dim = if dimmed { look.dim_strength as f32 } else { 0.0 };
+    let modal = if dimmed { look.dim_strength as f32 } else { 0.0 };
+    let dim = 1.0 - (1.0 - modal) * (1.0 - tone.dark);
     let surface = &surface;
     let geo = window.geometry();
     let mut out: Vec<Clip> = PopupManager::popups_for_surface(surface)
@@ -243,7 +260,7 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         remember(wm, renderer, id, window);
     }
     // Without a window of ours (id 0) there is nothing to key ids by: drawn plain.
-    if (radius <= 0.0 && dim <= 0.0) || id == 0 {
+    if (radius <= 0.0 && dim <= 0.0 && tone.gray <= 0.0 && tone.light <= 0.0) || id == 0 {
         wm.look.ids.remove(&id);
         out.extend(elems.into_iter().map(Clip::plain));
         return out;
@@ -256,7 +273,7 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     let frame_size = Size::<i32, Logical>::from((geo.size.w, geo.size.h + hh));
     let geo_phys = Rectangle::new(at + frame_loc.to_physical_precise_round(os), frame_size.to_physical_precise_round(os));
     // Logical radius: a window drawn on outputs of different scales keeps its ids.
-    let key = ((radius / os * 16.0).round() as u32, (dim * 1000.0) as u32);
+    let key = ((radius / os * 16.0).round() as u32, (dim * 1000.0) as u32, (tone.gray * 1000.0) as u32, (tone.light * 1000.0) as u32);
     let before = wm.look.ids.remove(&id).unwrap_or_default();
     let mut now = Vec::with_capacity(elems.len());
     for e in elems {
@@ -268,10 +285,71 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         };
         now.push((sid, cid.clone(), key));
         let own = e.geometry(Scale::from(os));
-        out.push(Clip { inner: e, look: Some(Shade { id: cid, own, clip: geo_phys, radius: radius as f32, dim, program: program.clone() }) });
+        out.push(Clip {
+            inner: e,
+            look: Some(Shade {
+                id: cid,
+                own,
+                clip: geo_phys,
+                radius: radius as f32,
+                dim,
+                gray: tone.gray,
+                light: tone.light,
+                program: program.clone(),
+            }),
+        });
     }
     wm.look.ids.insert(id, now);
     out
+}
+
+/// How `[focus]` recolours a window: grey and darker without the focus, light while it flashes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Tone {
+    gray: f32,
+    dark: f32,
+    light: f32,
+}
+
+/// The window that shows its colours: the focused one, else the last focused (the keyboard on
+/// the panel or a layer keeps it in colour).
+fn coloured(wm: &Wm) -> Option<u32> {
+    wm.focused.or_else(|| wm.history.last().copied())
+}
+
+fn tone(wm: &Wm, id: u32, fullscreen: bool) -> Tone {
+    let f = &wm.conf.cur.focus;
+    if id == 0 || fullscreen {
+        return Tone::default();
+    }
+    if coloured(wm) == Some(id) {
+        let lit = wm.look.flash.is_some_and(|(w, t)| w == id && t.elapsed() < flash_time(wm));
+        return Tone { light: if lit { f.flash_pct.min(100) as f32 / 100.0 } else { 0.0 }, ..Tone::default() };
+    }
+    Tone { gray: f.gray.min(100) as f32 / 100.0, dark: f.dark.min(100) as f32 / 100.0, light: 0.0 }
+}
+
+fn flash_time(wm: &Wm) -> Duration {
+    Duration::from_millis(wm.conf.cur.focus.flash_ms.max(30) as u64)
+}
+
+/// The keyboard went to window `id` (`prev`: the window in colour before): colours change at the
+/// next frame, a window new in colour flashes (not after the panel gave the keyboard back).
+pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
+    let f = &wm.conf.cur.focus;
+    if prev == Some(id) || !f.flash || f.flash_pct == 0 || wm.win(id).is_none_or(|w| w.fullscreen) {
+        return;
+    }
+    let start = Instant::now();
+    wm.look.flash = Some((id, start));
+    // The frame after the flash shows the window plain again (nothing else asks for one).
+    let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(flash_time(wm)), move |_, _, wm| {
+        if wm.look.flash.is_some_and(|(w, t)| w == id && t == start) {
+            wm.look.flash = None;
+            wm.schedule_redraw();
+        }
+        smithay::reexports::calloop::timer::TimeoutAction::Drop
+    });
 }
 
 /// Forgets a closed window's ids and fade.
@@ -388,7 +466,7 @@ pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, 
             let shade = program.clone().filter(|_| g.radius > 0.0).map(|program| {
                 let own = e.geometry(Scale::from(os));
                 let clip = Rectangle::new(geo_at, l.geo.to_physical_precise_round(os));
-                Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, program }
+                Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, gray: 0.0, light: 0.0, program }
             });
             Clip { inner: e, look: shade }
         })
@@ -414,6 +492,8 @@ struct Shade {
     clip: Rectangle<i32, Physical>,
     radius: f32,
     dim: f32,
+    gray: f32,
+    light: f32,
     program: GlesTexProgram,
 }
 
@@ -487,7 +567,13 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Clip<E> {
         let radius = radius.min((rect[2] - rect[0]) / 2.0).min((rect[3] - rect[1]) / 2.0).max(0.0);
         frame.override_default_tex_program(
             s.program.clone(),
-            vec![Uniform::new("clip", rect), Uniform::new("radius", radius), Uniform::new("dim", s.dim)],
+            vec![
+                Uniform::new("clip", rect),
+                Uniform::new("radius", radius),
+                Uniform::new("dim", s.dim),
+                Uniform::new("gray", s.gray),
+                Uniform::new("light", s.light),
+            ],
         );
         let res = self.inner.draw(frame, src, dst, damage, &[]);
         frame.clear_tex_program_override();

@@ -100,8 +100,6 @@ pub enum Role {
     BtPrompt(String),
     /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(String, u8),
-    /// Light flash over the window that got the focus (B-099).
-    Flash,
     /// Screensaver of an output (B-059).
     Saver(String),
     /// A surface luneo-wm places in the world (W3, crate::worldsurf).
