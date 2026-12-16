@@ -1,5 +1,8 @@
 # Window pill (B-114, 2026-12-08)
 
+> History: removed in R3 (2026-12-16, KC): the bar above each window (docs/r3-window-header.md)
+> replaced the pill and its card (Super+I, `window.info`); `[desktop] window_pill` is retired.
+
 The title bar, rethought (mockup `mockups/window-pill`, KC chose variant A).
 
 - Revised the same day (KC): every visible window carries its own pill, permanently, in its top

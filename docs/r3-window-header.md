@@ -57,3 +57,7 @@ a workspace goes to the focused window's folder.
   "needs you"; switching `[desktop] window_header` off and on gives the windows their 22 px back
   and takes them again. luneod idle: 0 commits and ~0.4 context switches/s over 10 s with three
   bars.
+
+## The window pill is gone
+KC (2026-12-16): the bar replaces the window pill (B-114) entirely: winpill.rs, its card
+(Super+I, `window.info`) and `[desktop] window_pill` (retired key) were removed.

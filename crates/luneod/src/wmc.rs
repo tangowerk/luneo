@@ -571,23 +571,18 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 if new {
                     app.core.wm.windows_changed = true;
-                    crate::winpill::changed(app);
                 } else {
-                    crate::winpill::title_changed(app, &format!("0x{id:x}"));
                 }
             }
             ev::Event::WindowPlace { id, x, y, width, height } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.place = (x, y, width, height);
-                    // Window pills follow moves on this event (no poll).
-                    crate::winpill::geometry_changed(app);
                 }
             }
             ev::Event::WindowState { id, floating, fullscreen } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
                     w.floating = floating != 0;
                     w.fullscreen = fullscreen != 0;
-                    crate::winpill::changed(app);
                 }
             }
             ev::Event::WindowClosed { id } => {
@@ -597,23 +592,15 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.windows.retain(|w| w.id != id);
                 st.recent.retain(|w| *w != id);
                 st.windows_changed = true;
-                crate::winpill::changed(app);
             }
             ev::Event::Focus { window, workspace } => {
-                let moved = st.focus != (window, workspace);
                 focused(st, window, workspace);
-                if moved && window != 0 {
-                    crate::winpill::focused(app, &format!("0x{window:x}"));
-                } else if moved {
-                    crate::winpill::changed(app);
-                }
             }
             ev::Event::MapState { open } => {
                 if st.map != (open != 0) {
                     st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
                 }
                 st.map = open != 0;
-                crate::winpill::changed(app);
             }
             ev::Event::BindPressed { id } => binds::run_bind(app, id, true),
             // Matched against the bind the recording was started by (dictate keeps its id).
@@ -654,7 +641,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                 // screenshots follow it.
                 app.output = Some(output.clone());
                 app.core.wm.camera = (output, x, y, width, height);
-                crate::winpill::geometry_changed(app);
             }
             ev::Event::WindowUrgent { .. } => {}
             ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
@@ -670,7 +656,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                         st.minimized_changed = true;
                     }
                     apply_flags(w, flags);
-                    crate::winpill::changed(app);
                 }
             }
             ev::Event::Pointer { output, x, y, world_x, world_y } => {

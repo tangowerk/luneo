@@ -104,10 +104,6 @@ pub enum Role {
     Flash,
     /// Screensaver of an output (B-059).
     Saver(String),
-    /// Window pill of an output: the focused window there (B-114).
-    WinPill(String),
-    /// The window pill's card: details and window actions (B-114).
-    WinCard(String),
     /// A surface luneo-wm places in the world (W3, crate::worldsurf).
     World(String),
     /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
@@ -1155,7 +1151,6 @@ impl App {
                         app.redraw(&role);
                     }
                 }
-                crate::winpill::image_done(app);
                 crate::filechooser::image_done(app);
                 TimeoutAction::Drop
             });
@@ -1315,7 +1310,6 @@ impl App {
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
             Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
-            Role::WinPill(_) | Role::WinCard(_) => crate::winpill::redraw(self, role),
             _ => ui::redraw(self, role),
         }
     }

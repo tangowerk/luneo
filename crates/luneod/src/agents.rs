@@ -392,7 +392,6 @@ pub fn scan(app: &mut App, notify: bool) {
     if changed && crate::card::is_open(app) {
         crate::card::refresh(app);
     }
-    crate::winpill::changed(app);
     // Headers show each window's agent (R3; they repaint only what differs).
     crate::header::changed(app);
     crate::state::touch(app);
@@ -624,7 +623,6 @@ pub fn client_gone(app: &mut App, client: u64) {
     let h = held(app);
     app.core.agents.asks.retain(|a| a.client != client);
     restore(app, h);
-    crate::winpill::changed(app);
     crate::state::touch(app);
     if n != app.core.agents.asks.len() && crate::card::is_open(app) {
         crate::card::refresh(app);

@@ -604,11 +604,6 @@ desc = "Minimize window"
 luneo = "minimize"
 
 [[bind]]
-keys = "SUPER + I"
-desc = "Window card (details and actions)"
-luneo = "run window.info"
-
-[[bind]]
 keys = "CTRL + ALT + DELETE"
 desc = "Close all windows"
 luneo = "run panel.show mode=menu 'query=\"Close all\"'"
