@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – R3 window header</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --ui: "Adwaita Sans", sans-serif;
+}
+body.ember { --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d; --on-accent: #000; --warn: #d35f5f; --ok: #8ec07c;
+  --wait: #e6c20d; --win: rgba(10,10,10,.97); --blur: none; }
+body.lunar { --surface: #17181b; --surface-2: #1e1f23; --surface-hi: #2a2c31; --line: #2c2e33; --line-strong: #3b3e44;
+  --text: #e6e6e3; --muted: #8d8f94; --faint: #6e7177; --accent: #c9d3e6; --on-accent: #101114; --warn: #e5826b; --ok: #a7c4a0;
+  --wait: #e6d08a; --win: rgba(23,24,27,.98); --blur: none; }
+body.glass { --surface: rgba(24,26,34,.58); --surface-2: rgba(255,255,255,.06); --surface-hi: rgba(255,255,255,.12);
+  --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.16); --text: #f2f3f7; --muted: #a4a9b6; --faint: #7a8090;
+  --accent: #8fb0ff; --on-accent: #0c1020; --warn: #ff8a78; --ok: #8fe0b0; --wait: #ffe08a; --win: rgba(16,18,24,.92);
+  --blur: blur(18px); }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; align-items: center; padding: 8px 16px;
+  background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .lbl { color: #888; margin-right: 4px; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 32px; }
+.v h2 { font: 600 15px var(--ui); color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1280px; line-height: 1.5; }
+.v p b { color: #ddd; }
+
+.screen { position: relative; width: 1280px; height: 600px; background: #303640 url(../m1/wall.jpg) center/cover;
+  overflow: hidden; font-family: var(--font); color: var(--text); }
+.tile { position: absolute; display: flex; flex-direction: column; }
+.app { flex: 1; min-height: 0; overflow: hidden; background: var(--win); backdrop-filter: var(--blur); font-size: 12px;
+  line-height: 1.55; padding: 10px 14px; color: var(--text); }
+.app .dim { color: var(--muted); } .app .acc { color: var(--accent); } .app .ok { color: var(--ok); }
+.app.web { background: #f3f1ec; color: #333; font-family: var(--ui); padding: 0; }
+.app.web .bar { height: 30px; background: #e3e0d8; display: flex; align-items: center; padding: 0 10px; font-size: 12px; color: #666; }
+.app.web .pg { padding: 16px 20px; font-size: 14px; line-height: 1.5; }
+.app.web .pg h4 { margin: 0 0 8px; font-size: 18px; }
+
+.rest { display: contents; }
+.hd { z-index: 5; }
+.dot + span { margin-left: 5px; }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.working { background: var(--accent); }
+.dot.waiting { background: var(--wait); }
+.dot.idle { background: var(--faint); }
+.w-working { color: var(--accent); } .w-waiting { color: var(--wait); } .w-idle { color: var(--muted); }
+.k { color: var(--muted); }
+.sep-dot { color: var(--faint); }
+.git .ch { color: var(--wait); } .git .up { color: var(--muted); }
+.btn { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; height: 18px; border-radius: 4px;
+  background: var(--surface-hi); color: var(--text); font-size: 11px; white-space: nowrap; cursor: default; }
+.btn:hover { background: var(--accent); color: var(--on-accent); }
+.btn .kbd { color: var(--muted); font-size: 10px; }
+.note { background: #e8d36a; color: #2b2610; font: 12px var(--font); padding: 8px 10px 6px; border-radius: 2px; line-height: 1.4;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35); white-space: pre-wrap; }
+.note .age { color: #7a6c2a; font-size: 10px; margin-top: 4px; }
+
+/* ---------- A · bar: the header is part of the frame ---------- */
+.A .tile { border: 2px solid var(--line-strong); border-radius: 8px; overflow: visible; }
+.A .tile.focus { border-color: var(--accent); }
+.A .tile > .app { border-radius: 0 0 6px 6px; }
+.A .hd { height: 22px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--surface);
+  backdrop-filter: var(--blur); border-bottom: 1px solid var(--line); border-radius: 6px 6px 0 0; font-size: 11.5px;
+  white-space: nowrap; position: relative; }
+.A .hd .fold { font-weight: 700; }
+.A .tile.focus .hd .fold { color: var(--accent); }
+.A .hd .sp { flex: 1; }
+.A .hd .acts { display: none; gap: 4px; }
+.A .drop { display: none; position: absolute; top: 22px; right: -2px; width: 330px; z-index: 10; background: var(--surface);
+  backdrop-filter: var(--blur); border: 1px solid var(--line-strong); border-top: 0; border-radius: 0 0 8px 8px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.5); padding: 8px 10px 10px; font-size: 12px; }
+.A .drop .row { display: flex; align-items: center; justify-content: space-between; height: 26px; }
+.A .drop .row + .row { border-top: 1px solid var(--line); }
+.A .drop .notes { display: flex; flex-direction: column; gap: 6px; margin: 2px 0 8px; }
+body.hover .A .tile.m .drop { display: block; }
+body.super .A .hd .acts { display: flex; }
+body.super .A .hd .rest, body.super .A .hd .rest * { display: none; }
+
+/* ---------- B · label in the gap: no bar, text over the wallpaper ---------- */
+.B .hd { height: 22px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 4px 2px; font-size: 11.5px;
+  white-space: nowrap; text-shadow: 0 1px 3px rgba(0,0,0,.9), 0 0 8px rgba(0,0,0,.6); color: var(--text); position: relative; }
+.B .hd .fold { font-weight: 700; }
+.B .tile.focus .hd .fold { color: var(--accent); }
+.B .tile > .app { border: 2px solid var(--line-strong); border-radius: 8px; }
+.B .tile.focus > .app { border-color: var(--accent); }
+.B .hd .sp { flex: 1; }
+.B .hd .acts { display: none; gap: 4px; text-shadow: none; }
+.B .card { display: none; position: absolute; top: 24px; left: 0; z-index: 10; width: 300px; background: var(--surface);
+  backdrop-filter: var(--blur); border: 1px solid var(--line-strong); border-radius: 10px; padding: 10px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.55); font-size: 12px; text-shadow: none; }
+.B .card .ttl { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+.B .card .notes { display: flex; flex-direction: column; gap: 6px; }
+body.hover .B .tile.m .acts { display: flex; }
+body.hover .B .tile.m .rest, body.hover .B .tile.m .rest * { display: none; }
+body.hover .B .tile.m .card { display: block; }
+body.super .B .hd .acts { display: flex; }
+body.super .B .hd .rest, body.super .B .hd .rest * { display: none; }
+
+/* ---------- C · chips: every part of the header is its own button ---------- */
+.C .tile { border: 2px solid var(--line-strong); border-radius: 8px; }
+.C .tile.focus { border-color: var(--accent); }
+.C .tile > .app { border-radius: 0 0 6px 6px; }
+.C .hd { height: 22px; flex: none; display: flex; align-items: center; gap: 3px; padding: 0 2px; background: var(--surface-2);
+  backdrop-filter: var(--blur); border-radius: 6px 6px 0 0; font-size: 11px; white-space: nowrap; position: relative; }
+.C .chip { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 7px; border-radius: 4px;
+  background: var(--surface); }
+.C .chip.fold { font-weight: 700; }
+.C .tile.focus .chip.fold { background: var(--accent); color: var(--on-accent); }
+.C .tile.focus .chip.fold .k { color: var(--on-accent); opacity: .7; }
+.C .chip.hot { outline: 1px solid var(--accent); }
+.C .sp { flex: 1; }
+.C .chip .cv { color: var(--faint); font-size: 9px; display: none; }
+.C .menu { display: none; position: absolute; top: 22px; z-index: 10; width: 280px; background: var(--surface);
+  backdrop-filter: var(--blur); border: 1px solid var(--line-strong); border-radius: 0 0 8px 8px; padding: 6px;
+  box-shadow: 0 10px 28px rgba(0,0,0,.55); font-size: 12px; }
+.C .menu .it { display: flex; justify-content: space-between; padding: 4px 8px; border-radius: 4px; }
+.C .menu .it.sel { background: var(--surface-hi); }
+.C .menu .hdr { color: var(--muted); font-size: 10.5px; padding: 4px 8px 2px; }
+.C .menu .notes { display: flex; flex-direction: column; gap: 6px; padding: 4px 4px 6px; }
+body.hover .C .tile.m .chip .cv { display: inline; }
+body.hover .C .tile.m .menu { display: block; }
+body.hover .C .tile.m .chip.notes { outline: 1px solid var(--accent); }
+body.super .C .chip .cv { display: inline; }
+body.super .C .chip .kh { display: inline; }
+.C .chip .kh { display: none; color: var(--accent); font-size: 10px; }
+.C .tile.focus .chip.fold .kh { color: var(--on-accent); }
+</style>
+</head>
+<body class="ember rest">
+<header class="ctl">
+  <span class="lbl">Theme</span>
+  <button data-g="theme" data-v="ember" class="on">Ember</button>
+  <button data-g="theme" data-v="lunar">Lunar</button>
+  <button data-g="theme" data-v="glass">Glass</button>
+  <span class="sep"></span>
+  <span class="lbl">State</span>
+  <button data-g="st" data-v="rest" class="on">At rest</button>
+  <button data-g="st" data-v="hover">Pointer on the big window's header</button>
+  <button data-g="st" data-v="super">Super held</button>
+</header>
+<div class="stage">
+  <div class="v">
+    <h2>What every variant shows</h2>
+    <p>Three tiled windows in the master layout. <b>Left</b>: kitty in <b>~/projects/luneo</b> with Claude Code working.
+    <b>Top right</b>: kitty in <b>~/projects/badline</b>, its agent waits for you. <b>Bottom right</b>: Chrome, no folder:
+    only app and title. The header is 22 px of the tile (the app gets 22 px less height), folder per window. Switch
+    <b>State</b> above: one header opened by the pointer, or all headers while Super is held (keys shown).</p>
+  </div>
+  <div class="v">
+    <h2>A · Bar: the header is part of the window frame</h2>
+    <p>A dark bar inside the border, like a slim title bar without buttons. Folder name, git, then on the right notes and
+    the agent. The pointer opens a <b>drop-down below the bar</b> (notes, + Note, Folder ›, Move ›). With Super held, every
+    bar swaps its git/agent text for the four buttons in place. Steady and readable; looks most like a classic title bar.</p>
+    <div class="screen A" id="A"></div>
+  </div>
+  <div class="v">
+    <h2>B · Label in the gap: no bar, text over the wallpaper</h2>
+    <p>No surface at all: the text sits in the 22 px above the window's border, straight on the wallpaper (with a shadow
+    for contrast). The quietest variant; windows look frameless at the top. The pointer swaps the line for buttons and
+    shows the notes as a <b>card</b> under it. Weak spot: readability on a busy wallpaper (Glass helps least here).</p>
+    <div class="screen B" id="B"></div>
+  </div>
+  <div class="v">
+    <h2>C · Chips: every part is its own button</h2>
+    <p>Separate chips: <b>folder</b> (click: Folder ›), <b>git</b>, <b>agent</b> (click: jump to its session), <b>notes</b>
+    (click: notes menu), <b>app</b> on the right (click: Move ›). The focused window's folder chip is filled in the accent.
+    No mode switch: each chip opens only its own short menu (here: notes). Super shows a key per chip (1–4).
+    Most direct, most busy.</p>
+    <div class="screen C" id="C"></div>
+  </div>
+</div>
+<script>
+const W = [
+  { id: 'm', focus: true, x: 8, y: 8, w: 628, h: 584, fold: 'luneo', icon: '󰉋', branch: 'main', ch: 7, up: 35,
+    agent: 'working', agentName: 'Claude', notes: ['refactoring?\n\nkreide\npapier\ncyberterminal'], app: 'kitty',
+    body: `<span class="dim">~/projects/luneo</span> <span class="acc">main</span> <span class="dim">±7</span><br>
+<span class="acc">●</span> Reading crates/wm/src/input.rs<br><span class="acc">●</span> Edit crates/wm/src/input.rs (+21 −9)<br>
+<span class="dim">  ⎿ hover_focus: the monitor the pointer comes onto becomes active</span><br>
+<span class="acc">●</span> Bash cargo test --release -p luneo-wm<br><span class="dim">  ⎿ test result: </span><span class="ok">ok</span><span class="dim">. 98 passed; 0 failed</span><br><br>
+<span class="acc">✻ Building…</span> <span class="dim">(12s · esc to interrupt)</span>` },
+  { id: 't', x: 644, y: 8, w: 628, h: 288, fold: 'badline', icon: '󰉋', branch: 'feat/scroll', ch: 2, up: 0,
+    agent: 'waiting', agentName: 'Claude', notes: [], app: 'kitty',
+    body: `<span class="dim">~/projects/badline</span> <span class="acc">feat/scroll</span><br><br>
+Do you want to make this edit to raster.rs?<br>&nbsp;<span class="acc">❯ 1. Yes</span><br>&nbsp;&nbsp; 2. Yes, and don't ask again<br>&nbsp;&nbsp; 3. No` },
+  { id: 'b', x: 644, y: 304, w: 628, h: 288, fold: null, app: 'Chrome', title: 'tangowerk/luneo · GitHub', notes: [],
+    web: true },
+];
+const hint = (k) => `<span class="kbd">${k}</span>`;
+const git = (w) => `<span class="git"><span class="k"> </span>${w.branch}${w.ch ? ` <span class="ch">±${w.ch}</span>` : ''}${w.up ? ` <span class="up">↑${w.up}</span>` : ''}</span>`;
+const agent = (w) => w.agent ? `<span class="dot ${w.agent}"></span><span class="w-${w.agent}">${w.agent === 'waiting' ? 'needs you' : w.agent}</span>` : '';
+const notesTxt = (w) => w.notes.length ? `<span class="k">󰎞 ${w.notes.length}</span>` : '';
+const noteEls = (w) => w.notes.map(n => `<div class="note">${n}<div class="age">42 h 5 min</div></div>`).join('');
+const appBody = (w) => w.web
+  ? `<div class="app web"><div class="bar">github.com/tangowerk/luneo</div><div class="pg"><h4>tangowerk/luneo</h4>Desktop layer for Arch Linux: own compositor luneo-wm, daemon luneod and CLI.<br><br><span style="color:#888">main · 5 commits ahead</span></div></div>`
+  : `<div class="app">${w.body}</div>`;
+const name = (w) => w.fold ? `<span class="fold">${w.fold}</span>` : `<span class="fold">${w.app}</span><span class="k">${w.title}</span>`;
+const actsA = (w) => `<span class="acts">${w.fold ? `<span class="btn">󰎞 Notes ${w.notes.length} ${hint('N')}</span><span class="btn">+ Note</span><span class="btn">Folder › ${hint('F')}</span>` : `<span class="btn">Folder › ${hint('F')}</span>`}<span class="btn">Move › ${hint('M')}</span></span>`;
+
+function A(w) {
+  const rest = w.fold ? `${git(w)}<span class="sp"></span>${notesTxt(w)}${agent(w)}` : `<span class="sp"></span>`;
+  const drop = `<div class="drop"><div class="notes">${noteEls(w)}</div>
+    <div class="row"><span>Notes · ${w.notes.length}</span><span class="btn">+ Note ${hint('N')}</span></div>
+    <div class="row"><span><span class="k">Folder</span> ~/projects/${w.fold}</span><span class="btn">Folder › ${hint('F')}</span></div>
+    <div class="row"><span><span class="k">Window</span> ${w.app} · workspace 1</span><span class="btn">Move › ${hint('M')}</span></div>
+    ${w.agent ? `<div class="row"><span>${agent(w)} <span class="k">${w.agentName} · 4 min</span></span><span class="btn">Session ›</span></div>` : ''}</div>`;
+  return `<div class="tile ${w.id}${w.focus ? ' focus' : ''}" style="left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px">
+    <div class="hd">${w.fold ? `<span class="k">${w.icon}</span>` : `<span class="k"></span>`}${name(w)}<span class="rest">${rest}</span><span class="sp"></span>${actsA(w)}${drop}</div>${appBody(w)}</div>`;
+}
+function B(w) {
+  const rest = w.fold ? `<span class="sep-dot">·</span>${git(w)}<span class="sp"></span>${notesTxt(w)}${agent(w)}` : '';
+  const card = `<div class="card"><div class="ttl"><span>Notes · ${w.notes.length}</span><span>~/projects/${w.fold}</span></div><div class="notes">${noteEls(w)}</div></div>`;
+  return `<div class="tile ${w.id}${w.focus ? ' focus' : ''}" style="left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px">
+    <div class="hd">${name(w)}<span class="rest">${rest}</span><span class="sp"></span>${actsA(w)}${card}</div>${appBody(w)}</div>`;
+}
+function C(w) {
+  const kh = (k) => `<span class="kh">${k}</span>`;
+  const chips = w.fold
+    ? `<span class="chip fold">${kh('1')}<span class="k">${w.icon}</span>${w.fold}<span class="cv">▾</span></span><span class="chip">${kh('2')}${git(w)}</span><span class="chip">${kh('3')}${agent(w)}</span>${w.notes.length ? `<span class="chip notes">${kh('4')}󰎞 ${w.notes.length}<span class="cv">▾</span></span>` : `<span class="chip">${kh('4')}<span class="k">+ note</span></span>`}<span class="sp"></span><span class="chip"><span class="k">${w.app}</span><span class="cv">▾</span></span>`
+    : `<span class="chip fold">${kh('1')}<span class="k">+ folder</span></span><span class="chip"><span class="k">${w.title}</span></span><span class="sp"></span><span class="chip"><span class="k">${w.app}</span><span class="cv">▾</span></span>`;
+  const menu = `<div class="menu" style="left:${w.fold ? 250 : 0}px"><div class="notes">${noteEls(w)}</div><div class="it sel"><span>+ Note</span><span class="k">N</span></div><div class="it"><span>Show notes on the workspace</span><span class="k"></span></div></div>`;
+  return `<div class="tile ${w.id}${w.focus ? ' focus' : ''}" style="left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px">
+    <div class="hd">${chips}${menu}</div>${appBody(w)}</div>`;
+}
+for (const [id, f] of [['A', A], ['B', B], ['C', C]]) document.getElementById(id).innerHTML = W.map(f).join('');
+document.querySelectorAll('header.ctl button').forEach(b => b.onclick = () => {
+  const g = b.dataset.g;
+  document.querySelectorAll(`button[data-g=${g}]`).forEach(o => { o.classList.remove('on'); document.body.classList.remove(o.dataset.v); });
+  b.classList.add('on'); document.body.classList.add(b.dataset.v);
+});
+for (const v of location.hash.slice(1).split(',').filter(Boolean)) document.querySelector(`button[data-v=${v}]`)?.click();
+</script>
+</body>
+</html>
