@@ -107,16 +107,17 @@ const fn white(a: f32) -> Rgba {
     Rgba(255, 255, 255, (a * 255.0) as u8)
 }
 
+/// Ember: its own colours on Glass's shapes (font, radii, spacing, shadow, motion; KC 2026-12-16).
 pub const EMBER: Theme = Theme {
     name: ThemeName::Ember,
-    font_ui: "JetBrainsMono Nerd Font",
-    font_num: "JetBrainsMono Nerd Font",
+    font_ui: "Adwaita Sans",
+    font_num: "Adwaita Sans",
     fs_body: 14.0,
     fs_small: 12.0,
-    fs_large: 18.0,
+    fs_large: 22.0,
     fs_label: 11.0,
-    label_upper: true,
-    weight_strong: 700,
+    label_upper: false,
+    weight_strong: 600,
     surface: hex(0x000000),
     surface_2: hex(0x0e0e0e),
     surface_hi: hex(0x1a1a1a),
@@ -130,18 +131,18 @@ pub const EMBER: Theme = Theme {
     active: hex(0x00f0ff),
     warn: hex(0xd35f5f),
     ok: hex(0x8ec07c),
-    radius: 2.0,
-    radius_pill: 2.0,
+    radius: 16.0,
+    radius_pill: 999.0,
     border: 1.0,
-    shadow: None,
-    pad: 10.0,
-    gap: 8.0,
-    motion: Motion { ms: 120, steps: Some(4), enter_y: 0.0 },
-    osd_segmented: true,
-    strip_inset: 0.0,
-    ws_underline: true,
+    shadow: Some(Shadow { dy: 12.0, blur: 40.0, color: Rgba(0, 0, 0, 89) }),
+    pad: 14.0,
+    gap: 10.0,
+    motion: Motion { ms: 200, steps: None, enter_y: 10.0 },
+    osd_segmented: false,
+    strip_inset: 8.0,
+    ws_underline: false,
     accent_figures: true,
-    selection_edge: true,
+    selection_edge: false,
 };
 
 pub const LUNAR: Theme = Theme {

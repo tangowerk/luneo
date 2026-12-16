@@ -5,15 +5,16 @@ themes, Q W E R switch scenes). Every surface uses only these tokens; a theme is
 
 ## Themes
 
-Three built-in themes, **Ember** is the default.
+Three built-in themes, **Ember** is the default. Since 2026-12-16 Ember keeps its colours but takes
+Glass's shapes (font, sizes, radii, spacing, shadow, motion, fill selection, solid OSD track).
 
 | Token | Ember (default) | Lunar | Glass |
 |---|---|---|---|
-| `font-ui` | JetBrainsMono Nerd Font | Adwaita Sans | Adwaita Sans |
-| `font-num` | JetBrainsMono Nerd Font | Adwaita Mono | Adwaita Sans (tabular) |
-| `fs-body / small / large / label` | 14 / 12 / 18 / 11 px | 14 / 12 / 20 / 11 | 14 / 12 / 22 / 11 |
-| `label-case` | uppercase, tracking .08em | none | none |
-| `weight-strong` | 700 | 600 | 600 |
+| `font-ui` | Adwaita Sans | Adwaita Sans | Adwaita Sans |
+| `font-num` | Adwaita Sans (tabular) | Adwaita Mono | Adwaita Sans (tabular) |
+| `fs-body / small / large / label` | 14 / 12 / 22 / 11 px | 14 / 12 / 20 / 11 | 14 / 12 / 22 / 11 |
+| `label-case` | none | none | none |
+| `weight-strong` | 600 | 600 | 600 |
 | `surface` | `#000000` | `#17181b` | `rgba(24,26,34,.58)` |
 | `surface-2` | `#0e0e0e` | `#1e1f23` | `rgba(255,255,255,.06)` |
 | `surface-hi` | `#1a1a1a` | `#2a2c31` | `rgba(255,255,255,.12)` |
@@ -22,16 +23,16 @@ Three built-in themes, **Ember** is the default.
 | `accent` / `on-accent` | `#e68e0d` / `#000` | `#c9d3e6` / `#101114` | `#8fb0ff` / `#0c1020` |
 | `active` (current workspace) | `#00f0ff` | `#ffffff` | `#ffffff` |
 | `warn` / `ok` | `#d35f5f` / `#ffc107` | `#e5826b` / `#a7c4a0` | `#ff8a78` / `#8fe0b0` |
-| `radius` / `radius-pill` | 2 / 2 px | 10 / 999 | 16 / 999 |
+| `radius` / `radius-pill` | 16 / 999 px | 10 / 999 | 16 / 999 |
 | `border` | 1 px | 1 px | 1 px |
-| `shadow` | none | `0 8px 28px rgba(0,0,0,.45)` | `0 12px 40px rgba(0,0,0,.35)` |
+| `shadow` | `0 12px 40px rgba(0,0,0,.35)` | `0 8px 28px rgba(0,0,0,.45)` | `0 12px 40px rgba(0,0,0,.35)` |
 | `blur` | none | none | 28 px, saturate 140 % (Hyprland layer blur) |
-| `pad` / `gap` | 10 / 8 px | 12 / 10 | 14 / 10 |
-| `strip-inset` | 0 (flush, bottom hairline) | 8 px (floating) | 8 px (floating) |
+| `pad` / `gap` | 14 / 10 px | 12 / 10 | 14 / 10 |
+| `strip-inset` | 8 px (floating) | 8 px (floating) | 8 px (floating) |
 | `win-border` / `win-radius` | 1 / 0 px | 1 / 10 | 2 / 14 |
 | `win-active` / `win-inactive` | `#e68e0d` / `#2a2a2a` | `#8d97ab` / `#2c2e33` | accent .75 / white .08 |
-| `motion` / `ease` | 120 ms, `steps(4)` | 160 ms ease-out | 200 ms ease-out |
-| `enter-y` (slide on enter) | 0 | 6 px | 10 px |
+| `motion` / `ease` | 200 ms ease-out | 160 ms ease-out | 200 ms ease-out |
+| `enter-y` (slide on enter) | 10 px | 6 px | 10 px |
 
 ## Form tokens (beyond colour)
 
