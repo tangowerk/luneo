@@ -1156,6 +1156,7 @@ impl App {
                     }
                 }
                 crate::winpill::image_done(app);
+                crate::filechooser::image_done(app);
                 TimeoutAction::Drop
             });
             if t.is_err() {

@@ -13,6 +13,8 @@ pub struct Entry {
     pub size: u64,
     /// Modified, seconds since the epoch (0: unknown).
     pub mtime: i64,
+    /// Where it is, for entries from elsewhere (Recent, file search); None: in the shown folder.
+    pub at: Option<PathBuf>,
 }
 
 impl Entry {
@@ -36,7 +38,7 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<Entry>> {
             }
             Err(_) => (false, 0, 0),
         };
-        v.push(Entry { name, dir: isdir, size, mtime });
+        v.push(Entry { name, dir: isdir, size, mtime, at: None });
     }
     sort(&mut v);
     Ok(v)
@@ -363,7 +365,7 @@ mod tests {
 
     #[test]
     fn names_sort_folders_first_and_numbers_by_value() {
-        let e = |n: &str, d: bool| Entry { name: n.into(), dir: d, size: 0, mtime: 0 };
+        let e = |n: &str, d: bool| Entry { name: n.into(), dir: d, size: 0, mtime: 0, at: None };
         let mut v = vec![e("file10", false), e("b", true), e("File2", false), e("A", true), e(".env", false)];
         sort(&mut v);
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();

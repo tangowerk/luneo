@@ -495,7 +495,7 @@ pub fn snapshot_end(app: &mut App) {
 pub struct State {
     pub open: Option<Box<Palette>>,
     pub(crate) apps: apps::Index,
-    frecency: Option<Frecency>,
+    pub(crate) frecency: Option<Frecency>,
     /// What the folder mode places (B-159): set before it opens.
     dir_for: Option<DirFor>,
 }

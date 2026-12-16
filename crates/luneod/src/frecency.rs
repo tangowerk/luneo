@@ -32,7 +32,7 @@ pub fn default_path() -> PathBuf {
 }
 
 /// Weight of a use by its age.
-fn recency(age_s: u64) -> f32 {
+pub(crate) fn recency(age_s: u64) -> f32 {
     match age_s {
         0..3_600 => 4.0,
         3_600..86_400 => 2.0,
@@ -55,6 +55,11 @@ impl Frecency {
     /// Score of `key` now (0 = never used).
     pub fn score(&self, key: &str) -> f32 {
         self.at(key, unix_now())
+    }
+
+    /// Keys starting with `prefix` (prefix removed), with their use count and last use.
+    pub fn uses(&self, prefix: &str) -> Vec<(String, u32, u64)> {
+        self.map.iter().filter_map(|(k, u)| Some((k.strip_prefix(prefix)?.to_string(), u.n, u.last))).collect()
     }
 
     pub fn bump(&mut self, key: &str) {

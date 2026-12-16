@@ -5,13 +5,20 @@
 //! - capture/portal.rs takes the D-Bus calls (only from xdg-desktop-portal) and hands them here;
 //!   the reply waits in the request until the user picks, cancels, or the app closes the request.
 //! - One dialog at a time; later requests wait in a queue.
-//! - The model (listing, filters, names, URIs) is in `model.rs`, drawing and keys in `view.rs`.
+//! - The model (listing, filters, names, URIs) is in `model.rs`, drawing and keys in `view.rs`,
+//!   the preview in `preview.rs`, Recent and the last folder per app in `recent.rs`.
+//! - Typing three characters also searches the file search's roots (B-126, `files::walk`): the
+//!   hits follow the folder's own under "Everywhere".
 
 pub mod model;
+mod preview;
+mod recent;
 mod view;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dbus::Message;
 use dbus::arg::{PropMap, RefArg};
@@ -77,6 +84,8 @@ pub struct Place {
     pub path: PathBuf,
     pub glyph: &'static str,
     pub island: bool,
+    /// Recent (no folder of its own).
+    pub recent: bool,
     /// The heading above it, for the first place of a block.
     pub block: Option<&'static str>,
 }
@@ -89,12 +98,19 @@ pub struct Dlg {
     pub size: (f32, f32),
     pub at: (f32, f32),
     pub dir: PathBuf,
+    /// Recent is shown instead of `dir` (which stays where Backspace returns to).
+    pub recent: bool,
+    /// The listing (`all[..local]`), then the file search's hits for the typed text.
     pub all: Vec<Entry>,
-    /// Indices into `all` as shown (hidden files and the typed text applied).
+    pub local: usize,
+    /// Indices into `all` as shown (hidden files and the typed text applied): the listing's first
+    /// (`shown[..nlocal]`), then the search hits.
     pub shown: Vec<usize>,
+    pub nlocal: usize,
     pub sel: usize,
     pub top: usize,
-    pub marks: BTreeSet<String>,
+    /// Marked entries (full paths).
+    pub marks: BTreeSet<PathBuf>,
     pub hidden: bool,
     /// Typed text: filters the folder, or a path (`~…`, `/…`) to jump to.
     pub q: String,
@@ -107,6 +123,7 @@ pub struct Dlg {
     pub err: Option<String>,
     /// Hit areas of the last frame (view.rs).
     pub hits: Vec<(view::Hit, [f32; 4])>,
+    pub pv: Option<preview::Preview>,
 }
 
 #[derive(Default)]
@@ -115,6 +132,8 @@ pub struct State {
     queue: VecDeque<Req>,
     /// Answers given (introspection).
     answered: u64,
+    /// Generation of the file search (a newer query stops an older walk).
+    find: Arc<AtomicU64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -248,9 +267,7 @@ pub fn closed(app: &mut App, handle: &str) -> bool {
         return true;
     }
     if st.open.as_ref().is_some_and(|d| d.req.handle == handle) {
-        if let Some(d) = st.open.take() {
-            app.destroy(&Role::FileChooser(d.out));
-        }
+        take(app);
         next(app);
         return true;
     }
@@ -260,9 +277,7 @@ pub fn closed(app: &mut App, handle: &str) -> bool {
 /// The portal frontend went away: everything ends unanswered.
 pub fn frontend_gone(app: &mut App) {
     app.ui.fc.queue.clear();
-    if let Some(d) = app.ui.fc.open.take() {
-        app.destroy(&Role::FileChooser(d.out));
-    }
+    take(app);
 }
 
 /// Opens the next queued request.
@@ -288,14 +303,18 @@ fn next(app: &mut App) {
     name.anchor = 0;
     name.cur = model::split_ext(&name.text).0.len();
     let focus = if req.kind == Kind::Save { Focus::Name } else { Focus::List };
+    let places = places(app, &req.app_id);
     let d = Dlg {
         req,
         out,
         size,
         at,
         dir: start.clone(),
+        recent: false,
         all: Vec::new(),
+        local: 0,
         shown: Vec::new(),
+        nlocal: 0,
         sel: 0,
         top: 0,
         marks: BTreeSet::new(),
@@ -304,9 +323,10 @@ fn next(app: &mut App) {
         focus,
         name,
         ask: None,
-        places: places(app),
+        places,
         err: None,
         hits: Vec::new(),
+        pv: None,
     };
     app.ui.fc.open = Some(d);
     go(app, start, None);
@@ -369,8 +389,9 @@ fn start_dir(app: &App, req: &Req) -> PathBuf {
     island.unwrap_or(home)
 }
 
-/// Islands with a folder, Home and the usual folders, GTK bookmarks, the root.
-fn places(app: &App) -> Vec<Place> {
+/// Islands with a folder, Home, Recent, the asking app's last folder, the usual folders, GTK
+/// bookmarks, the root.
+fn places(app: &App, app_id: &str) -> Vec<Place> {
     let home = crate::islandir::expand(crate::islandir::HOME);
     let mut v: Vec<Place> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -379,7 +400,7 @@ fn places(app: &App) -> Vec<Place> {
             return;
         }
         seen.push(path.clone());
-        v.push(Place { label, path, glyph, island, block: None });
+        v.push(Place { label, path, glyph, island, recent: false, block: None });
     };
     let mut isles: Vec<&crate::wmc::Island> =
         app.core.wm.islands.iter().filter(|i| crate::islandir::is_dir(&i.name) && i.name != crate::islandir::HOME).collect();
@@ -389,6 +410,12 @@ fn places(app: &App) -> Vec<Place> {
     }
     let n = v.len();
     push(&mut v, "Home".into(), home.clone(), "⌂", false);
+    v.push(Place { label: "Recent".into(), path: PathBuf::new(), glyph: "↺", island: false, recent: true, block: None });
+    if let Some(p) = recent::last_folder(app_id) {
+        let who = app_id.rsplit('.').next().unwrap_or(app_id);
+        let who: String = who.chars().take(1).flat_map(char::to_uppercase).chain(who.chars().skip(1)).collect();
+        v.push(Place { label: format!("Last in {who}"), path: p, glyph: "»", island: false, recent: false, block: None });
+    }
     for d in ["Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music"] {
         push(&mut v, d.into(), home.join(d), "▸", false);
     }
@@ -457,6 +484,8 @@ fn go(app: &mut App, dir: PathBuf, select: Option<String>) {
         }
     }
     d.dir = dir;
+    d.recent = false;
+    d.local = d.all.len();
     d.q.clear();
     d.marks.clear();
     refilter(d);
@@ -468,8 +497,37 @@ fn go(app: &mut App, dir: PathBuf, select: Option<String>) {
     keep_in_view(d);
 }
 
-/// The shown entries again (hidden files, the typed text).
+/// Shows Recent (Backspace goes back to the folder).
+pub(crate) fn open_recent(app: &mut App) {
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
+    }
+    let all = recent::list(app.ui.pal.frecency.as_ref());
+    let Some(d) = app.ui.fc.open.as_mut() else { return };
+    d.all = all;
+    d.local = d.all.len();
+    d.err = None;
+    d.recent = true;
+    d.q.clear();
+    d.marks.clear();
+    refilter(d);
+}
+
+/// The full path of an entry.
+pub fn full(d: &Dlg, e: &Entry) -> PathBuf {
+    e.at.clone().unwrap_or_else(|| d.dir.join(&e.name))
+}
+
+/// The typed text changed: the listing filtered again, the file search asked.
+pub(crate) fn typed(app: &mut App) {
+    let Some(d) = app.ui.fc.open.as_mut() else { return };
+    refilter(d);
+    find(app);
+}
+
+/// The shown entries again (hidden files, the typed text); the search's hits go.
 fn refilter(d: &mut Dlg) {
+    d.all.truncate(d.local);
     let q = if d.q.starts_with(['~', '/']) { String::new() } else { d.q.to_lowercase() };
     d.shown = d
         .all
@@ -484,8 +542,60 @@ fn refilter(d: &mut Dlg) {
         let all = &d.all;
         d.shown.sort_by_key(|&i| (!all[i].dir, !all[i].name.to_lowercase().starts_with(&q)));
     }
+    d.nlocal = d.shown.len();
     d.sel = 0;
     d.top = 0;
+}
+
+/// Hits from elsewhere shown at most.
+const FOUND: usize = 8;
+
+/// From three typed characters on: the file search over its roots, hits outside this folder
+/// appended to the listing.
+fn find(app: &mut App) {
+    let g = app.ui.fc.find.fetch_add(1, Ordering::SeqCst) + 1;
+    let Some(d) = app.ui.fc.open.as_ref() else { return };
+    let q = d.q.trim().to_string();
+    let cfg = &app.core.config.files;
+    if q.chars().count() < 3 || q.starts_with(['~', '/']) || !cfg.enabled {
+        return;
+    }
+    let home = crate::islandir::expand(crate::islandir::HOME);
+    let roots: Vec<PathBuf> = cfg.roots.iter().map(|r| if r == "~" { home.clone() } else { crate::background::expand(r) }).collect();
+    let hidden = cfg.hidden;
+    let seq = app.ui.fc.find.clone();
+    let _ = app.handle().insert_source(calloop::timer::Timer::from_duration(std::time::Duration::from_millis(120)), move |_, _, app: &mut App| {
+        if seq.load(Ordering::SeqCst) == g {
+            let seq2 = seq.clone();
+            let q2 = q.clone();
+            let roots = roots.clone();
+            crate::files::background(app, move || crate::files::walk(&roots, &q2, hidden, &seq2, g).0, move |app, hits| found(app, g, hits));
+        }
+        calloop::timer::TimeoutAction::Drop
+    });
+}
+
+fn found(app: &mut App, g: u64, hits: Vec<crate::files::Hit>) {
+    if app.ui.fc.find.load(Ordering::SeqCst) != g {
+        return;
+    }
+    let Some(d) = app.ui.fc.open.as_mut() else { return };
+    let here: BTreeSet<PathBuf> = d.all[..d.local].iter().map(|e| e.at.clone().unwrap_or_else(|| d.dir.join(&e.name))).collect();
+    let mut n = 0;
+    for h in hits {
+        if n >= FOUND || here.contains(&h.path) || (!d.recent && h.path.parent() == Some(d.dir.as_path())) {
+            continue;
+        }
+        let m = std::fs::metadata(&h.path).ok();
+        let mtime = m.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |x| x.as_secs() as i64);
+        let size = m.as_ref().filter(|m| !m.is_dir()).map_or(0, |m| m.len());
+        d.all.push(Entry { name: h.name, dir: h.is_dir, size, mtime, at: Some(h.path) });
+        d.shown.push(d.all.len() - 1);
+        n += 1;
+    }
+    if n > 0 {
+        view::draw(app);
+    }
 }
 
 pub(crate) fn keep_in_view(d: &mut Dlg) {
@@ -498,13 +608,18 @@ pub(crate) fn keep_in_view(d: &mut Dlg) {
     }
 }
 
-/// Whether the filter lets `e` be picked (folders always are; in a folder pick files never).
+/// Whether the filter lets `e` be picked (folders always are; in a folder pick files never; when
+/// saving every file).
 pub fn pickable(d: &Dlg, e: &Entry) -> bool {
     if e.dir {
         return true;
     }
     if d.req.directory {
         return false;
+    }
+    // Saving may take any name: a file of another type is still a name to save over.
+    if d.req.kind != Kind::Open {
+        return true;
     }
     d.req.filter.and_then(|i| d.req.filters.get(i)).is_none_or(|f| f.matches(&e.name))
 }
@@ -516,6 +631,9 @@ pub fn current(d: &Dlg) -> Option<&Entry> {
 /// Up one folder, the one left selected.
 fn up(app: &mut App) {
     let Some(d) = app.ui.fc.open.as_ref() else { return };
+    if d.recent {
+        return go(app, d.dir.clone(), None);
+    }
     let Some(parent) = d.dir.parent().map(Path::to_path_buf) else { return };
     let from = d.dir.file_name().map(|n| n.to_string_lossy().into_owned());
     go(app, parent, from);
@@ -533,8 +651,9 @@ fn jump(app: &mut App) -> bool {
         go(app, p, None);
         return true;
     }
-    // A file: its folder, the file selected (Enter again picks it).
-    if let (Some(dir), Some(name)) = (p.parent().filter(|d| d.is_dir()), p.file_name()) {
+    // A file: its folder, the file selected (Enter again picks it). A name that isn't there
+    // takes the best match listed below it (the caller's Enter on the selection).
+    if let (true, Some(dir), Some(name)) = (p.exists(), p.parent().filter(|d| d.is_dir()), p.file_name()) {
         let name = name.to_string_lossy().into_owned();
         go(app, dir.to_path_buf(), Some(name));
         return true;
@@ -552,7 +671,7 @@ fn activate(app: &mut App) {
     }
     let Some(d) = app.ui.fc.open.as_mut() else { return };
     let Some(e) = current(d).cloned() else { return };
-    let path = d.dir.join(&e.name);
+    let path = full(d, &e);
     if e.dir {
         return go(app, path, None);
     }
@@ -562,6 +681,14 @@ fn activate(app: &mut App) {
     match d.req.kind {
         Kind::Open if d.marks.is_empty() => accept(app, vec![path]),
         Kind::Open => accept_marked(app),
+        // A file from elsewhere: its folder, then the same as one here.
+        Kind::Save if e.at.is_some() => {
+            let Some(dir) = path.parent().map(Path::to_path_buf) else { return };
+            go(app, dir, Some(e.name.clone()));
+            if app.ui.fc.open.as_ref().and_then(current).is_some_and(|c| c.name == e.name && c.at.is_none()) {
+                activate(app);
+            }
+        }
         Kind::Save => {
             d.name = Field::new(&e.name);
             d.name.anchor = 0;
@@ -576,10 +703,10 @@ fn activate(app: &mut App) {
 /// Opening the marked entries (Enter with marks, the button).
 fn accept_marked(app: &mut App) {
     let Some(d) = app.ui.fc.open.as_ref() else { return };
-    let mut paths: Vec<PathBuf> = d.marks.iter().map(|n| d.dir.join(n)).collect();
+    let mut paths: Vec<PathBuf> = d.marks.iter().cloned().collect();
     if paths.is_empty() {
         match current(d) {
-            Some(e) if pickable(d, e) && (!e.dir || d.req.directory) => paths.push(d.dir.join(&e.name)),
+            Some(e) if pickable(d, e) && (!e.dir || d.req.directory) => paths.push(full(d, e)),
             _ => return,
         }
     }
@@ -591,7 +718,15 @@ pub(crate) fn primary(app: &mut App) {
     let Some(d) = app.ui.fc.open.as_ref() else { return };
     match d.req.kind {
         Kind::Open if d.req.directory => {
-            let paths: Vec<PathBuf> = if d.marks.is_empty() { vec![d.dir.clone()] } else { d.marks.iter().map(|n| d.dir.join(n)).collect() };
+            let paths: Vec<PathBuf> = match () {
+                _ if !d.marks.is_empty() => d.marks.iter().cloned().collect(),
+                // In Recent there is no folder of its own: the selected one.
+                _ if d.recent => match current(d).filter(|e| e.dir) {
+                    Some(e) => vec![full(d, e)],
+                    None => return,
+                },
+                _ => vec![d.dir.clone()],
+            };
             accept(app, paths);
         }
         Kind::Open => accept_marked(app),
@@ -626,10 +761,22 @@ fn confirm(app: &mut App) {
     accept(app, targets);
 }
 
-/// Answers with `paths`.
+/// Answers with `paths`; they count as used (Recent, the palette's file search) and their folder
+/// becomes the app's last one.
 fn accept(app: &mut App, paths: Vec<PathBuf>) {
-    let Some(d) = app.ui.fc.open.take() else { return };
-    app.destroy(&Role::FileChooser(d.out.clone()));
+    let Some(d) = take(app) else { return };
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
+    }
+    if let Some(f) = app.ui.pal.frecency.as_mut() {
+        for p in &paths {
+            f.bump(&format!("file:{}", p.display()));
+        }
+    }
+    let folder = if d.recent || d.req.directory { paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) } else { Some(d.dir.clone()) };
+    if let Some(f) = folder {
+        recent::set_last_folder(&d.req.app_id, &f);
+    }
     let mut res = PropMap::new();
     let uris: Vec<String> = paths.iter().map(|p| model::uri(p)).collect();
     res.insert("uris".into(), crate::capture::portal::v(uris));
@@ -646,10 +793,18 @@ fn accept(app: &mut App, paths: Vec<PathBuf>) {
 
 /// Esc / Cancel.
 pub(crate) fn cancel(app: &mut App) {
-    let Some(d) = app.ui.fc.open.take() else { return };
-    app.destroy(&Role::FileChooser(d.out.clone()));
+    let Some(d) = take(app) else { return };
     finish(app, d.req, CANCELLED, PropMap::new());
     next(app);
+}
+
+/// Closes the open dialog (surface, renders, a running search).
+fn take(app: &mut App) -> Option<Dlg> {
+    let d = app.ui.fc.open.take()?;
+    app.destroy(&Role::FileChooser(d.out.clone()));
+    app.ui.fc.find.fetch_add(1, Ordering::SeqCst);
+    preview::clear();
+    Some(d)
 }
 
 fn finish(app: &mut App, mut req: Req, code: u32, res: PropMap) {
@@ -674,6 +829,13 @@ pub fn configured(app: &mut App) {
     view::draw(app);
 }
 
+/// An image arrived: the preview may be it.
+pub fn image_done(app: &mut App) {
+    if app.ui.fc.open.as_ref().is_some_and(|d| matches!(d.pv.as_ref().map(|p| &p.look), Some(preview::Look::Image(_)))) {
+        view::draw(app);
+    }
+}
+
 pub fn state(app: &App) -> serde_json::Value {
     let st = &app.ui.fc;
     let open = st.open.as_ref().map(|d| {
@@ -682,6 +844,7 @@ pub fn state(app: &App) -> serde_json::Value {
             "app_id": d.req.app_id,
             "title": d.req.title,
             "dir": d.dir,
+            "recent": d.recent,
             "query": d.q,
             "selected": current(d).map(|e| e.name.clone()),
             "marks": d.marks,
@@ -692,7 +855,15 @@ pub fn state(app: &App) -> serde_json::Value {
             "filter": d.req.filter.and_then(|i| d.req.filters.get(i)).map(|f| f.name.clone()),
             "filters": d.req.filters.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
             "choices": d.req.choices.iter().map(|c| json!({ "id": c.id, "value": c.value })).collect::<Vec<_>>(),
-            "rows": d.shown.iter().take(40).map(|&i| d.all[i].name.clone()).collect::<Vec<_>>(),
+            "rows": d.shown[..d.nlocal].iter().take(40).map(|&i| d.all[i].name.clone()).collect::<Vec<_>>(),
+            "found": d.shown[d.nlocal..].iter().map(|&i| full(d, &d.all[i])).collect::<Vec<_>>(),
+            "preview": d.pv.as_ref().map(|p| match &p.look {
+                preview::Look::None => json!("none"),
+                preview::Look::Pending => json!("pending"),
+                preview::Look::Image(f) => json!({ "image": f }),
+                preview::Look::Text(l) => json!({ "text_lines": l.len() }),
+                preview::Look::Folder(v, n) => json!({ "folder": v.len(), "count": n }),
+            }),
             "error": d.err,
         })
     });

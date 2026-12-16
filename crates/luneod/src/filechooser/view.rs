@@ -8,7 +8,7 @@ use luneo_render::{Canvas, Font, Rgba};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use super::{Dlg, Focus, Kind, current, model, pickable};
+use super::{Dlg, Focus, Kind, current, full, model, pickable, preview};
 use crate::app::{App, Input, KeyIn, Role, Spec};
 
 /// Preferred size (logical px); smaller outputs shrink it.
@@ -58,9 +58,10 @@ fn list_rect(d: &Dlg) -> [f32; 4] {
     [x, y, w, h]
 }
 
-/// Rows that fit in the list.
+/// Rows that fit in the list (one less while the "Everywhere" heading takes a line).
 pub fn rows_fit(d: &Dlg) -> usize {
-    (list_rect(d)[3] / ROW).floor().max(1.0) as usize
+    let n = (list_rect(d)[3] / ROW).floor().max(1.0) as usize;
+    if d.shown.len() > d.nlocal { n.saturating_sub(1).max(1) } else { n }
 }
 
 /// Maps (or updates) the surface and paints it.
@@ -118,6 +119,7 @@ fn default_title(d: &Dlg) -> &'static str {
 }
 
 pub fn draw(app: &mut App) {
+    preview::follow(app);
     let t = app.theme;
     let Some(role) = app.ui.fc.open.as_ref().map(role) else { return };
     let mut hits: Vec<(Hit, [f32; 4])> = Vec::new();
@@ -158,8 +160,15 @@ pub fn draw(app: &mut App) {
         c.rect(0.0, HEAD, w, 1.0, t.line);
         // Path line.
         let cy = HEAD + CRUMBS / 2.0;
-        let path = crate::islandir::tilde(&d.dir);
-        let count = format!("{} items{}", d.shown.len(), if d.hidden { " · hidden shown" } else { "" });
+        let path = if d.recent { "Recent".to_string() } else { crate::islandir::tilde(&d.dir) };
+        let found = d.shown.len() - d.nlocal;
+        let count = format!(
+            "{} items{}{}{}",
+            d.nlocal,
+            if found > 0 { format!(" · {found} elsewhere") } else { String::new() },
+            if d.marks.is_empty() { String::new() } else { format!(" · {} marked", d.marks.len()) },
+            if d.hidden { " · hidden shown" } else { "" }
+        );
         let cw = c.measure(&count, tiny);
         c.text(w - PAD - cw, cy, &count, tiny, t.faint);
         let path = fit(c, &path, small, w - 3.0 * PAD - cw);
@@ -180,7 +189,7 @@ pub fn draw(app: &mut App) {
             if py + 24.0 > top + body_h {
                 break;
             }
-            let on = d.dir == p.path;
+            let on = if p.recent { d.recent } else { !d.recent && d.dir == p.path };
             if on {
                 c.rect(0.0, py, PLACES, 24.0, sel_bg);
                 c.rect(0.0, py, 2.0, 24.0, t.accent);
@@ -188,6 +197,11 @@ pub fn draw(app: &mut App) {
             c.text(PAD, py + 12.0, p.glyph, small, if p.island { t.accent } else { t.faint });
             let label = fit(c, &p.label, body, PLACES - PAD - 34.0);
             c.text(PAD + 20.0, py + 12.0, &label, body, if on { t.text } else { t.muted });
+            if let Some(n) = island_key(d, i) {
+                let k = format!("Alt+{n}");
+                let kw = c.measure(&k, tiny);
+                c.text(PLACES - PAD - kw, py + 12.0, &k, tiny, t.faint);
+            }
             hits.push((Hit::Place(i), [0.0, py, PLACES, 24.0]));
             py += 24.0;
         }
@@ -205,9 +219,20 @@ pub fn draw(app: &mut App) {
             let msg = if d.q.is_empty() { "Empty folder" } else { "Nothing matches" };
             c.text(lx + PAD, ly + 20.0, msg, body, t.faint);
         }
+        let mut y = ly - ROW;
         for (k, &i) in d.shown.iter().enumerate().skip(d.top).take(rows) {
             let e = &d.all[i];
-            let y = ly + (k - d.top) as f32 * ROW;
+            y += ROW;
+            // The search's hits under their own heading.
+            if k == d.nlocal {
+                if k > 0 {
+                    c.rect(lx + PAD, y + 4.0, lw - 2.0 * PAD, 1.0, t.line);
+                }
+                let hx = lx + PAD + 22.0;
+                let hw = c.text(hx, y + ROW / 2.0 + 2.0, "EVERYWHERE", tiny, t.faint);
+                c.text(hx + hw + 8.0, y + ROW / 2.0 + 2.0, "file search", tiny, t.faint);
+                y += ROW;
+            }
             let cy = y + ROW / 2.0;
             let sel = k == d.sel;
             if sel {
@@ -215,7 +240,7 @@ pub fn draw(app: &mut App) {
                 c.rect(lx + 1.0, y, 2.0, ROW, if d.focus == Focus::List { t.accent } else { t.line_strong });
             }
             let ok = pickable(d, e);
-            let marked = d.marks.contains(&e.name);
+            let marked = d.marks.contains(&full(d, e));
             let a = |col: Rgba| if ok { col } else { Rgba(col.0, col.1, col.2, (col.3 as f32 * 0.4) as u8) };
             if marked {
                 c.text(lx + 6.0, cy, "●", tiny, t.accent);
@@ -232,8 +257,14 @@ pub fn draw(app: &mut App) {
             } else {
                 t.muted
             };
-            let name = fit(c, &e.name, name_font, sx - (lx + PAD + 22.0) - 10.0);
-            c.text(lx + PAD + 22.0, cy, &name, name_font, a(nc));
+            let nw = sx - (lx + PAD + 22.0) - 10.0;
+            let name = fit(c, &e.name, name_font, nw);
+            let used = c.text(lx + PAD + 22.0, cy, &name, name_font, a(nc));
+            // Entries from elsewhere say where they are.
+            if let Some(dir) = e.at.as_ref().and_then(|p| p.parent()) {
+                let wx = lx + PAD + 22.0 + used + 10.0;
+                put(c, wx, cy, &crate::islandir::tilde(dir), small, nw - used - 10.0, t.faint);
+            }
             if !e.dir {
                 let s = model::size_text(e.size);
                 let sw = c.measure(&s, small);
@@ -255,20 +286,74 @@ pub fn draw(app: &mut App) {
         c.rect(px, top, 1.0, body_h, t.line);
         if let Some(e) = current(d) {
             let iw = DETAILS - 2.0 * PAD;
-            put(c, px + PAD, top + 22.0, &e.name, bold, iw, t.text);
-            let mut y = top + 40.0;
+            // Preview on top, then name and details; text and folders take what is left.
+            let (bx, by) = (px + PAD, top + PAD);
+            let look = d.pv.as_ref().map_or(&preview::Look::None, |p| &p.look);
+            let boxed = !matches!(look, preview::Look::None | preview::Look::Text(_) | preview::Look::Folder(..));
+            let bh = if boxed { 170.0 } else { 0.0 };
+            match look {
+                preview::Look::Image(p) => {
+                    let k = a.images.file_fit(p, crate::images::Fit::Contain);
+                    if !c.image(bx, by, iw, bh, 0.0, k) {
+                        c.text(bx + iw / 2.0 - 4.0, by + bh / 2.0, "…", body, t.faint);
+                    }
+                }
+                preview::Look::Pending => {
+                    c.border(bx, by, iw, bh, 0.0, 1.0, t.line);
+                    c.text(bx + iw / 2.0 - 4.0, by + bh / 2.0, "…", body, t.faint);
+                }
+                _ => {}
+            }
+            let mut y = by + bh + if boxed { 10.0 } else { 0.0 };
+            put(c, bx, y + 8.0, &e.name, bold, iw, t.text);
+            y += 24.0;
             let mut meta = |c: &mut Canvas, k: &str, v: String| {
-                c.text(px + PAD, y + 7.0, k, small, t.faint);
-                put(c, px + PAD + 70.0, y + 7.0, &v, small, iw - 70.0, t.muted);
+                c.text(bx, y + 7.0, k, small, t.faint);
+                put(c, bx + 70.0, y + 7.0, &v, small, iw - 70.0, t.muted);
                 y += 18.0;
             };
             meta(c, "Kind", if e.dir { "Folder".into() } else { kind_of(&e.name) });
-            if !e.dir {
-                meta(c, "Size", model::size_text(e.size));
+            match look {
+                preview::Look::Folder(_, n) => meta(c, "Content", format!("{n} items")),
+                _ if !e.dir => meta(c, "Size", model::size_text(e.size)),
+                _ => {}
             }
             meta(c, "Modified", model::time_text(e.mtime, now));
-            if !pickable(d, e) {
-                meta(c, "", "not of the chosen type".into());
+            if let Some(dir) = e.at.as_ref().and_then(|p| p.parent()) {
+                meta(c, "Folder", crate::islandir::tilde(dir));
+            }
+            if !pickable(d, e) && !e.dir {
+                put(c, bx, y + 7.0, "Not of the chosen type", small, iw, t.warn);
+                y += 18.0;
+            }
+            // Text and folder content below the details.
+            let ty = y + 10.0;
+            let bottom = top + body_h - PAD;
+            let lines: Vec<(String, Rgba)> = match look {
+                preview::Look::Text(l) => l.iter().map(|s| (s.clone(), t.muted)).collect(),
+                preview::Look::Folder(v, n) => {
+                    let mut l: Vec<(String, Rgba)> = v.iter().map(|(name, dir)| if *dir { (format!("▸ {name}/"), t.text) } else { (format!("  {name}"), t.muted) }).collect();
+                    if *n > v.len() {
+                        l.push((format!("  … {} more", n - v.len()), t.faint));
+                    }
+                    if l.is_empty() {
+                        l.push(("(empty)".into(), t.faint));
+                    }
+                    l
+                }
+                _ => Vec::new(),
+            };
+            if !lines.is_empty() && ty + 16.0 < bottom {
+                c.rect(bx, ty - 4.0, iw, 1.0, t.line);
+                c.clip(bx, ty, iw, bottom - ty);
+                for (k, (s, col)) in lines.iter().enumerate() {
+                    let ly3 = ty + 8.0 + k as f32 * 15.0;
+                    if ly3 > bottom {
+                        break;
+                    }
+                    put(c, bx, ly3, s, tiny, iw, *col);
+                }
+                c.unclip();
             }
         }
         // Footer.
@@ -431,7 +516,11 @@ fn keys_text(d: &Dlg) -> String {
     if d.req.filters.len() > 1 {
         k.push("ctrl+f type");
     }
-    k.extend(["ctrl+h hidden", "ctrl+l path", "type to filter", "esc cancel"]);
+    k.extend(["ctrl+h hidden", "ctrl+l path", "type to filter"]);
+    if d.places.iter().any(|p| p.island) {
+        k.push("alt+1–9 island");
+    }
+    k.push("esc cancel");
     k.join(" · ")
 }
 
@@ -473,10 +562,7 @@ fn click(app: &mut App, x: f32, y: f32) {
     let Some(d) = app.ui.fc.open.as_mut() else { return };
     let Some(h) = hit_at(d, x, y) else { return };
     match h {
-        Hit::Place(i) => {
-            let Some(p) = d.places.get(i).map(|p| p.path.clone()) else { return };
-            super::go(app, p, None);
-        }
+        Hit::Place(i) => return open_place(app, i),
         Hit::Row(k) => {
             let double = LAST_CLICK.with(|c| c.get()).is_some_and(|(r, at)| r == k && at.elapsed() < DOUBLE);
             LAST_CLICK.with(|c| c.set(Some((k, Instant::now()))));
@@ -505,6 +591,21 @@ fn click(app: &mut App, x: f32, y: f32) {
         Hit::Primary => return super::primary(app),
         Hit::AskNo => d.ask = None,
         Hit::AskYes => return overwrite(app),
+    }
+    draw(app);
+}
+
+/// The number of the Alt+digit key for place `i` (islands 1–9).
+fn island_key(d: &Dlg, i: usize) -> Option<usize> {
+    d.places.get(i).filter(|p| p.island).map(|_| d.places[..i].iter().filter(|p| p.island).count() + 1).filter(|&n| n <= 9)
+}
+
+fn open_place(app: &mut App, i: usize) {
+    let Some(p) = app.ui.fc.open.as_ref().and_then(|d| d.places.get(i)).cloned() else { return };
+    if p.recent {
+        super::open_recent(app);
+    } else {
+        super::go(app, p.path, None);
     }
     draw(app);
 }
@@ -556,7 +657,7 @@ fn key(app: &mut App, k: &KeyIn) {
     match k.sym {
         Keysym::Escape if d.focus == Focus::List && !d.q.is_empty() => {
             d.q.clear();
-            super::refilter(d);
+            super::typed(app);
             return draw(app);
         }
         Keysym::Escape => return super::cancel(app),
@@ -583,6 +684,13 @@ fn key(app: &mut App, k: &KeyIn) {
                 set_filter(d, i);
             }
             return draw(app);
+        }
+        _ if k.alt && !k.ctrl && (Keysym::_1.raw()..=Keysym::_9.raw()).contains(&k.sym.raw()) => {
+            let n = (k.sym.raw() - Keysym::_1.raw()) as usize + 1;
+            if let Some(i) = (0..d.places.len()).find(|&i| island_key(d, i) == Some(n)) {
+                return open_place(app, i);
+            }
+            return;
         }
         Keysym::l if k.ctrl => {
             d.focus = Focus::List;
@@ -614,10 +722,14 @@ fn key(app: &mut App, k: &KeyIn) {
             } else {
                 d.q.pop();
             }
-            super::refilter(d);
+            if d.q.starts_with(['~', '/']) {
+                preview_path(app);
+                return draw(app);
+            }
+            return retyped(app);
         }
         Keysym::Insert | Keysym::space if d.req.multiple && (k.sym == Keysym::Insert || d.q.is_empty()) => {
-            if let Some(e) = current(d).filter(|e| pickable(d, e) && (!e.dir || d.req.directory)).map(|e| e.name.clone())
+            if let Some(e) = current(d).filter(|e| pickable(d, e) && (!e.dir || d.req.directory)).map(|e| full(d, e))
                 && !d.marks.remove(&e)
             {
                 d.marks.insert(e);
@@ -640,7 +752,7 @@ fn key(app: &mut App, k: &KeyIn) {
                     preview_path(app);
                     return draw(app);
                 }
-                super::refilter(d);
+                return retyped(app);
             }
             _ => return,
         },
@@ -649,7 +761,16 @@ fn key(app: &mut App, k: &KeyIn) {
     draw(app);
 }
 
-/// While a path is typed: list the folder it is in, filtered by the last part.
+fn retyped(app: &mut App) {
+    super::typed(app);
+    if let Some(d) = app.ui.fc.open.as_mut() {
+        super::keep_in_view(d);
+    }
+    draw(app);
+}
+
+/// While a path is typed: list the folder it is in, filtered by the last part (names starting
+/// with it first, then names containing it).
 fn preview_path(app: &mut App) {
     let Some(d) = app.ui.fc.open.as_mut() else { return };
     let q = d.q.clone();
@@ -659,21 +780,33 @@ fn preview_path(app: &mut App) {
     };
     let p = crate::islandir::expand(dir.trim_end_matches('/'));
     let p = if dir == "/" { std::path::PathBuf::from("/") } else { p };
-    if p.is_dir() && p != d.dir {
+    // A path leaves Recent and the search's hits.
+    app.ui.fc.find.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    d.all.truncate(d.local);
+    if p.is_dir() && (p != d.dir || d.recent) {
         if let Ok(all) = model::list(&p) {
             d.all = all;
+            d.local = d.all.len();
             d.dir = p;
+            d.recent = false;
+            d.marks.clear();
             d.err = None;
         }
     }
     let rest = rest.to_lowercase();
-    d.shown = d
+    let mut shown: Vec<(bool, usize)> = d
         .all
         .iter()
         .enumerate()
-        .filter(|(_, e)| (d.hidden || !e.hidden() || rest.starts_with('.')) && e.name.to_lowercase().starts_with(&rest))
-        .map(|(i, _)| i)
+        .filter(|(_, e)| d.hidden || !e.hidden() || rest.starts_with('.'))
+        .filter_map(|(i, e)| {
+            let n = e.name.to_lowercase();
+            if n.starts_with(&rest) { Some((false, i)) } else { n.contains(&rest).then_some((true, i)) }
+        })
         .collect();
+    shown.sort_by_key(|&(later, _)| later);
+    d.shown = shown.into_iter().map(|(_, i)| i).collect();
+    d.nlocal = d.shown.len();
     d.sel = 0;
     d.top = 0;
 }
