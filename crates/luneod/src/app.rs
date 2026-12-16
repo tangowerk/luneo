@@ -114,6 +114,8 @@ pub enum Role {
     IslePick(String),
     /// A surface luneo-wm places in the world (W3, crate::isleworld): column, halo, sky …
     World(String),
+    /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
+    FileChooser(String),
 }
 
 /// The shell role object of a surface.

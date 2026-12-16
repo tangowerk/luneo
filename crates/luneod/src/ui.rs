@@ -52,6 +52,8 @@ pub struct Ui {
     pub saver: crate::saver::State,
     /// Island canvas: signs, notes, paths, agent glow (B-131).
     pub canvas: crate::islecanvas::State,
+    /// The portal's file chooser (B-173).
+    pub fc: crate::filechooser::State,
     pub files: crate::files::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
@@ -177,6 +179,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::NoteEdit(..) => crate::islenote::configured(app),
         Role::IslePick(..) => crate::islepick::configured(app),
+        Role::FileChooser(..) => crate::filechooser::configured(app),
         Role::World(..) => crate::isleworld::redraw(app, &role.clone()),
         Role::Osd
         | Role::Background(_)
@@ -838,6 +841,9 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
 
 pub fn input(app: &mut App, ev: Input) {
     if crate::saver::input(app, &ev) {
+        return;
+    }
+    if crate::filechooser::input(app, &ev) {
         return;
     }
     if crate::islecanvas::input(app, &ev) {

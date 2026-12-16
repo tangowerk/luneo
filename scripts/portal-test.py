@@ -10,6 +10,11 @@
                                                   PipeWire remote into DIR (PNG) with gst-launch
     scripts/portal-test.py shot                   Screenshot: prints the uri
     scripts/portal-test.py color                  PickColor: prints the colour
+    scripts/portal-test.py open [--multiple] [--directory] [--folder DIR] [--close-after S]
+                                                  FileChooser.OpenFile (filters Images / All files,
+                                                  a choice and a check box): prints the answer
+    scripts/portal-test.py save [--name N] [--folder DIR] [--files A,B]
+                                                  SaveFile (types PNG / JPEG), or SaveFiles with --files
     scripts/portal-test.py remote [--move X,Y] [--click] [--type TEXT] [--wait S]
                                                   RemoteDesktop (+ ScreenCast of a monitor): moves
                                                   the pointer to X,Y of the stream (default 100,100),
@@ -57,7 +62,8 @@ def serve():
                 "org.freedesktop.impl.portal.ScreenCast=luneo\n"
                 "org.freedesktop.impl.portal.Screenshot=luneo\n"
                 "org.freedesktop.impl.portal.RemoteDesktop=luneo\n"
-                "org.freedesktop.impl.portal.Access=luneo\n")
+                "org.freedesktop.impl.portal.Access=luneo\n"
+                "org.freedesktop.impl.portal.FileChooser=luneo\n")
     subprocess.run(["systemctl", "--user", "stop", UNIT], stderr=subprocess.DEVNULL)
     subprocess.check_call([
         "systemd-run", "--user", "--quiet", "--collect", f"--unit={UNIT}",
@@ -206,6 +212,34 @@ def color():
     print(json.dumps({"response": code, "color": res.get("color")}))
 
 
+def ay(path):
+    return GLib.Variant("ay", path.encode() + b"\0")
+
+
+def chooser(cmd, argv):
+    c = Client()
+    fc = "org.freedesktop.portal.FileChooser"
+    o = {}
+    if "--folder" in argv:
+        o["current_folder"] = ay(os.path.expanduser(argv[argv.index("--folder") + 1]))
+    close_after = float(argv[argv.index("--close-after") + 1]) if "--close-after" in argv else None
+    if cmd == "open":
+        o["multiple"] = GLib.Variant("b", "--multiple" in argv)
+        o["directory"] = GLib.Variant("b", "--directory" in argv)
+        o["filters"] = GLib.Variant("a(sa(us))", [("Images", [(1, "image/*")]), ("All files", [(0, "*")])])
+        o["choices"] = GLib.Variant("a(ssa(ss)s)", [("enc", "Encoding", [("utf8", "UTF-8"), ("latin1", "Latin-1")], "utf8"),
+                                                     ("ro", "Open read-only", [], "false")])
+        code, res = c.request(fc, "OpenFile", "(ssa{sv})", ["", "Pick a test file", o], close_after=close_after)
+    elif "--files" in argv:
+        o["files"] = GLib.Variant("aay", [f.encode() + b"\0" for f in argv[argv.index("--files") + 1].split(",")])
+        code, res = c.request(fc, "SaveFiles", "(ssa{sv})", ["", "Save test files", o], close_after=close_after)
+    else:
+        o["current_name"] = GLib.Variant("s", argv[argv.index("--name") + 1] if "--name" in argv else "frame.png")
+        o["filters"] = GLib.Variant("a(sa(us))", [("PNG image", [(0, "*.png")]), ("JPEG image", [(0, "*.jpg"), (0, "*.jpeg")])])
+        code, res = c.request(fc, "SaveFile", "(ssa{sv})", ["", "Save a test image", o], close_after=close_after)
+    print(json.dumps({"response": code, "results": {k: v for k, v in res.items()}}, default=str))
+
+
 def remote(argv):
     x, y = map(float, (argv[argv.index("--move") + 1] if "--move" in argv else "100,100").split(","))
     c = Client()
@@ -262,6 +296,8 @@ def main():
         color()
     elif cmd == "remote":
         remote(argv)
+    elif cmd in ("open", "save"):
+        chooser(cmd, argv)
     else:
         sys.exit(__doc__)
 

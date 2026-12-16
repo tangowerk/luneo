@@ -130,7 +130,7 @@ pub fn checks(d: &Dirs, wm_on_path: bool) -> Vec<Row> {
         "wayland-sessions/luneo.desktop",
         "/usr/share/wayland-sessions/luneo.desktop",
     )]));
-    row("wm-portal", "Portal backend", "screen sharing and screenshots for apps in the luneo session", system_row(d, staged_ours, &[
+    row("wm-portal", "Portal backend", "screen sharing, screenshots and file dialogs for apps in the luneo session", system_row(d, staged_ours, &[
         ("xdg-desktop-portal/portals/luneo.portal", "/usr/share/xdg-desktop-portal/portals/luneo.portal"),
         ("xdg-desktop-portal/luneo-portals.conf", "/usr/share/xdg-desktop-portal/luneo-portals.conf"),
     ]));

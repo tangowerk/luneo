@@ -264,7 +264,22 @@ EOF
 
     systemctl --user stop "$BUS_UNIT" 2>/dev/null || true
     rm -f "$G/bus"
-    systemd-run --user --quiet --unit="$BUS_UNIT" --collect dbus-daemon --session --nofork --address="unix:path=$G/bus"
+    # The guest's xdg-document-portal (xdg-desktop-portal needs one) gets a runtime dir of its own:
+    # in the user's it takes the FUSE mount $XDG_RUNTIME_DIR/doc and the user's document portal
+    # dies (exit 21). A service file of the same name in a directory listed before the standard
+    # ones shadows the system's.
+    mkdir -p "$G/dbus-services" "$G/xdg-run"
+    chmod 700 "$G/xdg-run"
+    printf '[D-BUS Service]\nName=org.freedesktop.portal.Documents\nExec=/usr/bin/env XDG_RUNTIME_DIR=%s /usr/lib/xdg-document-portal\n' "$G/xdg-run" > "$G/dbus-services/org.freedesktop.portal.Documents.service"
+    cat > "$G/bus.conf" <<EOF2
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <servicedir>$G/dbus-services</servicedir>
+  <include>/usr/share/dbus-1/session.conf</include>
+</busconfig>
+EOF2
+    systemd-run --user --quiet --unit="$BUS_UNIT" --collect dbus-daemon --config-file="$G/bus.conf" --nofork --address="unix:path=$G/bus"
     i=0
     while [ ! -S "$G/bus" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
     start_luneod

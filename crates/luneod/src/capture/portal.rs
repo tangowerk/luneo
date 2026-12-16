@@ -46,6 +46,7 @@ const CAST: &str = "org.freedesktop.impl.portal.ScreenCast";
 const REMOTE: &str = "org.freedesktop.impl.portal.RemoteDesktop";
 const SHOT: &str = "org.freedesktop.impl.portal.Screenshot";
 const ACCESS: &str = "org.freedesktop.impl.portal.Access";
+const FILE: &str = "org.freedesktop.impl.portal.FileChooser";
 const SESSION: &str = "org.freedesktop.impl.portal.Session";
 const REQUEST: &str = "org.freedesktop.impl.portal.Request";
 
@@ -253,6 +254,7 @@ fn frontend_gone(app: &mut App) {
     }
     app.cap.portal.pending.clear();
     app.cap.portal.waiting.clear();
+    crate::filechooser::frontend_gone(app);
     if app.cap.portal.ask.take().is_some() {
         crate::palette::close(app);
     }
@@ -293,13 +295,18 @@ fn error(m: &Message, name: &str, text: &str) -> Message {
     m.error(&dbus::strings::ErrorName::new(name).expect("valid error name"), &text)
 }
 
+/// Answers a deferred call of another module (the file chooser).
+pub(crate) fn answer(app: &mut App, ret: Message, code: u32, results: PropMap) {
+    reply(app, ret, code, results);
+}
+
 /// Answers a deferred call: `ret` is the call's prepared method_return.
 fn reply(app: &mut App, ret: Message, code: u32, results: PropMap) {
     app.cap.portal.answered += 1;
     send(app, ret.append2(code, results));
 }
 
-fn v<T: RefArg + 'static>(x: T) -> Variant<Box<dyn RefArg>> {
+pub(crate) fn v<T: RefArg + 'static>(x: T) -> Variant<Box<dyn RefArg>> {
     Variant(Box::new(x))
 }
 
@@ -317,6 +324,9 @@ fn props(iface: &str) -> PropMap {
         }
         SHOT => {
             p.insert("version".into(), v(2u32));
+        }
+        FILE => {
+            p.insert("version".into(), v(4u32));
         }
         _ => {}
     }
@@ -360,7 +370,9 @@ fn handle(app: &mut App, m: Message) {
             Ok(Some(m.method_return()))
         }
         (REQUEST, "Close") => {
-            close_request(app, &path);
+            if !crate::filechooser::closed(app, &path) {
+                close_request(app, &path);
+            }
             Ok(Some(m.method_return()))
         }
         (CAST | REMOTE, "CreateSession") => create_session(app, &m, iface == REMOTE),
@@ -374,6 +386,9 @@ fn handle(app: &mut App, m: Message) {
         (SHOT, "Screenshot") => screenshot(app, &m, m.method_return()),
         (SHOT, "PickColor") => pick_color(app, &m, m.method_return()),
         (ACCESS, "AccessDialog") => access(app, &m, m.method_return()),
+        (FILE, "OpenFile") => crate::filechooser::request(app, &m, crate::filechooser::Kind::Open),
+        (FILE, "SaveFile") => crate::filechooser::request(app, &m, crate::filechooser::Kind::Save),
+        (FILE, "SaveFiles") => crate::filechooser::request(app, &m, crate::filechooser::Kind::SaveFiles),
         _ => Ok(Some(error(&m, "org.freedesktop.DBus.Error.UnknownMethod", &format!("unknown method {iface}.{member}")))),
     };
     match r {

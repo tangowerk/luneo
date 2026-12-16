@@ -39,6 +39,7 @@ pub mod isleworld;
 pub mod islelinks;
 pub mod islenote;
 pub mod islepick;
+pub mod filechooser;
 pub mod textedit;
 pub mod files;
 pub mod setup_apps;
