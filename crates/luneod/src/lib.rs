@@ -129,6 +129,7 @@ pub mod lock;
 pub mod sleepask;
 pub mod keymap;
 pub mod lookup;
+pub mod mapview;
 pub mod media;
 pub mod minimize;
 pub mod osd;

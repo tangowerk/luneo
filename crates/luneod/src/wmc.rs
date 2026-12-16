@@ -70,7 +70,7 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -111,6 +111,8 @@ pub struct State {
     /// most recent of an app's windows).
     pub recent: Vec<u32>,
     pub map: bool,
+    /// map_state or map_card came in this batch.
+    map_changed: bool,
     /// luneo-wm sends no camera event while the camera flies (the map's zoom in and out): until the
     /// next one (landing) or this time (cap), cameras are stale. A workspace switch is instant: its
     /// camera event comes in the same batch as the focus.
@@ -601,16 +603,30 @@ impl Dispatch2<Wm, App> for GlobalData {
                     st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
                 }
                 st.map = open != 0;
+                st.map_changed = true;
+            }
+            ev::Event::MapCard { output, workspace, x, y, width, height, flags } => {
+                st.map_changed = true;
+                crate::mapview::card(app, crate::mapview::Card { output, ws: workspace, rect: [x, y, width, height], flags });
             }
             ev::Event::BindPressed { id } => binds::run_bind(app, id, true),
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
+                let map_now = std::mem::take(&mut st.map_changed);
+                if map_now {
+                    crate::mapview::sync(app);
+                }
+                let st = &mut app.core.wm;
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
+                // Windows came, went or moved under the open map: its labels follow.
+                if st.map && !map_now {
+                    crate::mapview::sync(app);
+                }
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);

@@ -112,6 +112,8 @@ pub enum Role {
     HeaderDrop(String),
     /// A note being written, on an output (R3, crate::header::note).
     NoteEdit(String),
+    /// The map's plates and labels on an output (R4, crate::mapview).
+    MapView(String),
 }
 
 /// The shell role object of a surface.

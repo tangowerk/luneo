@@ -342,6 +342,7 @@ pub fn introspect(app: &App) -> Json {
     v["digest"] = crate::notify::digest::state(app);
     v["notes"] = crate::wsnotes::state(app);
     v["header"] = crate::header::state(app);
+    v["map"] = crate::mapview::state(app);
     v["file_chooser"] = crate::filechooser::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);

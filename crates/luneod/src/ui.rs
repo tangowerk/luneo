@@ -54,6 +54,8 @@ pub struct Ui {
     pub notes: crate::wsnotes::State,
     /// Window headers (R3).
     pub header: crate::header::State,
+    /// The map's plates and labels (R4).
+    pub mapview: crate::mapview::State,
     /// The portal's file chooser (B-173).
     pub fc: crate::filechooser::State,
     pub files: crate::files::State,
@@ -182,6 +184,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::World(..) => crate::header::redraw(app, role),
         Role::NoteEdit(..) => crate::header::note::configured(app),
         Role::HeaderDrop(..) => crate::header::drop::configured(app),
+        Role::MapView(o) => crate::mapview::configured(app, &o.clone()),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)

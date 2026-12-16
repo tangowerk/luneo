@@ -283,7 +283,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "workspace.map",
         class: Class::ReadOnly,
-        summary: "Workspaces: open the map of all workspaces (zoom, pick, go there), or go back when it is open",
+        summary: "Workspaces: open the map (every monitor shows its 9 workspaces live: click or drag windows, pick one), or close it when it is open",
         schema: schema::<Empty>,
         run: ws_map,
     },
@@ -3112,6 +3112,9 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
             .find(|o| o.contains(x as f64, y as f64))
             .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("{x},{y} is on no screen")))?;
         let c = app.core.wm.cameras.iter().find(|c| c.0 == o.name).ok_or_else(|| failed(format!("no camera for {}", o.name)))?;
+        if app.core.wm.map {
+            return Err(failed("the map is open: close it first (workspace.map)".to_string()));
+        }
         if (c.3 as f64 - o.w).abs() > 1.0 {
             return Err(failed(format!("{} shows a zoomed view (map or overview): close it first", o.name)));
         }
