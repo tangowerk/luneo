@@ -170,6 +170,7 @@ smithay::backend::renderer::element::render_elements! {
     ScaledWin=RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>,
     CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>>,
     Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
+    Shadow=crate::shadow::Shadow<R>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -447,6 +448,11 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         // Its grip (headers.rs) in front of it.
         out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
         out.extend(crate::look::window_elements(wm, renderer, window, at, os).into_iter().map(MapElement::from));
+        // Its shadow right behind it.
+        if R::EFFECTS && let Some((id, frame, alpha)) = crate::look::shadow_frame(wm, window) {
+            let frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size);
+            out.extend(R::shadow(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
+        }
     }
     out.extend(below);
     out.extend(sky);

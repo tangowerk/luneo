@@ -45,6 +45,8 @@ enum Row {
     Dim,
     /// `[focus]` (B-152, luneo-wm draws it): 0 gray, 1 dark (percent), 2 flash.
     Focus(usize),
+    /// luneo-wm's GPU effects (`[look]`, B-141): see [`FX_KEYS`].
+    Fx(usize),
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
     PanelPreviews,
@@ -122,6 +124,24 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
+/// The `[look]` keys of the effect rows and the values offered (shadow in px, strength in %).
+const FX_KEYS: [&str; 2] = ["shadow", "shadow_strength"];
+const FX_CHOICES: [&[u32]; 2] = [&[0, 10, 18, 30, 48], &[20, 35, 50, 70]];
+
+fn fx_val(l: &luneo_wmconf::Look, i: usize) -> u32 {
+    match i {
+        0 => l.shadow,
+        _ => (l.shadow_strength * 100.0).round() as u32,
+    }
+}
+
+fn fx_json(i: usize, v: u32) -> Json {
+    match i {
+        0 => json!(v),
+        _ => json!(v as f64 / 100.0),
+    }
+}
+
 const GAME_KEYS: [&str; 5] = ["mode", "quiet", "power_profile", "gamemode", "tearing"];
 
 /// A `[games]` switch (all but power_profile, 2).
@@ -193,8 +213,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::Notif(2),
             Row::ZoomStep,
         ],
-        // Blur comes once luneo-wm has one.
-        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fade, Row::Dim],
+        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -233,6 +252,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
         Row::Focus(2) => app.core.config.focus.flash != crate::config::FocusCfg::default().flash,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
+        Row::Fx(i) => fx_val(&app.core.config.look, i) != fx_val(&Default::default(), i),
     }
 }
 
@@ -253,6 +273,8 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Focus(0) => s("Grey windows without the focus", "only the focused window keeps its colours; fullscreen ones too"),
         Row::Focus(1) => s("Darken windows without the focus", "on top of the grey"),
         Row::Focus(_) => s("Flash on focus", "the window that gets the focus lights up briefly"),
+        Row::Fx(0) => s("Window shadows", "a soft shadow under each window that isn't fullscreen"),
+        Row::Fx(_) => s("Shadow strength", "how dark the shadow is at the window's edge"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
@@ -430,6 +452,12 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.focus.flash;
             set(app, "focus.flash", (v != crate::config::FocusCfg::default().flash).then_some(json!(v)));
         }
+        Row::Fx(i) => {
+            let cur = fx_val(&app.core.config.look, i);
+            let near = *FX_CHOICES[i].iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&0);
+            let v = cycle(FX_CHOICES[i], near, d);
+            set(app, &format!("look.{}", FX_KEYS[i]), (v != fx_val(&Default::default(), i)).then(|| fx_json(i, v)));
+        }
         Row::Focus(i) => {
             let list: &[u8] = if i == 0 { &FOCUS_GRAY } else { &FOCUS_DARK };
             let cur = focus_pct(&app.core.config.focus, i);
@@ -524,6 +552,11 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Dim => {
             set(app, "panel.dim_pct", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
+        Row::Fx(i) => {
+            set(app, &format!("look.{}", FX_KEYS[i]), None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -789,6 +822,27 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "dimmer",
                 });
             }
+            Row::Fx(i) => {
+                let v = fx_val(&app.core.config.look, i);
+                let (l, w) = texts(Row::Fx(i));
+                c.text(lx + 36.0, ly, &l, label_f, t.text);
+                what(c, w);
+                let off = app.core.config.look.shadow == 0;
+                chooser(c, &match (i, v) {
+                    (0, 0) => "off".to_string(),
+                    (0, _) => format!("{v} px"),
+                    _ => format!("{v} %"),
+                });
+                meaning(c, match (i, v) {
+                    (0, 0) => "windows sit flat on the desktop",
+                    (0, n) if n <= 12 => "tight, close to the window",
+                    (0, n) if n <= 20 => "soft, the windows lift off the desktop",
+                    (0, _) => "wide and diffuse",
+                    _ if off => "shadows are off",
+                    (_, n) if n <= 35 => "subtle",
+                    _ => "pronounced",
+                });
+            }
             Row::Dim => {
                 let v = app.core.config.panel.dim_pct;
                 c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
@@ -946,6 +1000,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::Focus(_)) => (
             "The window with the keyboard keeps its colours, so does any fullscreen window; the change is instant.",
+            "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Fx(_)) => (
+            "Drawn on the GPU; luneo-wm on the CPU (no usable GPU, `luneo doctor`) leaves them out. luneo.toml: `[look] shadow`, `shadow_strength`.",
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fade | Row::Dim) => (

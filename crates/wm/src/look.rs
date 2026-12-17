@@ -91,6 +91,8 @@ pub struct Look {
     flash: Option<(u32, Instant)>,
     /// Drawing on the CPU (Pixman, B-141): no fades, grey or flash.
     pub cpu: bool,
+    /// Window shadows (GLES only).
+    pub shadows: crate::shadow::Shadows,
 }
 
 /// A window's main surface as last drawn: the texture (shared with Smithay's surface state, no
@@ -171,7 +173,7 @@ fn forget_fades(wm: &mut Wm) {
     wm.look.last.clear();
 }
 
-fn alpha_in(wm: &Wm, id: u32) -> f32 {
+pub(crate) fn alpha_in(wm: &Wm, id: u32) -> f32 {
     match (wm.look.fades.get(&id), fade_time(wm)) {
         (Some(t), Some(d)) => (t.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0),
         _ => 1.0,
@@ -371,11 +373,22 @@ pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
     });
 }
 
+/// Where a window's shadow goes: its id, its frame (window geometry, with the header when that
+/// sits above it) relative to the geometry's top left, and its fade-in alpha. None: fullscreen
+/// or not one of luneo-wm's windows.
+pub fn shadow_frame(wm: &Wm, window: &Window) -> Option<(u32, Rectangle<i32, Logical>, f32)> {
+    let w = wm.win_by_window(window).filter(|w| !w.fullscreen)?;
+    let geo = window.geometry();
+    let hh = if wm.header_over() { 0 } else { wm.header_of(w.id).map_or(0, |(_, r)| r.size.h.max(0)).min(wm.header_h(w)) };
+    Some((w.id, Rectangle::new((0, -hh).into(), (geo.size.w, geo.size.h + hh).into()), alpha_in(wm, w.id)))
+}
+
 /// Forgets a closed window's ids and fade.
 pub fn closed(wm: &mut Wm, id: u32) {
     wm.look.ids.remove(&id);
     wm.look.fades.remove(&id);
     wm.look.last.remove(&id);
+    crate::shadow::forget(wm, Some(id));
 }
 
 trait Plain {

@@ -298,6 +298,12 @@ pub struct Look {
     /// Windows fade in and out.
     pub fade: bool,
     pub fade_ms: u32,
+    /// A soft shadow under each window that isn't fullscreen (GPU only): how far it reaches
+    /// past the window in pixels, 0: none.
+    pub shadow: u32,
+    /// How dark it is at the window's edge: 0 … 1.
+    #[serde(deserialize_with = "number")]
+    pub shadow_strength: f64,
     /// The layout a workspace starts with: master, grid, dwindle or columns (Super+L steps
     /// through them per workspace).
     pub layout: String,
@@ -365,6 +371,8 @@ impl Default for Look {
             dim_strength: 0.5,
             fade: true,
             fade_ms: 170,
+            shadow: 18,
+            shadow_strength: 0.35,
             layout: "master".into(),
             single: "16:10".into(),
             single_min_aspect: 2.0,
@@ -712,6 +720,8 @@ pub fn default_path() -> PathBuf {
 
 /// The largest `gap` / `gap_out` (px): more leaves no room for the windows.
 pub const MAX_GAP: u32 = 200;
+/// The longest shadow (`[look] shadow`).
+pub const MAX_SHADOW: u32 = 64;
 
 impl WmConfig {
     pub fn validate(&self) -> Result<(), Error> {
@@ -760,6 +770,12 @@ impl WmConfig {
         }
         if self.look.single_margin > MAX_GAP {
             return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));
+        }
+        if self.look.shadow > MAX_SHADOW {
+            return err(format!("[look]: shadow {} is above {MAX_SHADOW}", self.look.shadow));
+        }
+        if !(0.0..=1.0).contains(&self.look.shadow_strength) {
+            return err(format!("[look]: shadow_strength {} is outside 0 … 1", self.look.shadow_strength));
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
             return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));

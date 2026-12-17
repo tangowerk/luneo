@@ -234,6 +234,7 @@ single_min_aspect = 2.0   # from which screen shape (width / height) that applie
 single_margin = 8
 header = "hidden"         # window headers: hidden over the window's top until its grip is clicked or Super+H, or "always" above it
 fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("real": covers the screen; games always do)
+shadow = 18               # soft shadow under each window, in pixels (0: none); shadow_strength = 0.35
 
 [render]
 backend = "auto"          # "gles" (the GPU), "pixman" (the CPU); auto: the GPU unless only a software rasteriser is there (next login)

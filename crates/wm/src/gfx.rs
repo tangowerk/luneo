@@ -11,6 +11,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::RenderElement;
+use smithay::backend::renderer::gles::element::PixelShaderElement;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexProgram, GlesTexture, Uniform, ffi};
 use smithay::backend::renderer::pixman::PixmanRenderer;
 use smithay::reexports::pixman;
@@ -122,6 +123,22 @@ pub trait Gfx:
         Vec::new()
     }
 
+    /// A window's shadow (`frame`: logical, relative to the output; `alpha`: its fade).
+    fn shadow(_wm: &mut Wm, _r: &mut Self, _id: u32, _frame: Rectangle<i32, Logical>, _alpha: f32) -> Option<PixelShaderElement> {
+        None
+    }
+    /// Draws a shadow (only the GPU makes them).
+    fn draw_shadow(
+        _el: &PixelShaderElement,
+        _frame: &mut Self::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// An offscreen image of `size` to draw a capture into (read back with ExportMem).
     type Off: 'static;
     fn offscreen(&mut self, size: Size<i32, Buffer>) -> Result<Self::Off, Self::Error>;
@@ -182,6 +199,20 @@ impl Gfx for GlesRenderer {
 
     fn ghost_elements(wm: &mut Wm, r: &mut Self, out: Point<i32, Logical>, os: f64) -> Vec<Clip<TextureRenderElement<GlesTexture>>> {
         crate::look::ghost_elements(wm, r, out, os)
+    }
+
+    fn shadow(wm: &mut Wm, r: &mut Self, id: u32, frame: Rectangle<i32, Logical>, alpha: f32) -> Option<PixelShaderElement> {
+        crate::shadow::element(wm, r, id, frame, alpha)
+    }
+    fn draw_shadow(
+        el: &PixelShaderElement,
+        frame: &mut Self::Frame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error> {
+        el.draw(frame, src, dst, damage, opaque)
     }
 
     type Off = GlesTexture;
