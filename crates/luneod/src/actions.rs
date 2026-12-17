@@ -792,6 +792,13 @@ pub const ACTIONS: &[Def] = &[
         run: display_mirror,
     },
     Def {
+        name: "display.mirror_toggle",
+        class: Class::Reversible,
+        summary: "Mirror on or off (Super+Shift+M): stops every mirror; otherwise with two monitors the other one shows the focused one, with more it opens the palette's \"Mirror displays\"",
+        schema: schema::<Empty>,
+        run: display_mirror_toggle,
+    },
+    Def {
         name: "audio.output",
         class: Class::Reversible,
         summary: "Switch the audio output device (running streams move along)",
@@ -889,6 +896,7 @@ const GUEST_SAFE: &[&str] = &[
     "display.nightlight",
     "display.scale",
     "display.mirror",
+    "display.mirror_toggle",
     "screensaver.show",
     // The guest's config file (LUNEO_CONFIG).
     "config.set",
@@ -4280,6 +4288,47 @@ fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         key: Some(format!("display.mirror:{}", p.output)),
         state: json!({ "output": p.output, "of": p.of }),
     })
+}
+
+fn display_mirror_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let mons = crate::monitors::list(app);
+    let mirroring: Vec<String> = mons.iter().filter(|m| !m.mirror.is_empty() && m.mirror != "none").filter_map(|m| m.name.clone()).collect();
+    if !mirroring.is_empty() {
+        for name in &mirroring {
+            crate::system::set_mirror(app, name, None, dry).map_err(failed)?;
+        }
+        return Ok(Outcome {
+            effect: format!("{} shows its own picture", mirroring.join(", ")),
+            inverse: None,
+            key: Some("display.mirror_toggle".into()),
+            state: json!({ "stopped": mirroring }),
+        });
+    }
+    let placed: Vec<&crate::monitors::Mon> = mons.iter().filter(|m| m.placed() && m.name.is_some()).collect();
+    match placed.as_slice() {
+        [] | [_] => Err(failed("only one monitor: nothing to mirror")),
+        [a, b] => {
+            let (src, dst) = if b.focused { (b, a) } else { (a, b) };
+            let (src, dst) = (src.name.clone().unwrap_or_default(), dst.name.clone().unwrap_or_default());
+            crate::system::set_mirror(app, &dst, Some(&src), dry).map_err(failed)?;
+            Ok(Outcome {
+                effect: format!("{dst} mirrors {src}"),
+                inverse: None,
+                key: Some("display.mirror_toggle".into()),
+                state: json!({ "output": dst, "of": src }),
+            })
+        }
+        _ => {
+            run(app, call("panel.show", json!({ "mode": "menu", "query": "Mirror displays" })), dry, false, true)?;
+            Ok(Outcome {
+                effect: "more than two monitors: pick the pair in the palette".into(),
+                inverse: None,
+                key: None,
+                state: json!({ "menu": true }),
+            })
+        }
+    }
 }
 
 fn audio_output(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

@@ -609,6 +609,11 @@ desc = "Minimize window"
 luneo = "minimize"
 
 [[bind]]
+keys = "SUPER + SHIFT + M"
+desc = "Mirror displays on or off"
+luneo = "run display.mirror_toggle"
+
+[[bind]]
 keys = "CTRL + ALT + DELETE"
 desc = "Close all windows"
 luneo = "run panel.show mode=menu 'query=\"Close all\"'"

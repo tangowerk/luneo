@@ -281,12 +281,15 @@ pub fn update(app: &mut App, m: &Mon, field: &str, value: Option<Json>) -> Resul
 }
 
 fn describe(field: &str, v: Option<&Json>) -> String {
+    if field == "mirror" && v.is_none() {
+        return "own picture (mirroring stopped)".into();
+    }
     let v = v.map_or("default".to_string(), |v| v.as_str().map_or(v.to_string(), str::to_string));
     match field {
         "mode" => format!("mode {}", v.replace('x', "×").replace('@', " @ ")),
         "transform" => "rotation changed".into(),
         "disabled" => if v == "true" { "turned off".into() } else { "turned on".into() },
-        "mirror" => format!("mirror {v}"),
+        "mirror" => format!("mirrors {v}"),
         f => format!("{f} {v}"),
     }
 }
