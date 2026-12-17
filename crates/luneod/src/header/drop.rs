@@ -1,5 +1,5 @@
-//! The drop-down under a header (R3, mockups/r3-header variant A): the pointer resting on a bar
-//! opens it below the bar's right end (a click on the bar at once); it closes when the pointer has
+//! The drop-down under a header (R3, mockups/r3-header variant A): a click on a bar opens it below
+//! the bar's right end (resting on the bar doesn't, KC 2026-12-17); it closes when the pointer has
 //! left bar and drop-down for a moment, or with a click on the bar again. It shows the folder's
 //! notes as small paper notes (a click edits one), then rows with their buttons: + Note, Folder ›,
 //! Move ›, and the agent's
@@ -19,9 +19,7 @@ use crate::app::{App, Input, Role, Spec};
 use crate::panel::Hit;
 use crate::theme::Theme;
 
-/// How long the pointer rests on a bar before the drop-down opens, and how long it may be away
-/// from bar and drop-down before it closes.
-const DWELL: Duration = Duration::from_millis(350);
+/// How long the pointer may be away from bar and drop-down before it closes.
 const AWAY: Duration = Duration::from_millis(300);
 const W: f32 = 330.0;
 const PAD: f32 = 10.0;
@@ -95,15 +93,11 @@ pub fn hover(app: &mut App, id: u32, on: bool) {
             cancel_timer(app);
             return;
         }
-        if st(app).on_bar && st(app).timer.is_some() && open.is_none() {
-            return; // dwelling already
-        }
+        // It opens on a click only (KC 2026-12-17): resting on a bar does nothing.
         st(app).on_bar = true;
-        after(app, DWELL, move |app| {
-            if st(app).on_bar {
-                open_for(app, id);
-            }
-        });
+        if open.is_none() {
+            cancel_timer(app);
+        }
     } else {
         st(app).on_bar = false;
         if open == Some(id) {
@@ -341,7 +335,14 @@ pub fn run(app: &mut App, id: u32, b: Btn) {
             let out = screen_of(app, id).map(|s| s.0);
             close(app);
             crate::palette::open_folders(app, out, crate::palette::DirFor::Window(id));
-        }        Btn::Float | Btn::Full | Btn::Close => window_button(app, id, b),
+        }
+        Btn::Float | Btn::Full | Btn::Close => window_button(app, id, b),
+        Btn::Hide => {
+            close(app);
+            if let Some(wm) = app.core.wm.wm.as_ref().filter(|w| wayland_client::Proxy::version(*w) >= 22) {
+                wm.show_headers(id, 0);
+            }
+        }
     }
 }
 

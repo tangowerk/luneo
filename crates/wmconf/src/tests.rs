@@ -127,9 +127,7 @@ fn bad_values() {
         ("[input]\ntap = \"yes\"\n", "tap"),
         ("[look]\ngap = 201\n", "gap 201"),
         ("[look]\ngap_out = 5000\n", "gap_out 5000"),
-        ("[look]\nheader = \"top\"\n", "hover, always"),
-        ("[look]\nheader_hold_ms = 90000\n", "header_hold_ms 90000"),
-        ("[look]\nheader_zone = 0\n", "header_zone 0"),
+        ("[look]\nheader = \"top\"\n", "hidden, always"),
         ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"(\" }\n", "regex"),
         ("[[window_rule]]\nname = \"x\"\nmatch = {}\n", "app_id or title"),
         ("[[window_rule]]\nname = \"x\"\n", "match"),
@@ -202,4 +200,12 @@ fn focus_reads_its_keys_and_leaves_luneods() {
     assert_eq!((d.gray, d.dark, d.flash, d.flash_pct, d.flash_ms), (100, 0, true, 20, 100));
     let c = parse("[focus]\ngray = 40\ndark = 10\nflash = false\nborder = true\n").unwrap().focus;
     assert_eq!((c.gray, c.dark, c.flash), (40, 10, false));
+}
+
+#[test]
+fn header_hover_reads_as_hidden() {
+    let c = parse("[look]\nheader = \"hover\"\nheader_hold_ms = 3000\nheader_zone = 6\n").unwrap();
+    assert_eq!(c.look.header, "hidden");
+    assert_eq!(parse("").unwrap().look.header, "hidden");
+    assert_eq!(parse("[look]\nheader = \"always\"\n").unwrap().look.header, "always");
 }

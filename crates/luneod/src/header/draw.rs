@@ -26,6 +26,7 @@ const GLYPH_CLOCK: &str = "\u{f0150}";
 const GLYPH_FLOAT: &str = "\u{f05b2}";
 const GLYPH_FULL: &str = "\u{f0293}";
 const GLYPH_CLOSE: &str = "\u{f0156}";
+const GLYPH_HIDE: &str = "\u{f0143}";
 /// Window buttons: width, height, gap.
 const WB: (f32, f32, f32) = (32.0, 30.0, 2.0);
 const GLYPH_BRANCH: &str = "\u{e725}";
@@ -42,6 +43,8 @@ pub enum Btn {
     Float,
     Full,
     Close,
+    /// Hides the header shown on demand (`[look] header = "hidden"`).
+    Hide,
 }
 
 /// Everything one bar shows: what it was drawn from is its signature (repaint on change only).
@@ -57,6 +60,8 @@ pub struct Bar {
     pub title: String,
     pub focused: bool,
     pub buttons: bool,
+    /// Shown on demand: the bar has a hide button at its right end.
+    pub hide: bool,
     /// "DP-2 · 3": its monitor and workspace.
     pub ws: String,
     /// "2 h 14 min": since luneod first saw it.
@@ -169,6 +174,7 @@ pub fn btn_label(b: Btn, notes: usize) -> String {
         Btn::Float => GLYPH_FLOAT.into(),
         Btn::Full => GLYPH_FULL.into(),
         Btn::Close => GLYPH_CLOSE.into(),
+        Btn::Hide => GLYPH_HIDE.into(),
     }
 }
 
@@ -213,7 +219,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, bar: &Bar, w: f32, h: f32, hot: Option<B
     // Right side first (it keeps its room; the left side is cut). The window buttons at the end.
     let mut right = w - PAD + 2.0;
     let wglyph = Font { family: ICON_FONT, size: 15.0, weight: 400 };
-    for b in [Btn::Close, Btn::Full, Btn::Float] {
+    let wbs: &[Btn] = if bar.hide { &[Btn::Hide, Btn::Close, Btn::Full, Btn::Float] } else { &[Btn::Close, Btn::Full, Btn::Float] };
+    for &b in wbs {
         let bx = right - WB.0;
         if bx < x + 120.0 {
             break;

@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="21">
+  <interface name="luneo_wm_v1" version="22">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -492,6 +492,18 @@
         on a pseudo one makes it real. Apps' own fullscreen requests get it by [look] fullscreen =
         "pseudo" (games, X windows and rules with fullscreen = true get real fullscreen). X windows
         ignore it. window_flags tells (bit 64).
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="show_headers" since="22">
+      <description summary="show or hide window headers on demand (H1)">
+        With [look] header = "hidden" a window's header (set_header) lies over its top and shows
+        only on demand: a click on the window's grip (a small pill at the middle of its top), or
+        this request. window 0: every window; state: 0 hide, 1 show, 2 toggle. Hiding one window's
+        header while every header shows hides them all. Shown headers stay until hidden here, Esc,
+        or a click anywhere but on a header or a top layer. Ignored with header = "always".
       </description>
       <arg name="window" type="uint"/>
       <arg name="state" type="uint"/>

@@ -73,8 +73,8 @@ pub struct Bound {
 }
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
-/// v19 window headers, R3; v21 pseudo fullscreen, P1).
-pub const VERSION: u32 = 21;
+/// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1).
+pub const VERSION: u32 = 22;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -472,6 +472,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_pseudo_fullscreen(id, state);
             }
+            R::ShowHeaders { window, state } => crate::headers::set(wm, window, state),
             R::DisableOutput { name, state } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::outputs_any() {
                     crate::outputs::disable(wm, resource.id(), &name, state);

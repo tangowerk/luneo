@@ -189,6 +189,8 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     let map_open = wm.map.is_some();
     let locked = wm.lock.locked;
+    // Read before the filter runs (it holds the keyboard).
+    let on_layer = wm.keyboard_on_layer();
     let inhibit = crate::constraints::inhibit(wm);
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
@@ -218,6 +220,12 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
         if !locked && crate::keycap::key(wm, m, base, code) {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::None);
+        }
+        // Esc hides headers shown on demand (headers.rs) and goes no further; a layer that holds
+        // the keyboard (the panel) keeps its Esc.
+        if !locked && !map_open && m == 0 && raw == keysyms::KEY_Escape && crate::headers::open(wm) && !on_layer {
+            wm.suppressed.push(code);
+            return FilterResult::Intercept(Action::HideHeaders);
         }
         let action = if locked {
             // Only volume, brightness and media keys reach their bindings (binds marked `locked`);
@@ -353,6 +361,11 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
     if capture && !wm.lock.locked && crate::keycap::key(wm, mods, sym, keycode) {
         return;
     }
+    // As key(): Esc hides headers shown on demand unless a layer holds the keyboard.
+    if !wm.lock.locked && wm.map.is_none() && mods == 0 && sym == keysyms::KEY_Escape && crate::headers::open(wm) && !wm.keyboard_on_layer() {
+        crate::headers::set(wm, 0, 0);
+        return;
+    }
     let action = if wm.lock.locked {
         lookup_locked(&binds, mods, sym, sym, keycode)
     } else if wm.map.is_some() {
@@ -404,6 +417,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::SplitToggle) => crate::split::toggle(wm),
         Some(Action::Map(sym)) => crate::map::key(wm, sym),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
+        Some(Action::HideHeaders) => crate::headers::set(wm, 0, 0),
         Some(Action::None) | None => {}
     }
 }
@@ -493,7 +507,7 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     if wm.drag.is_some() {
         crate::grab::motion(wm, pos);
     } else {
-        crate::hdrhover::pointer(wm, pos);
+        crate::headers::pointer(wm, pos);
     }
     let under = wm.surface_under(pos);
     let pointer = wm.seat.get_pointer().expect("seat pointer");
@@ -609,6 +623,14 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
     }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
+    if wm.drag.is_none() && !pointer.is_grabbed() && crate::headers::button(wm, button, state, pointer.current_location()) {
+        // A window's grip: it gets the keyboard and shows its header; the app hears nothing.
+        if state == ButtonState::Pressed {
+            crate::screens::clicked(wm);
+            click_focus(wm, pointer.current_location(), serial);
+        }
+        return;
+    }
     if wm.drag.is_some() && state == ButtonState::Released {
         let client = crate::grab::client_drag(wm);
         crate::grab::end(wm);
@@ -683,6 +705,7 @@ enum Action {
     Vt(i32),
     SplitToggle,
     Bind(usize, u32),
+    HideHeaders,
 }
 
 /// A click gives the keyboard to what it hits: a layer surface that takes the keyboard, or a

@@ -223,14 +223,17 @@ pub struct Look {
     pub single_min_aspect: f64,
     /// Pixels above and below such a window.
     pub single_margin: u32,
-    /// Window headers (luneod draws them): "hover" lies over the window's top and shows while
-    /// the pointer touches the window's top edge; "always" sits above the window, taking its room.
+    /// Window headers (luneod draws them): "hidden" lies over the window's top and shows on demand
+    /// (a click on the window's grip, show_headers / Super+H); "always" sits above the window,
+    /// taking its room. "hover" (until 2026-12-17) reads as "hidden".
     pub header: String,
-    /// "hover": how long a header stays after the pointer touched the edge (ms; longer while the
-    /// pointer is on it).
-    pub header_hold_ms: u32,
-    /// "hover": how many pixels of a window's top edge show its header.
-    pub header_zone: u32,
+    /// Settings of the old hover mode: read and ignored, so an older luneo.toml still loads.
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub header_hold_ms: Option<toml::Value>,
+    #[serde(skip_serializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub header_zone: Option<toml::Value>,
     /// What an app's fullscreen request does: "pseudo" tells the app it is fullscreen while the
     /// window keeps the place its layout gives it (alone on a workspace that is the single
     /// window's size); "real" covers the monitor. Games, X windows and window rules with
@@ -239,7 +242,7 @@ pub struct Look {
 }
 
 /// `[look] header` values.
-pub const HEADER_MODES: &[&str] = &["hover", "always"];
+pub const HEADER_MODES: &[&str] = &["hidden", "always"];
 
 /// `[look] fullscreen` values.
 pub const FULLSCREEN_MODES: &[&str] = &["pseudo", "real"];
@@ -279,9 +282,9 @@ impl Default for Look {
             single: "16:10".into(),
             single_min_aspect: 2.0,
             single_margin: 8,
-            header: "hover".into(),
-            header_hold_ms: 3000,
-            header_zone: 6,
+            header: "hidden".into(),
+            header_hold_ms: None,
+            header_zone: None,
             fullscreen: "pseudo".into(),
         }
     }
@@ -590,7 +593,10 @@ impl std::error::Error for Error {}
 /// Parses luneo.toml text: the four sections, checked (unknown keys, bad values, duplicate names,
 /// a rule without a pattern). Other sections are ignored, but the file must be valid TOML.
 pub fn parse(text: &str) -> Result<WmConfig, Error> {
-    let c: WmConfig = toml::from_str(text).map_err(|e| Error(format!("luneo.toml: {e}")))?;
+    let mut c: WmConfig = toml::from_str(text).map_err(|e| Error(format!("luneo.toml: {e}")))?;
+    if c.look.header == "hover" {
+        c.look.header = "hidden".into();
+    }
     c.validate()?;
     Ok(c)
 }
@@ -655,17 +661,12 @@ impl WmConfig {
         if !(self.look.single_min_aspect.is_finite() && (1.0..=10.0).contains(&self.look.single_min_aspect)) {
             return err(format!("[look]: single_min_aspect {} is outside 1 … 10", self.look.single_min_aspect));
         }
-        if !HEADER_MODES.contains(&self.look.header.as_str()) {
+        // "hover" is the old name of "hidden" (until 2026-12-17): still read.
+        if !HEADER_MODES.contains(&self.look.header.as_str()) && self.look.header != "hover" {
             return err(format!("[look]: header {:?} is none of {}", self.look.header, HEADER_MODES.join(", ")));
         }
         if !FULLSCREEN_MODES.contains(&self.look.fullscreen.as_str()) {
             return err(format!("[look]: fullscreen {:?} is none of {}", self.look.fullscreen, FULLSCREEN_MODES.join(", ")));
-        }
-        if self.look.header_hold_ms > 60_000 {
-            return err(format!("[look]: header_hold_ms {} is above 60000", self.look.header_hold_ms));
-        }
-        if !(1..=100).contains(&self.look.header_zone) {
-            return err(format!("[look]: header_zone {} is outside 1 … 100", self.look.header_zone));
         }
         if self.look.single_margin > MAX_GAP {
             return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));

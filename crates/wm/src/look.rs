@@ -127,10 +127,7 @@ pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
         wm.relayout();
     }
     if old.header != new.header {
-        // Back to "always": no header stays shown by hover.
-        if let Some(pos) = wm.seat.get_pointer().map(|p| p.current_location()) {
-            crate::hdrhover::pointer(wm, pos);
-        }
+        crate::headers::mode_changed(wm);
     }
     if fade_time(wm).is_none() {
         // No fade-out any more: let go of the kept textures.
@@ -264,15 +261,15 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     if let Some((hs, _)) = header.as_ref().filter(|_| hh > 0) {
         let hat = at + Point::<i32, Logical>::from((geo.loc.x, geo.loc.y + wm.header_dy(hh))).to_physical_precise_round(os);
         let bar = render_elements_from_surface_tree(renderer, hs, hat, os, alpha, Kind::Unspecified);
-        // Over the window's top (hover mode) it must lie in front of the content.
-        if wm.header_hover() {
+        // Over the window's top (hidden mode) it must lie in front of the content.
+        if wm.header_over() {
             elems.splice(0..0, bar);
         } else {
             elems.extend(bar);
         }
     }
     // The frame (clip, rounding) takes in the header only when it sits above the window.
-    let hh = if wm.header_hover() { 0 } else { hh };
+    let hh = if wm.header_over() { 0 } else { hh };
     if id != 0 {
         remember(wm, renderer, id, window);
     }

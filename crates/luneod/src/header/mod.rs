@@ -2,9 +2,9 @@
 //! tiled or floating window with the folder it works in, git, its notes, its agent, its workspace
 //! and monitor, how long it is open and the window buttons. luneod draws each bar as a world
 //! surface that luneo-wm keeps with its window (luneo_wm_v1 v19 set_header). `[look] header`
-//! (wmconf) says where: "hover" (default) lies over the window's top and luneo-wm shows it while
-//! the pointer touches the window's top edge (wm hdrhover.rs); "always" sits above the window and
-//! takes its room. Bars are drawn only when what they show changes (and once a minute for the
+//! (wmconf) says where: "hidden" (default) lies over the window's top and luneo-wm shows it on
+//! demand: a click on the window's grip, Super+H for all, the bar's hide button (show_headers,
+//! v22, wm headers.rs); "always" sits above the window and takes its room. Bars are drawn only when what they show changes (and once a minute for the
 //! time), never per frame.
 //!
 //! - folder.rs: the folder of each window (found, or picked by hand);
@@ -82,9 +82,10 @@ pub fn on(app: &App) -> bool {
         && app.core.wm.wm.as_ref().is_some_and(|w| wayland_client::Proxy::version(w) >= 19)
 }
 
-/// The bars lie over their window's top and show on hover (`[look] header`, luneo-wm hdrhover).
+/// The bars lie over their window's top and show on demand (`[look] header`, luneo-wm headers.rs;
+/// "hover" is the old name of "hidden").
 pub fn over(app: &App) -> bool {
-    app.core.config.look.header == "hover"
+    app.core.config.look.header != "always"
 }
 
 /// Something a bar shows may have changed: repaint soon (coalesced).
@@ -139,6 +140,7 @@ pub fn bar_of(app: &mut App, id: u32) -> Option<(Bar, bool)> {
         title: w.title.clone(),
         focused: app.core.wm.focus.0 == id,
         buttons: app.ui.header.super_held,
+        hide: over(app),
         ws: ws_label(app, w.workspace),
         since: draw::since_text(st(app).seen.entry(id).or_insert_with(Instant::now).elapsed().as_secs()),
     };

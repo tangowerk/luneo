@@ -112,9 +112,10 @@ gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .
   divider or a column's edge, Super+left-drag swaps two windows; dragged over a monitor's edge
   a window moves to the other monitor. Setup → Look sets the layout a workspace starts with
   (`[look] layout`). The focus follows the mouse (Setup → luneo-wm → Input to turn it off).
-- **Window headers**: a slim bar above each window shows the folder it works in (its agent's,
+- **Window headers**: hidden until asked for (a click on the small grip at a window's top, or
+  Super+H for all windows; Esc hides them), a bar over each window shows the folder it works in (its agent's,
   its terminal's, from its title or open files; Folder › picks one by hand), git, the folder's
-  notes and the agent's state. The pointer on it opens the notes, + Note, Folder › and Move ›;
+  notes and the agent's state. A click on it opens the notes, + Note, Folder › and Move ›;
   holding Super shows the buttons in every bar (docs/r3-window-header.md).
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
@@ -227,9 +228,7 @@ rounding = 15
 single = "16:10"          # a window alone on an ultrawide stays centred in this shape ("off": fills it)
 single_min_aspect = 2.0   # from which screen shape (width / height) that applies
 single_margin = 8
-header = "hover"          # window headers: over the window's top while the pointer touches its edge, or "always" above it
-header_hold_ms = 3000     # how long a header stays after that (longer while the pointer is on it)
-header_zone = 6           # how many pixels of a window's top edge show it
+header = "hidden"         # window headers: hidden over the window's top until its grip is clicked or Super+H, or "always" above it
 fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("real": covers the screen; games always do)
 ```
 

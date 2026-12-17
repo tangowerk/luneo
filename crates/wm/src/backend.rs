@@ -443,6 +443,8 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
             continue;
         }
+        // Its grip (headers.rs) in front of it.
+        out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
         out.extend(crate::look::window_elements(wm, renderer, window, at, os).into_iter().map(MapElement::from));
     }
     out.extend(below);

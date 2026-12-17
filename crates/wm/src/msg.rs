@@ -57,6 +57,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
                         release), press them as `key` does, print the binding events it heard
   maximize ID 0|1|2     maximized off / on / toggle (ID 0: focused)
   pseudo ID 0|1|2       pseudo fullscreen off / on / toggle (ID 0: focused)
+  headers ID 0|1|2      window headers hidden / shown / toggle (ID 0: every window)
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
                         when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
@@ -665,6 +666,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
         "pseudo" => wm.set_pseudo_fullscreen(num(a(1))?, num(a(2))?),
+        "headers" => wm.show_headers(num(a(1))?, num(a(2))?),
         "minimize" => wm.set_minimized(num(a(1))?, num(a(2))?),
         "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
         "focus-quiet" => wm.focus_window_quiet(num(a(1))?),

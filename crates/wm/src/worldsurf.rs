@@ -81,20 +81,20 @@ impl Wm {
         }).unwrap_or(0)
     }
 
-    /// The header's height shown now (hover mode: only while revealed, hdrhover.rs).
+    /// The header's height shown now (hidden mode: only while shown, headers.rs).
     pub fn header_h(&self, w: &crate::world::Win) -> i32 {
         if self.header_shown(w.id) { self.header_full(w) } else { 0 }
     }
 
     /// The room a header takes from its window: all of it above the window, none when it lies
-    /// over the window's top (hover mode).
+    /// over the window's top (hidden mode).
     pub fn header_space(&self, w: &crate::world::Win) -> i32 {
-        if self.header_hover() { 0 } else { self.header_full(w) }
+        if self.header_over() { 0 } else { self.header_full(w) }
     }
 
     /// Where a header of height `h` starts relative to its window's top: above it or over it.
     pub fn header_dy(&self, h: i32) -> i32 {
-        if self.header_hover() { 0 } else { -h }
+        if self.header_over() { 0 } else { -h }
     }
 
     /// The window at a world point, front to back as stacked, its headers counted as part of it

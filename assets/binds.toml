@@ -202,6 +202,11 @@ dsp = "window.fullscreen"
 args = { mode = "pseudo" }
 
 [[bind]]
+keys = "SUPER + H"
+desc = "Window headers: show or hide the bars of all windows"
+dsp = "window.headers"
+
+[[bind]]
 keys = "SUPER + LEFT"
 desc = "Focus on left window"
 dsp = "focus"
