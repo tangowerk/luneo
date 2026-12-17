@@ -6,6 +6,7 @@ mod activation;
 mod backend;
 mod cursor;
 mod grab;
+mod hdrhover;
 mod camera;
 mod ctm;
 mod edid;

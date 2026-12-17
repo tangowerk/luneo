@@ -199,7 +199,9 @@ fn open_for(app: &mut App, id: u32) {
     let h = height(&ct).min(sh - 40.0);
     let right = (place.0 + place.2 - cam.0) as f32;
     let x = (right - W).clamp(0.0, (sw - W).max(0.0));
-    let y = ((place.1 - cam.1) as f32).clamp(H as f32, (sh - h).max(0.0));
+    // Under the bar: above the window it ends at the window's top, over it (hover) H lower.
+    let top = (place.1 - cam.1) as f32 + if super::over(app) { H as f32 } else { 0.0 };
+    let y = top.clamp(H as f32, (sh - h).max(0.0));
     let s = st(app);
     s.open = Some((id, out.clone()));
     s.at = (x, y);
@@ -282,7 +284,7 @@ fn draw_drop(c: &mut Canvas, t: &Theme, ct: &Content, w: f32, h: f32, hot: Optio
         c.text(PAD, cy, &l, regular, t.text);
         let on = hot == Some(&Hit::Header(ct.id, b));
         let bx = w - PAD - bw;
-        draw::button(c, t, bx, cy, &bl, on);
+        draw::button(c, t, bx, cy, &bl, on, None);
         hits.push(bx, y, bw, ROW, Hit::Header(ct.id, b));
     };
     let mut first = true;
@@ -315,7 +317,7 @@ fn draw_drop(c: &mut Canvas, t: &Theme, ct: &Content, w: f32, h: f32, hot: Optio
         let l = draw::fit(c, name, regular, w - PAD - bw - 8.0 - x);
         c.text(x, cy, &l, regular, t.muted);
         let bx = w - PAD - bw;
-        draw::button(c, t, bx, cy, "Session ›", hot == Some(&Hit::HeaderSession(*pid)));
+        draw::button(c, t, bx, cy, "Session ›", hot == Some(&Hit::HeaderSession(*pid)), None);
         hits.push(bx, y, bw, ROW, Hit::HeaderSession(*pid));
     }
     hits
@@ -339,7 +341,24 @@ pub fn run(app: &mut App, id: u32, b: Btn) {
             let out = screen_of(app, id).map(|s| s.0);
             close(app);
             crate::palette::open_folders(app, out, crate::palette::DirFor::Window(id));
-        }
+        }        Btn::Float | Btn::Full | Btn::Close => window_button(app, id, b),
+    }
+}
+
+/// The window buttons at a bar's right end: float or tile it, fullscreen, close (luneo-wm asks
+/// the app; one with unsaved data asks itself). Through the actions: undoable, journaled.
+fn window_button(app: &mut App, id: u32, b: Btn) {
+    close(app);
+    let Some(w) = app.core.wm.windows.iter().find(|w| w.id == id) else { return };
+    let address = format!("0x{id:x}");
+    let (name, params) = match b {
+        Btn::Float => ("window.set", json!({ "address": address, "floating": !w.floating })),
+        Btn::Full => ("window.set", json!({ "address": address, "fullscreen": "fullscreen" })),
+        _ => ("window.close", json!({ "address": address })),
+    };
+    let call = luneo_proto::Call { name: name.into(), params };
+    if let Err(e) = crate::actions::run(app, call, false, true, true) {
+        eprintln!("luneod: header {b:?}: {}", e.message);
     }
 }
 

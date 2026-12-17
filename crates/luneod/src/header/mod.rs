@@ -1,8 +1,11 @@
-//! Window headers (R3, B-176, SPEC 2026-12-16 „R3-Kopfleiste“, mockups/r3-header variant A): a
-//! 30 px bar above each tiled or floating window with the folder it works in, git, its notes and
-//! its agent. luneod draws each bar as a world surface that luneo-wm keeps above its window
-//! (luneo_wm_v1 v19 set_header: the space is taken from the window, the bar is drawn and stacked
-//! with it). Bars are drawn only when what they show changes, never per frame.
+//! Window headers (R3, B-176; look of mockups/r6-header I1, KC 2026-12-17): a 44 px bar on each
+//! tiled or floating window with the folder it works in, git, its notes, its agent, its workspace
+//! and monitor, how long it is open and the window buttons. luneod draws each bar as a world
+//! surface that luneo-wm keeps with its window (luneo_wm_v1 v19 set_header). `[look] header`
+//! (wmconf) says where: "hover" (default) lies over the window's top and luneo-wm shows it while
+//! the pointer touches the window's top edge (wm hdrhover.rs); "always" sits above the window and
+//! takes its room. Bars are drawn only when what they show changes (and once a minute for the
+//! time), never per frame.
 //!
 //! - folder.rs: the folder of each window (found, or picked by hand);
 //! - git.rs: git facts per folder;
@@ -43,6 +46,10 @@ pub struct State {
     pub drop: drop::State,
     /// The note being written (note.rs).
     pub note: Option<note::Edit>,
+    /// When luneod first saw each window (the bar shows how long it is open).
+    seen: HashMap<u32, Instant>,
+    /// Repaints the bars when the minute they show turns.
+    minute: Option<RegistrationToken>,
     runs: u64,
     run_us: u64,
     paints: u64,
@@ -73,6 +80,11 @@ fn id_of(role: &Role) -> Option<u32> {
 pub fn on(app: &App) -> bool {
     app.core.config.desktop.window_header
         && app.core.wm.wm.as_ref().is_some_and(|w| wayland_client::Proxy::version(w) >= 19)
+}
+
+/// The bars lie over their window's top and show on hover (`[look] header`, luneo-wm hdrhover).
+pub fn over(app: &App) -> bool {
+    app.core.config.look.header == "hover"
 }
 
 /// Something a bar shows may have changed: repaint soon (coalesced).
@@ -127,8 +139,32 @@ pub fn bar_of(app: &mut App, id: u32) -> Option<(Bar, bool)> {
         title: w.title.clone(),
         focused: app.core.wm.focus.0 == id,
         buttons: app.ui.header.super_held,
+        ws: ws_label(app, w.workspace),
+        since: draw::since_text(st(app).seen.entry(id).or_insert_with(Instant::now).elapsed().as_secs()),
     };
     Some((bar, late))
+}
+
+/// "DP-2 · 3": the monitor a workspace belongs to and its number there.
+fn ws_label(app: &App, ws: u32) -> String {
+    match app.core.wm.workspaces.iter().find(|w| w.id == ws) {
+        Some(w) if w.home.starts_with("desc:") => format!("{}", w.slot),
+        Some(w) => format!("{} · {}", w.home, w.slot),
+        None => String::new(),
+    }
+}
+
+/// Repaints the bars once a minute while there are any (their time open turns).
+fn tick(app: &mut App) {
+    if st(app).minute.is_some() || st(app).items.is_empty() {
+        return;
+    }
+    let tok = app.handle().insert_source(Timer::from_duration(Duration::from_secs(60)), |_, _, app: &mut App| {
+        st(app).minute = None;
+        paint_all(app);
+        TimeoutAction::Drop
+    });
+    st(app).minute = tok.ok();
 }
 
 /// Brings the bars up to date: creates, resizes, repaints and removes only what changed.
@@ -144,6 +180,7 @@ pub fn paint_all(app: &mut App) {
     }
     let open: HashSet<u32> = app.core.wm.windows.iter().map(|w| w.id).collect();
     folder::retain(app, &open);
+    st(app).seen.retain(|id, _| open.contains(id));
     let want: Vec<(u32, u32)> = app.core.wm.windows.iter().filter(|w| wants(w)).map(|w| (w.id, w.place.2 as u32)).collect();
     let gone: Vec<u32> = st(app).items.keys().filter(|id| !want.iter().any(|(w, _)| w == *id)).copied().collect();
     for id in gone {
@@ -189,6 +226,7 @@ pub fn paint_all(app: &mut App) {
         st(app).late = tok.ok();
     }
     drop::refresh(app);
+    tick(app);
     let s = st(app);
     s.runs += 1;
     s.run_us += t0.elapsed().as_micros() as u64;
@@ -290,6 +328,8 @@ pub fn state(app: &App) -> Json {
                 "agent": i.bar.agent.and_then(draw::agent_word),
                 "focused": i.bar.focused,
                 "buttons": i.bar.buttons,
+                "ws": i.bar.ws,
+                "since": i.bar.since,
             })
         })
         .collect();

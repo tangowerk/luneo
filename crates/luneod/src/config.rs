@@ -2076,6 +2076,7 @@ mod tests {
     const REVIEWED: &[(&str, bool, &str)] = &[
         ("look.layout", false, "a layout name (wmconf checks it)"),
         ("look.single", false, "an aspect ratio or off (wmconf checks it)"),
+        ("look.header", false, "hover or always (wmconf checks it)"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),

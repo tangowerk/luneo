@@ -223,7 +223,18 @@ pub struct Look {
     pub single_min_aspect: f64,
     /// Pixels above and below such a window.
     pub single_margin: u32,
+    /// Window headers (luneod draws them): "hover" lies over the window's top and shows while
+    /// the pointer touches the window's top edge; "always" sits above the window, taking its room.
+    pub header: String,
+    /// "hover": how long a header stays after the pointer touched the edge (ms; longer while the
+    /// pointer is on it).
+    pub header_hold_ms: u32,
+    /// "hover": how many pixels of a window's top edge show its header.
+    pub header_zone: u32,
 }
+
+/// `[look] header` values.
+pub const HEADER_MODES: &[&str] = &["hover", "always"];
 
 impl Look {
     /// `single` as width / height; None: off.
@@ -260,6 +271,9 @@ impl Default for Look {
             single: "16:10".into(),
             single_min_aspect: 2.0,
             single_margin: 8,
+            header: "hover".into(),
+            header_hold_ms: 3000,
+            header_zone: 6,
         }
     }
 }
@@ -631,6 +645,15 @@ impl WmConfig {
         }
         if !(self.look.single_min_aspect.is_finite() && (1.0..=10.0).contains(&self.look.single_min_aspect)) {
             return err(format!("[look]: single_min_aspect {} is outside 1 … 10", self.look.single_min_aspect));
+        }
+        if !HEADER_MODES.contains(&self.look.header.as_str()) {
+            return err(format!("[look]: header {:?} is none of {}", self.look.header, HEADER_MODES.join(", ")));
+        }
+        if self.look.header_hold_ms > 60_000 {
+            return err(format!("[look]: header_hold_ms {} is above 60000", self.look.header_hold_ms));
+        }
+        if !(1..=100).contains(&self.look.header_zone) {
+            return err(format!("[look]: header_zone {} is outside 1 … 100", self.look.header_zone));
         }
         if self.look.single_margin > MAX_GAP {
             return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));

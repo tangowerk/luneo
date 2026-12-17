@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use luneo_render::Canvas;
-use luneo_wmconf::{LAYOUTS, Look, MAX_GAP};
+use luneo_wmconf::{HEADER_MODES, LAYOUTS, Look, MAX_GAP};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -26,9 +26,12 @@ const R_GAP_OUT: usize = 5;
 const R_ROUNDING: usize = 6;
 const R_DIM: usize = 7;
 const R_DIM_STRENGTH: usize = 8;
-const R_FADE: usize = 9;
-const R_FADE_MS: usize = 10;
-const ROWS: usize = 11;
+const R_HEADER: usize = 9;
+const R_HEADER_HOLD: usize = 10;
+const R_HEADER_ZONE: usize = 11;
+const R_FADE: usize = 12;
+const R_FADE_MS: usize = 13;
+const ROWS: usize = 14;
 
 /// The `[look]` key of each row.
 const KEYS: [&str; ROWS] = [
@@ -41,6 +44,9 @@ const KEYS: [&str; ROWS] = [
     "rounding",
     "dim_modal",
     "dim_strength",
+    "header",
+    "header_hold_ms",
+    "header_zone",
     "fade",
     "fade_ms",
 ];
@@ -54,6 +60,9 @@ const LABELS: [&str; ROWS] = [
     "Rounded corners",
     "Dim behind dialogs",
     "Dim strength",
+    "Window header",
+    "Header stays",
+    "Edge that shows it",
     "Fade windows",
     "Fade duration",
 ];
@@ -69,6 +78,9 @@ fn what_of(row: usize) -> &'static str {
         R_ROUNDING => "corner radius of every window that isn't fullscreen",
         R_DIM => "a window darkens while its modal dialog is open",
         R_DIM_STRENGTH => "how dark that window gets",
+        R_HEADER => "the bar with folder, git, notes and agent: on the window's top edge, or always above it",
+        R_HEADER_HOLD => "how long the bar stays after the pointer touched the edge (longer while on it)",
+        R_HEADER_ZONE => "how close to a window's top edge the pointer must come",
         R_FADE => "windows fade in when they open and out when they close",
         _ => "how long a fade takes",
     }
@@ -79,6 +91,8 @@ const SINGLES: [&str; 6] = ["off", "16:10", "16:9", "3:2", "4:3", "21:9"];
 
 /// The largest corner radius offered (the file may hold more).
 const MAX_ROUNDING: u32 = 40;
+/// The longest header hold offered.
+const MAX_HOLD_MS: u32 = 15_000;
 /// The longest fade offered.
 const MAX_FADE_MS: u32 = 1000;
 
@@ -137,6 +151,9 @@ fn value(l: &Look, row: usize) -> Json {
         R_ROUNDING => json!(l.rounding),
         R_DIM => json!(l.dim_modal),
         R_DIM_STRENGTH => json!(l.dim_strength),
+        R_HEADER => json!(l.header),
+        R_HEADER_HOLD => json!(l.header_hold_ms),
+        R_HEADER_ZONE => json!(l.header_zone),
         R_FADE => json!(l.fade),
         _ => json!(l.fade_ms),
     }
@@ -152,6 +169,7 @@ fn dim(app: &App, row: usize) -> bool {
     (row == R_DIM_STRENGTH && !look(app).dim_modal)
         || (row == R_FADE_MS && !look(app).fade)
         || (matches!(row, R_SINGLE_ASPECT | R_SINGLE_MARGIN) && single_off)
+        || (matches!(row, R_HEADER_HOLD | R_HEADER_ZONE) && look(app).header != "hover")
 }
 
 pub fn counts(app: &App, nav: &str) -> (usize, usize) {
@@ -206,6 +224,15 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
             let s = if big { 0.25 } else { 0.05 };
             json!(((l.dim_strength + s * d as f64).clamp(0.0, 1.0) * 100.0).round() / 100.0)
         }
+        R_HEADER => {
+            let at = HEADER_MODES.iter().position(|x| *x == l.header).unwrap_or(0) as i64;
+            json!(HEADER_MODES[(at + d).rem_euclid(HEADER_MODES.len() as i64) as usize])
+        }
+        R_HEADER_HOLD => {
+            let s = if big { 2000 } else { 500 };
+            json!((l.header_hold_ms as i64 + s * d).clamp(0, MAX_HOLD_MS.max(l.header_hold_ms) as i64))
+        }
+        R_HEADER_ZONE => json!((l.header_zone as i64 + if big { 5 } else { 1 } * d).clamp(1, 40.max(l.header_zone) as i64)),
         R_FADE => json!(!l.fade),
         _ => int(l.fade_ms, 10, 50, MAX_FADE_MS),
     }
@@ -332,7 +359,8 @@ pub fn state(app: &App) -> Json {
         "selected": LABELS[app.ui.setup.wm.sel.min(ROWS - 1)],
         "look": { "layout": l.layout, "single": l.single, "single_min_aspect": l.single_min_aspect,
                   "single_margin": l.single_margin, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
-                  "dim_strength": l.dim_strength, "fade": l.fade, "fade_ms": l.fade_ms },
+                  "dim_strength": l.dim_strength, "header": l.header, "header_hold_ms": l.header_hold_ms,
+                  "header_zone": l.header_zone, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
         "input": crate::setup_wminput::state(app),
     })
@@ -362,6 +390,10 @@ fn shown(l: &Look, row: usize) -> String {
         R_GAP | R_GAP_OUT | R_ROUNDING | R_SINGLE_MARGIN => format!("{} px", value(l, row)),
         R_DIM_STRENGTH => format!("{} %", (l.dim_strength * 100.0).round()),
         R_FADE_MS => format!("{} ms", l.fade_ms),
+        R_HEADER if l.header == "hover" => "on the top edge".into(),
+        R_HEADER => "always above".into(),
+        R_HEADER_HOLD => format!("{:.1} s", l.header_hold_ms as f64 / 1000.0),
+        R_HEADER_ZONE => format!("{} px", l.header_zone),
         _ => String::new(),
     }
 }
@@ -383,7 +415,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     // Values right of the longest description.
     let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
     // Roomy rows where the page has the height, tighter ones on a small screen (no scrolling).
-    let room = (h - DETAIL_H - 12.0 - 4.0 * SUB_H) / ROWS as f32;
+    let room = (h - DETAIL_H - 12.0 - 5.0 * SUB_H) / ROWS as f32;
     let row_h = room.clamp(ROW_H, ROW_H + 18.0);
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
@@ -391,6 +423,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
             R_LAYOUT => Some("Workspaces"),
             R_GAP => Some("Spacing · tiles"),
             R_ROUNDING => Some("Windows"),
+            R_HEADER => Some("Header"),
             R_FADE => Some("Motion"),
             _ => None,
         };
@@ -413,6 +446,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         let what = match row {
             R_DIM_STRENGTH if grey => "no effect while dimming is off",
             R_SINGLE_ASPECT | R_SINGLE_MARGIN if grey => "no effect while it is off",
+            R_HEADER_HOLD | R_HEADER_ZONE if grey => "only for a header on the top edge",
             R_FADE_MS if grey => "no effect while fading is off",
             _ => what_of(row),
         };
@@ -446,6 +480,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         ),
         R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
+        R_HEADER | R_HEADER_HOLD | R_HEADER_ZONE => (
+            "On the top edge: the bar lies over the window's top while shown and takes no room; always: above the window.",
+            "Hold 0 … 15 s · Shift+←→ big steps · Setup → Desktop turns the bars off",
+        ),
         R_DIM | R_DIM_STRENGTH => ("GTK 4 apps tell luneo-wm when a dialog is modal; the window behind it darkens.", "0 % keeps it as it is, 100 % makes it black"),
         _ => ("Windows fade in when placed and out when they close; fullscreen windows don't fade.", "Shift+←→ in steps of 50 ms"),
     };
@@ -476,6 +514,10 @@ mod tests {
         assert_eq!(stepped(&l, R_SINGLE, -1, false), json!("off"));
         assert_eq!(stepped(&l, R_SINGLE_ASPECT, 1, false), json!(2.1));
         assert_eq!(stepped(&Look { single: "5:4".into(), ..Look::default() }, R_SINGLE, 1, false), json!("off"));
+        assert_eq!(stepped(&l, R_HEADER, 1, false), json!("always"));
+        assert_eq!(stepped(&l, R_HEADER_HOLD, -1, false), json!(2500));
+        assert_eq!(stepped(&Look { header_hold_ms: 200, ..Look::default() }, R_HEADER_HOLD, -1, false), json!(0));
+        assert_eq!(stepped(&l, R_HEADER_ZONE, -1, true), json!(1));
         // A hand-edited radius above the offered maximum only goes down.
         let l = Look { rounding: 60, ..Look::default() };
         assert_eq!(stepped(&l, R_ROUNDING, 1, false), json!(60));

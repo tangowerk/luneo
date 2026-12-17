@@ -437,7 +437,7 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
         // reaching onto the next output is drawn there too.
         let mut bbox = window.bbox_with_popups();
         // Its header (R3) lies above it.
-        let hh = wm.win_by_window(window).map_or(0, |w| wm.header_h(w));
+        let hh = wm.win_by_window(window).map_or(0, |w| wm.header_space(w));
         bbox.loc.y -= hh;
         bbox.size.h += hh;
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {

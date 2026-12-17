@@ -596,7 +596,7 @@ const PAGE_WORDS: [(&str, &str); 13] = [
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
     ("updates", "updates update upgrade pacman packages aur yay paru restart reboot aktualisierung"),
-    ("wmlook", "luneo-wm layout default master grid dwindle columns gaps gap rounding corners dim modal dialog fade look"),
+    ("wmlook", "luneo-wm layout default master grid dwindle columns gaps gap rounding corners dim modal dialog fade look header title bar hover ultrawide single"),
     ("wmrules", "luneo-wm window rules app_id title workspace output fullscreen floating size"),
     ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
 ];

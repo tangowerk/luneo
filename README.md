@@ -227,6 +227,9 @@ rounding = 15
 single = "16:10"          # a window alone on an ultrawide stays centred in this shape ("off": fills it)
 single_min_aspect = 2.0   # from which screen shape (width / height) that applies
 single_margin = 8
+header = "hover"          # window headers: over the window's top while the pointer touches its edge, or "always" above it
+header_hold_ms = 3000     # how long a header stays after that (longer while the pointer is on it)
+header_zone = 6           # how many pixels of a window's top edge show it
 ```
 
 Binds: luneo's defaults are in `assets/binds.toml` (Super+Space opens the panel); change them

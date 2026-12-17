@@ -141,7 +141,7 @@ fn window_at(wm: &Wm, c: &Card, p: Point<f64, Logical>) -> Option<u32> {
     windows_of(wm, c.ws).iter().find_map(|window| {
         let w = wm.win_by_window(window)?;
         let mut g = wm.space.element_geometry(window)?.to_f64();
-        let hh = wm.header_h(w) as f64;
+        let hh = wm.header_space(w) as f64;
         g.loc.y -= hh;
         g.size.h += hh;
         g.contains(world).then_some(w.id)

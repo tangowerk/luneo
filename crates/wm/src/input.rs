@@ -492,6 +492,8 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     }
     if wm.drag.is_some() {
         crate::grab::motion(wm, pos);
+    } else {
+        crate::hdrhover::pointer(wm, pos);
     }
     let under = wm.surface_under(pos);
     let pointer = wm.seat.get_pointer().expect("seat pointer");

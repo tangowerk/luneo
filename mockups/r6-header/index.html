@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – window header, inverted and hidden until hovered</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace; --ui: "Adwaita Sans", sans-serif;
+}
+body.ember { --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d; --on-accent: #000; --warn: #d35f5f; --ok: #8ec07c;
+  --wait: #e6c20d; --win: rgba(10,10,10,.97); --paper: #e9e3d6; --ink: #14120f; --ink-2: #5c564b; --ink-3: #8a8374; }
+body.lunar { --surface: #17181b; --surface-2: #1e1f23; --surface-hi: #2a2c31; --line: #2c2e33; --line-strong: #3b3e44;
+  --text: #e6e6e3; --muted: #8d8f94; --faint: #6e7177; --accent: #c9d3e6; --on-accent: #101114; --warn: #e5826b; --ok: #a7c4a0;
+  --wait: #e6d08a; --win: rgba(23,24,27,.98); --paper: #e8e9ec; --ink: #131417; --ink-2: #555860; --ink-3: #868a93; }
+body.glass { --surface: rgba(24,26,34,.58); --surface-2: rgba(255,255,255,.06); --surface-hi: rgba(255,255,255,.12);
+  --line: rgba(255,255,255,.09); --line-strong: rgba(255,255,255,.16); --text: #f2f3f7; --muted: #a4a9b6; --faint: #7a8090;
+  --accent: #8fb0ff; --on-accent: #0c1020; --warn: #ff8a78; --ok: #8fe0b0; --wait: #ffe08a; --win: rgba(16,18,24,.92);
+  --paper: rgba(244,246,252,.94); --ink: #0e1220; --ink-2: #4c5266; --ink-3: #7d8399; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 8px; align-items: center; padding: 8px 16px;
+  background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .lbl { color: #888; margin-right: 4px; }
+header.ctl .sep { width: 1px; height: 22px; background: #444; margin: 0 6px; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 32px; }
+.v h2 { font: 600 15px var(--ui); color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1280px; line-height: 1.5; }
+.v p b { color: #ddd; }
+
+.screen { position: relative; width: 1280px; height: 600px; background: #303640 url(../m1/wall.jpg) center/cover;
+  overflow: hidden; font-family: var(--font); color: var(--text); }
+.tile { position: absolute; border-radius: 10px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  border: 1px solid var(--line); }
+.app { position: absolute; inset: 0; overflow: hidden; background: var(--win); font-size: 12px; line-height: 1.55;
+  padding: 10px 14px; color: var(--text); }
+.app .dim { color: var(--muted); } .app .acc { color: var(--accent); } .app .ok { color: var(--ok); }
+.app.web { background: #f3f1ec; color: #333; font-family: var(--ui); padding: 0; }
+.app.web .bar { height: 30px; background: #e3e0d8; display: flex; align-items: center; padding: 0 10px; font-size: 12px; color: #666; }
+.app.web .pg { padding: 16px 20px; font-size: 14px; line-height: 1.5; }
+.app.web .pg h4 { margin: 0 0 8px; font-size: 18px; }
+.ico { font-family: "JetBrainsMono Nerd Font"; }
+
+/* The header: shown pushes the app down (as today); hidden mode lays it over the app. */
+:root { --hh: 40px; }
+.hd { position: absolute; left: 0; right: 0; top: 0; height: var(--hh); z-index: 5; display: flex; align-items: center;
+  gap: 10px; white-space: nowrap; padding: 0 8px 0 16px; font: 14px var(--ui); transition: none; }
+.tile .app { top: var(--hh); }
+body.hide .screen:not(.E) .tile .app { top: 0; }
+body.hide .screen:not(.E) .hd { opacity: 0; pointer-events: none; }
+body.hide .screen:not(.E) .tile.reveal .hd { opacity: 1; pointer-events: auto; box-shadow: 0 6px 18px rgba(0,0,0,.35); }
+.zone { position: absolute; left: 0; right: 0; top: 0; height: 6px; z-index: 6; }
+body:not(.hide) .zone, .E .zone { display: none; }
+.timer { position: absolute; right: 8px; bottom: -18px; font: 10px var(--ui); color: var(--ink-3); }
+.hd .sp { flex: 1; }
+.hd .fold { font-weight: 700; font-size: 15.5px; }
+.hd .div { width: 1px; height: 16px; }
+.hd .meta { font-size: 12.5px; }
+.hd .stat { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; font-weight: 600; }
+.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; }
+.dot.working { background: var(--accent); } .dot.waiting { background: var(--wait); }
+.wb { display: inline-flex; gap: 2px; margin-left: 4px; }
+.wb span { width: 30px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
+  font-family: "JetBrainsMono Nerd Font"; font-size: 14px; cursor: default; }
+.wb span.x:hover { background: var(--warn) !important; color: #fff !important; }
+
+.chg { color: var(--wait); }
+.I1 .chg, .I3 .chg, .I2 .chg { color: #8a6d00; font-weight: 600; }
+.I2 .tile.focus .chg { color: inherit; }
+/* E · today (dark, 30 px) for comparison */
+.E { --hh: 30px; }
+.E .hd { padding: 0 12px 0 14px; background: var(--surface); border-bottom: 1px solid var(--line); font-size: 12.5px; gap: 10px; }
+.E .tile.focus .hd { background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 22%, var(--surface)) 0, var(--surface) 55%);
+  border-bottom: 2px solid var(--accent); }
+.E .tile.focus .hd::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.E .hd .fold { font-size: 13.5px; } .E .crumb, .E .k { color: var(--faint); } .E .div { background: var(--line-strong); }
+.E .meta, .E .wb { display: none; }
+
+/* I1 · paper: light bar, dark ink; the focused one with an accent stripe and line */
+.I1 .hd { background: var(--paper); color: var(--ink); border-bottom: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); }
+.I1 .crumb, .I1 .k { color: var(--ink-3); } .I1 .meta { color: var(--ink-2); } .I1 .div { background: color-mix(in srgb, var(--ink) 20%, transparent); }
+.I1 .tile.focus .hd { border-bottom: 3px solid var(--accent); }
+.I1 .tile.focus .hd::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 5px; background: var(--accent); }
+.I1 .tile:not(.focus) .hd { background: color-mix(in srgb, var(--paper) 72%, #888); }
+.I1 .wb span { color: var(--ink-2); } .I1 .wb span:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.I1 .w-working { color: color-mix(in srgb, var(--accent) 75%, var(--ink)); } .I1 .w-waiting { color: #8a6d00; }
+
+/* I2 · accent: the focused bar is the accent, the others paper */
+.I2 .hd { background: color-mix(in srgb, var(--paper) 80%, #777); color: var(--ink); }
+.I2 .tile.focus .hd { background: var(--accent); color: var(--on-accent); }
+.I2 .crumb, .I2 .k { opacity: .55; } .I2 .meta { opacity: .75; } .I2 .div { background: currentColor; opacity: .25; }
+.I2 .wb span { color: inherit; } .I2 .wb span:hover { background: rgba(0,0,0,.14); }
+.I2 .dot.working { background: currentColor; } .I2 .w-working, .I2 .w-waiting { color: inherit; }
+
+/* I3 · two lines: name big, everything else small below */
+.I3 { --hh: 52px; }
+.I3 .hd { background: var(--paper); color: var(--ink); padding: 0 8px 0 18px; border-bottom: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); }
+.I3 .two { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.I3 .l1 { display: flex; align-items: baseline; gap: 8px; } .I3 .l2 { display: flex; gap: 12px; font-size: 12px; color: var(--ink-2); }
+.I3 .fold { font-size: 17px; } .I3 .crumb, .I3 .k { color: var(--ink-3); }
+.I3 .tile.focus .hd::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 6px; background: var(--accent); }
+.I3 .tile:not(.focus) .hd { background: color-mix(in srgb, var(--paper) 72%, #888); }
+.I3 .wb span { color: var(--ink-2); } .I3 .wb span:hover { background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.I3 .w-working { color: color-mix(in srgb, var(--accent) 75%, var(--ink)); } .I3 .w-waiting { color: #8a6d00; }
+</style>
+</head>
+<body class="ember">
+<header class="ctl">
+  <span class="lbl">Theme</span>
+  <button data-g="theme" data-v="ember" class="on">Ember</button>
+  <button data-g="theme" data-v="lunar">Lunar</button>
+  <button data-g="theme" data-v="glass">Glass</button>
+  <span class="sep"></span>
+  <span class="lbl">Height (I1, I2)</span>
+  <button data-g="h" data-v="h36">36 px</button>
+  <button data-g="h" data-v="h40" class="on">40 px</button>
+  <button data-g="h" data-v="h44">44 px</button>
+  <span class="sep"></span>
+  <span class="lbl">Header</span>
+  <button data-g="mode" data-v="show" class="on">always shown (to compare)</button>
+  <button data-g="mode" data-v="hide">hidden · hover the top edge</button>
+</header>
+<style>body.h36 { --hh: 36px } body.h40 { --hh: 40px } body.h44 { --hh: 44px }</style>
+<div class="stage">
+  <div class="v"><h2>Hidden until hovered</h2><p>Switch the top bar to "hidden", then move the pointer onto the <b>top edge of a window</b> (6 px).
+    The header lies over the window's top (the window keeps its full height) and stays <b>at least 3 s</b>, longer while the
+    pointer is on it. Every variant below behaves like that.</p></div>
+  <div class="v"><h2>Today · E, dark, 30 px</h2><p>For comparison: what runs now (always shown, takes 30 px from the window).</p><div class="screen E" id="E"></div></div>
+  <div class="v"><h2>I1 · Paper</h2><p>Colours inverted: a light bar with dark text, the focused window marked by an accent stripe on the left
+    and an accent line underneath; other windows' bars a little greyer. Bigger name, more room. New: <b>workspace + monitor</b>,
+    <b>open since</b>, and the <b>window buttons</b> (float, fullscreen, close) on the right.</p><div class="screen I1" id="I1"></div></div>
+  <div class="v"><h2>I2 · Accent</h2><p>The focused window's bar is filled with the theme's accent (black text), the others light grey. Strongest
+    "which one is active"; loud on Ember.</p><div class="screen I2" id="I2"></div></div>
+  <div class="v"><h2>I3 · Two lines (52 px)</h2><p>Paper like I1, the name large on top, path / git / workspace / time small underneath. Most
+    information, calmest line; the tallest bar (only while hovered, so it costs nothing).</p><div class="screen I3" id="I3"></div></div>
+</div>
+<script>
+const W = [
+  { id: 'm', focus: true, x: 8, y: 8, w: 628, h: 584, fold: 'luneo', branch: 'main', ch: 7, up: 35,
+    agent: 'working', ws: 'DP-2 · 3', since: '2 h 14 min',
+    body: `<span class="dim">~/projects/luneo</span> <span class="acc">main</span> <span class="dim">±7</span><br>
+<span class="acc">●</span> Reading crates/wm/src/input.rs<br><span class="acc">●</span> Edit crates/wm/src/input.rs (+21 −9)<br>
+<span class="dim">  ⎿ hover_focus: the monitor the pointer comes onto becomes active</span><br>
+<span class="acc">●</span> Bash cargo test --release -p luneo-wm<br><span class="dim">  ⎿ test result: </span><span class="ok">ok</span><span class="dim">. 98 passed; 0 failed</span><br><br>
+<span class="acc">✻ Building…</span> <span class="dim">(12s · esc to interrupt)</span>` },
+  { id: 't', x: 644, y: 8, w: 628, h: 288, fold: 'badline', branch: 'feat/scroll', ch: 2, up: 0,
+    agent: 'waiting', ws: 'DP-2 · 3', since: '38 min',
+    body: `<span class="dim">~/projects/badline</span> <span class="acc">feat/scroll</span><br><br>
+Do you want to make this edit to raster.rs?<br>&nbsp;<span class="acc">❯ 1. Yes</span><br>&nbsp;&nbsp; 2. Yes, and don't ask again<br>&nbsp;&nbsp; 3. No` },
+  { id: 'b', x: 644, y: 304, w: 628, h: 288, fold: null, app: 'Chrome', title: 'tangowerk/luneo · GitHub', ws: 'DP-2 · 3', since: '5 h 2 min', web: true },
+];
+const ic = (s) => `<span class="ico k">${s}</span>`;
+const ag = (w) => w.agent ? `<span class="stat"><span class="dot ${w.agent}"></span><span class="w-${w.agent}">${w.agent === 'waiting' ? 'needs you' : w.agent}</span></span>` : '';
+const g = (w) => `${ic('')} ${w.branch}${w.ch ? ` <span class="chg">±${w.ch}</span>` : ''}${w.up ? ` <span class="k">↑${w.up}</span>` : ''}`;
+const buttons = `<span class="wb"><span title="float">󰖲</span><span title="fullscreen">󰊓</span><span class="x" title="close">󰅖</span></span>`;
+const meta = (w) => `<span class="meta">${ic('󰍹')} ${w.ws}</span><span class="div"></span><span class="meta">${ic('󰥔')} ${w.since}</span>`;
+const body = (w) => w.web
+  ? `<div class="app web"><div class="bar">github.com/tangowerk/luneo</div><div class="pg"><h4>tangowerk/luneo</h4>Desktop layer for Arch Linux: own compositor luneo-wm, daemon luneod and CLI.<br><br><span style="color:#888">main · 5 commits ahead</span></div></div>`
+  : `<div class="app">${w.body}</div>`;
+function one(w) {
+  return w.fold
+    ? `<span class="crumb">~/projects /</span><span class="fold">${w.fold}</span><span class="div"></span><span class="meta git">${g(w)}</span><span class="div"></span>${meta(w)}<span class="sp"></span>${ag(w)}${buttons}`
+    : `<span class="fold">${w.app}</span><span class="div"></span><span class="k meta">${w.title}</span><span class="div"></span>${meta(w)}<span class="sp"></span>${buttons}`;
+}
+function two(w) {
+  const l1 = w.fold ? `<span class="crumb">~/projects /</span><span class="fold">${w.fold}</span>` : `<span class="fold">${w.app}</span><span class="k">${w.title}</span>`;
+  const l2 = `${w.fold ? `<span>${g(w)}</span>` : ''}<span>${ic('󰍹')} ${w.ws}</span><span>${ic('󰥔')} open ${w.since}</span>`;
+  return `<span class="two"><span class="l1">${l1}</span><span class="l2">${l2}</span></span><span class="sp"></span>${ag(w)}${buttons}`;
+}
+const tile = (w, hd) => `<div class="tile${w.focus ? ' focus' : ''}" style="left:${w.x}px;top:${w.y}px;width:${w.w}px;height:${w.h}px">${body(w)}<div class="hd">${hd}<span class="timer"></span></div><div class="zone"></div></div>`;
+for (const [id, f] of [['E', one], ['I1', one], ['I2', one], ['I3', two]]) document.getElementById(id).innerHTML = W.map(w => tile(w, f(w))).join('');
+
+// Hover reveal: the 6 px zone shows it; it stays 3 s at least, and while the pointer is on the header.
+const HOLD = 3000;
+document.querySelectorAll('.tile').forEach(t => {
+  const hd = t.querySelector('.hd'), zone = t.querySelector('.zone');
+  let until = 0, over = false, timer = null;
+  const tick = () => {
+    clearTimeout(timer);
+    const left = until - Date.now();
+    if (over || left > 0) { t.classList.add('reveal'); timer = setTimeout(tick, over ? 200 : Math.min(left, 200)); }
+    else t.classList.remove('reveal');
+  };
+  zone.onmouseenter = () => { until = Date.now() + HOLD; tick(); };
+  hd.onmouseenter = () => { over = true; tick(); };
+  hd.onmouseleave = () => { over = false; until = Math.max(until, Date.now()); tick(); };
+});
+document.querySelectorAll('header.ctl button').forEach(b => b.onclick = () => {
+  const gr = b.dataset.g;
+  document.querySelectorAll(`button[data-g=${gr}]`).forEach(o => { o.classList.remove('on'); document.body.classList.remove(o.dataset.v); });
+  b.classList.add('on'); document.body.classList.add(b.dataset.v);
+});
+document.body.classList.add('h40', 'show');
+</script>
+</body>
+</html>

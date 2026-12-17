@@ -239,7 +239,7 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
         (w.maximized, FLAG_MAXIMIZED),
         (w.minimized, FLAG_MINIMIZED),
         (w.game, FLAG_GAME),
-        (wm.header_h(w) > 0, FLAG_HEADER),
+        (wm.header_space(w) > 0, FLAG_HEADER),
     ] {
         if on {
             f |= bit;

@@ -66,9 +66,9 @@ impl WorldSurf {
 }
 
 impl Wm {
-    /// The height of the header shown above a window now, 0 none: it has one (set_header) and
-    /// is tiled, maximized or floated by the user; not fullscreen, minimized, a game or a dialog.
-    pub fn header_h(&self, w: &crate::world::Win) -> i32 {
+    /// The height of a window's header, 0 none: it has one (set_header) and is tiled, maximized
+    /// or floated by the user; not fullscreen, minimized, a game or a dialog.
+    pub fn header_full(&self, w: &crate::world::Win) -> i32 {
         if !w.placed || w.fullscreen || w.minimized || w.game {
             return 0;
         }
@@ -79,6 +79,22 @@ impl Wm {
             Pos::Header(id, h) if id == w.id && s.surface.is_alive() => Some(h),
             _ => None,
         }).unwrap_or(0)
+    }
+
+    /// The header's height shown now (hover mode: only while revealed, hdrhover.rs).
+    pub fn header_h(&self, w: &crate::world::Win) -> i32 {
+        if self.header_shown(w.id) { self.header_full(w) } else { 0 }
+    }
+
+    /// The room a header takes from its window: all of it above the window, none when it lies
+    /// over the window's top (hover mode).
+    pub fn header_space(&self, w: &crate::world::Win) -> i32 {
+        if self.header_hover() { 0 } else { self.header_full(w) }
+    }
+
+    /// Where a header of height `h` starts relative to its window's top: above it or over it.
+    pub fn header_dy(&self, h: i32) -> i32 {
+        if self.header_hover() { 0 } else { -h }
     }
 
     /// The window at a world point, front to back as stacked, its headers counted as part of it
@@ -196,7 +212,7 @@ pub fn rect(wm: &Wm, s: &WorldSurf) -> Option<Rectangle<i32, Logical>> {
                 return None;
             }
             let g = wm.space.element_geometry(&w.window)?;
-            (g.loc.x, g.loc.y - h).into()
+            (g.loc.x, g.loc.y + wm.header_dy(h)).into()
         }
     };
     Some(Rectangle::new(loc, size))

@@ -120,8 +120,17 @@ struct Ghost {
 /// `[look]` changed (reload).
 pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
     let new = wm.conf.cur.look.clone();
-    if (old.gap, old.gap_out, &old.layout) != (new.gap, new.gap_out, &new.layout) {
+    let shape = |l: &luneo_wmconf::Look| {
+        (l.gap, l.gap_out, l.layout.clone(), l.single.clone(), l.single_min_aspect.to_bits(), l.single_margin, l.header.clone())
+    };
+    if shape(old) != shape(&new) {
         wm.relayout();
+    }
+    if old.header != new.header {
+        // Back to "always": no header stays shown by hover.
+        if let Some(pos) = wm.seat.get_pointer().map(|p| p.current_location()) {
+            crate::hdrhover::pointer(wm, pos);
+        }
     }
     if fade_time(wm).is_none() {
         // No fade-out any more: let go of the kept textures.
@@ -253,9 +262,17 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     let header = (id != 0).then(|| wm.header_of(id)).flatten();
     let hh = header.as_ref().map_or(0, |(_, r)| r.size.h.max(0)).min(wm.win(id).map_or(0, |w| wm.header_h(w)));
     if let Some((hs, _)) = header.as_ref().filter(|_| hh > 0) {
-        let hat = at + Point::<i32, Logical>::from((geo.loc.x, geo.loc.y - hh)).to_physical_precise_round(os);
-        elems.extend(render_elements_from_surface_tree(renderer, hs, hat, os, alpha, Kind::Unspecified));
+        let hat = at + Point::<i32, Logical>::from((geo.loc.x, geo.loc.y + wm.header_dy(hh))).to_physical_precise_round(os);
+        let bar = render_elements_from_surface_tree(renderer, hs, hat, os, alpha, Kind::Unspecified);
+        // Over the window's top (hover mode) it must lie in front of the content.
+        if wm.header_hover() {
+            elems.splice(0..0, bar);
+        } else {
+            elems.extend(bar);
+        }
     }
+    // The frame (clip, rounding) takes in the header only when it sits above the window.
+    let hh = if wm.header_hover() { 0 } else { hh };
     if id != 0 {
         remember(wm, renderer, id, window);
     }

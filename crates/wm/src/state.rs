@@ -88,6 +88,8 @@ pub struct Wm {
     pub screens: Vec<crate::screens::Screen>,
     /// A repaint is scheduled (an idle callback renders once, then sends frame callbacks).
     pub redraw_scheduled: bool,
+    /// The header shown on hover (hdrhover.rs).
+    pub hdr: crate::hdrhover::Hover,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
     /// Every output's non-exclusive zone at the last arrange (see `zones`).
     pub last_area: Vec<Rectangle<i32, Logical>>,
@@ -240,6 +242,7 @@ impl Wm {
             output: None,
             screens: Vec::new(),
             redraw_scheduled: false,
+            hdr: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),
             mapped_layers: Vec::new(),
@@ -854,6 +857,7 @@ impl Wm {
         let window = self.wins[pos].window.clone();
         crate::look::closing(self, &window);
         let w = self.wins.remove(pos);
+        crate::hdrhover::forget(self, w.id);
         crate::look::closed(self, w.id);
         if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
             self.drag = None;
