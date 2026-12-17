@@ -108,6 +108,8 @@ fn list_wm(app: &App) -> Vec<Mon> {
             used.insert(e.name.clone());
         }
         let vrr = e.map_or(luneo_wmconf::Vrr::Fullscreen, |e| e.vrr);
+        // Mirroring (B-156): luneo-wm gives it no wl_output, like an output that is off.
+        let mirror = e.filter(|e| e.enabled && !o.enabled).and_then(|e| e.mirror.clone()).unwrap_or_default();
         out.push(Mon {
             key: e.map_or_else(|| crate::wmout::new_key(&o), |e| e.name.clone()),
             label: mon_label(&o.name, &o.desc),
@@ -121,7 +123,8 @@ fn list_wm(app: &App) -> Vec<Mon> {
             transform: o.transform,
             vrr: vrr != luneo_wmconf::Vrr::Off,
             bitdepth: 8,
-            disabled: !o.enabled,
+            disabled: !o.enabled && mirror.is_empty(),
+            mirror,
             modes: o.modes.clone(),
             internal: is_internal(&o.name),
             focused: active.as_deref() == Some(o.name.as_str()),
@@ -173,6 +176,7 @@ pub fn wm_field(field: &str, value: Option<&Json>) -> Result<(&'static str, Opti
             },
         ),
         "disabled" => ("enabled", (value == Some(&json!(true))).then(|| json!(false))),
+        "mirror" => ("mirror", value.filter(|_| !matches!(s, Some("" | "none"))).cloned()),
         // Hyprland's numbers (0–7) are wl_output's order, as luneo_wmconf::Transform::ALL.
         "transform" => (
             "transform",

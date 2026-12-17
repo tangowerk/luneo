@@ -158,6 +158,8 @@ struct Want {
     runtime_off: bool,
     /// Async flips allowed on this output (LUNEO_WM_OUTPUTS `tearing=off` forbids them).
     tearing: bool,
+    /// `[[output]] mirror`: the output whose picture this one shows (mirror.rs).
+    mirror: Option<String>,
 }
 
 fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid::Ident) -> Want {
@@ -177,6 +179,7 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
         config_off: c.is_some_and(|c| !c.enabled),
         runtime_off: wm.outputs.runtime_off(name),
         tearing: true,
+        mirror: c.and_then(|c| c.mirror.clone()).filter(|m| !m.is_empty() && m != "none"),
     };
     if let Some(e) = env.get(name) {
         w.mode = e.mode.or(w.mode);
@@ -261,6 +264,8 @@ struct Head<S: Stack> {
     tear: crate::tear::HeadTear,
     /// The presentation feedback of the async flip in flight.
     tear_feedback: Option<OutputPresentationFeedback>,
+    /// The output this one mirrors (B-156): not a screen then, and without a wl_output.
+    mirrors: Option<Output>,
 }
 
 fn stats_log() -> bool {
@@ -828,6 +833,62 @@ fn scan_s<S: Stack>(wm: &mut Wm) {
         k.enabled = heads.contains(c);
     }
     crate::outputs::set_all(wm, known.into_iter().map(|(_, k)| k).collect());
+    sync_mirrors_s::<S>(wm);
+}
+
+/// Every head mirrors what its `[[output]] mirror` names now (B-156): one that starts leaves the
+/// screens and loses its wl_output (its workspaces go to the others), one that stops comes back.
+/// A source that went away ends the mirroring.
+fn sync_mirrors_s<S: Stack>(wm: &mut Wm) {
+    let Some(gpu) = wm.udev.as_ref().and_then(|u| S::gpu_ref(u)) else { return };
+    let wants: Vec<(Output, Option<String>, Option<Output>)> =
+        gpu.heads.iter().map(|h| (h.output.clone(), h.want.mirror.clone(), h.mirrors.clone())).collect();
+    // Who may be a source: heads that don't ask to mirror anything that is there.
+    let asks: Vec<(Output, bool)> = wants
+        .iter()
+        .map(|(o, sel, _)| {
+            let plain: Vec<(Output, bool)> = wants.iter().map(|(x, _, _)| (x.clone(), false)).collect();
+            (o.clone(), crate::mirror::source_of(o, sel.as_deref(), &plain).is_some())
+        })
+        .collect();
+    for (output, sel, was) in wants {
+        let now = crate::mirror::source_of(&output, sel.as_deref(), &asks);
+        if now == was {
+            continue;
+        }
+        match (&was, &now) {
+            (None, Some(src)) => {
+                eprintln!("luneo-wm: {} mirrors {}", output.name(), src.name());
+                crate::screens::remove(wm, &output);
+                let global = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)).and_then(|h| h.global.take());
+                if let Some(g) = global {
+                    wm.dh.disable_global::<Wm>(g.clone());
+                    let dh = wm.dh.clone();
+                    let _ = wm.handle.insert_source(Timer::from_duration(Duration::from_secs(5)), move |_, _, _| {
+                        dh.remove_global::<Wm>(g.clone());
+                        TimeoutAction::Drop
+                    });
+                }
+            }
+            (Some(_), None) => {
+                eprintln!("luneo-wm: {} stops mirroring", output.name());
+                let global = output.create_global::<Wm>(&wm.dh);
+                if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
+                    h.global = Some(global);
+                }
+            }
+            _ => eprintln!("luneo-wm: {} mirrors {}", output.name(), now.as_ref().map_or(String::new(), |o| o.name())),
+        }
+        if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
+            h.mirrors = now.clone();
+            h.dirty = true;
+            h.drm.reset_buffers();
+        }
+        if was.is_some() && now.is_none() {
+            crate::screens::add(wm, output.clone());
+        }
+    }
+    wm.schedule_redraw();
 }
 
 /// A connected output gets a head (unless it has one): the CRTC its encoder drives now (no modeset
@@ -939,7 +1000,9 @@ fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle
     if !cfg.tearing {
         eprintln!("luneo-wm: {name}: no tearing (LUNEO_WM_OUTPUTS)");
     }
-    let global = output.create_global::<Wm>(&wm.dh);
+    let all: Vec<(Output, bool)> = gpu.heads.iter().map(|h| (h.output.clone(), h.mirrors.is_some())).collect();
+    let mirrors = crate::mirror::source_of(&output, cfg.mirror.as_deref(), &all);
+    let global = mirrors.is_none().then(|| output.create_global::<Wm>(&wm.dh));
     let refresh = Duration::from_secs_f64(1000.0 / wl_mode.refresh.max(1) as f64);
     eprintln!(
         "luneo-wm: output {name} ({}) {}x{}@{:.2} scale {scale} vrr {vrr:?} ({vrr_support:?})",
@@ -955,7 +1018,7 @@ fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle
         connector: info.handle(),
         crtc,
         drm,
-        global: Some(global),
+        global,
         queued: false,
         dirty: true,
         frames_timer: false,
@@ -972,13 +1035,17 @@ fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle
         feedback,
         tear: Default::default(),
         tear_feedback: None,
+        mirrors: mirrors.clone(),
     });
     if vrr == Vrr::On {
         if let Some(h) = gpu.heads.last_mut() {
             h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(true)).is_ok();
         }
     }
-    crate::screens::add(wm, output.clone());
+    match &mirrors {
+        Some(src) => eprintln!("luneo-wm: {name} mirrors {}", src.name()),
+        None => crate::screens::add(wm, output.clone()),
+    }
     // The nightlight's matrix for an output that comes back.
     crate::ctm::reapply(wm, &output);
     wm.schedule_redraw();
@@ -1059,6 +1126,7 @@ pub fn outputs_changed_s<S: Stack>(wm: &mut Wm) {
             crate::screens::output_resized(wm, &output);
         }
     }
+    sync_mirrors_s::<S>(wm);
     wm.schedule_redraw();
 }
 
@@ -1274,6 +1342,10 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         crate::lock::rendered(wm, Some(output));
         return;
     }
+    if let Some(src) = h.mirrors.clone() {
+        render_mirror_s::<S>(wm, output, &src);
+        return;
+    }
     let fs_bg = h.fs_bg.clone();
     let renderer: *mut S::R = &mut gpu.renderer;
     // SAFETY: the renderer lives in wm.udev, which building the elements doesn't touch (the
@@ -1399,6 +1471,8 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     };
     let queued = outcome == Frame::Queued;
     h.queued = queued;
+    let mirrored = queued && gpu.heads.iter().any(|m| m.mirrors.as_ref() == Some(output));
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if queued {
         // The base the next async frames compare to: this frame, if it scanned the game out.
         let base = tear.filter(|t| primary.as_ref() == Some(&t.fs)).map(|t| (t.fs, t.snaps, t.kind, t.allowed));
@@ -1426,6 +1500,18 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     }
     if locked {
         crate::lock::frame(wm, Some(output), outcome);
+    }
+    if mirrored {
+        // Outputs mirroring this one show the new picture too.
+        let mirrors: Vec<Output> = wm
+            .udev
+            .as_ref()
+            .and_then(|u| S::gpu_ref(u))
+            .map(|g| g.heads.iter().filter(|m| m.mirrors.as_ref() == Some(output)).map(|m| m.output.clone()).collect())
+            .unwrap_or_default();
+        for m in mirrors {
+            render_output_s::<S>(wm, &m);
+        }
     }
     let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output))
     else {
@@ -1456,6 +1542,58 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         }
         TimeoutAction::Drop
     });
+}
+
+/// A mirroring output's frame (B-156): the source's picture, fitted (mirror.rs). No tearing, no
+/// per-surface feedback; the surfaces hear their frames from the source.
+fn render_mirror_s<S: Stack>(wm: &mut Wm, output: &Output, src: &Output) {
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
+    let fs_bg = h.fs_bg.clone();
+    let renderer: *mut S::R = &mut gpu.renderer;
+    // SAFETY: as in render_output_s.
+    let renderer = unsafe { &mut *renderer };
+    let started = Instant::now();
+    let elements = crate::mirror::elements(wm, renderer, output, src, fs_bg);
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
+    let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
+    let (at, k) = crate::mirror::place(output, src);
+    let res = crate::blur::placed(at, k, || h.drm.render_frame(renderer, &elements, CLEAR, FrameFlags::DEFAULT))
+        .map(|r| (!r.is_empty).then(|| r.states.clone()));
+    let feedback = match &res {
+        Ok(Some(states)) => Some(crate::present::take(wm, output, states)),
+        _ => None,
+    };
+    let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) else { return };
+    let outcome = match res {
+        Ok(Some(_)) => match h.drm.queue_frame(feedback.expect("feedback")) {
+            Ok(()) => Frame::Queued,
+            Err(e) => {
+                eprintln!("luneo-wm: queue_frame {}: {e}", output.name());
+                Frame::Failed
+            }
+        },
+        Ok(_) => Frame::Unchanged,
+        Err(e) => {
+            eprintln!("luneo-wm: render {} (mirror): {e}", output.name());
+            Frame::Failed
+        }
+    };
+    h.queued = outcome == Frame::Queued;
+    if !h.queued {
+        h.chained = false;
+    }
+    if outcome == Frame::Failed {
+        h.drm.reset_buffers();
+        h.dirty = true;
+    }
+    let took = started.elapsed();
+    h.stats.render_sum += took;
+    h.stats.render_max = h.stats.render_max.max(took);
+    h.stats.rendered += 1;
+    if h.queued {
+        h.stats.composed += 1;
+    }
 }
 
 /// What tear.rs needs of a frame that shows a fullscreen window asking for tearing.
@@ -1694,7 +1832,7 @@ fn fs_buffer(surface: Option<std::borrow::Cow<'_, smithay::reexports::wayland_se
 /// The pointer's image at the pointer; `zoom` > 1 (desktop zoom, A-12) scales it around its
 /// hotspot, a named cursor loaded at that size (sharp). A cursor that big leaves the cursor plane
 /// and is composited while the zoom lasts.
-fn cursor_elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, scale: f64, zoom: f64) -> Vec<DrmElement<R>> {
+pub fn cursor_elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, scale: f64, zoom: f64) -> Vec<DrmElement<R>> {
     let pos = wm.pointer_screen;
     let origin: Point<i32, Physical> = pos.to_physical(scale).to_i32_round();
     let zoomed = zoom > 1.0;

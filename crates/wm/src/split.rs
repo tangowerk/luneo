@@ -19,6 +19,7 @@ pub const SECOND: &str = "LUNEO-2";
 smithay::backend::renderer::element::render_elements! {
     pub SplitElement<R> where R: Gfx;
     Out=RelocateRenderElement<CropRenderElement<DrmElement<R>>>,
+    Mirror=RelocateRenderElement<CropRenderElement<crate::mirror::MirrorElement<R>>>,
 }
 
 pub struct Split {
@@ -29,6 +30,8 @@ pub struct Split {
     /// LUNEO-2 is plugged in (Super+Ctrl+Alt+O unplugs it); on only when also wanted (A-08:
     /// `[[output]] enabled`, disable_output).
     plugged: bool,
+    /// LUNEO-2 mirrors LUNEO-1 (`[[output]] mirror`, B-156): plugged in, but not a screen.
+    mirror: bool,
 }
 
 /// Whether the split test bed is asked for.
@@ -64,6 +67,7 @@ pub fn init(wm: &mut Wm, first: &Output, size: Size<i32, Physical>, scale: f64) 
         global,
         fs_bg: [Id::new(), Id::new()],
         plugged: true,
+        mirror: false,
     }
 }
 
@@ -103,9 +107,18 @@ pub fn apply(wm: &mut Wm) {
         return;
     };
     let second = s.second.clone();
-    let wanted = s.plugged
-        && wm.conf.cur.output_for(SECOND, "luneo", "split", "").is_none_or(|c| c.enabled)
-        && !wm.outputs.runtime_off(SECOND);
+    let conf = wm.conf.cur.output_for(SECOND, "luneo", "split", "");
+    let wanted = s.plugged && conf.is_none_or(|c| c.enabled) && !wm.outputs.runtime_off(SECOND);
+    let first = wm.screens.iter().find(|sc| sc.output.name() == crate::backend::OUTPUT_NAME).map(|sc| sc.output.clone());
+    let all: Vec<(Output, bool)> = first.into_iter().map(|o| (o, false)).collect();
+    let mirror = wanted && crate::mirror::source_of(&second, conf.and_then(|c| c.mirror.as_deref()), &all).is_some();
+    if let Some(s) = wm.backend.as_mut().and_then(|b| b.split.as_mut()) {
+        if s.mirror != mirror {
+            eprintln!("luneo-wm: {SECOND} {}", if mirror { "mirrors LUNEO-1" } else { "stops mirroring" });
+        }
+        s.mirror = mirror;
+    }
+    let wanted = wanted && !mirror;
     let on = wm.screens.iter().any(|sc| sc.output == second);
     if on && !wanted {
         let global = wm.backend.as_mut().and_then(|b| b.split.as_mut()).and_then(|s| s.global.take());
@@ -146,7 +159,7 @@ pub fn publish(wm: &mut Wm) {
         now.push(known(&o, true));
     }
     if let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()).filter(|s| s.plugged) {
-        let on = wm.screens.iter().any(|sc| sc.output == s.second);
+        let on = s.mirror || wm.screens.iter().any(|sc| sc.output == s.second);
         now.push(known(&s.second, on));
     }
     crate::outputs::set_all(wm, now);
@@ -157,6 +170,7 @@ pub fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R) -> Vec<SplitE
     let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()) else { return Vec::new() };
     let fs_bg = s.fs_bg.clone();
     let second = s.second.clone();
+    let mirror = s.mirror;
     let (lefts, _) = crate::screens::window_lefts(wm);
     let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
     let mut out = Vec::new();
@@ -176,6 +190,20 @@ pub fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R) -> Vec<SplitE
             crate::udev::elements(wm, renderer, o, active, bg, false)
         };
         for e in elems {
+            if let Some(c) = CropRenderElement::from_element(e, scale, crop) {
+                out.push(SplitElement::from(RelocateRenderElement::from_element(c, at, Relocate::Relative)));
+            }
+        }
+    }
+    // LUNEO-2 mirroring: LUNEO-1's picture fitted into the right half.
+    if let Some(first) = outputs.iter().find(|o| o.name() == crate::backend::OUTPUT_NAME).filter(|_| mirror) {
+        let scale = second.current_scale().fractional_scale();
+        let (w, h) = crate::screens::size_of(&second);
+        let size = Size::<f64, _>::from((w as f64, h as f64)).to_physical(scale).to_i32_round();
+        let crop = Rectangle::new((0, 0).into(), size);
+        let (fw, _) = crate::screens::size_of(first);
+        let at = smithay::utils::Point::<f64, smithay::utils::Logical>::from((fw as f64, 0.0)).to_physical(scale).to_i32_round();
+        for e in crate::mirror::elements(wm, renderer, &second, first, fs_bg[1].clone()) {
             if let Some(c) = CropRenderElement::from_element(e, scale, crop) {
                 out.push(SplitElement::from(RelocateRenderElement::from_element(c, at, Relocate::Relative)));
             }

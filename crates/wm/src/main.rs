@@ -35,6 +35,7 @@ mod gridsplit;
 mod keycap;
 mod layers;
 mod map;
+mod mirror;
 mod msg;
 mod msglayer;
 mod msgseats;

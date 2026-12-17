@@ -76,7 +76,7 @@ fn what_of(row: usize) -> &'static str {
         R_FULLSCREEN => "the app lays itself out fullscreen; its window keeps its place, or covers the screen",
         R_DIM => "a window darkens while its modal dialog is open",
         R_DIM_STRENGTH => "how dark that window gets",
-        R_HEADER => "the bar with folder, git, notes and agent: hidden until asked for, or always above the window",
+        R_HEADER => "the bar with folder, git, notes and agent: on every window but the focused one, hidden until asked for, or always above the window",
         R_FADE => "windows fade in when they open and out when they close",
         _ => "how long a fade takes",
     }
@@ -384,6 +384,7 @@ fn shown(l: &Look, row: usize) -> String {
         R_FULLSCREEN if l.fullscreen == "pseudo" => "keeps its place".into(),
         R_FULLSCREEN => "covers the screen".into(),
         R_HEADER if l.header == "always" => "always above".into(),
+        R_HEADER if l.header == "unfocused" => "on unfocused windows".into(),
         R_HEADER => "hidden · grip, Super+H".into(),
         _ => String::new(),
     }
@@ -508,8 +509,8 @@ mod tests {
         assert_eq!(stepped(&l, R_SINGLE, -1, false), json!("off"));
         assert_eq!(stepped(&l, R_SINGLE_ASPECT, 1, false), json!(2.1));
         assert_eq!(stepped(&Look { single: "5:4".into(), ..Look::default() }, R_SINGLE, 1, false), json!("off"));
-        assert_eq!(stepped(&l, R_HEADER, 1, false), json!("always"));
-        assert_eq!(stepped(&Look { header: "always".into(), ..Look::default() }, R_HEADER, 1, false), json!("hidden"));
+        assert_eq!(stepped(&l, R_HEADER, 1, false), json!("hidden"));
+        assert_eq!(stepped(&Look { header: "always".into(), ..Look::default() }, R_HEADER, 1, false), json!("unfocused"));
         // A hand-edited radius above the offered maximum only goes down.
         let l = Look { rounding: 60, ..Look::default() };
         assert_eq!(stepped(&l, R_ROUNDING, 1, false), json!(60));

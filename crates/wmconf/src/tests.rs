@@ -206,7 +206,8 @@ fn focus_reads_its_keys_and_leaves_luneods() {
 fn header_hover_reads_as_hidden() {
     let c = parse("[look]\nheader = \"hover\"\nheader_hold_ms = 3000\nheader_zone = 6\n").unwrap();
     assert_eq!(c.look.header, "hidden");
-    assert_eq!(parse("").unwrap().look.header, "hidden");
+    assert_eq!(parse("").unwrap().look.header, "unfocused");
+    assert_eq!(parse("[look]\nheader = \"unfocused\"\n").unwrap().look.header, "unfocused");
     assert_eq!(parse("[look]\nheader = \"always\"\n").unwrap().look.header, "always");
 }
 
@@ -222,4 +223,13 @@ fn output_transform() {
     for t in Transform::ALL {
         assert_eq!(Transform::parse(t.name()), Some(t));
     }
+}
+
+#[test]
+fn output_mirror() {
+    let c = parse("[[output]]\nname = \"desc:Example Beamer\"\nmirror = \"eDP-1\"\n[[output]]\nname = \"eDP-1\"\n").unwrap();
+    assert_eq!(c.outputs[0].mirror.as_deref(), Some("eDP-1"));
+    assert_eq!(c.outputs[1].mirror, None);
+    let back = toml::to_string(&c.outputs[1]).unwrap();
+    assert!(!back.contains("mirror"), "none is not written: {back}");
 }

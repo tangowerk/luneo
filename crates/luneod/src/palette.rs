@@ -670,7 +670,17 @@ fn menu_entries(app: &App) -> Vec<Entry> {
     if let Some(b) = app.core.bluetooth.as_ref().filter(|b| b.adapter.is_some()) {
         add("bluetooth", "Bluetooth".into(), b.summary(), call("panel.show", json!({ "mode": "bluetooth" })), "bt devices headphones pair connect");
     }
-    // No mirroring on luneo-wm yet (B-156).
+    // Mirroring (B-156): with two monitors or more; the detail says what mirrors now.
+    let all = crate::monitors::list(app);
+    if all.iter().filter(|m| m.connected() && (m.placed() || !m.mirror.is_empty())).count() > 1 {
+        let now: Vec<String> = all
+            .iter()
+            .filter(|m| !m.mirror.is_empty())
+            .map(|m| format!("{} shows {}", m.name.as_deref().unwrap_or(""), m.mirror))
+            .collect();
+        let detail = if now.is_empty() { "off".to_string() } else { now.join(", ") };
+        add("mirror", "Mirror displays".into(), detail, Run::Menu("mirror".into()), "mirror duplicate clone beamer projector presentation spiegeln monitor screen");
+    }
     let mons = crate::system::monitors(app);
     for m in mons.iter().filter(|m| crate::system::is_internal(&m.name)) {
         add(
@@ -743,15 +753,19 @@ fn menu_sub(app: &App, id: &str) -> Vec<Entry> {
             }
         }
     } else if id == "mirror" {
-        let mons = crate::system::monitors(app);
+        let mons: Vec<crate::monitors::Mon> =
+            crate::monitors::list(app).into_iter().filter(|m| m.placed() || !m.mirror.is_empty()).collect();
         for m in &mons {
-            for of in mons.iter().filter(|o| o.name != m.name) {
-                let on = m.mirror_of == of.name;
-                v.push(sub(format!("{} shows {}", m.name, of.name), if on { "current" } else { "" }, call("display.mirror", json!({ "output": m.name, "of": of.name }))));
+            let Some(name) = &m.name else { continue };
+            for of in mons.iter().filter(|o| o.name != m.name && o.placed()) {
+                let Some(of) = &of.name else { continue };
+                let on = m.mirror == *of;
+                v.push(sub(format!("{name} shows {of}"), if on { "current" } else { "" }, call("display.mirror", json!({ "output": name, "of": of }))));
             }
         }
-        for m in mons.iter().filter(|m| crate::system::is_mirroring(m)) {
-            v.push(sub(format!("Stop mirroring on {}", m.name), "", call("display.mirror", json!({ "output": m.name }))));
+        for m in mons.iter().filter(|m| !m.mirror.is_empty()) {
+            let Some(name) = &m.name else { continue };
+            v.push(sub(format!("Stop mirroring on {name}"), "", call("display.mirror", json!({ "output": name }))));
         }
     } else if let Some(name) = id.strip_prefix("scale:")
         && let Ok(m) = crate::system::monitor(app, name)

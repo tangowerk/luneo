@@ -273,7 +273,7 @@ fn load_monitors(app: &mut App) {
     s.mons = mons;
     s.opts.retain(|o| o.mon.is_none());
     if let Some(m) = s.mons.get(s.mon) {
-        let extra = mon_opts(m);
+        let extra = mon_opts(m, &s.mons);
         s.opts.extend(extra);
     }
 }
@@ -305,9 +305,9 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
 }
 
 /// The rows of a monitor: what `[[output]]` has (mode, scale, rotation, VRR, on/off; the position
-/// comes from the arrangement). Bit depth, mirroring, colour and reserved areas don't exist on
-/// luneo-wm.
-fn mon_opts(m: &crate::monitors::Mon) -> Vec<Opt> {
+/// comes from the arrangement), mirroring (B-156) when another monitor is on. Bit depth, colour
+/// and reserved areas don't exist on luneo-wm.
+fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> {
     let mut v = Vec::new();
     let head = match &m.name {
         Some(n) if m.internal => format!("{} · {n}", m.label),
@@ -345,6 +345,17 @@ fn mon_opts(m: &crate::monitors::Mon) -> Vec<Opt> {
         v.push(mopt(m, "transform", "Rotation", &head, "Turns the picture for a monitor standing on its side. Asks “Keep?” for 15 s.", Kind::Pick(rot, false), cur, json!("normal")));
         let vrr = vec![("off".to_string(), json!("off")), ("on".to_string(), json!("on")), ("fullscreen only".to_string(), json!("fullscreen"))];
         v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Pick(vrr, true), rule_s("vrr").unwrap_or(json!("fullscreen")), json!("fullscreen")));
+        let others: Vec<(String, Json)> = all
+            .iter()
+            .filter(|o| o.placed() && o.name != m.name)
+            .filter_map(|o| o.name.as_ref().map(|n| (format!("{} · {n}", o.label), json!(n))))
+            .collect();
+        if !others.is_empty() {
+            let mut items = vec![("off (extends the desktop)".to_string(), json!("none"))];
+            items.extend(others);
+            let cur = rule_s("mirror").unwrap_or(json!("none"));
+            v.push(mopt(m, "mirror", "Mirror", &head, "Shows another monitor's picture, fitted whole; its windows move there until it stops. Asks “Keep?”.", Kind::Pick(items, false), cur, json!("none")));
+        }
         v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
     } else {
         let r = |f: &str| m.ruled(f).cloned().unwrap_or(json!(""));
@@ -610,7 +621,7 @@ const PAGE_WORDS: [(&str, &str); 13] = [
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
     ("updates", "updates update upgrade pacman packages aur yay paru restart reboot aktualisierung"),
-    ("wmlook", "luneo-wm layout default master grid dwindle columns gaps gap rounding corners dim modal dialog fade look header title bar hidden grip handle ultrawide single fullscreen full screen pseudo"),
+    ("wmlook", "luneo-wm layout default master grid dwindle columns gaps gap rounding corners dim modal dialog fade look header title bar hidden grip handle unfocused ultrawide single fullscreen full screen pseudo"),
     ("wmrules", "luneo-wm window rules app_id title workspace output fullscreen floating size"),
     ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
 ];

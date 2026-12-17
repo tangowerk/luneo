@@ -226,9 +226,24 @@ pub fn monitors_changed(app: &mut App) {
     }
 }
 
-/// Starts (`of`: Some) or ends mirroring on `name`: not on luneo-wm yet (B-156).
-pub fn set_mirror(_app: &mut App, _name: &str, _of: Option<&str>, _dry: bool) -> Result<(), String> {
-    Err("mirroring isn't available on luneo-wm yet".into())
+/// Starts (`of`: Some) or ends mirroring on `name` (B-156): `[[output]] mirror` of its entry,
+/// journalled, asks "Keep?". `of` must be another connected monitor that doesn't mirror itself.
+pub fn set_mirror(app: &mut App, name: &str, of: Option<&str>, dry: bool) -> Result<(), String> {
+    let mons = crate::monitors::list(app);
+    let m = mons.iter().find(|m| m.name.as_deref() == Some(name)).ok_or_else(|| format!("no monitor {name:?}"))?;
+    if let Some(of) = of {
+        let src = mons.iter().find(|o| o.name.as_deref() == Some(of)).ok_or_else(|| format!("no monitor {of:?}"))?;
+        if of == name {
+            return Err("a monitor can't mirror itself".into());
+        }
+        if !src.placed() {
+            return Err(format!("{of} is off or mirrors another monitor"));
+        }
+    }
+    if dry {
+        return Ok(());
+    }
+    crate::monitors::update(app, m, "mirror", of.map(|o| serde_json::json!(o)))
 }
 
 #[cfg(test)]

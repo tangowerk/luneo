@@ -130,6 +130,10 @@ pub struct Output {
     /// Rotation, counter-clockwise as in wl_output (B-154); "normal" is left out when written.
     #[serde(default, skip_serializing_if = "Transform::is_normal")]
     pub transform: Transform,
+    /// Shows another output's picture (B-156): its connector or `desc:`; this output then has no
+    /// workspaces of its own. None (or the output itself, or one that mirrors too): extends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<String>,
     #[serde(default = "yes")]
     pub enabled: bool,
 }
@@ -325,9 +329,10 @@ pub struct Look {
     pub single_min_aspect: f64,
     /// Pixels above and below such a window.
     pub single_margin: u32,
-    /// Window headers (luneod draws them): "hidden" lies over the window's top and shows on demand
-    /// (a click on the window's grip, show_headers / Super+H); "always" sits above the window,
-    /// taking its room. "hover" (until 2026-12-17) reads as "hidden".
+    /// Window headers (luneod draws them): "unfocused" (default) lies over the top of every window
+    /// but the focused one; "hidden" lies over the window's top and shows on demand (a click on the
+    /// window's grip, show_headers / Super+H; in "unfocused" too for the focused window); "always"
+    /// sits above the window, taking its room. "hover" (until 2026-12-17) reads as "hidden".
     pub header: String,
     /// Settings of the old hover mode: read and ignored, so an older luneo.toml still loads.
     #[serde(skip_serializing)]
@@ -344,7 +349,7 @@ pub struct Look {
 }
 
 /// `[look] header` values.
-pub const HEADER_MODES: &[&str] = &["hidden", "always"];
+pub const HEADER_MODES: &[&str] = &["unfocused", "hidden", "always"];
 
 /// `[look] fullscreen` values.
 pub const FULLSCREEN_MODES: &[&str] = &["pseudo", "real"];
@@ -389,7 +394,7 @@ impl Default for Look {
             single: "16:10".into(),
             single_min_aspect: 2.0,
             single_margin: 8,
-            header: "hidden".into(),
+            header: "unfocused".into(),
             header_hold_ms: None,
             header_zone: None,
             fullscreen: "pseudo".into(),

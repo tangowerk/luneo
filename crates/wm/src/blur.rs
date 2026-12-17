@@ -408,6 +408,20 @@ pub(crate) fn frag_map(frame: &mut GlesFrame<'_, '_>) -> Result<impl Fn((f64, f6
     })
 }
 
+thread_local! {
+    /// Where the source output's picture lies in the frame being drawn: offset (physical) and
+    /// factor; (0, 0, 1) but while a mirroring output draws its source fitted (mirror.rs).
+    static PLACE: std::cell::Cell<(f64, f64, f64)> = const { std::cell::Cell::new((0.0, 0.0, 1.0)) };
+}
+
+/// Runs `f` (a frame's drawing) with the source's picture placed at `at`, scaled by `k`.
+pub fn placed<T>(at: (f64, f64), k: f64, f: impl FnOnce() -> T) -> T {
+    let before = PLACE.with(|p| p.replace((at.0, at.1, k)));
+    let out = f();
+    PLACE.with(|p| p.set(before));
+    out
+}
+
 /// Draws a backdrop (GLES).
 pub fn draw(
     b: &Backdrop<GlesRenderer>,
@@ -418,8 +432,11 @@ pub fn draw(
 ) -> Result<(), GlesError> {
     let f = frag_map(frame)?;
     let (w, h) = (b.bg.size.w as f64, b.bg.size.h as f64);
-    let o = f((0.0, 0.0));
-    let (px, py) = (f((w, 0.0)), f((0.0, h)));
+    // The background's corners in the frame (moved and scaled when drawn as a mirror).
+    let (ax, ay, k) = PLACE.with(|p| p.get());
+    let g = |p: (f64, f64)| f((ax + p.0 * k, ay + p.1 * k));
+    let o = g((0.0, 0.0));
+    let (px, py) = (g((w, 0.0)), g((0.0, h)));
     let (ex, ey) = ((px.0 - o.0, px.1 - o.1), (py.0 - o.0, py.1 - o.1));
     let det = ex.0 * ey.1 - ey.0 * ex.1;
     if det.abs() < 1e-6 {

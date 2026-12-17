@@ -48,9 +48,13 @@ impl Wm {
         self.conf.cur.look.header != "always"
     }
 
-    /// The header of window `id` is shown now (always in "always" mode).
+    /// The header of window `id` is shown now (always in "always" mode, on every window but the
+    /// focused one in "unfocused" mode).
     pub fn header_shown(&self, id: u32) -> bool {
-        !self.header_over() || self.hdr.all || self.hdr.one == Some(id)
+        !self.header_over()
+            || self.hdr.all
+            || self.hdr.one == Some(id)
+            || (self.conf.cur.look.header == "unfocused" && self.focused != Some(id))
     }
 }
 
