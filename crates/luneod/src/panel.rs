@@ -106,6 +106,8 @@ pub enum Hit {
     /// A cell of the emoji picker (index into its shown emoji), and the picker's own area.
     ChatEmojiCell(usize),
     ChatEmojiPanel,
+    /// C1: the message menu and the forward list.
+    ChatPop(crate::chatmenu::PopHit),
     /// The chats' media viewer: backdrop (closes), arrows, play/pause, the progress track.
     ViewerClose,
     ViewerPrev,

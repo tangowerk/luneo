@@ -310,7 +310,15 @@ pub fn release(app: &mut App) {
     s.dragging = false;
     if let Some((_, _, p)) = s.press.take() {
         s.clear();
-        crate::chats::pick_message(app, &p.id);
+        // C1: a click on a link opens it (the panel stays) instead of picking the message.
+        let link = msgs(app).iter().find(|m| m.id == p.id && m.kind == "text" && !m.deleted).and_then(|m| {
+            let text = crate::chats::bubble_text(app, m);
+            crate::chatmenu::link_at(&text, p.at)
+        });
+        match link {
+            Some(url) => crate::chatmenu::open_link(app, &url),
+            None => crate::chats::pick_message(app, &p.id),
+        }
     }
 }
 

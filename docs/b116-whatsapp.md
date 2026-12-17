@@ -288,6 +288,37 @@ the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.r
   that bus (state file re-read on every call: `locked`, `default`, items). Start it before luneo-wa:
   the guest bus otherwise D-Bus-activates the user's gnome-keyring (`--start`, times out after 5 s).
 
+## Message actions: react, delete, forward, links (C1, 2026-12-17)
+Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
+- **Menu**: right click on a message, or Enter with one message picked (click / Alt+↑↓) and an empty
+  draft. Six quick reactions on top (1–6, click; the own one is outlined, the same one again takes it
+  back), "+" / React… (E) opens the emoji picker in reaction mode, Forward… (F), Copy text (C), Delete
+  for me (Del), Delete for everyone (Shift+Del, own messages only). Code: `luneod/src/chatmenu.rs`.
+- **Delete**: Del on a picked message asks first; for own messages "for everyone" is preselected
+  (Enter), M deletes for me only. WhatsApp's time limit for "for everyone" is the server's: a refusal
+  comes back as a notification ("Couldn't delete the message for everyone").
+- **Forward**: a chat list over the messages; typing filters, Space marks (several), Enter sends to the
+  marked ones (or the highlighted one). Media go from the stored protobuf (`forward_message`: same CDN
+  blob, no upload), texts as forwarded texts. The copy lands in the target chat as an own message.
+- **Links**: http(s):// and www. words in text messages, drawn in the accent colour and underlined; a
+  click opens them with `xdg-open` (session launch) and the panel stays. Never `file:` or other schemes.
+  Test hook `LUNEO_OPEN_CMD` (a command that gets the URL instead).
+- **luneo-wa commands** (per-chat lane, `LUNEO_WA_SELF_ONLY` guards all but `delete`): `react {chat, id,
+  emoji}` (empty emoji removes), `revoke {chat, id}`, `delete {chat, id}` (app-state sync
+  `delete_message_for_me`, the phone follows), `forward {chat, id, to: [chats]}` → `sent: [{chat, id}]`.
+  luneod names a message by chat + id only; luneo-wa reads from_me, the sender JID (groups) and ts from
+  its store. Own actions get no event back, so luneo-wa applies them and emits `changed`; delete for me
+  emits `deleted {chat, id}` (luneod drops the message: a reload keeps older shown ones). Deletes for me
+  from the phone (`DeleteMessageForMeUpdate`) take the same path.
+- **Reactions per person**: table `reacts (chat, id, who, emoji, seq)`, `who` "" for the user; `msgs.reaction`
+  is the summary (each emoji once in order, then the count when more than one reacted: "👍❤️ 3"),
+  `msgs.my_react` the user's own (`Msg.my_reaction`). A summary from before C1 is kept as one unknown
+  person's reaction when the first new one arrives.
+- Guest (demo, 2026-12-17): links in Familie (`f2b`) and Lena; link click → hook got the https URL;
+  right-click menu, 1 = 👍, again 1 = removed; React… → picker → Enter reacts; Forward Mara's message →
+  "le" → Enter → copy in Lena; Del → question → Enter (for everyone) → "deleted"; Del → M → gone.
+  Not tested against the real account (needs KC, own chat: `LUNEO_WA_SELF_ONLY`).
+
 ## Tests
 - Encryption (2026-12-13, guest c): plain demo store → fake keyring locked (plain, warning) → unlocked
   + restart (both stores converted, 9 chats / 141 messages intact) → restart (opens encrypted) →

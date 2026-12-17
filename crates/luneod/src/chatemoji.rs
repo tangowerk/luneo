@@ -33,6 +33,8 @@ pub struct Picker {
     pub sel: usize,
     /// First visible grid row.
     top: usize,
+    /// C1: the picked emoji is a reaction to this message (chat, id) instead of text for the draft.
+    pub react: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for Picker {
@@ -49,13 +51,22 @@ pub fn toggle(app: &mut App) {
     if app.ui.chats.emoji.take().is_some() {
         return;
     }
+    open_picker(app, None);
+}
+
+/// C1: the picker for a reaction to message `id` of `chat` (the message menu's React… / "+").
+pub fn open_react(app: &mut App, chat: &str, id: &str) {
+    open_picker(app, Some((chat.to_string(), id.to_string())));
+}
+
+fn open_picker(app: &mut App, react: Option<(String, String)>) {
     let all = crate::emoji::load();
     let hay = all
         .iter()
         .map(|e| format!("{} {} {} {} {}", e.name, e.keywords, e.name_de, e.words_de, e.words_en).to_lowercase())
         .collect();
     let names = all.iter().map(|e| format!("{} {}", e.name, e.name_de).to_lowercase()).collect();
-    app.ui.chats.emoji = Some(Picker { all, hay, names, ..Default::default() });
+    app.ui.chats.emoji = Some(Picker { all, hay, names, react, ..Default::default() });
     search(app);
 }
 
@@ -111,6 +122,11 @@ fn search(app: &mut App) {
 fn put(app: &mut App, i: usize) {
     let Some(e) = app.ui.chats.emoji.as_ref().and_then(|p| p.shown.get(i).map(|&k| p.all[k].emoji.clone())) else { return };
     frecency(app).bump(&format!("emoji:{e}"));
+    if let Some((chat, id)) = app.ui.chats.emoji.as_mut().and_then(|p| p.react.take()) {
+        app.ui.chats.emoji = None;
+        crate::chatmenu::react(app, &chat, &id, &e);
+        return;
+    }
     crate::chats::insert_text(app, &e);
 }
 
@@ -227,7 +243,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, bottom: f32, hits: &m
     let foot = if p.recent > 0 && p.sel < p.recent { "recently used" } else if p.q.is_empty() { "all emoji" } else { "matches" };
     let fy = y + h - 13.0;
     c.text(x + 12.0, fy, foot, sf, t.faint);
-    let keys = "enter inserts · click keeps it open · esc closes";
+    let keys = if p.react.is_some() { "enter or click reacts · esc closes" } else { "enter inserts · click keeps it open · esc closes" };
     let kw = c.measure(keys, sf);
     c.text(x + w - 12.0 - kw, fy, keys, sf, t.faint);
 }
@@ -239,6 +255,7 @@ pub fn state(app: &App) -> serde_json::Value {
             "query": p.q,
             "shown": p.shown.len(),
             "recent": p.recent,
+            "react": p.react.is_some(),
             "selected": p.shown.get(p.sel).map(|&i| p.all[i].name.clone()),
         }),
     }

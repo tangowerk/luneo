@@ -38,13 +38,14 @@ pub fn seed(sh: &Shared) {
     st.put(lena, "l3", now - 900, false, lena, &Body { kind: "image", text: "Schau mal, der hat jetzt auch samstags auf".into(), media: true, size: Some((800, 600)), ..Default::default() }, None, 0, true);
     st.put(lena, "l4", now - 600, false, lena, &Body { kind: "voice", secs: 8, media: true, ..Default::default() }, None, 0, true);
     st.put(lena, "l5", now - 500, false, lena, &Body { kind: "video", secs: 6, media: true, size: Some((640, 360)), ..Default::default() }, None, 0, true);
-    st.put(lena, "l5", now - 560, false, lena, &text("Kommst du morgen mit zum Markt? So gegen zehn?"), None, 0, true);
+    st.put(lena, "l5", now - 560, false, lena, &text("Kommst du morgen mit zum Markt? So gegen zehn? https://example.org/markt"), None, 0, true);
 
     let fam = "120363000000000001@g.us";
     st.chat_meta(fam, Some("Familie"), true);
     st.put(fam, "f1", now - 7200, false, people[6].0, &text("Seid ihr Sonntag da?"), None, 0, true);
     st.put(fam, "f2", now - 3700, false, people[6].0, &Body { kind: "image", text: "Fotos vom Wochenende".into(), media: true, ..Default::default() }, None, 0, true);
-    st.react(fam, "f2", "❤️");
+    st.react(fam, "f2", people[7].0, "❤️");
+    st.put(fam, "f2b", now - 3650, false, people[6].0, &text("Tickets fürs Konzert: https://www.example.org/konzert/18234 und die Anfahrt www.example.com/weg"), None, 0, true);
     // Group senders known by their LID only (B-116): one the phone mapped to a contact (shows the contact's
     // name), one with a push name, one nobody knows (a neutral "Member XY", never the LID).
     let (lid_known, lid_pushed, lid_unknown) = ("201000000000001@lid", "201000000000002@lid", "201000000000003@lid");
@@ -192,6 +193,36 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             }
             sh.emit_chat(&chat);
             json!({ "ok": true, "id": id, "path": cached, "kind": p.kind, "mime": p.mime, "width": w, "height": h, "thumb": thumb })
+        }
+        // C1 actions: what the real account would do, without the network.
+        "react" | "revoke" | "delete" | "forward" => {
+            let id = v["id"].as_str().unwrap_or("");
+            let Some((from_me, _, _)) = sh.store.lock().unwrap().key(&chat, id) else {
+                return Some(json!({ "ok": false, "error": "no such message" }));
+            };
+            eprintln!("luneo-wa demo: {cmd}");
+            match cmd {
+                "react" => {
+                    let emoji = v["emoji"].as_str().unwrap_or("");
+                    crate::acted(sh, &chat, |st| st.react(&chat, id, "", emoji));
+                }
+                "revoke" if !from_me => return Some(json!({ "ok": false, "error": "only own messages are deleted for everyone" })),
+                "revoke" => crate::acted(sh, &chat, |st| st.revoke(&chat, id)),
+                "delete" => crate::deleted(sh, &chat, id),
+                _ => {
+                    if let Err(e) = crate::forwardable(sh, &chat, id) {
+                        return Some(json!({ "ok": false, "error": e }));
+                    }
+                    let mut sent = Vec::new();
+                    for to in v["to"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        let new = format!("demo{}", crate::now_s() * 1000 + rand_ms());
+                        crate::forwarded(sh, &chat, id, to, &new);
+                        sent.push(json!({ "chat": to, "id": new }));
+                    }
+                    return Some(json!({ "ok": true, "sent": sent }));
+                }
+            }
+            json!({ "ok": true })
         }
         // The "phone" answers once per chat with 30 older messages, after that with none.
         "history" => {

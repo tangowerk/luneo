@@ -139,6 +139,7 @@ pub mod chats;
 pub mod chatshrink;
 pub mod chatctl;
 pub mod chatemoji;
+pub mod chatmenu;
 pub mod chatsel;
 pub mod chatview;
 pub mod dnd;

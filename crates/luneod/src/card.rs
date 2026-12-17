@@ -1187,6 +1187,11 @@ pub fn right_click(app: &mut App, x: f32, y: f32) {
             }
             run_quick(app, i, true);
         }
+        // C1: a message's actions.
+        Some(Hit::ChatMsg(id) | Hit::ChatMedia(id)) => {
+            crate::chats::menu_on(app, &id);
+            refresh(app);
+        }
         // A notification (`[notify] right_click`): remove it, or its menu.
         Some(Hit::Item(id)) => match app.core.config.notify.right_click.as_str() {
             "dismiss" => crate::ui::dismiss(app, &id),
@@ -1246,7 +1251,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             let h = h.clone();
             crate::chatview::click(app, &h);
         }
-        Some(h @ (Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel)) => {
+        Some(h @ (Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_))) => {
             crate::chats::press(app, &h, x, y);
             refresh(app);
         }

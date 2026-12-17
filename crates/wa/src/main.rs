@@ -123,7 +123,10 @@ fn apply(st: &Store, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, m:
         }
         Effect::Revoke(t) => st.revoke(chat, &t).then(|| chat.to_string()),
         Effect::Edit(t, text) => st.edit(chat, &t, &text, mine, sender).then(|| chat.to_string()),
-        Effect::React(t, e) => st.react(chat, &t, &e).then(|| chat.to_string()),
+        Effect::React(t, e) => {
+            let who = if mine { String::new() } else if sender.is_empty() { chat.to_string() } else { st.canon(sender) };
+            st.react(chat, &t, &who, &e).then(|| chat.to_string())
+        }
         Effect::Skip => None,
     }
 }
@@ -347,6 +350,11 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
             let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
             sh.store.lock().unwrap().set_flags(&id, None, None, u.action.archived);
             sh.emit_chat(&id);
+        }
+        // Deleted for me on the phone (or another linked device).
+        Event::DeleteMessageForMeUpdate(u) => {
+            let chat = sh.store.lock().unwrap().canon(&jid_str(&u.chat_jid));
+            deleted(sh, &chat, &u.message_id);
         }
         Event::MarkChatAsReadUpdate(u) => {
             let id = sh.store.lock().unwrap().canon(&jid_str(&u.jid));
@@ -726,7 +734,7 @@ enum Lane {
 
 fn lane(cmd: &str) -> Lane {
     match cmd {
-        "send" | "send_file" => Lane::Chat,
+        "send" | "send_file" | "react" | "revoke" | "delete" | "forward" => Lane::Chat,
         "media" | "history" | "read" => Lane::Free,
         _ => Lane::Now,
     }
@@ -871,6 +879,13 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
                 }
             }
         }
+        "react" | "revoke" | "delete" | "forward" => {
+            let r = act(sh, &client, &cmd, &chat, &v).await;
+            match r {
+                Ok(extra) => reply(true, extra),
+                Err(e) => reply(false, json!({ "error": e.chars().take(160).collect::<String>() })),
+            }
+        }
         "read" => {
             // Only the messages still counted unread get a receipt; `receipts: false` marks them read here only.
             let n = sh.store.lock().unwrap().chat(&chat, &sh.own()).map_or(0, |c| c.unread).min(50);
@@ -908,6 +923,98 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
             }
         }
         _ => reply(false, json!({ "error": "unknown command" })),
+    }
+}
+
+/// C1 message actions on a stored message `id` of `chat`: `react` (emoji, empty removes the own one),
+/// `revoke` (delete for everyone, own messages only), `delete` (for me, synced to the phone) and
+/// `forward` (to `to`: a list of chats). luneod names a message by chat + id only; the key comes from the store.
+async fn act(sh: &Shared, client: &Client, cmd: &str, chat: &str, v: &Value) -> Result<Value, String> {
+    let id = v["id"].as_str().unwrap_or("");
+    let (from_me, sender, ts) = sh.store.lock().unwrap().key(chat, id).ok_or("no such message")?;
+    let cj: Jid = chat.parse().map_err(|_| "bad chat id")?;
+    let sj: Option<Jid> = if !from_me && chat.ends_with("@g.us") { sender.parse().ok() } else { None };
+    let mid = whatsapp_rust::MessageId::new(id).map_err(|e| e.to_string())?;
+    let target = whatsapp_rust::MessageRef::new(&cj, mid, sj.as_ref(), from_me).map_err(|e| e.to_string())?;
+    let own = sh.own();
+    let guard = |c: &str| if sh.self_only && !own.iter().any(|o| o == c) { Err("LUNEO_WA_SELF_ONLY: only the own chat".to_string()) } else { Ok(()) };
+    match cmd {
+        "react" => {
+            guard(chat)?;
+            let emoji = v["emoji"].as_str().unwrap_or("");
+            client.send_reaction(&target, emoji).await.map_err(|e| e.to_string())?;
+            acted(sh, chat, |st| st.react(chat, id, "", emoji));
+            Ok(json!({}))
+        }
+        "revoke" => {
+            guard(chat)?;
+            if !from_me {
+                return Err("only own messages are deleted for everyone".into());
+            }
+            client.revoke_message(&target).await.map_err(|e| e.to_string())?;
+            acted(sh, chat, |st| st.revoke(chat, id));
+            Ok(json!({}))
+        }
+        "delete" => {
+            client.chat_actions().delete_message_for_me(&target, true, Some(ts)).await.map_err(|e| e.to_string())?;
+            deleted(sh, chat, id);
+            Ok(json!({}))
+        }
+        "forward" => {
+            let m = forwardable(sh, chat, id)?;
+            let mut sent = Vec::new();
+            for to in v["to"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                guard(to)?;
+                let tj: Jid = to.parse().map_err(|_| "bad chat id")?;
+                let r = client.forward_message(tj, &m).await.map_err(|e| e.to_string())?;
+                let new = r.message_id.to_string();
+                forwarded(sh, chat, id, to, &new);
+                sent.push(json!({ "chat": to, "id": new }));
+            }
+            Ok(json!({ "sent": sent }))
+        }
+        _ => Err("unknown command".into()),
+    }
+}
+
+/// What forwarding sends: the stored protobuf of a media message, a text as a text.
+fn forwardable(sh: &Shared, chat: &str, id: &str) -> Result<wa::Message, String> {
+    let st = sh.store.lock().unwrap();
+    let msg = st.message(chat, id).ok_or("no such message")?;
+    if msg.deleted {
+        return Err("the message was deleted".into());
+    }
+    if let (Some(raw), _) = st.raw(chat, id) {
+        return wa::Message::decode_from_slice(&raw).map_err(|_| "stored message unreadable".to_string());
+    }
+    if msg.kind == "text" && !msg.text.is_empty() {
+        return Ok(wa::Message::text(msg.text));
+    }
+    Err(format!("a {} message can't be forwarded from here", msg.kind))
+}
+
+/// After an own action WhatsApp sends no event back: apply it to the store and tell luneod.
+fn acted(sh: &Shared, chat: &str, f: impl FnOnce(&Store) -> bool) {
+    if f(&sh.store.lock().unwrap()) {
+        sh.emit(json!({ "ev": "changed", "chat": chat }));
+        sh.emit_chat(chat);
+    }
+}
+
+/// Deleted for me: gone from the store; luneod drops it from an open chat (a reload keeps older shown ones).
+fn deleted(sh: &Shared, chat: &str, id: &str) {
+    if sh.store.lock().unwrap().delete(chat, id) {
+        sh.emit(json!({ "ev": "deleted", "chat": chat, "id": id }));
+        sh.emit_chat(chat);
+    }
+}
+
+/// A forwarded copy lands in the target chat like a sent message.
+fn forwarded(sh: &Shared, from: &str, id: &str, to: &str, new: &str) {
+    let ok = sh.store.lock().unwrap().copy(from, id, to, new, now_s());
+    if let Some(m) = ok.then(|| sh.store.lock().unwrap().message(to, new)).flatten() {
+        sh.emit(json!({ "ev": "msg", "msg": m }));
+        sh.emit_chat(to);
     }
 }
 

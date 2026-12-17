@@ -83,6 +83,11 @@ pub struct Ui {
     /// The emoji picker above the input (chatemoji.rs) and where it was painted (for the wheel).
     pub emoji: Option<crate::chatemoji::Picker>,
     emoji_at: std::cell::Cell<[f32; 4]>,
+    /// C1: the menu on the picked message and the forward list (chatmenu.rs).
+    pub(crate) menu: Option<crate::chatmenu::Menu>,
+    pub(crate) fwd: Option<crate::chatmenu::Forward>,
+    /// Where the one picked message's bubble was painted (the menu goes beside it).
+    pick_at: std::cell::Cell<Option<[f32; 4]>>,
 }
 
 impl Ui {
@@ -140,6 +145,7 @@ fn select(app: &mut App, id: Option<String>) {
         reset_scroll(app);
         app.ui.chats.cur = None;
         app.ui.chats.anchor = None;
+        crate::chatmenu::close(app);
     }
     app.ui.chats.sel = id.clone();
     crate::whatsapp::open(app, &id, false);
@@ -433,6 +439,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             true
         }
         Focus::Chat if crate::chatemoji::is_open(app) => crate::chatemoji::key(app, k),
+        Focus::Chat if crate::chatmenu::is_open(app) => crate::chatmenu::key(app, k),
         Focus::Chat => {
             app.core.voicenote.error = None;
             // Typing, sending or leaving while a suggestion is written: the user's input wins.
@@ -449,6 +456,15 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 Keysym::Escape if selection(app).is_some() => app.ui.chats.anchor = None,
                 Keysym::Escape if crate::chatsel::active(app) => app.ui.chats.msel.clear(),
                 Keysym::Escape if app.ui.chats.pick.is_some() => app.ui.chats.pick = None,
+                // C1: one picked message: Enter (empty draft) opens its menu, Delete asks how to delete it.
+                Keysym::Return | Keysym::KP_Enter if draft(app).is_empty() && single_pick(app).is_some() => {
+                    let id = single_pick(app).unwrap_or_default();
+                    crate::chatmenu::open(app, &id, false);
+                }
+                Keysym::Delete if !k.shift && !k.ctrl && draft(app).is_empty() && single_pick(app).is_some() => {
+                    let id = single_pick(app).unwrap_or_default();
+                    crate::chatmenu::open(app, &id, true);
+                }
                 // Alt+↑↓ pick messages (from the newest on screen), Ctrl+C copies them; Shift+↑↓ always select
                 // text, like in any editor (KC 2026-12-11).
                 Keysym::Up | Keysym::Down if k.alt => {
@@ -1120,6 +1136,29 @@ fn input_offset(app: &mut App, x: f32, y: f32) -> Option<usize> {
     }))
 }
 
+/// The one picked message of the open chat (none when a range is picked).
+fn single_pick(app: &App) -> Option<String> {
+    let (a, b) = app.ui.chats.pick.as_ref().filter(|(a, b)| a == b)?;
+    picked(app).map(|_| a.clone()).filter(|_| a == b)
+}
+
+/// Right click on a message: it alone is picked and its menu opens.
+pub fn menu_on(app: &mut App, id: &str) {
+    app.ui.chats.focus = Focus::Chat;
+    app.ui.chats.msel.clear();
+    app.ui.chats.pick = Some((id.to_string(), id.to_string()));
+    crate::chatmenu::open(app, id, false);
+}
+
+/// Ctrl+C / the menu's Copy text: the picked messages.
+pub(crate) fn copy_picked(app: &mut App) {
+    copy(app);
+}
+
+pub(crate) fn pick_none(app: &mut App) {
+    app.ui.chats.pick = None;
+}
+
 /// A click on a message (released without a drag): picks it as before.
 pub(crate) fn pick_message(app: &mut App, id: &str) {
     pick_click(app, id);
@@ -1146,6 +1185,8 @@ pub fn input_state(app: &App) -> serde_json::Value {
         "cursor": d[..cur(app)].chars().count(),
         "selected": selection(app).map_or(0, |(lo, hi)| d[lo..hi].chars().count()),
         "emoji": crate::chatemoji::state(app),
+        "actions": crate::chatmenu::state(app),
+        "picked": picked_count(app),
         "attached": c.attach.get(&c.sel).map_or(0, Vec::len),
     })
 }
@@ -1326,6 +1367,7 @@ pub fn click(app: &mut App, h: &Hit) {
         }
         Hit::ChatEmojiCell(i) => crate::chatemoji::click(app, *i),
         Hit::ChatEmojiPanel => {}
+        Hit::ChatPop(p) => crate::chatmenu::click(app, p),
         Hit::ChatMedia(id) => {
             let chat = app.ui.chats.sel.clone();
             crate::chatview::open(app, &chat, id);
@@ -1369,7 +1411,15 @@ pub fn hint(app: &App) -> String {
         Focus::Chat if crate::voicenote::recording_for(app, &app.ui.chats.sel) => {
             "recording a voice message · enter or ctrl+r sends it · esc drops it".into()
         }
+        Focus::Chat if app.ui.chats.emoji.as_ref().is_some_and(|p| p.react.is_some()) => {
+            "type to search · arrows choose · enter reacts · esc closes".into()
+        }
         Focus::Chat if crate::chatemoji::is_open(app) => "type to search · arrows choose · enter inserts · esc closes".into(),
+        Focus::Chat if app.ui.chats.fwd.is_some() => "type to filter · ↑↓ choose · space mark · enter send · esc cancel".into(),
+        Focus::Chat if app.ui.chats.menu.is_some() => "↑↓ choose · enter run · 1–6 react · esc close".into(),
+        Focus::Chat if single_pick(app).is_some() => {
+            "enter or right click: react, forward, delete · del delete · ctrl+c copy · alt+↑↓ more · esc done".into()
+        }
         Focus::Chat if app.ui.chats.asking != 0 => "writing a suggestion … · esc stops".into(),
         Focus::Chat if app.ui.chats.pick.is_some() => "ctrl+c copy · alt+↑↓ or shift+click more · esc done".into(),
         Focus::Chat if app.ui.chats.attach.get(&app.ui.chats.sel).is_some_and(|a| !a.is_empty()) => {
@@ -1908,6 +1958,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
     let mut oldest_drawn = end == 0;
     let mut oldest_top = top;
     let pick = picked(app).filter(|_| open.chat == app.ui.chats.sel);
+    app.ui.chats.pick_at.set(None);
     // Messages wholly below the area (scrolled away).
     let mut skip = 0usize;
     let (mut vis_lo, mut vis_hi) = (end, 0usize);
@@ -1968,6 +2019,9 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         }
         c.rrect(bx, y0, bw, bh, r, fill);
         c.border(bx, y0, bw, bh, r, t.border, if is_picked { t.accent } else { edge });
+        if is_picked && pick.is_some_and(|(lo, hi)| lo == hi) {
+            app.ui.chats.pick_at.set(Some([bx, y0, bw, bh]));
+        }
         if k < open.msgs.len() {
             push_clipped(hits, clip_top, clip_bot, bx, y0, bw, bh, Hit::ChatMsg(m.id.clone()));
         }
@@ -1992,6 +2046,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
             push_clipped(hits, clip_top, clip_bot, bx, y0, bw, bh, Hit::ChatMedia(m.id.clone()));
         }
         let col = if m.deleted || m.status == 0 && m.mine && m.ts == 0 { t.muted } else { t.text };
+        let links = if m.kind == "text" && !m.deleted { crate::chatmenu::links(&text) } else { Vec::new() };
         let selected = if k < open.msgs.len() { crate::chatsel::range_in(app, k, &text) } else { None };
         for &(s, e) in &lines {
             let ly = ty + lh / 2.0;
@@ -2009,7 +2064,7 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
                 let acc = t.accent;
                 c.rect(x0, ly - lh / 2.0, (x1 - x0).max(0.0), lh, Rgba(acc.0, acc.1, acc.2, 90));
             }
-            c.text(bx + 12.0, ly, text[s..e].trim_end_matches(' '), mf, col);
+            paint_line(c, t, bx + 12.0, ly, &text, (s, e), &links, mf, col);
             if k < open.msgs.len() && ly + lh / 2.0 > clip_top && ly - lh / 2.0 < clip_bot {
                 rows.push(crate::chatsel::Row { id: m.id.clone(), x: bx + 12.0, y: ly, lh, s, e });
             }
@@ -2077,6 +2132,36 @@ fn paint_chat(c: &mut Canvas, t: &Theme, app: &App, chat: &Chat, x: f32, y: f32,
         let bottom = iy - 8.0;
         crate::chatemoji::paint(c, t, app, bx0, bottom, hits);
         app.ui.chats.emoji_at.set([bx0, bottom - ph, pw, ph]);
+    }
+    // C1: the picked message's menu beside it (in the middle when it is off screen), the forward list.
+    let pane = [x, clip_top, w, clip_bot];
+    if app.ui.chats.menu.is_some() {
+        let mid = [x + w / 2.0 - 1.0, (clip_top + clip_bot) / 2.0 - 1.0, 2.0, 2.0];
+        let at = app.ui.chats.pick_at.get().unwrap_or(mid);
+        crate::chatmenu::paint_menu(c, t, app, at, pane, hits);
+    }
+    crate::chatmenu::paint_forward(c, t, app, pane, hits);
+}
+
+/// One wrapped line of a bubble, its links (byte ranges of `text`) in the accent colour and underlined.
+#[allow(clippy::too_many_arguments)]
+fn paint_line(c: &mut Canvas, t: &Theme, x: f32, y: f32, text: &str, (s, e): (usize, usize), links: &[(usize, usize)], f: luneo_render::Font, col: Rgba) {
+    let line = text[s..e].trim_end_matches(' ');
+    let e = s + line.len();
+    let mut at = s;
+    let mut px = x;
+    for &(ls, le) in links.iter().filter(|&&(ls, le)| ls < e && le > s) {
+        let (a, b) = (ls.max(s), le.min(e));
+        if a > at {
+            px += c.text(px, y, &text[at..a], f, col);
+        }
+        let w = c.text(px, y, &text[a..b], f, t.accent);
+        c.rect(px, y + f.size * 0.62, w, 1.0, t.accent);
+        px += w;
+        at = b;
+    }
+    if at < e {
+        c.text(px, y, &text[at..e], f, col);
     }
 }
 

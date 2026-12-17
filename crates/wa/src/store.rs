@@ -48,7 +48,11 @@ pub struct Msg {
     pub thumb: bool,
     /// Own messages: 0 pending, 1 sent, 2 delivered, 3 read, 4 played.
     pub status: u8,
+    /// The reactions: each emoji once (first come first), then the count when more than one person reacted.
     pub reaction: String,
+    /// The user's own reaction (empty: none).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub my_reaction: String,
     pub edited: bool,
     pub deleted: bool,
     /// A voice message's text (transcribed by luneod; empty until then).
@@ -68,6 +72,8 @@ DROP INDEX IF EXISTS msgs_ts;
 CREATE INDEX IF NOT EXISTS msgs_ts_id ON msgs (chat, ts, id);
 CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT NOT NULL, prio INT NOT NULL);
 CREATE TABLE IF NOT EXISTS alias (jid TEXT PRIMARY KEY, canon TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reacts (chat TEXT NOT NULL, id TEXT NOT NULL, who TEXT NOT NULL, emoji TEXT NOT NULL,
+  seq INTEGER NOT NULL, PRIMARY KEY (chat, id, who));
 ";
 
 /// The user part of a JID as a phone number when it is one ("491701234567@s.whatsapp.net" → "+49 170 1234567").
@@ -84,6 +90,18 @@ const MEMBER: &str = "Member ";
 
 /// A short neutral label for a group sender known only by a LID (no name, no number): stable per person,
 /// so two unknown members stay apart, and never the LID itself.
+/// The reactions' summary: each emoji once in order, then the count when more than one person reacted.
+fn summary(all: &[String]) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for e in all {
+        if !seen.contains(&e.as_str()) {
+            seen.push(e);
+        }
+    }
+    let s = seen.concat();
+    if all.len() > 1 { format!("{s} {}", all.len()) } else { s }
+}
+
 fn member_label(jid: &str) -> String {
     let h = jid.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -107,6 +125,10 @@ impl Store {
         let has_transcript = db.prepare("SELECT transcript FROM msgs LIMIT 0").is_ok();
         if !has_transcript {
             db.execute_batch("ALTER TABLE msgs ADD COLUMN transcript TEXT NOT NULL DEFAULT ''")?;
+        }
+        // C1: reactions per person (`reacts`), the own one kept beside the summary.
+        if db.prepare("SELECT my_react FROM msgs LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE msgs ADD COLUMN my_react TEXT NOT NULL DEFAULT ''")?;
         }
         db.set_prepared_statement_cache_capacity(48);
         Ok(Store { db })
@@ -311,8 +333,57 @@ impl Store {
         self.exec("UPDATE msgs SET text = ?3, edited = 1 WHERE chat = ?1 AND id = ?2", params![chat, id, text]) > 0
     }
 
-    pub fn react(&self, chat: &str, id: &str, emoji: &str) -> bool {
-        self.exec("UPDATE msgs SET reaction = ?3 WHERE chat = ?1 AND id = ?2", params![chat, id, emoji]) > 0
+    /// `who`: "" for the user, else the reacting person (canonical JID); an empty emoji removes theirs.
+    pub fn react(&self, chat: &str, id: &str, who: &str, emoji: &str) -> bool {
+        let sql = "SELECT reaction FROM msgs WHERE chat = ?1 AND id = ?2";
+        let Some(old) = self.row(sql, params![chat, id], |r| r.get::<_, String>(0)) else {
+            return false;
+        };
+        let none: bool = self.row("SELECT count(*) = 0 FROM reacts WHERE chat = ?1 AND id = ?2", params![chat, id], |r| r.get(0)).unwrap_or(true);
+        if none && !old.is_empty() {
+            // A summary from before per-person reactions: keep it as one unknown person's.
+            let first = old.split(' ').next().unwrap_or("");
+            self.exec("INSERT OR IGNORE INTO reacts VALUES (?1, ?2, '?', ?3, 0)", params![chat, id, first]);
+        }
+        if emoji.is_empty() {
+            self.exec("DELETE FROM reacts WHERE chat = ?1 AND id = ?2 AND who = ?3", params![chat, id, who]);
+        } else {
+            let seq = "INSERT OR REPLACE INTO reacts VALUES (?1, ?2, ?3, ?4, (SELECT coalesce(max(seq), 0) + 1 FROM reacts))";
+            self.exec(seq, params![chat, id, who, emoji]);
+        }
+        let mut all: Vec<String> = Vec::new();
+        if let Ok(mut st) = self.db.prepare_cached("SELECT emoji FROM reacts WHERE chat = ?1 AND id = ?2 ORDER BY seq") {
+            all = st.query_map(params![chat, id], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default();
+        }
+        let mine = if who.is_empty() { Some(emoji) } else { None };
+        let sum = summary(&all);
+        let sql = "UPDATE msgs SET reaction = ?3, my_react = coalesce(?4, my_react) WHERE chat = ?1 AND id = ?2";
+        self.exec(sql, params![chat, id, sum, mine]) > 0
+    }
+
+    /// Delete for me: the message is gone from this store (and its reactions).
+    pub fn delete(&self, chat: &str, id: &str) -> bool {
+        self.exec("DELETE FROM reacts WHERE chat = ?1 AND id = ?2", params![chat, id]);
+        self.exec("DELETE FROM msgs WHERE chat = ?1 AND id = ?2", params![chat, id]) > 0
+    }
+
+    /// A forwarded copy: the message `id` of `from` as an own message `new` in `to` (media keeps its
+    /// protobuf, so the copy downloads like the original). False when the source is gone.
+    pub fn copy(&self, from: &str, id: &str, to: &str, new: &str, ts: i64) -> bool {
+        let sql = "INSERT OR REPLACE INTO msgs (chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, raw, status, transcript)
+            SELECT ?3, ?4, ?5, 1, '', kind, text, secs, w, h, media, thumb, raw, 1, transcript FROM msgs WHERE chat = ?1 AND id = ?2";
+        if self.exec(sql, params![from, id, to, new, ts]) == 0 {
+            return false;
+        }
+        self.exec("INSERT OR IGNORE INTO chats (id) VALUES (?1)", [to]);
+        self.exec("UPDATE chats SET last_ts = max(last_ts, ?2) WHERE id = ?1", params![to, ts]);
+        true
+    }
+
+    /// What WhatsApp needs to address a stored message: (from_me, sender JID ("" for own), ts).
+    pub fn key(&self, chat: &str, id: &str) -> Option<(bool, String, i64)> {
+        let sql = "SELECT from_me, sender, ts FROM msgs WHERE chat = ?1 AND id = ?2";
+        self.row(sql, params![chat, id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
     }
 
     /// Raises the status of own messages (never lowers it).
@@ -402,11 +473,12 @@ impl Store {
             edited: r.get(14)?,
             deleted: r.get(15)?,
             transcript: r.get(16)?,
+            my_reaction: r.get(17)?,
         })
     }
 
     const MSG_COLS: &str =
-        "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript";
+        "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript, my_react";
 
     /// The newest `limit` messages older than the cursor, oldest first. The cursor is the oldest shown
     /// message: `before` its ts (0 = from the newest) and `before_id` its id. Without an id only the second
@@ -546,7 +618,7 @@ mod tests {
         assert!(!s.edit(c, "a", "forged", true, ""), "not my message");
         assert!(!s.edit(c, "m", "forged", false, author), "nor mine for others");
         assert!(s.edit(c, "a", "first!", false, author));
-        assert!(s.react(c, "a", "👍"));
+        assert!(s.react(c, "a", author, "👍"));
         assert!(s.status(c, &["m".into()], 3));
         assert!(!s.status(c, &["m".into()], 2), "status never goes down");
         let a = s.message(c, "a").unwrap();
@@ -556,6 +628,40 @@ mod tests {
         assert_eq!(s.message(c, "m").unwrap().status, 3);
         let ch = s.chat(c, &[]).unwrap();
         assert_eq!((ch.name.as_str(), ch.group), ("Group", true));
+    }
+
+    #[test]
+    fn reactions_per_person_and_delete_for_me() {
+        let s = mem();
+        let c = "120363000000000000@g.us";
+        s.put(c, "a", 10, false, "4900000000004@s.whatsapp.net", &text("hi"), None, 0, false);
+        assert!(s.react(c, "a", "4900000000004@s.whatsapp.net", "👍"));
+        assert!(s.react(c, "a", "", "❤️"));
+        assert!(s.react(c, "a", "4900000000005@s.whatsapp.net", "👍"));
+        let m = s.message(c, "a").unwrap();
+        assert_eq!((m.reaction.as_str(), m.my_reaction.as_str()), ("👍❤️ 3", "❤️"));
+        assert!(s.react(c, "a", "", ""));
+        let m = s.message(c, "a").unwrap();
+        assert_eq!((m.reaction.as_str(), m.my_reaction.as_str()), ("👍 2", ""));
+        assert_eq!(s.key(c, "a"), Some((false, "4900000000004@s.whatsapp.net".into(), 10)));
+        assert!(s.delete(c, "a"));
+        assert!(s.message(c, "a").is_none() && s.key(c, "a").is_none());
+        assert!(!s.react(c, "a", "", "👍"), "no message, no reaction");
+        s.put(c, "b", 11, false, "4900000000004@s.whatsapp.net", &text("pass it on"), None, 0, false);
+        assert!(s.copy(c, "b", "4900000000006@s.whatsapp.net", "fw1", 20));
+        let f = s.message("4900000000006@s.whatsapp.net", "fw1").unwrap();
+        assert_eq!((f.text.as_str(), f.mine, f.status), ("pass it on", true, 1));
+        assert!(!s.copy(c, "gone", "x", "fw2", 20));
+    }
+
+    #[test]
+    fn old_summary_survives_the_first_new_reaction() {
+        let s = mem();
+        let c = "4900000000004@s.whatsapp.net";
+        s.put(c, "a", 10, false, c, &text("hi"), None, 0, false);
+        s.exec("UPDATE msgs SET reaction = '😂' WHERE id = 'a'", []);
+        assert!(s.react(c, "a", "", "👍"));
+        assert_eq!(s.message(c, "a").unwrap().reaction, "😂👍 2");
     }
 
     #[test]

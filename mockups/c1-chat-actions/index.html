@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – C1 chat actions</title>
+<style>
+body { --ui: "Adwaita Sans", sans-serif; --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a;
+  --line-strong: #3a3a3a; --text: #d8d2c6; --muted: #7d776c; --faint: #6a645a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #d35f5f; --mine: #0f1a12; --mine-line: #24402c; --link: #e6a64a; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: var(--text); font: 13px var(--ui); }
+h1 { font-size: 20px; font-weight: 600; margin: 28px 32px 4px; }
+p.lead { margin: 0 32px 20px; color: #9aa; max-width: 1100px; line-height: 1.5; }
+.grid { display: grid; grid-template-columns: repeat(2, 760px); gap: 28px; padding: 0 32px 40px; }
+.cell h2 { font-size: 15px; margin: 0 0 4px; color: #fff; }
+.cell h2 b { color: var(--accent); margin-right: 6px; }
+.cell .how { color: #9aa; margin: 0 0 10px; line-height: 1.45; min-height: 38px; }
+.pane { position: relative; width: 760px; height: 470px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 14px; overflow: hidden; display: flex; flex-direction: column; }
+.head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.av { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; color: #111;
+  flex: none; }
+.head .t { font-size: 15px; } .head .s { color: var(--muted); font-size: 12px; }
+.msgs { flex: 1; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; justify-content: flex-end; }
+.b { position: relative; max-width: 470px; padding: 8px 12px 6px; border-radius: 10px; background: var(--surface-hi);
+  border: 1px solid var(--line); line-height: 1.4; font-size: 14px; }
+.b.me { align-self: flex-end; background: var(--mine); border-color: var(--mine-line); }
+.b .ts { display: block; text-align: right; font-size: 11px; color: var(--muted); margin-top: 2px; }
+.b .who { display: block; font-size: 12px; color: #e7b35b; margin-bottom: 1px; }
+.b.pick { outline: 2px solid var(--accent); outline-offset: 1px; }
+.b .re { position: absolute; bottom: -12px; right: 10px; background: var(--surface-2); border: 1px solid var(--line-strong);
+  border-radius: 10px; padding: 0 6px; font-size: 12px; line-height: 20px; }
+.b.me .re { right: auto; left: 10px; }
+.b.gone { color: var(--muted); font-style: italic; }
+a.l { color: var(--link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+a.l.hov { background: rgba(230,142,13,.18); border-radius: 3px; }
+.comp { display: flex; gap: 8px; padding: 10px 16px 12px; align-items: center; }
+.btn { height: 36px; min-width: 36px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 8px;
+  display: grid; place-items: center; color: var(--text); background: var(--surface-2); font-size: 13px; }
+.in { flex: 1; height: 36px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 0 12px; display: flex;
+  align-items: center; color: var(--muted); }
+.foot { border-top: 1px solid var(--line); padding: 7px 16px; color: var(--muted); font-size: 12px; }
+.foot k { color: var(--text); }
+/* action bar (A) */
+.bar { position: absolute; display: flex; align-items: center; gap: 2px; padding: 3px; background: var(--surface-2);
+  border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 6px 20px rgba(0,0,0,.6); z-index: 2; }
+.bar span { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 7px; font-size: 17px; }
+.bar span.sel { background: var(--surface-hi); outline: 1px solid var(--accent); }
+.bar i { width: 1px; height: 20px; background: var(--line-strong); margin: 0 3px; }
+.bar span.ic { font-size: 14px; color: var(--text); width: auto; padding: 0 8px; gap: 5px; display: flex; }
+/* menu (B) */
+.menu { position: absolute; width: 230px; background: var(--surface-2); border: 1px solid var(--line-strong);
+  border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.65); padding: 5px; z-index: 2; }
+.menu .q { display: flex; justify-content: space-between; padding: 4px 6px 7px; border-bottom: 1px solid var(--line);
+  margin-bottom: 4px; font-size: 18px; }
+.menu .r { display: flex; justify-content: space-between; padding: 7px 10px; border-radius: 6px; font-size: 13px; }
+.menu .r.sel { background: var(--accent); color: var(--on-accent); }
+.menu .r kbd { font: 11px var(--ui); color: var(--muted); } .menu .r.sel kbd { color: #3a2400; }
+.menu .r.warn { color: var(--warn); }
+.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
+/* action row (C) */
+.arow { display: flex; gap: 8px; padding: 10px 16px 12px; align-items: center; }
+.arow .re6 { display: flex; gap: 2px; border: 1px solid var(--line-strong); border-radius: 8px; padding: 2px; }
+.arow .re6 span { width: 32px; height: 30px; display: grid; place-items: center; font-size: 17px; border-radius: 6px; }
+.arow .btn.w { color: var(--warn); }
+.arow .cnt { color: var(--muted); margin-right: auto; }
+/* forward picker */
+.fwd { position: absolute; inset: 60px 120px 50px; background: var(--surface-2); border: 1px solid var(--line-strong);
+  border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,.7); display: flex; flex-direction: column; z-index: 2; }
+.fwd .q { padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 15px; display: flex; gap: 8px; }
+.fwd .q .chip { background: var(--accent); color: #000; border-radius: 6px; padding: 1px 8px; font-size: 12px; }
+.fwd .row { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+.fwd .row.sel { background: var(--surface-hi); box-shadow: inset 3px 0 var(--accent); }
+.fwd .row .av { width: 28px; height: 28px; font-size: 12px; }
+.fwd .row .ck { margin-left: auto; width: 18px; height: 18px; border: 1px solid var(--line-strong); border-radius: 4px;
+  display: grid; place-items: center; font-size: 12px; }
+.fwd .row .ck.on { background: var(--accent); border-color: var(--accent); color: #000; }
+.fwd .prev { margin: auto 14px 0; padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--surface);
+  color: var(--muted); font-size: 12px; border-radius: 4px; }
+.fwd .go { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; color: var(--muted);
+  font-size: 12px; }
+.fwd .go .btn { background: var(--accent); color: #000; border: 0; font-weight: 600; }
+.dim { position: absolute; inset: 0; background: rgba(0,0,0,.45); z-index: 1; }
+.note { position: absolute; z-index: 3; background: #fff3; color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<h1>C1 Chat-Aktionen – Mockup</h1>
+<p class="lead">Eine Nachricht wird wie heute per Klick oder Alt+↑↓ ausgewählt (oranger Rahmen). A, B und C sind drei Arten,
+wie die Aktionen dann erscheinen: Reagieren, Weiterleiten, Löschen. Unten: Weiterleiten-Auswahl, Löschen-Rückfrage
+und klickbare Links (in allen Varianten gleich).</p>
+
+<div class="grid">
+
+<!-- A -->
+<div class="cell">
+<h2><b>A</b>Leiste am Bubble</h2>
+<p class="how">Bei Auswahl schwebt eine Leiste über der Nachricht: 6 Schnellreaktionen, „+“ (Emoji-Picker), Weiterleiten,
+Löschen. Tasten: 1–6 reagieren, F weiterleiten, Entf löschen, ←→ in der Leiste.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#f4d35e">L</div><div><div class="t">Lena</div><div class="s">online</div></div></div>
+  <div class="msgs">
+    <div class="b">Schau mal, das Café hat jetzt auf: <a class="l">maps.app.goo.gl/7Kx2</a><span class="ts">19:12</span></div>
+    <div class="b me">Oh cool, Samstag?<span class="ts">19:14 ✓✓</span></div>
+    <div class="b pick" style="margin-top:44px">Ja! 10 Uhr passt mir gut 😊<span class="ts">19:20</span></div>
+  </div>
+  <div class="bar" style="left:16px; top:250px">
+    <span class="sel">👍</span><span>❤️</span><span>😂</span><span>😮</span><span>😢</span><span>🙏</span><span>+</span><i></i>
+    <span class="ic">↪ Forward</span><span class="ic" style="color:var(--warn)">🗑 Delete</span>
+  </div>
+  <div class="comp"><div class="btn">☺</div><div class="btn">📎</div><div class="in">→ or enter to write</div><div class="btn">🎤 voice</div></div>
+  <div class="foot"><k>1–6</k> react · <k>F</k> forward · <k>Del</k> delete · <k>←→</k> bar · <k>C</k> copy · <k>Esc</k> back</div>
+</div>
+</div>
+
+<!-- B -->
+<div class="cell">
+<h2><b>B</b>Kontextmenü</h2>
+<p class="how">Rechtsklick oder Enter auf der ausgewählten Nachricht öffnet ein Menü wie bei den Benachrichtigungen:
+oben die Schnellreaktionen, darunter die Aktionen. Löschen für alle nur bei eigenen Nachrichten.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#f4d35e">L</div><div><div class="t">Lena</div><div class="s">online</div></div></div>
+  <div class="msgs">
+    <div class="b">Schau mal, das Café hat jetzt auf: <a class="l">maps.app.goo.gl/7Kx2</a><span class="ts">19:12</span></div>
+    <div class="b me pick">Oh cool, Samstag?<span class="ts">19:14 ✓✓</span></div>
+    <div class="b">Ja! 10 Uhr passt mir gut 😊<span class="ts">19:20</span></div>
+  </div>
+  <div class="menu" style="left:150px; top:190px">
+    <div class="q"><span>👍</span><span>❤️</span><span>😂</span><span>😮</span><span>😢</span><span>🙏</span><span>+</span></div>
+    <div class="r sel">React…<kbd>E</kbd></div>
+    <div class="r">Forward…<kbd>F</kbd></div>
+    <div class="r">Copy text<kbd>C</kbd></div>
+    <hr>
+    <div class="r warn">Delete for me<kbd>Del</kbd></div>
+    <div class="r warn">Delete for everyone<kbd>Shift+Del</kbd></div>
+  </div>
+  <div class="comp"><div class="btn">☺</div><div class="btn">📎</div><div class="in">→ or enter to write</div><div class="btn">🎤 voice</div></div>
+  <div class="foot"><k>↑↓</k> choose · <k>Enter</k> run · <k>1–6</k> react · <k>Esc</k> close</div>
+</div>
+</div>
+
+<!-- C -->
+<div class="cell">
+<h2><b>C</b>Aktionszeile statt Eingabe</h2>
+<p class="how">Wie am Handy: solange Nachrichten ausgewählt sind, ersetzt eine Aktionszeile die Eingabe. Mehrere
+Nachrichten auf einmal (Shift+Alt+↑↓) weiterleiten oder löschen; Reaktion nur bei einer.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#f4d35e">L</div><div><div class="t">Lena</div><div class="s">online</div></div></div>
+  <div class="msgs">
+    <div class="b">Schau mal, das Café hat jetzt auf: <a class="l">maps.app.goo.gl/7Kx2</a><span class="ts">19:12</span></div>
+    <div class="b me pick">Oh cool, Samstag?<span class="ts">19:14 ✓✓</span></div>
+    <div class="b pick">Ja! 10 Uhr passt mir gut 😊<span class="re">👍</span><span class="ts">19:20</span></div>
+  </div>
+  <div class="arow">
+    <span class="cnt">2 selected</span>
+    <div class="re6" style="opacity:.35"><span>👍</span><span>❤️</span><span>😂</span><span>😮</span><span>😢</span><span>🙏</span></div>
+    <div class="btn">↪ Forward</div><div class="btn">⧉ Copy</div><div class="btn w">🗑 Delete</div>
+  </div>
+  <div class="foot"><k>Alt+↑↓</k> select · <k>Shift</k> extend · <k>F</k> forward · <k>Del</k> delete · <k>Esc</k> back to writing</div>
+</div>
+</div>
+
+<!-- Forward -->
+<div class="cell">
+<h2><b>F</b>Weiterleiten an …</h2>
+<p class="how">Kleines Fenster über dem Chat: tippen filtert die Chats, Leertaste hakt an (mehrere möglich), Enter sendet.
+Unten die Vorschau dessen, was weitergeht. Medien gehen ohne neuen Upload.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#f4d35e">L</div><div><div class="t">Lena</div><div class="s">online</div></div></div>
+  <div class="msgs"><div class="b">Schau mal, das Café hat jetzt auf: <a class="l">maps.app.goo.gl/7Kx2</a><span class="ts">19:12</span></div></div>
+  <div class="dim"></div>
+  <div class="fwd">
+    <div class="q"><span class="chip">Forward</span><span>fa</span><span style="color:var(--accent)">|</span></div>
+    <div class="row sel"><div class="av" style="background:#9be29b">F</div>Familie<div class="ck on">✓</div></div>
+    <div class="row"><div class="av" style="background:#e8a3a3">W</div>Werkstatt Becker<div class="ck"></div></div>
+    <div class="row"><div class="av" style="background:#9be29b">Y</div>You · notes to yourself<div class="ck"></div></div>
+    <div class="prev">Lena: Schau mal, das Café hat jetzt auf: maps.app.goo.gl/7Kx2</div>
+    <div class="go"><span>Space mark · Enter send · Esc cancel</span><div class="btn">Send to 1</div></div>
+  </div>
+  <div class="comp"><div class="in">→ or enter to write</div></div>
+  <div class="foot">&nbsp;</div>
+</div>
+</div>
+
+<!-- Delete -->
+<div class="cell">
+<h2><b>D</b>Löschen</h2>
+<p class="how">Eine kleine Rückfrage an der Nachricht: bei eigenen „für alle“ (Standard, solange WhatsApp es zulässt) oder
+„für mich“; bei fremden nur „für mich“. Danach wie heute: „This message was deleted“.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#f4d35e">L</div><div><div class="t">Lena</div><div class="s">online</div></div></div>
+  <div class="msgs">
+    <div class="b gone">🚫 You deleted this message<span class="ts">19:10</span></div>
+    <div class="b me pick">Oh cool, Samstag?<span class="ts">19:14 ✓✓</span></div>
+    <div class="b">Ja! 10 Uhr passt mir gut 😊<span class="re">👍</span><span class="ts">19:20</span></div>
+  </div>
+  <div class="menu" style="left:420px; top:190px; width:250px">
+    <div class="r" style="color:var(--muted)">Delete this message?</div>
+    <div class="r sel">Delete for everyone<kbd>Enter</kbd></div>
+    <div class="r">Delete for me<kbd>M</kbd></div>
+    <div class="r" style="color:var(--muted)">Cancel<kbd>Esc</kbd></div>
+  </div>
+  <div class="comp"><div class="btn">☺</div><div class="btn">📎</div><div class="in">→ or enter to write</div><div class="btn">🎤 voice</div></div>
+  <div class="foot">&nbsp;</div>
+</div>
+</div>
+
+<!-- Links -->
+<div class="cell">
+<h2><b>L</b>Links</h2>
+<p class="how">URLs (http, https, www.) in Akzentfarbe unterstrichen; unter dem Zeiger Hand + Hintergrund; Klick öffnet im
+Browser und schließt das Panel nicht. Tastatur: bei ausgewählter Nachricht O öffnet ihren (ersten) Link.</p>
+<div class="pane">
+  <div class="head"><div class="av" style="background:#9be29b">F</div><div><div class="t">Familie</div><div class="s">Mama, Papa, Mia, you</div></div></div>
+  <div class="msgs">
+    <div class="b"><span class="who">Papa</span>Tickets fürs Konzert: <a class="l hov">www.eventim.de/event/…/18234</a> –
+      und hier die Anfahrt <a class="l">https://maps.app.goo.gl/x9Qa</a><span class="ts">18:02</span></div>
+    <div class="b me">Danke! Ich buch gleich 👍<span class="ts">18:05 ✓✓</span></div>
+    <div class="b"><span class="who">Mia</span>Wer holt Oma ab?<span class="re">❤️ 2</span><span class="ts">18:34</span></div>
+  </div>
+  <div class="note" style="left:140px; top:128px">cursor: hand</div>
+  <div class="comp"><div class="btn">☺</div><div class="btn">📎</div><div class="in">→ or enter to write</div><div class="btn">🎤 voice</div></div>
+  <div class="foot"><k>Click</k> open link · <k>O</k> open link of the selected message</div>
+</div>
+</div>
+
+</div>
+</body>
+</html>

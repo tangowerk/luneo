@@ -53,7 +53,10 @@ pub struct Msg {
     pub thumb: bool,
     /// Own messages: 0 pending, 1 sent, 2 delivered, 3 read, 4 played.
     pub status: u8,
+    /// The reactions' summary (each emoji once, then the count when more than one person reacted).
     pub reaction: String,
+    /// The user's own reaction (empty: none).
+    pub my_reaction: String,
     pub edited: bool,
     pub deleted: bool,
     /// A voice message's text, once transcribed.
@@ -115,6 +118,8 @@ enum Pend {
     /// Recent messages of a chat for an AI reply draft.
     Draft(String),
     Unlink,
+    /// A C1 message action (react, revoke, delete, forward): what failed, for the notification.
+    Act(&'static str),
     Other,
 }
 
@@ -570,6 +575,14 @@ fn event(app: &mut App, v: Json) {
             }
             changed(app);
         }
+        // C1: deleted for me (here, on the phone or another device).
+        "deleted" => {
+            let (chat, id) = (v["chat"].as_str().unwrap_or(""), v["id"].as_str().unwrap_or(""));
+            if let Some(o) = app.core.whatsapp.open.as_mut().filter(|o| o.chat == chat) {
+                o.msgs.retain(|m| m.id != id);
+            }
+            changed(app);
+        }
         "changed" | "receipt" => {
             // An edit/revoke/reaction or receipts in a chat: reload it if it is open.
             let chat = v["chat"].as_str().unwrap_or("").to_string();
@@ -731,6 +744,22 @@ fn reply(app: &mut App, v: Json) {
             }
             let _ = chat;
             changed(app);
+        }
+        Pend::Act(what) => {
+            if !ok {
+                let e = v["error"].as_str().unwrap_or("failed").to_string();
+                eprintln!("luneod: whatsapp {what} failed: {e}");
+                crate::notify::notify(
+                    app,
+                    crate::notify::Request {
+                        app: "WhatsApp".into(),
+                        summary: format!("Couldn't {what}"),
+                        body: crate::notify::markup::escape(&e),
+                        icon: "dialog-warning".into(),
+                        ..Default::default()
+                    },
+                );
+            }
         }
         Pend::Preview(id) => {
             app.core.whatsapp.previews.remove(&id);
@@ -984,6 +1013,33 @@ pub fn send_text(app: &mut App, chat: &str, text: &str) -> Result<(), String> {
     let req = send(app, json!({ "cmd": "send", "chat": chat, "text": text }), Pend::Send(chat.to_string())).ok_or("luneo-wa does not answer")?;
     app.core.whatsapp.sending.push((req, chat.to_string(), text.to_string()));
     changed(app);
+    Ok(())
+}
+
+/// C1: a reaction to a message (empty emoji: remove the own one).
+pub fn react(app: &mut App, chat: &str, id: &str, emoji: &str) -> Result<(), String> {
+    act(app, json!({ "cmd": "react", "chat": chat, "id": id, "emoji": emoji }), "react")
+}
+
+/// C1: delete a message for everyone (own messages) or only here and on the phone (`for_me`).
+pub fn delete(app: &mut App, chat: &str, id: &str, for_me: bool) -> Result<(), String> {
+    let (cmd, what) = if for_me { ("delete", "delete the message") } else { ("revoke", "delete the message for everyone") };
+    act(app, json!({ "cmd": cmd, "chat": chat, "id": id }), what)
+}
+
+/// C1: forward a message to other chats.
+pub fn forward(app: &mut App, chat: &str, id: &str, to: &[String]) -> Result<(), String> {
+    if to.is_empty() {
+        return Err("no chat chosen".into());
+    }
+    act(app, json!({ "cmd": "forward", "chat": chat, "id": id, "to": to }), "forward the message")
+}
+
+fn act(app: &mut App, cmd: Json, what: &'static str) -> Result<(), String> {
+    if !running(app) {
+        return Err("WhatsApp is off".into());
+    }
+    send(app, cmd, Pend::Act(what)).ok_or("luneo-wa does not answer")?;
     Ok(())
 }
 
