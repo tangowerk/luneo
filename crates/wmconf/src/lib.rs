@@ -106,8 +106,74 @@ pub struct Output {
     pub scale: Option<f64>,
     #[serde(default)]
     pub vrr: Vrr,
+    /// Rotation, counter-clockwise as in wl_output (B-154); "normal" is left out when written.
+    #[serde(default, skip_serializing_if = "Transform::is_normal")]
+    pub transform: Transform,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// `[[output]] transform`: wl_output's transform, rotations counter-clockwise.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Transform {
+    #[default]
+    #[serde(rename = "normal")]
+    Normal,
+    #[serde(rename = "90")]
+    R90,
+    #[serde(rename = "180")]
+    R180,
+    #[serde(rename = "270")]
+    R270,
+    #[serde(rename = "flipped")]
+    Flipped,
+    #[serde(rename = "flipped-90")]
+    Flipped90,
+    #[serde(rename = "flipped-180")]
+    Flipped180,
+    #[serde(rename = "flipped-270")]
+    Flipped270,
+}
+
+impl Transform {
+    pub const ALL: [Transform; 8] = [
+        Transform::Normal,
+        Transform::R90,
+        Transform::R180,
+        Transform::R270,
+        Transform::Flipped,
+        Transform::Flipped90,
+        Transform::Flipped180,
+        Transform::Flipped270,
+    ];
+
+    pub fn is_normal(&self) -> bool {
+        *self == Transform::Normal
+    }
+
+    /// The config value ("normal", "90", "flipped-270" …).
+    pub fn name(self) -> &'static str {
+        match self {
+            Transform::Normal => "normal",
+            Transform::R90 => "90",
+            Transform::R180 => "180",
+            Transform::R270 => "270",
+            Transform::Flipped => "flipped",
+            Transform::Flipped90 => "flipped-90",
+            Transform::Flipped180 => "flipped-180",
+            Transform::Flipped270 => "flipped-270",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Transform> {
+        Transform::ALL.into_iter().find(|t| t.name() == s)
+    }
+
+    /// Width and height trade places (a quarter turn).
+    pub fn swaps(self) -> bool {
+        matches!(self, Transform::R90 | Transform::R270 | Transform::Flipped90 | Transform::Flipped270)
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

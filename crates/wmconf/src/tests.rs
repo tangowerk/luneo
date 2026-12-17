@@ -209,3 +209,17 @@ fn header_hover_reads_as_hidden() {
     assert_eq!(parse("").unwrap().look.header, "hidden");
     assert_eq!(parse("[look]\nheader = \"always\"\n").unwrap().look.header, "always");
 }
+
+#[test]
+fn output_transform() {
+    let c = parse("[[output]]\nname = \"DP-2\"\ntransform = \"flipped-90\"\n[[output]]\nname = \"eDP-1\"\n").unwrap();
+    assert_eq!(c.outputs[0].transform, Transform::Flipped90);
+    assert!(c.outputs[0].transform.swaps());
+    assert_eq!(c.outputs[1].transform, Transform::Normal);
+    assert!(parse("[[output]]\nname = \"DP-2\"\ntransform = \"45\"\n").is_err());
+    let back = toml::to_string(&c.outputs[1]).unwrap();
+    assert!(!back.contains("transform"), "normal is not written: {back}");
+    for t in Transform::ALL {
+        assert_eq!(Transform::parse(t.name()), Some(t));
+    }
+}

@@ -773,7 +773,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "wm.outputs",
         class: Class::Reversible,
-        summary: "Set or remove luneo-wm's monitor entries ([[output]] in luneo.toml, kept by name: a connector like \"DP-2\" or \"desc:<make model serial>\"): output = { mode \"WxH\" or \"WxH@Hz\", position \"XxY\" (logical px), scale, vrr off|on|fullscreen, enabled }, null removes the entry. luneo-wm reloads the file itself",
+        summary: "Set or remove luneo-wm's monitor entries ([[output]] in luneo.toml, kept by name: a connector like \"DP-2\" or \"desc:<make model serial>\"): output = { mode \"WxH\" or \"WxH@Hz\", position \"XxY\" (logical px), scale, transform normal|90|180|270|flipped|flipped-90|flipped-180|flipped-270, vrr off|on|fullscreen, enabled }, null removes the entry. luneo-wm reloads the file itself",
         schema: schema::<WmOutputsParams>,
         run: wm_outputs,
     },

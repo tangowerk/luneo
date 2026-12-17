@@ -304,9 +304,9 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
     }
 }
 
-/// The rows of a monitor: what `[[output]]` has (mode, scale, VRR, on/off; the position comes
-/// from the arrangement). Rotation, bit depth, mirroring, colour and reserved areas don't exist
-/// on luneo-wm yet.
+/// The rows of a monitor: what `[[output]]` has (mode, scale, rotation, VRR, on/off; the position
+/// comes from the arrangement). Bit depth, mirroring, colour and reserved areas don't exist on
+/// luneo-wm.
 fn mon_opts(m: &crate::monitors::Mon) -> Vec<Opt> {
     let mut v = Vec::new();
     let head = match &m.name {
@@ -329,6 +329,20 @@ fn mon_opts(m: &crate::monitors::Mon) -> Vec<Opt> {
         }
         let cur = rule_s("scale").unwrap_or(json!(m.scale));
         v.push(mopt(m, "scale", "Scale", &head, "Only scales that give a whole-pixel logical size. Asks “Keep?”.", Kind::Pick(sc, true), cur, json!("auto")));
+        let rot: Vec<(String, Json)> = luneo_wmconf::Transform::ALL
+            .iter()
+            .map(|t| {
+                let label = match t.name() {
+                    "normal" => "normal".to_string(),
+                    "flipped" => "flipped".to_string(),
+                    n if n.starts_with("flipped-") => format!("flipped, {}°", &n[8..]),
+                    n => format!("{n}°"),
+                };
+                (label, json!(t.name()))
+            })
+            .collect();
+        let cur = rule_s("transform").unwrap_or(json!("normal"));
+        v.push(mopt(m, "transform", "Rotation", &head, "Turns the picture for a monitor standing on its side. Asks “Keep?” for 15 s.", Kind::Pick(rot, false), cur, json!("normal")));
         let vrr = vec![("off".to_string(), json!("off")), ("on".to_string(), json!("on")), ("fullscreen only".to_string(), json!("fullscreen"))];
         v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Pick(vrr, true), rule_s("vrr").unwrap_or(json!("fullscreen")), json!("fullscreen")));
         v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
@@ -586,7 +600,7 @@ fn query(app: &App) -> String {
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
 const PAGE_WORDS: [(&str, &str); 13] = [
-    ("monitors", "monitor display screen resolution mode scale refresh vrr"),
+    ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),

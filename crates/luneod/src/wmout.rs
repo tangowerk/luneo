@@ -33,6 +33,8 @@ pub struct Live {
     pub pos: (i32, i32),
     /// Logical size (xdg-output); None before it is known.
     pub logical: Option<(i32, i32)>,
+    /// wl_output transform as a number (0 normal, 1 90, … 4 flipped, … 7 flipped-270).
+    pub transform: i64,
 }
 
 /// A connected output (on or off).
@@ -50,6 +52,8 @@ pub struct Out {
     pub x: i64,
     pub y: i64,
     pub scale: f64,
+    /// wl_output transform (0–7, see [`Live::transform`]).
+    pub transform: i64,
     pub modes: Vec<String>,
     pub enabled: bool,
 }
@@ -69,8 +73,10 @@ pub fn merge(live: &[Live], proto: &[Info]) -> Vec<Out> {
         // luneo-wm says make "luneo" and model = connector when the EDID names nothing.
         let wl_desc = if l.make == "luneo" { String::new() } else { luneo_wmconf::description(&l.make, &l.model, "") };
         let (w, h, mhz) = l.mode;
+        // A quarter turn: the logical width runs along the mode's height.
+        let along = if l.transform % 2 == 1 { h } else { w };
         let scale = match l.logical {
-            Some((lw, _)) if lw > 0 && w > 0 => ((w as f64 / lw as f64) * 120.0).round() / 120.0,
+            Some((lw, _)) if lw > 0 && along > 0 => ((along as f64 / lw as f64) * 120.0).round() / 120.0,
             _ => 1.0,
         };
         let mut modes = p.map(|p| p.modes.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| l.modes.clone());
@@ -88,6 +94,7 @@ pub fn merge(live: &[Live], proto: &[Info]) -> Vec<Out> {
             x: l.pos.0 as i64,
             y: l.pos.1 as i64,
             scale,
+            transform: l.transform,
             modes,
             enabled: true,
         });
@@ -141,7 +148,7 @@ fn live(app: &crate::app::App) -> Vec<Live> {
             let mode = cur.map_or((0, 0, 0), |m| (m.dimensions.0, m.dimensions.1, m.refresh_rate));
             let mut modes: Vec<String> = i.modes.iter().map(|m| mode_str(m.dimensions.0, m.dimensions.1, m.refresh_rate)).collect();
             modes.dedup();
-            Some(Live { name, make: i.make, model: i.model, mode, modes, pos: i.logical_position.unwrap_or(i.location), logical: i.logical_size })
+            Some(Live { name, make: i.make, model: i.model, mode, modes, pos: i.logical_position.unwrap_or(i.location), logical: i.logical_size, transform: u32::from(i.transform) as i64 })
         })
         .collect()
 }
@@ -220,7 +227,7 @@ mod tests {
     use super::*;
 
     fn live(name: &str, make: &str, model: &str) -> Live {
-        Live { name: name.into(), make: make.into(), model: model.into(), mode: (1920, 1200, 60000), modes: vec![], pos: (0, 0), logical: Some((1280, 800)) }
+        Live { name: name.into(), make: make.into(), model: model.into(), mode: (1920, 1200, 60000), modes: vec![], pos: (0, 0), logical: Some((1280, 800)), transform: 0 }
     }
 
     #[test]
@@ -238,6 +245,15 @@ mod tests {
         assert_eq!(new_key(&o[0]), "eDP-1");
         assert!(o[1].modes.contains(&"3440x1440@100.00".to_string()) && o[1].modes.contains(&"1920x1200@60.00".to_string()));
         assert_eq!((o[2].name.as_str(), o[2].enabled, o[2].w), ("HDMI-A-1", false, 1920));
+    }
+
+    #[test]
+    fn rotated_scale() {
+        // 1920x1200 standing on its side at scale 1.5: 800 logical px wide.
+        let mut l = live("eDP-1", "luneo", "eDP-1");
+        (l.logical, l.transform) = (Some((800, 1280)), 1);
+        let o = merge(&[l], &[]);
+        assert_eq!((o[0].scale, o[0].transform), (1.5, 1));
     }
 
     #[test]

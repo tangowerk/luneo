@@ -118,6 +118,7 @@ fn list_wm(app: &App) -> Vec<Mon> {
             x: o.x,
             y: o.y,
             scale: o.scale,
+            transform: o.transform,
             vrr: vrr != luneo_wmconf::Vrr::Off,
             bitdepth: 8,
             disabled: !o.enabled,
@@ -142,6 +143,7 @@ fn list_wm(app: &App) -> Vec<Mon> {
             x,
             y,
             scale: e.scale.unwrap_or(1.0),
+            transform: luneo_wmconf::Transform::ALL.iter().position(|t| *t == e.transform).unwrap_or(0) as i64,
             internal: is_internal(&e.name),
             disabled: !e.enabled,
             rule: Some((e.name.clone(), crate::wmout::entry_json(e))),
@@ -171,6 +173,20 @@ pub fn wm_field(field: &str, value: Option<&Json>) -> Result<(&'static str, Opti
             },
         ),
         "disabled" => ("enabled", (value == Some(&json!(true))).then(|| json!(false))),
+        // Hyprland's numbers (0–7) are wl_output's order, as luneo_wmconf::Transform::ALL.
+        "transform" => (
+            "transform",
+            match value {
+                None => None,
+                Some(Json::Number(n)) => {
+                    let t = n.as_u64().and_then(|i| luneo_wmconf::Transform::ALL.get(i as usize).copied());
+                    let t = t.ok_or_else(|| format!("transform {n}: 0–7"))?;
+                    (!t.is_normal()).then(|| json!(t.name()))
+                }
+                Some(v) if v.as_str() == Some("normal") => None,
+                Some(v) => Some(v.clone()),
+            },
+        ),
         f => return Err(format!("{f} isn't available on luneo-wm")),
     })
 }
@@ -572,6 +588,18 @@ pub fn changed(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transform_field() {
+        assert_eq!(wm_field("transform", Some(&json!(1))).unwrap(), ("transform", Some(json!("90"))));
+        assert_eq!(wm_field("transform", Some(&json!(7))).unwrap(), ("transform", Some(json!("flipped-270"))));
+        assert_eq!(wm_field("transform", Some(&json!(0))).unwrap(), ("transform", None), "normal is the default");
+        assert_eq!(wm_field("transform", Some(&json!("normal"))).unwrap(), ("transform", None));
+        assert_eq!(wm_field("transform", Some(&json!("270"))).unwrap(), ("transform", Some(json!("270"))));
+        assert!(wm_field("transform", Some(&json!(8))).is_err());
+        let m = Mon { w: 2560, h: 1440, scale: 1.0, transform: 1, ..Default::default() };
+        assert_eq!(m.logical(), (1440, 2560));
+    }
 
     #[test]
     fn clean_scales() {

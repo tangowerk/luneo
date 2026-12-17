@@ -7,7 +7,7 @@
 //! Per-output options come from luneo.toml's `[[output]]` (W8: mode, scale, VRR, enabled; the
 //! position is screens.rs's), matched by connector or `desc:` (make, model and serial from the
 //! EDID, edid.rs); a reload applies them live. `LUNEO_WM_OUTPUTS` overrides them for tests, e.g.
-//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5` (`vrr` off|on|fullscreen; `tearing=off`
+//! `DP-2:mode=3440x1440@100,vrr=fullscreen;eDP-1:scale=1.5,transform=90` (`vrr` off|on|fullscreen; `tearing=off`
 //! forbids async flips there). Fullscreen games that ask for tearing get async flips (tear.rs, W10c).
 
 use std::collections::HashMap;
@@ -86,8 +86,25 @@ pub struct OutputCfg {
     pub mode: Option<(u16, u16, Option<u32>)>,
     pub scale: Option<f64>,
     pub vrr: Option<Vrr>,
+    /// `transform=90` (the `[[output]]` names, B-154).
+    pub transform: Option<luneo_wmconf::Transform>,
     /// `tearing=off`: no async flips on this output (tests; `[games] tearing` is the switch).
     pub tearing: Option<bool>,
+}
+
+/// smithay's transform for an `[[output]] transform`.
+pub fn transform_of(t: luneo_wmconf::Transform) -> Transform {
+    use luneo_wmconf::Transform as T;
+    match t {
+        T::Normal => Transform::Normal,
+        T::R90 => Transform::_90,
+        T::R180 => Transform::_180,
+        T::R270 => Transform::_270,
+        T::Flipped => Transform::Flipped,
+        T::Flipped90 => Transform::Flipped90,
+        T::Flipped180 => Transform::Flipped180,
+        T::Flipped270 => Transform::Flipped270,
+    }
 }
 
 /// Parses `NAME:key=value,…;NAME:…`.
@@ -113,6 +130,7 @@ pub fn parse_outputs(s: &str) -> HashMap<String, OutputCfg> {
                         _ => Some(Vrr::Off),
                     }
                 }
+                "transform" => c.transform = luneo_wmconf::Transform::parse(v),
                 "tearing" => c.tearing = Some(matches!(v, "on" | "1" | "true")),
                 _ => eprintln!("luneo-wm: LUNEO_WM_OUTPUTS: unknown option {k:?} for {name}"),
             }
@@ -128,6 +146,7 @@ struct Want {
     /// (width, height, refresh in mHz; none: the highest at that size); none: the preferred mode.
     mode: Option<(u16, u16, Option<u32>)>,
     scale: f64,
+    transform: luneo_wmconf::Transform,
     vrr: Vrr,
     /// VRR was asked for explicitly (an output that can't do it says so in the log).
     vrr_asked: bool,
@@ -144,6 +163,7 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
     let mut w = Want {
         mode: c.and_then(|c| c.mode).map(|m| (m.width as u16, m.height as u16, m.refresh.map(|r| (r * 1000.0).round() as u32))),
         scale: c.and_then(|c| c.scale).unwrap_or(1.0),
+        transform: c.map(|c| c.transform).unwrap_or_default(),
         vrr: match c.map(|c| c.vrr).unwrap_or_default() {
             luneo_wmconf::Vrr::Off => Vrr::Off,
             luneo_wmconf::Vrr::On => Vrr::On,
@@ -159,6 +179,7 @@ fn want(wm: &Wm, env: &HashMap<String, OutputCfg>, name: &str, id: &crate::edid:
     if let Some(e) = env.get(name) {
         w.mode = e.mode.or(w.mode);
         w.scale = e.scale.unwrap_or(w.scale);
+        w.transform = e.transform.unwrap_or(w.transform);
         if let Some(v) = e.vrr {
             w.vrr = v;
             w.vrr_asked = true;
@@ -674,7 +695,7 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
     );
     crate::screens::set_serial(&output, &id.serial);
     let scale = cfg.scale;
-    output.change_current_state(Some(wl_mode), Some(Transform::Normal), Some(Scale::Fractional(scale)), None);
+    output.change_current_state(Some(wl_mode), Some(transform_of(cfg.transform)), Some(Scale::Fractional(scale)), None);
     output.set_preferred(wl_mode);
     let planes = gpu.manager.device().planes(&crtc).ok();
     let feedback = planes.as_ref().and_then(|p| {
@@ -799,6 +820,13 @@ pub fn outputs_changed(wm: &mut Wm) {
             output.change_current_state(None, None, Some(Scale::Fractional(new.scale)), None);
             size_changed = true;
             eprintln!("luneo-wm: {name}: scale {}", new.scale);
+        }
+        if new.transform != old.transform {
+            output.change_current_state(None, Some(transform_of(new.transform)), None, None);
+            h.dirty = true;
+            h.drm.reset_buffers();
+            size_changed = true;
+            eprintln!("luneo-wm: {name}: transform {}", new.transform.name());
         }
         if (new.vrr, new.vrr_asked) != (old.vrr, old.vrr_asked) {
             let support = h.drm.with_compositor(|c| c.vrr_supported(h.connector)).unwrap_or(VrrSupport::NotSupported);
@@ -1227,7 +1255,8 @@ fn tear_input(wm: &Wm, output: &Output, fs: &Id, elements: &[DrmElement]) -> Opt
     use smithay::backend::renderer::element::Element as _;
     let gpu = wm.udev.as_ref()?.gpu.as_ref()?;
     let h = gpu.heads.iter().find(|h| &h.output == output)?;
-    if !gpu.tear_cap || !h.want.tearing || !wm.conf.cur.games.tearing || wm.lock.locked {
+    // A rotated output scans out through plane rotation (or composites): no async flips there.
+    if !gpu.tear_cap || !h.want.tearing || !h.want.transform.is_normal() || !wm.conf.cur.games.tearing || wm.lock.locked {
         return None;
     }
     let w = wm.fullscreen_shown()?;
