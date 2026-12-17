@@ -618,10 +618,18 @@ impl Wm {
         }
     }
 
-    /// The window that has (or last had) the keyboard among windows.
+    /// The window that gets the keyboard back (a layer or the lock let it go): the focused one,
+    /// else the latest on the workspace the active monitor shows. Never one on a hidden workspace:
+    /// giving the keyboard back must not switch workspaces (an empty one stays shown).
     pub fn active_window(&self) -> Option<Window> {
+        let seen = |id: &u32| {
+            self.win(*id).is_some_and(|w| !w.minimized)
+                && self.ws.id_of(*id).is_none_or(|ws| crate::screens::shown(self, ws))
+        };
+        let here = |id: &u32| self.ws_now.is_some() && self.ws.id_of(*id) == self.ws_now;
         self.focused
-            .or_else(|| self.history.last().copied())
+            .filter(seen)
+            .or_else(|| self.history.iter().rev().copied().find(|id| here(id) && seen(id)))
             .and_then(|id| self.win(id))
             .map(|w| w.window.clone())
     }
