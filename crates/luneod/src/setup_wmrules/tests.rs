@@ -40,6 +40,7 @@ fn rule_of(name: &str, app_id: &str) -> WindowRule {
         size: Some(Size { w: 1280, h: 800 }),
         super_keys: None,
         tearing: None,
+        blur: None,
     }
 }
 

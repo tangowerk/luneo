@@ -172,6 +172,7 @@ smithay::backend::renderer::element::render_elements! {
     Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
     ScaledGhost=RescaleRenderElement<crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>,
     Shadow=crate::shadow::Shadow<R>,
+    Backdrop=crate::blur::Backdrop<R>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -396,28 +397,59 @@ pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec
     out
 }
 
-/// Layer surfaces' elements, front to back: (overlay and top, bottom and background).
-fn layer_elements<R: Gfx>(wm: &Wm, output: &Output, renderer: &mut R, os: f64) -> (Vec<MapElement<R>>, Vec<MapElement<R>>) {
-    // The layer map is a lock: take the layer elements, then let go of it (zone() and
-    // to_screen() take it again).
-    let layers = layer_map_for_output(output);
-    let mut collect = |which: &[Layer]| {
-        let mut v: Vec<MapElement<R>> = Vec::new();
-        for &l in which {
-            for layer in crate::layers::stack(&layers, l, &wm.mapped_layers).iter().rev() {
+/// Layer surfaces' elements, front to back: (overlay and top, bottom and background), luneo's
+/// translucent surfaces with the blurred background behind them (blur.rs), and that background
+/// when they or (`windows`) a window rule need it.
+#[allow(clippy::type_complexity)]
+fn layer_elements<R: Gfx>(
+    wm: &mut Wm,
+    output: &Output,
+    renderer: &mut R,
+    os: f64,
+    windows: bool,
+) -> (Vec<MapElement<R>>, Vec<MapElement<R>>, Option<crate::blur::Bg>) {
+    let blur = R::EFFECTS && wm.conf.cur.look.blur > 0;
+    let mut top: Vec<MapElement<R>> = Vec::new();
+    let mut bottom: Vec<MapElement<R>> = Vec::new();
+    let mut background: Vec<MapElement<R>> = Vec::new();
+    // Where a backdrop goes in `top` (right behind its layer's elements) and its surfaces.
+    let mut wants: Vec<(usize, Vec<WaylandSurfaceRenderElement<R>>)> = Vec::new();
+    {
+        // The layer map is a lock: take the layer elements, then let go of it (zone() and
+        // to_screen() take it again).
+        let layers = layer_map_for_output(output);
+        for (which, into) in [(Layer::Overlay, 0), (Layer::Top, 0), (Layer::Bottom, 1), (Layer::Background, 2)] {
+            for layer in crate::layers::stack(&layers, which, &wm.mapped_layers).iter().rev() {
                 let Some(geo) = layers.layer_geometry(layer) else { continue };
                 let loc = geo.loc.to_physical_precise_round(os);
-                v.extend(
-                    layer
-                        .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, UScale::from(os), 1.0)
-                        .into_iter()
-                        .map(MapElement::from),
-                );
+                let mut elems = || layer.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, UScale::from(os), 1.0);
+                let v = match into {
+                    0 => &mut top,
+                    1 => &mut bottom,
+                    _ => &mut background,
+                };
+                v.extend(elems().into_iter().map(MapElement::from));
+                if into == 0 && blur && crate::blur::LAYERS.contains(&layer.namespace()) {
+                    wants.push((top.len(), elems()));
+                }
             }
         }
-        v
+    }
+    let bg = if blur && (windows || !wants.is_empty()) {
+        let size = wm.space.output_geometry(output).map(|g| g.size.to_physical_precise_round(os)).unwrap_or_default();
+        R::blur_background(wm, renderer, &output.name(), size, os, &background)
+    } else {
+        None
     };
-    (collect(&[Layer::Overlay, Layer::Top]), collect(&[Layer::Bottom, Layer::Background]))
+    if let Some(bg) = &bg {
+        // From the back, so the places stay valid.
+        for (at, surfaces) in wants.into_iter().rev() {
+            let b: Vec<MapElement<R>> = surfaces.into_iter().map(|e| MapElement::Backdrop(crate::blur::backdrop(wm, e, bg, None))).collect();
+            top.splice(at..at, b);
+        }
+    }
+    bottom.extend(background);
+    (top, bottom, bg)
 }
 
 /// The desktop with world surfaces (W3), front to back: top layers, world surfaces above the
@@ -427,7 +459,7 @@ fn layer_elements<R: Gfx>(wm: &Wm, output: &Output, renderer: &mut R, os: f64) -
 pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> Vec<MapElement<R>> {
     let os = output.current_scale().fractional_scale();
     let Some(out_geo) = wm.space.output_geometry(output) else { return Vec::new() };
-    let (top, bottom) = layer_elements(wm, output, renderer, os);
+    let (top, bottom, bg) = layer_elements(wm, output, renderer, os, crate::blur::any_window_rule(wm));
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
@@ -463,6 +495,10 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
             out.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, mid, k))));
         } else {
             out.extend(elems.into_iter().map(MapElement::from));
+            // The blurred background behind it (a blur rule; not while it grows or shrinks).
+            if let Some(bg) = &bg {
+                out.extend(crate::blur::window_backdrops(wm, renderer, window, at, os, bg).into_iter().map(MapElement::Backdrop));
+            }
         }
         // Its shadow right behind it.
         if R::EFFECTS && let Some((id, frame, alpha)) = crate::look::shadow_frame(wm, window) {
@@ -488,7 +524,7 @@ pub fn map_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> V
     let os = output.current_scale().fractional_scale();
     let Some(screen) = wm.screens.iter().position(|s| &s.output == output) else { return Vec::new() };
     let mut out: Vec<MapElement<R>> = Vec::new();
-    let (top, bottom) = layer_elements(wm, output, renderer, os);
+    let (top, bottom, _) = layer_elements(wm, output, renderer, os, false);
     out.extend(top);
     let phys = |p: Point<f64, Logical>| Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));
     let drag = wm.map.as_ref().and_then(|m| m.drag.as_ref()).filter(|d| d.moved).and_then(|d| d.win.map(|w| (w, d.off, d.k)));

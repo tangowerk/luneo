@@ -1,7 +1,7 @@
 //! The renderers luneo-wm draws with (B-141): GLES (Smithay's GlesRenderer, the normal case) and
 //! Pixman (CPU, for machines without a usable GPU: VMs on bochs/simpledrm, broken drivers). Every
 //! element builder is generic over [`Gfx`]; what only a GPU can do (the corner/tone shader,
-//! fades, later shadows and blur) is behind it, and Pixman leaves it out or does a cheap version:
+//! fades, shadows and blur) is behind it, and Pixman leaves it out or does a cheap version:
 //! corners as a pixel staircase (no antialiasing), dimming as a black veil, no grey/flash.
 //!
 //! `[render] backend` in luneo.toml picks one ("auto": GLES unless the device has no render
@@ -141,6 +141,30 @@ pub trait Gfx:
         Ok(())
     }
 
+    /// The blurred background of an output (`size`: physical) from its background layer `bg`
+    /// (blur.rs, only the GPU blurs).
+    fn blur_background(
+        _wm: &mut Wm,
+        _r: &mut Self,
+        _output: &str,
+        _size: Size<i32, Physical>,
+        _os: f64,
+        _bg: &[crate::backend::MapElement<Self>],
+    ) -> Option<crate::blur::Bg> {
+        None
+    }
+    /// Draws a blurred background behind a surface.
+    fn draw_backdrop(
+        _b: &crate::blur::Backdrop<Self>,
+        _frame: &mut Self::Frame<'_, '_>,
+        _src: Rectangle<f64, Buffer>,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+        _opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     /// An offscreen image of `size` to draw a capture into (read back with ExportMem).
     type Off: 'static;
     fn offscreen(&mut self, size: Size<i32, Buffer>) -> Result<Self::Off, Self::Error>;
@@ -166,16 +190,7 @@ impl Gfx for GlesRenderer {
         let Some(s) = &clip.look else { return clip.inner.draw(frame, src, dst, damage, opaque) };
         let Some(program) = s.program.clone() else { return Pixmanlike::draw(clip, frame, src, dst, damage) };
         let (c0, c1, k) = crate::look::clip_in_dst(s.own.to_f64(), s.clip.to_f64(), clip.inner.src(), clip.inner.transform(), src, dst);
-        // Physical output coordinates to gl_FragCoord: the frame's projection and viewport.
-        let m = *frame.projection();
-        let mut vp = [0i32; 4];
-        frame.with_context(|gl| unsafe { gl.GetIntegerv(ffi::VIEWPORT, vp.as_mut_ptr()) })?;
-        let frag = |p: (f64, f64)| {
-            let (x, y) = (p.0 as f32, p.1 as f32);
-            let nx = m[0] * x + m[3] * y + m[6];
-            let ny = m[1] * x + m[4] * y + m[7];
-            (vp[0] as f32 + (nx + 1.0) / 2.0 * vp[2] as f32, vp[1] as f32 + (ny + 1.0) / 2.0 * vp[3] as f32)
-        };
+        let frag = crate::blur::frag_map(frame)?;
         let (a, b) = (frag(c0), frag(c1));
         let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
         let radius = (s.radius as f64 * k) as f32;
@@ -215,6 +230,27 @@ impl Gfx for GlesRenderer {
         opaque: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error> {
         el.draw(frame, src, dst, damage, opaque)
+    }
+
+    fn blur_background(
+        wm: &mut Wm,
+        r: &mut Self,
+        output: &str,
+        size: Size<i32, Physical>,
+        os: f64,
+        bg: &[crate::backend::MapElement<Self>],
+    ) -> Option<crate::blur::Bg> {
+        crate::blur::background(wm, r, output, size, os, bg)
+    }
+    fn draw_backdrop(
+        b: &crate::blur::Backdrop<Self>,
+        frame: &mut Self::Frame<'_, '_>,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        _opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error> {
+        crate::blur::draw(b, frame, src, dst, damage)
     }
 
     type Off = GlesTexture;

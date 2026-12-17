@@ -22,6 +22,7 @@ pub struct Effects {
     pub size: Option<(i32, i32)>,
     pub super_keys: Option<luneo_wmconf::SuperKeys>,
     pub tearing: Option<bool>,
+    pub blur: Option<bool>,
     /// Names of the rules that matched (log).
     pub names: Vec<String>,
 }
@@ -54,6 +55,7 @@ pub fn effects(cfg: &WmConfig, app_id: &str, title: &str) -> Effects {
         e.size = e.size.or(r.size.map(|s| (s.w as i32, s.h as i32)));
         e.super_keys = e.super_keys.or(r.super_keys);
         e.tearing = e.tearing.or(r.tearing);
+        e.blur = e.blur.or(r.blur);
         e.names.push(r.name.clone());
     }
     // luneo's own windows (B-155): the capture editor and the agents' test monitor previews float

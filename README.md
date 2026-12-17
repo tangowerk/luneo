@@ -213,7 +213,7 @@ claude mcp add -s user luneo -- luneo mcp
 luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[output]]` (mode,
 position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat, touchpad and pointer),
 `[look]` (gaps, rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes →
-workspace, output, fullscreen, floating, size); Setup → luneo-wm has the pages Look, Window rules and
+workspace, output, fullscreen, floating, size, `blur = true` behind a see-through window); Setup → luneo-wm has the pages Look, Window rules and
 Input for them. luneod filled them once from an older luneo's `[hypr]` section (backup
 `luneo.toml.pre-w8`; before going back to a luneod older than W8, which rejects the new
 sections: `cp luneo.toml.pre-w8 luneo.toml && rm luneo.toml.pre-w8`); reference and migration table: docs/w8-luneo-wm.md "Config".
@@ -237,6 +237,7 @@ fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("r
 shadow = 18               # soft shadow under each window, in pixels (0: none); shadow_strength = 0.35
 fade_zoom = 0.94          # windows grow from 94 % as they fade in, shrink as they close (1: no zoom)
 slide_ms = 180            # windows the layout moves slide there (0: they jump)
+blur = 3                  # the desktop background blurred behind see-through panel, OSD and toasts (Glass), 0: off
 
 [render]
 backend = "auto"          # "gles" (the GPU), "pixman" (the CPU); auto: the GPU unless only a software rasteriser is there (next login)

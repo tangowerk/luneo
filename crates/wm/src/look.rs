@@ -93,6 +93,8 @@ pub struct Look {
     pub cpu: bool,
     /// Window shadows (GLES only).
     pub shadows: crate::shadow::Shadows,
+    /// Blur behind luneo's surfaces and windows with a blur rule (GLES only).
+    pub blur: crate::blur::Blur,
     /// Windows sliding to the place the layout gave them: where from (relative to it), since when.
     slides: HashMap<u32, (Point<f64, Logical>, Instant)>,
 }

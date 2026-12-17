@@ -159,8 +159,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     app.core.config_text = text;
     let focus_changed = old.focus.gray != app.core.config.focus.gray
         || old.focus.dark != app.core.config.focus.dark
-        || old.theme.name != app.core.config.theme.name
-        || old.theme.blur != app.core.config.theme.blur;
+        || old.theme.name != app.core.config.theme.name;
     if (hypr_changed || focus_changed) && app.core.ipc.is_some() {
         crate::setup_keys::config_changed(app);
         crate::setup::lists_config_changed(app);

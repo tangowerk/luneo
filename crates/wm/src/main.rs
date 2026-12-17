@@ -4,6 +4,7 @@
 
 mod gfx;
 mod shadow;
+mod blur;
 mod activation;
 mod backend;
 mod cursor;

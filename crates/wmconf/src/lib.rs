@@ -310,6 +310,9 @@ pub struct Look {
     /// How dark it is at the window's edge: 0 … 1.
     #[serde(deserialize_with = "number")]
     pub shadow_strength: f64,
+    /// Blur behind luneo's translucent surfaces (panel, OSD, toasts) and windows with a `blur`
+    /// rule (GPU only): how many halving passes (each doubles the reach), 0: none.
+    pub blur: u32,
     /// The layout a workspace starts with: master, grid, dwindle or columns (Super+L steps
     /// through them per workspace).
     pub layout: String,
@@ -381,6 +384,7 @@ impl Default for Look {
             slide_ms: 180,
             shadow: 18,
             shadow_strength: 0.35,
+            blur: 3,
             layout: "master".into(),
             single: "16:10".into(),
             single_min_aspect: 2.0,
@@ -428,6 +432,10 @@ pub struct WindowRule {
     /// tearing`. `false` keeps a game on vsynced flips.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tearing: Option<bool>,
+    /// What lies behind the window shows blurred where it is translucent (`[look] blur` passes;
+    /// the desktop background, not the windows behind it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<bool>,
 }
 
 /// `super_keys` of a window rule.
@@ -730,6 +738,8 @@ pub fn default_path() -> PathBuf {
 pub const MAX_GAP: u32 = 200;
 /// The longest shadow (`[look] shadow`).
 pub const MAX_SHADOW: u32 = 64;
+/// The most blur passes (`[look] blur`): 6 reaches ~128 px.
+pub const MAX_BLUR: u32 = 6;
 /// The slowest slide (`[look] slide_ms`).
 pub const MAX_SLIDE_MS: u32 = 1000;
 
@@ -792,6 +802,9 @@ impl WmConfig {
         }
         if !(0.0..=1.0).contains(&self.look.shadow_strength) {
             return err(format!("[look]: shadow_strength {} is outside 0 … 1", self.look.shadow_strength));
+        }
+        if self.look.blur > MAX_BLUR {
+            return err(format!("[look]: blur {} is above {MAX_BLUR}", self.look.blur));
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
             return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));

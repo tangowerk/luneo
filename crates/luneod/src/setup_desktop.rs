@@ -126,15 +126,17 @@ fn profile_label(p: &str) -> &'static str {
 
 /// The `[look]` keys of the effect rows and the values offered (shadow in px, strength and zoom
 /// in %, slide in ms).
-const FX_KEYS: [&str; 4] = ["shadow", "shadow_strength", "fade_zoom", "slide_ms"];
-const FX_CHOICES: [&[u32]; 4] = [&[0, 10, 18, 30, 48], &[20, 35, 50, 70], &[100, 97, 94, 90, 85], &[0, 120, 180, 250, 400]];
+const FX_KEYS: [&str; 5] = ["shadow", "shadow_strength", "fade_zoom", "slide_ms", "blur"];
+const FX_CHOICES: [&[u32]; 5] =
+    [&[0, 10, 18, 30, 48], &[20, 35, 50, 70], &[100, 97, 94, 90, 85], &[0, 120, 180, 250, 400], &[0, 1, 2, 3, 4, 5, 6]];
 
 fn fx_val(l: &luneo_wmconf::Look, i: usize) -> u32 {
     match i {
         0 => l.shadow,
         1 => (l.shadow_strength * 100.0).round() as u32,
         2 => (l.fade_zoom * 100.0).round() as u32,
-        _ => l.slide_ms,
+        3 => l.slide_ms,
+        _ => l.blur,
     }
 }
 
@@ -216,7 +218,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::Notif(2),
             Row::ZoomStep,
         ],
-        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fade, Row::Dim],
+        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -279,6 +281,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Fx(0) => s("Window shadows", "a soft shadow under each window that isn't fullscreen"),
         Row::Fx(1) => s("Shadow strength", "how dark the shadow is at the window's edge"),
         Row::Fx(2) => s("Windows grow when they open", "and shrink when they close, while they fade (Look → Fade windows)"),
+        Row::Fx(4) => s("Blur behind panel, OSD, toasts", "the desktop background, where they are see-through (Glass); windows with a blur rule too"),
         Row::Fx(_) => s("Windows slide to their new place", "when the layout moves them: a window opens or closes, gaps, layout"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
@@ -834,7 +837,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, w);
                 let look = &app.core.config.look;
                 chooser(c, &match (i, v) {
-                    (0, 0) | (3, 0) | (2, 100) => "off".to_string(),
+                    (0, 0) | (3, 0) | (2, 100) | (4, 0) => "off".to_string(),
+                    (4, _) => format!("{v} of 6"),
                     (0, _) => format!("{v} px"),
                     (3, _) => format!("{v} ms"),
                     (2, _) => format!("from {v} %"),
@@ -852,6 +856,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     (2, 100) => "they only fade",
                     (2, n) if n >= 94 => "a hint of depth",
                     (2, _) => "a clear zoom",
+                    (4, 0) => "see-through surfaces show the desktop sharp",
+                    (4, n) if n <= 2 => "light, shapes stay recognisable",
+                    (4, n) if n <= 4 => "frosted",
+                    (4, _) => "only colours remain",
                     (_, 0) => "windows jump to their new place",
                     (_, n) if n <= 180 => "quick",
                     _ => "slow, easy to follow",
@@ -1017,7 +1025,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fx(_)) => (
-            "Drawn on the GPU; luneo-wm on the CPU (no usable GPU, `luneo doctor`) leaves them out. luneo.toml `[look]`: shadow, shadow_strength, fade_zoom, slide_ms.",
+            "GPU only (`luneo doctor`). luneo.toml `[look]`: shadow, shadow_strength, fade_zoom, slide_ms, blur; window rule `blur = true`.",
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fade | Row::Dim) => (

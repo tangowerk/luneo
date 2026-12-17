@@ -744,8 +744,10 @@ pub struct ThemeCfg {
     /// Chrome-family theme colour through the root helper `browser-color` (pkexec): never run
     /// unasked (B-132 N5). Unset: only when an earlier luneo already applied it.
     pub browser: Option<bool>,
-    /// Blur behind luneo's surfaces: auto (translucent themes, i.e. Glass),
-    /// on, off.
+    /// Hyprland's blur behind luneo's surfaces (until 0.3): read and ignored, so an older
+    /// luneo.toml still loads. luneo-wm blurs by `[look] blur`.
+    #[serde(skip_serializing)]
+    #[schemars(skip)]
     pub blur: String,
 }
 
@@ -2139,7 +2141,6 @@ mod tests {
         ("template[].dest", true, "a file luneo writes (the template section runs reload)"),
         ("template[].reload", true, "a shell command"),
         ("template[].src", true, "a template file (the template section runs reload)"),
-        ("theme.blur", false, "a blur mode"),
         ("theme.icon_theme", false, "an icon theme name"),
         ("theme.name", false, "a theme name"),
         ("theme.overrides.*", false, "colour tokens, checked as #rrggbb at parse"),
