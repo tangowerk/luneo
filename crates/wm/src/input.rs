@@ -249,8 +249,9 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             None => FilterResult::Forward,
         }
     });
-    let logo = keyboard.modifier_state().logo;
-    crate::proto::super_held(wm, logo || wm.test_mods & MOD_SUPER != 0);
+    let m = keyboard.modifier_state();
+    let held = (m.shift as u32 * MOD_SHIFT) | (m.ctrl as u32 * MOD_CTRL) | (m.alt as u32 * MOD_ALT) | (m.logo as u32 * MOD_SUPER);
+    crate::proto::mods_held(wm, held | wm.test_mods);
     run(wm, action);
 }
 

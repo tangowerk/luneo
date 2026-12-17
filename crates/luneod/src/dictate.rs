@@ -1010,16 +1010,16 @@ fn show_text(app: &mut App) {
     show(app, &t, None);
 }
 
-/// Whether `keysym` is held. luneo-wm has no key-state query for luneod yet (B-155): a held
-/// recording ends by its bind's release instead, so this is never asked there.
+/// Whether `keysym` is held. luneo-wm tells only modifiers (v23 mods_held): a held recording
+/// ends by its bind's release instead (bind_released), so this is never asked there.
 fn key_down(_app: &App, _keysym: &str) -> bool {
     false
 }
 
-/// Whether a modifier is held (typed keys would trigger the user's binds). Not known on luneo-wm
-/// yet (B-155, see [`key_down`]).
-fn mods_held(_app: &App) -> bool {
-    false
+/// Whether a modifier is held on the person's keyboard (typed keys would trigger the user's
+/// binds): luneo-wm's mods_held (v23, B-155).
+fn mods_held(app: &App) -> bool {
+    app.core.wm.mods != 0
 }
 
 /// Runs `f` once no modifier is held (typed keys would otherwise trigger the user's binds).

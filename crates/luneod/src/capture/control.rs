@@ -4,8 +4,8 @@
 //!   motion in the output's physical pixels, no scale maths in the compositor).
 //! - Keyboard to the focused window: a virtual keyboard with a keymap made for each call (one
 //!   key per needed keysym, like wtype), so any character can be typed.
-//! - Keys and text to a given window without focus change: Hyprland's `send_shortcut`, with
-//!   each character looked up in the user's own keymap (level → SHIFT / MOD5).
+//! - Keys and text to a given window without focus change: the same virtual keyboard, routed
+//!   into that window by luneo-wm for the keys (luneo_wm_v1 v23 route_virtual_keyboard_window).
 //! - Coordinates: image pixels of a screenshot (default: the newest one), window-relative or
 //!   global logical; see [`super::agent::Map`].
 //! - Human priority: an input idle notification (ext-idle-notify v2, [`IDLE_MS`]) runs while a
@@ -1555,6 +1555,17 @@ fn make_keymap_fixed(
 }
 
 /// The virtual keyboard with `map` loaded.
+/// luneod's virtual keyboard on the person's seat (created on first use, keymap sent later).
+fn main_keyboard(app: &mut App) -> Result<ZwpVirtualKeyboardV1, String> {
+    if app.cap.ctl.kb.is_none() {
+        let mgr = app.cap.ctl.kb_mgr.clone().ok_or("the compositor offers no virtual keyboard")?;
+        let seat = app.seat().cloned().ok_or("no seat")?;
+        app.cap.ctl.kb = Some(mgr.create_virtual_keyboard(&seat, &app.qh(), GlobalData));
+        app.cap.ctl.kb_map.clear();
+    }
+    Ok(app.cap.ctl.kb.clone().expect("created"))
+}
+
 fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
     if let Some(out) = app.cap.ctl.kb_to.clone() {
         let t = vout::ready_kb(app, &out)?;
@@ -1565,13 +1576,7 @@ fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
         }
         return Ok(t.kb.clone());
     }
-    if app.cap.ctl.kb.is_none() {
-        let mgr = app.cap.ctl.kb_mgr.clone().ok_or("the compositor offers no virtual keyboard")?;
-        let seat = app.seat().cloned().ok_or("no seat")?;
-        app.cap.ctl.kb = Some(mgr.create_virtual_keyboard(&seat, &app.qh(), GlobalData));
-        app.cap.ctl.kb_map.clear();
-    }
-    let kb = app.cap.ctl.kb.clone().expect("created");
+    let kb = main_keyboard(app)?;
     if app.cap.ctl.kb_map != map {
         let fd = keymap_fd(map)?;
         kb.keymap(1 /* xkb_v1 */, fd.as_fd(), map.len() as u32 + 1);
@@ -1743,7 +1748,7 @@ fn type_seq(app: &mut App, seq: Vec<(Vec<usize>, xkb::Keysym)>) -> Result<(), St
 }
 
 // ---------------------------------------------------------------------------------------------
-// Keys to a window without focus (Hyprland send_shortcut)
+// Keys to a window without focus (luneo-wm window route, v23)
 
 /// keysym → evdev code of the keys on the user's base level (for [`make_keymap_fixed`]).
 fn user_codes(app: &mut App) -> HashMap<u32, u32> {
@@ -1795,8 +1800,8 @@ pub fn window_input(app: &mut App, addr: &str, text: &str, keys: &[&str]) -> Res
     for k in keys {
         seq.push(parse_combo(k)?);
     }
-    // luneo-wm can't send keys to a window without focus (to_window), but the focused one takes
-    // them from the virtual keyboard like the user's own (dictation into the agent's terminal).
+    // The focused one takes them from the virtual keyboard like the user's own (dictation into
+    // the agent's terminal); others through luneo-wm's window route (to_window).
     if super::wmlayout::active_window(app).as_deref() == Some(addr) {
         let to = app.cap.ctl.kb_to.take();
         let r = type_seq(app, seq);
@@ -1999,12 +2004,27 @@ fn draw_tag(app: &mut App) {
     });
 }
 
-/// Keys to a window without the focus: luneo-wm has no request for that yet (B-155).
-fn to_window(app: &mut App, addr: &str, _seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
-    match super::wmlayout::client(app, addr) {
-        None => Err(format!("no window {addr}")),
-        Some(_) => Err("not available on luneo-wm: keys to a window without focus; focus the window (window_focus) and type without `window`".into()),
+/// Keys to a window without the focus (luneo_wm_v1 v23 route_virtual_keyboard_window, B-155):
+/// luneod's virtual keyboard is routed into the window, types, and goes back to the person's
+/// seat; luneo-wm handles the requests in order, so no key reaches another window.
+fn to_window(app: &mut App, addr: &str, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), String> {
+    if super::wmlayout::client(app, addr).is_none() {
+        return Err(format!("no window {addr}"));
     }
+    let id = addr.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()).ok_or_else(|| format!("no window {addr}"))?;
+    let Some(wm) = app.core.wm.wm.clone().filter(|w| w.version() >= 23) else {
+        return Err("this luneo-wm sends no keys to a window without focus (needs luneo_wm_v1 v23: luneo restart-wm)".into());
+    };
+    if app.cap.ctl.kb_to.is_some() {
+        return Err("keys go to the test monitor now: focus its window instead".into());
+    }
+    // The route before the first key (type_seq sends the keymap, then the keys), back after.
+    let pid = main_keyboard(app)?.id().protocol_id();
+    wm.route_virtual_keyboard_window(pid, id);
+    let r = type_seq(app, seq.to_vec());
+    wm.route_virtual_keyboard_window(pid, 0);
+    app.flush_wayland();
+    r
 }
 
 // ---------------------------------------------------------------------------------------------

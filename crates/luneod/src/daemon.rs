@@ -347,6 +347,8 @@ pub fn introspect(app: &App) -> Json {
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);
     v["wm"]["outputs"] = crate::wmout::state(app);
+    // The modifiers held on the person's keyboard (v23 mods_held; bind's mods: 1 shift, 4 ctrl, 8 alt, 64 super).
+    v["wm"]["mods"] = serde_json::json!(app.core.wm.mods);
     v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);

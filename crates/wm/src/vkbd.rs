@@ -48,6 +48,8 @@ enum Route {
     Output(String),
     /// Nowhere: its last route was refused (A-16).
     Dropped,
+    /// Into this window without its focus (route_virtual_keyboard_window, v23, B-155).
+    Window(u32),
 }
 
 /// The route after route_virtual_keyboard(`name`) and whether it was accepted (keyboard_routed's
@@ -190,12 +192,17 @@ fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
             Some(k) => k,
             None => return Vec::new(),
         },
-        // Its route was refused: nowhere (A-16).
-        Some(Route::Dropped) => return Vec::new(),
+        // Its route was refused: nowhere (A-16). Into a window: window_key, not the focus.
+        Some(Route::Dropped | Route::Window(_)) => return Vec::new(),
         None => wm.seat.get_keyboard().expect("seat keyboard"),
     };
     let Some(client) = keyboard.current_focus().and_then(|s| s.client()) else { return Vec::new() };
     let kbds: Vec<WlKeyboard> = keyboard.client_keyboards(&client).collect();
+    with_board_keymap(wm, board, kbds)
+}
+
+/// `kbds` with `board`'s keymap (sent where they don't hold it yet, with its modifiers: true).
+fn with_board_keymap(wm: &mut Wm, board: &ObjectId, kbds: Vec<WlKeyboard>) -> Vec<(WlKeyboard, bool)> {
     let Some(b) = wm.vkbd.boards.get(board) else { return Vec::new() };
     let ledger = &mut wm.vkbd.ledger;
     ledger.retain(|k| k.is_alive());
@@ -279,6 +286,67 @@ pub fn focus_changed(wm: &mut Wm, client: Option<&Client>) {
     wm.vkbd.ledger.unsure(|k| k.client().is_some_and(|c| c.id() == id));
 }
 
+/// route_virtual_keyboard_window (v23, B-155): `client`'s virtual keyboard `id` types into window
+/// `window` without its focus (0: the person's seat again). False when refused: the board, if it
+/// exists, is dropped (as a refused route_virtual_keyboard).
+pub fn route_window(wm: &mut Wm, client: &Client, id: u32, window: u32) -> bool {
+    let Ok(kb) = client.object_from_protocol_id::<ZwpVirtualKeyboardV1>(&wm.dh, id) else {
+        eprintln!("luneo-wm: route_virtual_keyboard_window: no virtual keyboard {id} of this client; refused");
+        return false;
+    };
+    let route = match window {
+        0 => None,
+        w if wm.win(w).and_then(|w| w.surface()).is_some() => Some(Route::Window(w)),
+        w => {
+            eprintln!("luneo-wm: route_virtual_keyboard_window: no window {w} with a surface; keyboard dropped");
+            Some(Route::Dropped)
+        }
+    };
+    let ok = route != Some(Route::Dropped);
+    match route {
+        Some(r) => wm.vkbd.routes.insert(kb.id(), r),
+        None => wm.vkbd.routes.remove(&kb.id()),
+    };
+    ok
+}
+
+/// A key of `board` into window `id` without its focus: enter, the board's modifiers, the key,
+/// leave; a client that had the focus on another of its surfaces gets that enter back.
+fn window_key(wm: &mut Wm, board: &ObjectId, id: u32, time: u32, key: u32, state: KeyState) {
+    let Some(surface) = wm.win(id).and_then(|w| w.surface()) else { return };
+    let Some(client) = surface.client() else { return };
+    let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
+    let focus = keyboard.current_focus();
+    let mods = wm.vkbd.boards.get(board).map_or([0; 4], |b| b.mods);
+    let kbds: Vec<WlKeyboard> = keyboard.client_keyboards(&client).collect();
+    if focus.as_ref() == Some(&surface) {
+        for (kbd, _) in with_board_keymap(wm, board, kbds) {
+            kbd.key(SERIAL_COUNTER.next_serial().into(), time, key, state);
+        }
+        return;
+    }
+    // The client's other surface with the focus (same client): it leaves for the key.
+    let had = focus.filter(|f| f.client().is_some_and(|c| c.id() == client.id()));
+    let seat_mods = keyboard.modifier_state().serialized;
+    for (kbd, _) in with_board_keymap(wm, board, kbds) {
+        let serial = || SERIAL_COUNTER.next_serial().into();
+        if let Some(f) = &had {
+            kbd.leave(serial(), f);
+        }
+        kbd.enter(serial(), &surface, Vec::new());
+        let [d, l, k, g] = mods;
+        kbd.modifiers(serial(), d, l, k, g);
+        kbd.key(serial(), time, key, state);
+        kbd.leave(serial(), &surface);
+        if let Some(f) = &had {
+            kbd.enter(serial(), f, Vec::new());
+            kbd.modifiers(serial(), seat_mods.depressed, seat_mods.latched, seat_mods.locked, seat_mods.layout_effective);
+        }
+    }
+    // Those keyboards hold the board's keymap now (the ledger knows): the seat's goes back
+    // before the next real key.
+}
+
 /// route_virtual_keyboard (luneo_wm_v1 v11, A-14): `client`'s virtual keyboard with protocol id
 /// `id` types into virtual output `name`'s test seat (empty: the person's seat again). False when
 /// refused (keyboard_routed ok 0, v13): the board, if it exists, is dropped from now on (A-16).
@@ -334,6 +402,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
                     return;
                 }
                 let state = if state == 1 { KeyState::Pressed } else { KeyState::Released };
+                if let Some(Route::Window(w)) = wm.vkbd.routes.get(&id) {
+                    let w = *w;
+                    return window_key(wm, &id, w, time, key, state);
+                }
                 for (kbd, _) in focused_kbds(wm, &id) {
                     kbd.key(SERIAL_COUNTER.next_serial().into(), time, key, state);
                 }
@@ -344,6 +416,10 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
                     return;
                 };
                 b.mods = [mods_depressed, mods_latched, mods_locked, group];
+                // Routed into a window: the next key carries them.
+                if matches!(wm.vkbd.routes.get(&id), Some(Route::Window(_))) {
+                    return;
+                }
                 for (kbd, fresh) in focused_kbds(wm, &id) {
                     // A keyboard that got the keymap just now got these modifiers with it.
                     if !fresh {

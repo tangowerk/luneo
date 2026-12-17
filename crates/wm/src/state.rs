@@ -130,6 +130,8 @@ pub struct Wm {
     pub windows_dirty: std::collections::BTreeSet<u32>,
     /// Super is held (luneod was told, v19 super_held).
     pub super_held: bool,
+    /// The modifiers held as bind's mods (luneod was told, v23 mods_held).
+    pub mods_held: u32,
     pub places_dirty: std::collections::BTreeSet<u32>,
     pub closed: Vec<u32>,
     pub ws_dirty: bool,
@@ -265,6 +267,7 @@ impl Wm {
             proto: crate::proto::Proto::new::<Wm>(&dh),
             windows_dirty: Default::default(),
             super_held: false,
+            mods_held: 0,
             places_dirty: Default::default(),
             closed: Vec::new(),
             ws_dirty: false,

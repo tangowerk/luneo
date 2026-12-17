@@ -56,8 +56,17 @@ pub fn effects(cfg: &WmConfig, app_id: &str, title: &str) -> Effects {
         e.tearing = e.tearing.or(r.tearing);
         e.names.push(r.name.clone());
     }
+    // luneo's own windows (B-155): the capture editor and the agents' test monitor previews float
+    // above their workspace at their own size, unless a user rule says otherwise.
+    if BUILTIN_FLOAT.contains(&app_id) && e.floating.is_none() {
+        e.floating = Some(true);
+        e.names.push(format!("built-in {app_id}"));
+    }
     e
 }
+
+/// App ids that float by default (luneod's luneo-edit and preview windows).
+const BUILTIN_FLOAT: [&str; 2] = ["luneo-edit", "luneo-preview"];
 
 #[cfg(test)]
 mod tests {
@@ -93,6 +102,16 @@ enabled = false
 match = { app_id = ".*" }
 fullscreen = false
 "#;
+
+    #[test]
+    fn luneo_windows_float_unless_a_rule_says_no() {
+        let cfg = luneo_wmconf::parse("").unwrap();
+        assert_eq!(effects(&cfg, "luneo-edit", "x").floating, Some(true));
+        assert_eq!(effects(&cfg, "luneo-preview", "").floating, Some(true));
+        assert_eq!(effects(&cfg, "foot", "").floating, None);
+        let cfg = luneo_wmconf::parse("[[window_rule]]\nname = \"e\"\nmatch = { app_id = \"luneo-edit\" }\nfloating = false\n").unwrap();
+        assert_eq!(effects(&cfg, "luneo-edit", "").floating, Some(false));
+    }
 
     #[test]
     fn first_rule_decides_each_effect() {

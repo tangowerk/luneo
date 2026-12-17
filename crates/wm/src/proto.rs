@@ -74,7 +74,7 @@ pub struct Bound {
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1).
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -209,15 +209,21 @@ fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
     }
 }
 
-/// Super went down or up (v19, R3): luneod hears it (headers show their buttons while held).
-pub fn super_held(wm: &mut Wm, held: bool) {
-    let held = held && !wm.lock.locked;
-    if wm.super_held == held {
+/// The modifiers held changed, as bind's mods (v23, B-155; Super alone since v19, R3): luneod
+/// hears it (headers show their buttons while Super is held, dictation waits for a release).
+pub fn mods_held(wm: &mut Wm, mods: u32) {
+    let mods = if wm.lock.locked { 0 } else { mods & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) };
+    if wm.mods_held == mods {
         return;
     }
-    wm.super_held = held;
+    let sup = mods & MOD_SUPER != 0;
+    let sup_changed = wm.super_held != sup;
+    (wm.mods_held, wm.super_held) = (mods, sup);
     for c in wm.proto.clients.iter().filter(|c| c.luneod) {
-        c.res.super_held(held as u32);
+        if sup_changed {
+            c.res.super_held(sup as u32);
+        }
+        c.res.mods_held(mods);
     }
 }
 
@@ -460,9 +466,12 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::TestMods { mods } => {
                 wm.test_mods = mods;
-                // Tests hold Super this way too (headers show their buttons).
-                let logo = wm.seat.get_keyboard().is_some_and(|k| k.modifier_state().logo);
-                super_held(wm, logo || mods & MOD_SUPER != 0);
+                // Tests hold modifiers this way too (headers show their buttons while Super is held).
+                let held = wm.seat.get_keyboard().map_or(0, |k| {
+                    let m = k.modifier_state();
+                    (m.shift as u32 * MOD_SHIFT) | (m.ctrl as u32 * MOD_CTRL) | (m.alt as u32 * MOD_ALT) | (m.logo as u32 * MOD_SUPER)
+                });
+                mods_held(wm, held | mods);
             }
             R::SetMaximized { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
@@ -598,6 +607,16 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 };
                 // The answer (A-16), so the client types only after ok 1.
                 resource.keyboard_routed(keyboard, name, ok as u32);
+            }
+            R::RouteVirtualKeyboardWindow { keyboard, window } => {
+                let luneod = wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod);
+                let ok = if luneod {
+                    crate::vkbd::route_window(wm, _client, keyboard, window)
+                } else {
+                    eprintln!("luneo-wm: route_virtual_keyboard_window from a client that isn't luneod: ignored");
+                    false
+                };
+                resource.keyboard_routed(keyboard, format!("window:{window}"), ok as u32);
             }
             R::Unbind { id } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {

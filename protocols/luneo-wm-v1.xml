@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="22">
+  <interface name="luneo_wm_v1" version="23">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -509,6 +509,23 @@
       <arg name="state" type="uint"/>
     </request>
 
+    <request name="route_virtual_keyboard_window" since="23">
+      <description summary="a virtual keyboard types into a window without its focus (B-155)">
+        keyboard: as in route_virtual_keyboard. Its keys go to window (an id of window events),
+        not to the keyboard focus, which stays where it is: for each key luneo-wm gives the
+        window's client a keyboard enter on that window (with the keyboard's keymap and
+        modifiers), the key, and a leave, then gives a client that had the focus its enter back.
+        Keys to the window that has the focus go to it as they are. Modifiers alone only change
+        what the next key carries. window 0 routes the keyboard back to the person's seat.
+        Answered with keyboard_routed (name "window:ID"); refused (ok 0, keys go nowhere as after
+        a refused route_virtual_keyboard) for a window that doesn't exist or has no surface yet,
+        and for a client that isn't luneod. While the window is gone the keys are dropped. While
+        the session is locked they are dropped like every virtual key.
+      </description>
+      <arg name="keyboard" type="uint"/>
+      <arg name="window" type="uint"/>
+    </request>
+
     <event name="workspace">
       <description summary="a workspace appeared or changed">
         output: the connector of the monitor it lies on (its home's, or, while that monitor is
@@ -721,6 +738,15 @@
         while it is held. No other key or modifier is told.
       </description>
       <arg name="held" type="uint"/>
+    </event>
+
+    <event name="mods_held" since="23">
+      <description summary="the modifiers held on the person's keyboard changed (B-155)">
+        mods as bind's (1 shift, 4 ctrl, 8 alt, 64 super); 0 also when the session locks. Sent
+        to luneod only, without done, when the set changes (dictation waits for their release
+        before it types). Test modifiers (test_mods) count as held.
+      </description>
+      <arg name="mods" type="uint"/>
     </event>
 
     <event name="map_card" since="20">
