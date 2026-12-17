@@ -29,11 +29,15 @@ use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
 use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::pixman::PixmanRenderer;
+use smithay::backend::allocator::dumb::DumbAllocator;
+use smithay::backend::allocator::dmabuf::AsDmabuf;
+use smithay::backend::allocator::{Allocator as AllocatorT, Format as DrmFormat};
+use smithay::backend::drm::exporter::ExportFramebuffer;
 use smithay::backend::renderer::{ImportDma, ImportMemWl};
 use smithay::backend::session::libseat::LibSeatSession;
 use smithay::backend::session::{Event as SessionEvent, Session};
 use smithay::backend::udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu};
-use smithay::desktop::space::SpaceRenderElements;
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::input::pointer::{CursorImageAttributes, CursorImageStatus};
 use smithay::output::{Mode as WlMode, Output, PhysicalProperties, Scale, Subpixel};
@@ -52,24 +56,22 @@ use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 use crate::backend::MapElement;
 use smithay::backend::renderer::element::utils::RescaleRenderElement;
 use crate::lock::Frame;
+use crate::gfx::Gfx;
 use crate::state::Wm;
 
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
-/// A queued frame carries the presentation feedback of what it shows (A-10, present.rs).
-type Out = DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>;
 
 smithay::backend::renderer::element::render_elements! {
-    pub DrmElement<=GlesRenderer>;
-    Map=MapElement,
-    Zoomed=RescaleRenderElement<MapElement>,
-    Space=SpaceRenderElements<GlesRenderer, WaylandSurfaceRenderElement<GlesRenderer>>,
-    Cursor=MemoryRenderBufferRenderElement<GlesRenderer>,
-    CursorSurface=WaylandSurfaceRenderElement<GlesRenderer>,
-    ZoomedCursor=RescaleRenderElement<MemoryRenderBufferRenderElement<GlesRenderer>>,
-    ZoomedCursorSurface=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    pub DrmElement<R> where R: Gfx;
+    Map=MapElement<R>,
+    Zoomed=RescaleRenderElement<MapElement<R>>,
+    Cursor=MemoryRenderBufferRenderElement<R>,
+    CursorSurface=WaylandSurfaceRenderElement<R>,
+    ZoomedCursor=RescaleRenderElement<MemoryRenderBufferRenderElement<R>>,
+    ZoomedCursorSurface=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,13 +227,13 @@ fn ident(dev: &impl smithay::reexports::drm::control::Device, c: connector::Hand
 }
 
 /// One connected output.
-struct Head {
+struct Head<S: Stack> {
     output: Output,
     ident: crate::edid::Ident,
     want: Want,
     connector: connector::Handle,
     crtc: crtc::Handle,
-    drm: Out,
+    drm: DrmOutput<S::A, S::F, OutputPresentationFeedback, DrmDeviceFd>,
     global: Option<GlobalId>,
     /// A frame is queued: the next render waits for its vblank.
     queued: bool,
@@ -293,25 +295,106 @@ struct FrameStats {
     fs_above_what: [Option<(&'static str, i32, i32, char)>; 4],
 }
 
-struct Gpu {
+/// What a GPU draws with (B-141): GLES on GBM buffers, or Pixman on dumb buffers.
+pub trait Stack: Sized + 'static {
+    type R: crate::gfx::Gfx;
+    type A: AllocatorT<Buffer: AsDmabuf<Error: Send + Sync + 'static>, Error: Send + Sync + 'static> + Clone + std::fmt::Debug;
+    type F: ExportFramebuffer<<Self::A as AllocatorT>::Buffer, Framebuffer: std::fmt::Debug + 'static, Error: Send + Sync + 'static>
+        + Clone;
+    fn gpu(u: &mut Udev) -> Option<&mut Gpu<Self>>;
+    fn gpu_ref(u: &Udev) -> Option<&Gpu<Self>>;
+    fn wrap(g: Gpu<Self>) -> AnyGpu;
+}
+
+pub struct GlesStack;
+pub struct PixStack;
+
+impl Stack for GlesStack {
+    type R = GlesRenderer;
+    type A = Allocator;
+    type F = Exporter;
+    fn gpu(u: &mut Udev) -> Option<&mut Gpu<Self>> {
+        match u.gpu.as_mut()? {
+            AnyGpu::Gles(g) => Some(g),
+            AnyGpu::Pixman(_) => None,
+        }
+    }
+    fn gpu_ref(u: &Udev) -> Option<&Gpu<Self>> {
+        match u.gpu.as_ref()? {
+            AnyGpu::Gles(g) => Some(g),
+            AnyGpu::Pixman(_) => None,
+        }
+    }
+    fn wrap(g: Gpu<Self>) -> AnyGpu {
+        AnyGpu::Gles(g)
+    }
+}
+
+impl Stack for PixStack {
+    type R = PixmanRenderer;
+    type A = std::sync::Arc<std::sync::Mutex<DumbAllocator>>;
+    type F = DrmDeviceFd;
+    fn gpu(u: &mut Udev) -> Option<&mut Gpu<Self>> {
+        match u.gpu.as_mut()? {
+            AnyGpu::Pixman(g) => Some(g),
+            AnyGpu::Gles(_) => None,
+        }
+    }
+    fn gpu_ref(u: &Udev) -> Option<&Gpu<Self>> {
+        match u.gpu.as_ref()? {
+            AnyGpu::Pixman(g) => Some(g),
+            AnyGpu::Gles(_) => None,
+        }
+    }
+    fn wrap(g: Gpu<Self>) -> AnyGpu {
+        AnyGpu::Pixman(g)
+    }
+}
+
+pub enum AnyGpu {
+    Gles(Gpu<GlesStack>),
+    Pixman(Gpu<PixStack>),
+}
+
+impl AnyGpu {
+    fn node(&self) -> u64 {
+        match self {
+            AnyGpu::Gles(g) => g.node.dev_id(),
+            AnyGpu::Pixman(g) => g.node.dev_id(),
+        }
+    }
+}
+
+/// Calls `f::<S>(args)` with the stack of the GPU luneo-wm runs on (`none` without one).
+macro_rules! on_gpu {
+    ($wm:expr, $f:ident($($a:expr),*), $none:expr) => {
+        match $wm.udev.as_ref().and_then(|u| u.gpu.as_ref()) {
+            Some(AnyGpu::Gles(_)) => $f::<GlesStack>($($a),*),
+            Some(AnyGpu::Pixman(_)) => $f::<PixStack>($($a),*),
+            None => $none,
+        }
+    };
+}
+
+pub struct Gpu<S: Stack> {
     node: DrmNode,
     /// Where clients render (the main device of every dmabuf feedback).
     render_node: DrmNode,
     token: RegistrationToken,
-    renderer: GlesRenderer,
-    /// The KMS device and GBM for async flips past the DrmCompositor (tear.rs).
+    renderer: S::R,
+    /// The KMS device and GBM for async flips past the DrmCompositor (tear.rs; GLES only).
     fd: DrmDeviceFd,
-    gbm: GbmDevice<DrmDeviceFd>,
+    gbm: Option<GbmDevice<DrmDeviceFd>>,
     /// The device flips asynchronously in atomic commits.
     tear_cap: bool,
-    manager: DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>,
-    heads: Vec<Head>,
+    manager: DrmOutputManager<S::A, S::F, OutputPresentationFeedback, DrmDeviceFd>,
+    heads: Vec<Head<S>>,
 }
 
 pub struct Udev {
     session: LibSeatSession,
     libinput: Libinput,
-    gpu: Option<Gpu>,
+    gpu: Option<AnyGpu>,
     cursors: crate::cursor::Cursors,
     active: bool,
     cfg: HashMap<String, OutputCfg>,
@@ -326,12 +409,20 @@ pub struct Udev {
 impl Udev {
     /// The render node clients' dmabufs come from (None before a GPU is up).
     pub fn render_node(&self) -> Option<DrmNode> {
-        self.gpu.as_ref().map(|g| g.render_node)
+        match self.gpu.as_ref()? {
+            AnyGpu::Gles(g) => Some(g.render_node),
+            // Pixman: no render node, clients use shared memory.
+            AnyGpu::Pixman(_) => None,
+        }
     }
 
-    pub fn renderer(&mut self) -> Option<&mut GlesRenderer> {
-        self.gpu.as_mut().map(|g| &mut g.renderer)
+    pub fn renderer(&mut self) -> Option<crate::gfx::AnyRenderer<'_>> {
+        match self.gpu.as_mut()? {
+            AnyGpu::Gles(g) => Some(crate::gfx::AnyRenderer::Gles(&mut g.renderer)),
+            AnyGpu::Pixman(g) => Some(crate::gfx::AnyRenderer::Pixman(&mut g.renderer)),
+        }
     }
+
 }
 
 /// Opens the session, the primary GPU and the input devices.
@@ -401,7 +492,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     handle
         .insert_source(udev, move |event, _, wm| match event {
             UdevEvent::Changed { device_id } => {
-                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node.dev_id() == device_id) {
+                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node() == device_id) {
                     scan(wm);
                 }
             }
@@ -415,7 +506,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
                 }
             }
             UdevEvent::Removed { device_id } => {
-                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node.dev_id() == device_id) {
+                if wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.node() == device_id) {
                     gpu_removed(wm);
                 }
             }
@@ -424,13 +515,77 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     Ok(())
 }
 
-/// Opens the GPU: DRM device, GBM, EGL/GLES, the dmabuf global, then its outputs.
+/// Opens the GPU: DRM device, then GLES on GBM/EGL, or Pixman on dumb buffers (`[render]
+/// backend`, B-141; "auto" falls back to Pixman when EGL fails or only offers a software
+/// rasteriser), the dmabuf global, then its outputs.
 fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
     let Some(u) = wm.udev.as_mut() else { return Ok(()) };
     let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
     let fd = u.session.open(path, flags).map_err(|e| format!("open {}: {e}", path.display()))?;
     let fd = DrmDeviceFd::new(DeviceFd::from(fd));
     let (drm, notifier) = DrmDevice::new(fd.clone(), true).map_err(|e| format!("drm device: {e}"))?;
+    let want = crate::gfx::Choice::pick(&wm.conf.cur.render.backend);
+    let gles = match want {
+        crate::gfx::Choice::Pixman => Err("pixman asked for ([render] backend)".to_string()),
+        _ => gles_parts(&fd, node),
+    };
+    let gles = match gles {
+        Ok(p) if want == crate::gfx::Choice::Auto && p.software.is_some() => {
+            Err(format!("only a software rasteriser ({})", p.software.unwrap_or_default()))
+        }
+        r => r,
+    };
+    match gles {
+        Ok(p) => {
+            let render_formats = p.renderer.egl_context().dmabuf_render_formats().clone();
+            let allocator = GbmAllocator::new(p.gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+            let exporter = GbmFramebufferExporter::new(p.gbm.clone(), Some(p.render_node));
+            let manager = DrmOutputManager::new(
+                drm,
+                allocator,
+                exporter,
+                Some(p.gbm.clone()),
+                // Opaque formats first: the primary plane takes a client buffer only in the swapchain's
+                // format, and fullscreen games (Xwayland depth 24, most Vulkan swapchains) are XRGB.
+                [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888],
+                render_formats,
+            );
+            let tear_cap = crate::tear::supported(&fd);
+            eprintln!("luneo-wm: async page flips (tearing) {}", if tear_cap { "supported" } else { "not supported" });
+            let parts = Parts { node, render_node: p.render_node, fd, gbm: Some(p.gbm), tear_cap, notifier, dmabuf: true };
+            crate::gfx::report("gles", &p.name);
+            install::<GlesStack>(wm, parts, p.renderer, manager, path)
+        }
+        Err(why) => {
+            if want == crate::gfx::Choice::Gles {
+                return Err(format!("GLES: {why} ([render] backend = \"gles\")"));
+            }
+            eprintln!("luneo-wm: drawing on the CPU (Pixman): {why}");
+            crate::gfx::report("pixman", &why);
+            let renderer = PixmanRenderer::new().map_err(|e| format!("pixman: {e}"))?;
+            let formats: Vec<DrmFormat> = [Fourcc::Xrgb8888, Fourcc::Argb8888]
+                .into_iter()
+                .map(|code| DrmFormat { code, modifier: smithay::backend::allocator::Modifier::Linear })
+                .collect();
+            let manager =
+                DrmOutputManager::new(drm, std::sync::Arc::new(std::sync::Mutex::new(DumbAllocator::new(fd.clone()))), fd.clone(), None, [Fourcc::Xrgb8888, Fourcc::Argb8888], formats);
+            let parts = Parts { node, render_node: node, fd, gbm: None, tear_cap: false, notifier, dmabuf: false };
+            install::<PixStack>(wm, parts, renderer, manager, path)
+        }
+    }
+}
+
+/// GBM, EGL and GLES on a KMS device, and the GL renderer's name when it rasterises in software.
+struct GlesParts {
+    gbm: GbmDevice<DrmDeviceFd>,
+    renderer: GlesRenderer,
+    render_node: DrmNode,
+    software: Option<String>,
+    /// GL_RENDERER.
+    name: String,
+}
+
+fn gles_parts(fd: &DrmDeviceFd, node: DrmNode) -> Result<GlesParts, String> {
     let gbm = GbmDevice::new(fd.clone()).map_err(|e| format!("gbm: {e}"))?;
     // SAFETY: the display lives as long as the renderer that owns its context.
     let display = unsafe { EGLDisplay::new(gbm.clone()) }.map_err(|e| format!("egl display: {e}"))?;
@@ -440,71 +595,133 @@ fn gpu_added(wm: &mut Wm, node: DrmNode, path: &Path) -> Result<(), String> {
         .unwrap_or(node);
     let context = EGLContext::new(&display).map_err(|e| format!("egl context: {e}"))?;
     // SAFETY: the context is current only on this thread.
-    let renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("gles: {e}"))?;
-    let render_formats = renderer.egl_context().dmabuf_render_formats().clone();
-    let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
-    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(render_node));
-    let tear_cap = crate::tear::supported(&fd);
-    eprintln!("luneo-wm: async page flips (tearing) {}", if tear_cap { "supported" } else { "not supported" });
-    let tear_gbm = gbm.clone();
-    let manager = DrmOutputManager::new(
-        drm,
-        allocator,
-        exporter,
-        Some(gbm),
-        // Opaque formats first: the primary plane takes a client buffer only in the swapchain's
-        // format, and fullscreen games (Xwayland depth 24, most Vulkan swapchains) are XRGB.
-        [Fourcc::Xrgb8888, Fourcc::Argb8888, Fourcc::Xbgr8888, Fourcc::Abgr8888],
-        render_formats,
-    );
+    let mut renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("gles: {e}"))?;
+    let name = crate::gfx::gl_renderer_name(&mut renderer);
+    let software = crate::gfx::is_software(&name).then(|| name.clone());
+    Ok(GlesParts { gbm, renderer, render_node, software, name })
+}
 
+/// What a GPU brings besides its renderer and output manager.
+struct Parts {
+    node: DrmNode,
+    render_node: DrmNode,
+    fd: DrmDeviceFd,
+    gbm: Option<GbmDevice<DrmDeviceFd>>,
+    tear_cap: bool,
+    notifier: smithay::backend::drm::DrmDeviceNotifier,
+    /// linux-dmabuf for clients (GLES; on the CPU they send shared memory).
+    dmabuf: bool,
+}
+
+/// The GPU is up: the dmabuf global, the vblank source, then its outputs.
+fn install<S: Stack>(
+    wm: &mut Wm,
+    p: Parts,
+    renderer: S::R,
+    manager: DrmOutputManager<S::A, S::F, OutputPresentationFeedback, DrmDeviceFd>,
+    path: &Path,
+) -> Result<(), String> {
     // Clients render on the same GPU (luneod picks its Vulkan device from the feedback).
-    let formats = renderer.dmabuf_formats();
-    if wm.dmabuf_global.is_none() {
-        match DmabufFeedbackBuilder::new(render_node.dev_id(), formats.clone()).build() {
-            Ok(fb) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global_with_default_feedback::<Wm>(&wm.dh, &fb)),
-            Err(_) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global::<Wm>(&wm.dh, formats)),
+    if p.dmabuf {
+        let formats = renderer.dmabuf_formats();
+        if wm.dmabuf_global.is_none() {
+            match DmabufFeedbackBuilder::new(p.render_node.dev_id(), formats.clone()).build() {
+                Ok(fb) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global_with_default_feedback::<Wm>(&wm.dh, &fb)),
+                Err(_) => wm.dmabuf_global = Some(wm.dmabuf_state.create_global::<Wm>(&wm.dh, formats)),
+            }
         }
+        crate::syncobj::init(wm, &p.fd);
     }
     wm.shm_state.update_formats(renderer.shm_formats());
-    crate::syncobj::init(wm, &fd);
-
+    wm.look.cpu = !<S::R as crate::gfx::Gfx>::EFFECTS;
     let token = wm
         .handle
-        .insert_source(notifier, move |event, meta, wm| match event {
-            DrmEvent::VBlank(crtc) => vblank(wm, crtc, meta.as_ref()),
+        .insert_source(p.notifier, move |event, meta, wm| match event {
+            DrmEvent::VBlank(crtc) => vblank_s::<S>(wm, crtc, meta.as_ref()),
             DrmEvent::Error(e) => eprintln!("luneo-wm: drm: {e}"),
         })
         .map_err(|e| format!("drm source: {e}"))?;
-    eprintln!("luneo-wm: GPU {} (render node {render_node})", path.display());
+    eprintln!("luneo-wm: GPU {} (render node {}, {})", path.display(), p.render_node, <S::R as crate::gfx::Gfx>::NAME);
     let Some(u) = wm.udev.as_mut() else { return Ok(()) };
-    u.gpu = Some(Gpu { node, render_node, token, renderer, fd: fd.clone(), gbm: tear_gbm, tear_cap, manager, heads: Vec::new() });
-    scan(wm);
+    let (node, render_node, fd, gbm, tear_cap) = (p.node, p.render_node, p.fd, p.gbm, p.tear_cap);
+    u.gpu = Some(S::wrap(Gpu::<S> { node, render_node, token, renderer, fd, gbm, tear_cap, manager, heads: Vec::new() }));
+    scan_s::<S>(wm);
     Ok(())
 }
 
 fn gpu_removed(wm: &mut Wm) {
     crate::outputs::set_all(wm, Vec::new());
-    let outputs: Vec<Output> =
-        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
+    let outputs: Vec<Output> = wm
+        .udev
+        .as_ref()
+        .and_then(|u| u.gpu.as_ref())
+        .map(|g| match g {
+            AnyGpu::Gles(g) => g.heads.iter().map(|h| h.output.clone()).collect(),
+            AnyGpu::Pixman(g) => g.heads.iter().map(|h| h.output.clone()).collect(),
+        })
+        .unwrap_or_default();
     for o in &outputs {
         crate::screens::remove(wm, o);
     }
     let Some(u) = wm.udev.as_mut() else { return };
-    if let Some(gpu) = u.gpu.take() {
-        wm.handle.remove(gpu.token);
-        for h in gpu.heads {
-            if let Some(g) = h.global {
-                wm.dh.remove_global::<Wm>(g);
-            }
-        }
+    let (token, globals): (RegistrationToken, Vec<GlobalId>) = match u.gpu.take() {
+        Some(AnyGpu::Gles(g)) => (g.token, g.heads.into_iter().filter_map(|h| h.global).collect()),
+        Some(AnyGpu::Pixman(g)) => (g.token, g.heads.into_iter().filter_map(|h| h.global).collect()),
+        None => return,
+    };
+    wm.handle.remove(token);
+    for g in globals {
+        wm.dh.remove_global::<Wm>(g);
     }
+}
+
+fn scan(wm: &mut Wm) {
+    on_gpu!(wm, scan_s(wm), ())
+}
+
+/// luneo.toml's `[[output]]` changed: outputs turned on or off, then mode, scale and VRR of the
+/// others, live.
+pub fn outputs_changed(wm: &mut Wm) {
+    on_gpu!(wm, outputs_changed_s(wm), ())
+}
+
+fn pause(wm: &mut Wm) {
+    on_gpu!(wm, pause_s(wm), pause_s::<GlesStack>(wm))
+}
+
+fn resume(wm: &mut Wm) {
+    on_gpu!(wm, resume_s(wm), resume_s::<GlesStack>(wm))
+}
+
+/// Renders every output that has something new (called from `Wm::schedule_redraw`).
+pub fn render(wm: &mut Wm) {
+    on_gpu!(wm, render_s(wm), ())
+}
+
+/// One output ("" = all) renders again at the next redraw.
+pub fn mark_dirty(wm: &mut Wm, name: &str) {
+    on_gpu!(wm, mark_dirty_s(wm, name), ())
+}
+
+/// Rendering is possible now (the session is active and has an output).
+pub fn can_render(wm: &Wm) -> bool {
+    on_gpu!(wm, can_render_s(wm), false)
+}
+
+/// Switches an output's display on or off (DPMS, W6).
+pub fn set_power(wm: &mut Wm, output: &Output, on: bool) -> bool {
+    on_gpu!(wm, set_power_s(wm, output, on), false)
+}
+
+/// Sets a colour matrix on an output's CRTC.
+pub fn set_ctm(wm: &mut Wm, output: &Output, m: Option<[f64; 9]>) -> Result<(), String> {
+    on_gpu!(wm, set_ctm_s(wm, output, m), Err("no GPU".into()))
 }
 
 /// Connected connectors with a free CRTC each; outputs that went away (or that luneo.toml turned
 /// off) are dropped (their windows stay in the world), new ones get a camera.
-fn scan(wm: &mut Wm) {
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+fn scan_s<S: Stack>(wm: &mut Wm) {
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let dev = gpu.manager.device();
     let Ok(res) = dev.resource_handles() else { return };
     let mut connected = Vec::new();
@@ -547,7 +764,7 @@ fn scan(wm: &mut Wm) {
     let enabled: Vec<bool> = wanted.iter().map(|(_, _, w)| w.enabled).collect();
     let kept = keep_set(&enabled, fallback, rescued_i);
     let keep = |_: &Want, i: usize| kept[i];
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     // Gone first (frees their CRTCs).
     let gone: Vec<Output> = gpu
         .heads
@@ -559,11 +776,11 @@ fn scan(wm: &mut Wm) {
         if wanted.iter().any(|(c, _, _)| name(c) == o.name()) {
             eprintln!("luneo-wm: output {} turned off (luneo.toml or disable_output)", o.name());
             // Still connected: dark before it goes.
-            if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == o)) {
+            if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| h.output == o)) {
                 let _ = h.drm.with_compositor(|c| c.clear());
             }
         }
-        head_removed(wm, &o);
+        head_removed_s::<S>(wm, &o);
     }
     if let Some(i) = fallback.filter(|_| wanted.len() > 1) {
         eprintln!("luneo-wm: every output is turned off; keeping {} on", name(&wanted[i].0));
@@ -573,7 +790,7 @@ fn scan(wm: &mut Wm) {
     for (i, (info, id, w)) in wanted.iter().enumerate() {
         if keep(w, i) {
             tried.push(i);
-            let up = add_head(wm, info, id, w);
+            let up = add_head_s::<S>(wm, info, id, w);
             kept_up |= up && Some(i) != rescued_i;
         }
     }
@@ -584,20 +801,20 @@ fn scan(wm: &mut Wm) {
         }
     }
     if let Some(i) = rescued_i.filter(|&i| kept_up && !enabled[i] && fallback != Some(i)) {
-        let o = wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).and_then(|g| {
+        let o = wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).and_then(|g| {
             g.heads.iter().find(|h| h.connector == wanted[i].0.handle()).map(|h| h.output.clone())
         });
         if let Some(o) = o {
             eprintln!("luneo-wm: a kept output came up; {} off again", o.name());
-            head_removed(wm, &o);
+            head_removed_s::<S>(wm, &o);
         }
     }
     // No head came up (a mode or CRTC refused): any other connected output rather than all dark.
-    if !wanted.is_empty() && wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.heads.is_empty()) {
+    if !wanted.is_empty() && wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).is_some_and(|g| g.heads.is_empty()) {
         for i in rescue_order(&flags).into_iter().filter(|i| !tried.contains(i)) {
             let (info, id, w) = &wanted[i];
             eprintln!("luneo-wm: no output came up; trying {}", name(info));
-            if add_head(wm, info, id, w) {
+            if add_head_s::<S>(wm, info, id, w) {
                 if let Some(u) = wm.udev.as_mut() {
                     u.rescued = Some(info.handle());
                 }
@@ -606,7 +823,7 @@ fn scan(wm: &mut Wm) {
         }
     }
     let heads: Vec<connector::Handle> =
-        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.connector).collect()).unwrap_or_default();
+        wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).map(|g| g.heads.iter().map(|h| h.connector).collect()).unwrap_or_default();
     for (c, k) in &mut known {
         k.enabled = heads.contains(c);
     }
@@ -615,9 +832,9 @@ fn scan(wm: &mut Wm) {
 
 /// A connected output gets a head (unless it has one): the CRTC its encoder drives now (no modeset
 /// flicker), else any free one it can use. Whether it has a head afterwards.
-fn add_head(wm: &mut Wm, info: &connector::Info, id: &crate::edid::Ident, w: &Want) -> bool {
+fn add_head_s<S: Stack>(wm: &mut Wm, info: &connector::Info, id: &crate::edid::Ident, w: &Want) -> bool {
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return false };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return false };
     if gpu.heads.iter().any(|h| h.connector == info.handle()) {
         return true;
     }
@@ -634,8 +851,8 @@ fn add_head(wm: &mut Wm, info: &connector::Info, id: &crate::edid::Ident, w: &Wa
         eprintln!("luneo-wm: no free CRTC for {name}");
         return false;
     };
-    head_added(wm, info.clone(), crtc, id.clone(), w.clone());
-    wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).is_some_and(|g| g.heads.iter().any(|h| h.connector == info.handle()))
+    head_added_s::<S>(wm, info.clone(), crtc, id.clone(), w.clone());
+    wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).is_some_and(|g| g.heads.iter().any(|h| h.connector == info.handle()))
 }
 
 /// The output that stays on when every connected one is turned off (flags: luneo.toml off,
@@ -676,10 +893,10 @@ fn vrr_for(name: &str, want: &Want, support: VrrSupport) -> Vrr {
     }
 }
 
-fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate::edid::Ident, cfg: Want) {
+fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate::edid::Ident, cfg: Want) {
     let name = format!("{}-{}", info.interface().as_str(), info.interface_id());
     let Some(u) = wm.udev.as_mut() else { return };
-    let Some(gpu) = u.gpu.as_mut() else { return };
+    let Some(gpu) = S::gpu(u) else { return };
     let mode = pick_mode(&name, info.modes(), cfg.mode);
     let wl_mode = WlMode::from(mode);
     let (pw, ph) = info.size().unwrap_or((0, 0));
@@ -701,7 +918,7 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
     let feedback = planes.as_ref().and_then(|p| {
         crate::scanfb::build(gpu.render_node, gpu.node.dev_id(), &gpu.renderer.dmabuf_formats(), p)
     });
-    let drm = match gpu.manager.initialize_output::<_, DrmElement>(
+    let drm = match gpu.manager.initialize_output::<_, DrmElement<S::R>>(
         crtc,
         mode,
         &[info.handle()],
@@ -769,13 +986,13 @@ fn head_added(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle, id: crate:
 
 /// luneo.toml's `[[output]]` changed: outputs turned on or off, then mode, scale and VRR of the
 /// others, live (the position is read by screens.rs each time).
-pub fn outputs_changed(wm: &mut Wm) {
-    scan(wm);
+pub fn outputs_changed_s<S: Stack>(wm: &mut Wm) {
+    scan_s::<S>(wm);
     let env = wm.udev.as_ref().map(|u| u.cfg.clone()).unwrap_or_default();
     let heads: Vec<(Output, crate::edid::Ident, Want)> = wm
         .udev
         .as_ref()
-        .and_then(|u| u.gpu.as_ref())
+        .and_then(|u| S::gpu_ref(u))
         .map(|g| g.heads.iter().map(|h| (h.output.clone(), h.ident.clone(), h.want.clone())).collect())
         .unwrap_or_default();
     for (output, id, old) in heads {
@@ -786,7 +1003,7 @@ pub fn outputs_changed(wm: &mut Wm) {
         }
         let Some(u) = wm.udev.as_mut() else { return };
         let active = u.active;
-        let Some(gpu) = u.gpu.as_mut() else { return };
+        let Some(gpu) = S::gpu(u) else { return };
         let Some(h) = gpu.heads.iter_mut().find(|h| h.output == output) else { continue };
         h.want = new.clone();
         let mut size_changed = false;
@@ -799,7 +1016,7 @@ pub fn outputs_changed(wm: &mut Wm) {
                     if !active {
                         eprintln!("luneo-wm: {name}: mode change while the session is paused; at the next plug-in");
                     } else {
-                        match h.drm.use_mode(mode, &mut gpu.renderer, &DrmOutputRenderElements::<GlesRenderer, DrmElement>::default()) {
+                        match h.drm.use_mode(mode, &mut gpu.renderer, &DrmOutputRenderElements::<S::R, DrmElement<S::R>>::default()) {
                             Ok(()) => {
                                 output.change_current_state(Some(wl_mode), None, None, None);
                                 output.set_preferred(wl_mode);
@@ -845,10 +1062,10 @@ pub fn outputs_changed(wm: &mut Wm) {
     wm.schedule_redraw();
 }
 
-fn head_removed(wm: &mut Wm, output: &Output) {
+fn head_removed_s<S: Stack>(wm: &mut Wm, output: &Output) {
     crate::screens::remove(wm, output);
     crate::power::output_removed(wm, output);
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(i) = gpu.heads.iter().position(|h| &h.output == output) else { return };
     let h = gpu.heads.remove(i);
     eprintln!("luneo-wm: output {} gone", output.name());
@@ -872,26 +1089,26 @@ pub fn change_vt(wm: &mut Wm, vt: i32) {
 }
 
 /// Our VT is left: stop input and scanout until it comes back.
-fn pause(wm: &mut Wm) {
+fn pause_s<S: Stack>(wm: &mut Wm) {
     eprintln!("luneo-wm: session paused");
     // Keys held now go up on another VT: hold-key clients hear the release now.
     crate::input::release_held(wm);
     let Some(u) = wm.udev.as_mut() else { return };
     u.active = false;
     u.libinput.suspend();
-    if let Some(gpu) = u.gpu.as_mut() {
+    if let Some(gpu) = S::gpu(u) {
         gpu.manager.pause();
     }
 }
 
-fn resume(wm: &mut Wm) {
+fn resume_s<S: Stack>(wm: &mut Wm) {
     eprintln!("luneo-wm: session active");
     let Some(u) = wm.udev.as_mut() else { return };
     u.active = true;
     if u.libinput.resume().is_err() {
         eprintln!("luneo-wm: libinput did not resume");
     }
-    if let Some(gpu) = u.gpu.as_mut() {
+    if let Some(gpu) = S::gpu(u) {
         // While locked the CRTCs go dark first (connectors off): the framebuffer from before
         // the switch may still show windows; the next locked frame brings the outputs back.
         let locked = wm.lock.locked;
@@ -920,7 +1137,7 @@ fn resume(wm: &mut Wm) {
     }
     crate::lock::forget_frames(wm);
     // Outputs may have changed while away.
-    scan(wm);
+    scan_s::<S>(wm);
     // Another DRM master may have changed the colour state meanwhile.
     let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
     for o in &outputs {
@@ -939,12 +1156,12 @@ fn resume(wm: &mut Wm) {
 
 /// A frame reached the screen: clients may draw the next one; the output renders again when
 /// something changed meanwhile (or a flight goes on).
-fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
+fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     let active_output = wm.output.clone();
     let flying = wm.camera.flying();
     crate::look::tick(wm);
     let fading = crate::look::animating(wm);
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
     // The frame is on screen: its surfaces hear when (the vblank's time and sequence).
     let time: Time<Monotonic> = match meta.map(|m| m.time) {
@@ -1017,26 +1234,26 @@ fn vblank(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     crate::screens::send_frames(wm, &output);
     crate::lock::send_frames(wm, &output);
     if again {
-        render_output(wm, &output);
+        render_output_s::<S>(wm, &output);
     }
 }
 
 /// Renders every output that has something new (called from `Wm::schedule_redraw`).
-pub fn render(wm: &mut Wm) {
+pub fn render_s<S: Stack>(wm: &mut Wm) {
     crate::look::tick(wm);
     crate::look::update_dimmed(wm);
     let outputs: Vec<Output> =
-        wm.udev.as_ref().and_then(|u| u.gpu.as_ref()).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
+        wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
     for o in outputs {
-        render_output(wm, &o);
+        render_output_s::<S>(wm, &o);
     }
 }
 
-fn render_output(wm: &mut Wm, output: &Output) {
+fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     let Some(u) = wm.udev.as_mut() else { return };
     let active = u.active;
     let no_scanout = u.no_scanout;
-    let Some(gpu) = u.gpu.as_mut() else { return };
+    let Some(gpu) = S::gpu(u) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if !active || h.queued {
         h.dirty = true;
@@ -1044,12 +1261,12 @@ fn render_output(wm: &mut Wm, output: &Output) {
     }
     if wm.lock.locked && !crate::lock::may_try(wm, Some(output)) {
         // A failed locked frame waits out its backoff (lock::retry renders it then).
-        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+        if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
             h.dirty = true;
         }
         return;
     }
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if h.off {
         // Switched off: shows nothing (a lock counts as shown there).
@@ -1058,7 +1275,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
         return;
     }
     let fs_bg = h.fs_bg.clone();
-    let renderer: *mut GlesRenderer = &mut gpu.renderer;
+    let renderer: *mut S::R = &mut gpu.renderer;
     // SAFETY: the renderer lives in wm.udev, which building the elements doesn't touch (the
     // same split as backend::render).
     let renderer = unsafe { &mut *renderer };
@@ -1091,13 +1308,13 @@ fn render_output(wm: &mut Wm, output: &Output) {
         eprintln!("luneo-wm: render {} +{} ms ({} elements)", output.name(), wm.start.elapsed().as_millis(), elements.len());
     }
     // A fullscreen game that asks for tearing: its buffer and the frame as tear.rs compares it.
-    let tear = fs_id.as_ref().and_then(|fs| tear_input(wm, output, fs, &elements));
+    let tear = fs_id.as_ref().and_then(|fs| tear_input_s::<S>(wm, output, fs, &elements));
     if let Some(t) = &tear {
-        if try_async(wm, output, t) {
+        if try_async_s::<S>(wm, output, t) {
             return;
         }
     }
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if h.tear.need_full {
         // Async frames went past the DrmCompositor: it commits every plane again (tear.rs).
@@ -1155,7 +1372,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
     let fb = if matches!(res, Ok(Some(_))) { h.feedback.take() } else { None };
     if let (Ok(Some(states)), Some(fb)) = (&res, fb) {
         crate::scanfb::send(wm, output, states, &fb);
-        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+        if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
             h.feedback = Some(fb);
         }
     }
@@ -1164,7 +1381,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
         Ok(Some(states)) => Some(crate::present::take(wm, output, states)),
         _ => None,
     };
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     let outcome = match res {
         Ok(Some(_)) => match h.drm.queue_frame(feedback.expect("feedback")) {
@@ -1210,7 +1427,7 @@ fn render_output(wm: &mut Wm, output: &Output) {
     if locked {
         crate::lock::frame(wm, Some(output), outcome);
     }
-    let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output))
+    let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output))
     else {
         return;
     };
@@ -1228,14 +1445,14 @@ fn render_output(wm: &mut Wm, output: &Output) {
     let wait = h.refresh;
     let output = output.clone();
     let _ = wm.handle.insert_source(Timer::from_duration(wait), move |_, _, wm| {
-        if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
+        if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| h.output == output)) {
             h.frames_timer = false;
         }
         crate::screens::send_frames(wm, &output);
         crate::lock::send_frames(wm, &output);
         let moving = (wm.camera.flying() && wm.output.as_ref() == Some(&output)) || crate::look::animating(wm);
         if moving {
-            render_output(wm, &output);
+            render_output_s::<S>(wm, &output);
         }
         TimeoutAction::Drop
     });
@@ -1251,9 +1468,9 @@ struct TearInput {
     allowed: bool,
 }
 
-fn tear_input(wm: &Wm, output: &Output, fs: &Id, elements: &[DrmElement]) -> Option<TearInput> {
+fn tear_input_s<S: Stack>(wm: &Wm, output: &Output, fs: &Id, elements: &[DrmElement<S::R>]) -> Option<TearInput> {
     use smithay::backend::renderer::element::Element as _;
-    let gpu = wm.udev.as_ref()?.gpu.as_ref()?;
+    let gpu = S::gpu_ref(wm.udev.as_ref()?)?;
     let h = gpu.heads.iter().find(|h| &h.output == output)?;
     // A rotated output scans out through plane rotation (or composites): no async flips there.
     if !gpu.tear_cap || !h.want.tearing || !h.want.transform.is_normal() || !wm.conf.cur.games.tearing || wm.lock.locked {
@@ -1275,14 +1492,15 @@ fn tear_input(wm: &Wm, output: &Output, fs: &Id, elements: &[DrmElement]) -> Opt
 }
 
 /// Shows a pure game frame with an async flip (tear.rs). False: it goes the vsynced way.
-fn try_async(wm: &mut Wm, output: &Output, t: &TearInput) -> bool {
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return false };
+fn try_async_s<S: Stack>(wm: &mut Wm, output: &Output, t: &TearInput) -> bool {
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return false };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return false };
     if h.off || h.vrr == Vrr::Fullscreen && !h.vrr_on || !h.tear.may(&t.fs, &t.snaps, &t.kind) {
         return false;
     }
+    let Some(gbm) = gpu.gbm.as_ref() else { return false };
     let plane = h.drm.with_compositor(|c| c.plane());
-    match h.tear.flip(&gpu.fd, &gpu.gbm, plane, &t.fs, t.buffer.clone(), t.snaps.clone()) {
+    match h.tear.flip(&gpu.fd, gbm, plane, &t.fs, t.buffer.clone(), t.snaps.clone()) {
         Ok(true) => {}
         Ok(false) => return false,
         Err(e) => {
@@ -1303,15 +1521,15 @@ fn try_async(wm: &mut Wm, output: &Output, t: &TearInput) -> bool {
         },
     );
     let fb = crate::present::take(wm, output, &states);
-    if let Some(h) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
+    if let Some(h) = wm.udev.as_mut().and_then(|u| S::gpu(u)).and_then(|g| g.heads.iter_mut().find(|h| &h.output == output)) {
         h.tear_feedback = Some(fb);
     }
     true
 }
 
 /// One output ("" = all) renders again at the next redraw.
-pub fn mark_dirty(wm: &mut Wm, name: &str) {
-    if let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) {
+pub fn mark_dirty_s<S: Stack>(wm: &mut Wm, name: &str) {
+    if let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) {
         for h in gpu.heads.iter_mut().filter(|h| name.is_empty() || h.output.name() == name) {
             h.dirty = true;
         }
@@ -1319,16 +1537,16 @@ pub fn mark_dirty(wm: &mut Wm, name: &str) {
 }
 
 /// Rendering is possible now (the session is active and has an output).
-pub fn can_render(wm: &Wm) -> bool {
-    wm.udev.as_ref().is_some_and(|u| u.active && u.gpu.as_ref().is_some_and(|g| !g.heads.is_empty()))
+pub fn can_render_s<S: Stack>(wm: &Wm) -> bool {
+    wm.udev.as_ref().is_some_and(|u| u.active && S::gpu_ref(u).is_some_and(|g| !g.heads.is_empty()))
 }
 
 /// Switches an output's display on or off (DPMS, W6). Off: the CRTC goes inactive, nothing
 /// renders; on: the next frame re-enables it. Returns whether it is in the asked state.
-pub fn set_power(wm: &mut Wm, output: &Output, on: bool) -> bool {
+pub fn set_power_s<S: Stack>(wm: &mut Wm, output: &Output, on: bool) -> bool {
     let Some(u) = wm.udev.as_mut() else { return false };
     let active = u.active;
-    let Some(gpu) = u.gpu.as_mut() else { return false };
+    let Some(gpu) = S::gpu(u) else { return false };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return false };
     if h.off == !on {
         return true;
@@ -1364,9 +1582,9 @@ pub fn set_power(wm: &mut Wm, output: &Output, on: bool) -> bool {
 /// Sets a colour matrix on an output's CRTC (row-major 3×3, None: identity): the CRTC's CTM
 /// property where the driver has one, else a gamma ramp with the diagonal (the nightlight's
 /// matrices are diagonal). Err: neither works.
-pub fn set_ctm(wm: &mut Wm, output: &Output, m: Option<[f64; 9]>) -> Result<(), String> {
+pub fn set_ctm_s<S: Stack>(wm: &mut Wm, output: &Output, m: Option<[f64; 9]>) -> Result<(), String> {
     use smithay::reexports::drm::control::property;
-    let Some(gpu) = wm.udev.as_mut().and_then(|u| u.gpu.as_mut()) else { return Err("no GPU".into()) };
+    let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return Err("no GPU".into()) };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return Err("no such output".into()) };
     let dev = gpu.manager.device();
     let props = dev.get_properties(h.crtc).map_err(|e| e.to_string())?;
@@ -1419,15 +1637,15 @@ fn s31_32(v: f64) -> u64 {
 
 /// What an output shows, front to back: the cursor (active output), then the map, a fullscreen
 /// window alone, or the space (windows and layers) where its camera looks.
-pub fn elements(
+pub fn elements<R: crate::gfx::Gfx>(
     wm: &mut Wm,
-    renderer: &mut GlesRenderer,
+    renderer: &mut R,
     output: &Output,
     active: bool,
     fs_bg: Id,
     cursor: bool,
-) -> Vec<DrmElement> {
-    let mut out: Vec<DrmElement> = Vec::new();
+) -> Vec<DrmElement<R>> {
+    let mut out: Vec<DrmElement<R>> = Vec::new();
     let scale = output.current_scale().fractional_scale();
     if active && cursor {
         // Zoomed, the pointer grows with the picture.
@@ -1451,13 +1669,12 @@ pub fn elements(
 }
 
 /// A short name of a frame element's kind (stats).
-fn element_kind(e: &DrmElement) -> &'static str {
+fn element_kind<R: crate::gfx::Gfx>(e: &DrmElement<R>) -> &'static str {
     match e {
         DrmElement::Map(MapElement::Surface(_)) => "surface",
         DrmElement::Map(MapElement::Solid(_)) => "solid",
         DrmElement::Map(_) => "map",
         DrmElement::Zoomed(_) => "zoomed",
-        DrmElement::Space(_) => "space",
         DrmElement::Cursor(_) => "cursor",
         DrmElement::CursorSurface(_) => "cursor-surface",
         DrmElement::ZoomedCursor(_) | DrmElement::ZoomedCursorSurface(_) => "zoomed-cursor",
@@ -1477,7 +1694,7 @@ fn fs_buffer(surface: Option<std::borrow::Cow<'_, smithay::reexports::wayland_se
 /// The pointer's image at the pointer; `zoom` > 1 (desktop zoom, A-12) scales it around its
 /// hotspot, a named cursor loaded at that size (sharp). A cursor that big leaves the cursor plane
 /// and is composited while the zoom lasts.
-fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64, zoom: f64) -> Vec<DrmElement> {
+fn cursor_elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, scale: f64, zoom: f64) -> Vec<DrmElement<R>> {
     let pos = wm.pointer_screen;
     let origin: Point<i32, Physical> = pos.to_physical(scale).to_i32_round();
     let zoomed = zoom > 1.0;
@@ -1507,7 +1724,7 @@ fn cursor_elements(wm: &mut Wm, renderer: &mut GlesRenderer, scale: f64, zoom: f
             })
             .unwrap_or_default();
             let at: Point<i32, Physical> = (pos - hotspot.to_f64()).to_physical(scale).to_i32_round();
-            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
                 renderer,
                 &surface,
                 at,

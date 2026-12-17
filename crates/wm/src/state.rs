@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::renderer::ImportDma;
 use smithay::backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state};
 use smithay::desktop::{
     LayerSurface, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab, PopupUngrabStrategy, Space, Window,
@@ -1095,7 +1094,7 @@ impl DmabufHandler for Wm {
     }
 
     fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
-        let ok = crate::backend::renderer(self).is_some_and(|r| r.import_dmabuf(&dmabuf, None).is_ok());
+        let ok = crate::backend::renderer(self).is_some_and(|mut r| r.import_dmabuf_ok(&dmabuf));
         if ok {
             // The buffer lives on our render GPU: without its node the scanout exporter refuses every client
             // buffer (no direct scanout of fullscreen windows; smithay leaves the node unset on import).

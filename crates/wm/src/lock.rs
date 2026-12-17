@@ -17,7 +17,6 @@ use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
 use smithay::backend::renderer::element::Id;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::output::Output;
 use smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::{
@@ -462,12 +461,12 @@ pub fn surface_under(wm: &Wm, pos: Point<f64, Logical>) -> Option<(WlSurface, Po
 
 /// An output's picture while locked: its lock surface, black behind it (and everywhere when
 /// there is none).
-pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
+pub fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> Vec<MapElement<R>> {
     let scale = output.current_scale().fractional_scale();
-    let mut out: Vec<MapElement> = Vec::new();
+    let mut out: Vec<MapElement<R>> = Vec::new();
     if let Some(s) = wm.lock.surface_for(output).cloned() {
         out.extend(
-            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
                 renderer,
                 &s,
                 (0, 0),

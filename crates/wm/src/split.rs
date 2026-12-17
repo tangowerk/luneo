@@ -6,19 +6,19 @@
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::utils::{CropRenderElement, Relocate, RelocateRenderElement};
 use smithay::backend::renderer::element::Id;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::reexports::wayland_server::backend::GlobalId;
 use smithay::utils::{Physical, Rectangle, Size, Transform};
 
+use crate::gfx::Gfx;
 use crate::state::Wm;
 use crate::udev::DrmElement;
 
 pub const SECOND: &str = "LUNEO-2";
 
 smithay::backend::renderer::element::render_elements! {
-    pub SplitElement<=GlesRenderer>;
-    Out=RelocateRenderElement<CropRenderElement<DrmElement>>,
+    pub SplitElement<R> where R: Gfx;
+    Out=RelocateRenderElement<CropRenderElement<DrmElement<R>>>,
 }
 
 pub struct Split {
@@ -153,7 +153,7 @@ pub fn publish(wm: &mut Wm) {
 }
 
 /// Every output's picture, cut to its half and moved there (the host draws the cursor).
-pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<SplitElement> {
+pub fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R) -> Vec<SplitElement<R>> {
     let Some(s) = wm.backend.as_ref().and_then(|b| b.split.as_ref()) else { return Vec::new() };
     let fs_bg = s.fs_bg.clone();
     let second = s.second.clone();
@@ -170,7 +170,7 @@ pub fn elements(wm: &mut Wm, renderer: &mut GlesRenderer) -> Vec<SplitElement> {
         let at = smithay::utils::Point::<f64, smithay::utils::Logical>::from((lefts[i] as f64, 0.0))
             .to_physical(scale)
             .to_i32_round();
-        let elems: Vec<crate::udev::DrmElement> = if wm.lock.locked {
+        let elems: Vec<crate::udev::DrmElement<R>> = if wm.lock.locked {
             crate::lock::elements(wm, renderer, o).into_iter().map(crate::udev::DrmElement::from).collect()
         } else {
             crate::udev::elements(wm, renderer, o, active, bg, false)

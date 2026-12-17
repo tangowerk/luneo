@@ -120,11 +120,11 @@ fn inside(p: Point<f64, Logical>, loc: Point<f64, Logical>, size: (f64, f64)) ->
 }
 
 /// `elems` of `output` scaled around its zoom centre, when it is zoomed (None: draw them as they are).
-pub fn wrap(
+pub fn wrap<R: crate::gfx::Gfx>(
     wm: &Wm,
     output: &Output,
-    elems: Vec<MapElement>,
-) -> Result<Vec<RescaleRenderElement<MapElement>>, Vec<MapElement>> {
+    elems: Vec<MapElement<R>>,
+) -> Result<Vec<RescaleRenderElement<MapElement<R>>>, Vec<MapElement<R>>> {
     let f = factor(wm, output);
     if f <= 1.0 {
         return Err(elems);

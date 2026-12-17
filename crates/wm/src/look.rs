@@ -16,14 +16,13 @@ use std::time::{Duration, Instant};
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
 use smithay::backend::renderer::element::texture::TextureRenderElement;
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
-use smithay::backend::renderer::gles::{
-    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform, UniformName, UniformType, ffi,
-};
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTexProgram, GlesTexture, UniformName, UniformType};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions, with_renderer_surface_state};
 use smithay::backend::renderer::{ContextId, Renderer};
 use smithay::desktop::{PopupManager, Window};
 use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
 
+use crate::gfx::Gfx;
 use crate::state::Wm;
 
 /// The fragment shader: Smithay's texture shader plus the rounded clip and the dimming.
@@ -90,6 +89,8 @@ pub struct Look {
     ghosts: Vec<Ghost>,
     /// The window lit by the focus flash, and since when.
     flash: Option<(u32, Instant)>,
+    /// Drawing on the CPU (Pixman, B-141): no fades, grey or flash.
+    pub cpu: bool,
 }
 
 /// A window's main surface as last drawn: the texture (shared with Smithay's surface state, no
@@ -138,7 +139,7 @@ pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
 
 fn fade_time(wm: &Wm) -> Option<Duration> {
     let l = &wm.conf.cur.look;
-    (l.fade && l.fade_ms > 0).then(|| Duration::from_millis(l.fade_ms as u64))
+    (!wm.look.cpu && l.fade && l.fade_ms > 0).then(|| Duration::from_millis(l.fade_ms as u64))
 }
 
 /// A window was placed: it fades in (not a fullscreen one: games and videos come at once).
@@ -201,7 +202,7 @@ pub fn update_dimmed(wm: &mut Wm) {
 }
 
 /// The shader, compiled once per GL context.
-fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
+pub(crate) fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
     let ctx = renderer.context_id();
     if let Some((c, p)) = &wm.look.program {
         if *c == ctx {
@@ -229,7 +230,13 @@ fn program(wm: &mut Wm, renderer: &mut GlesRenderer) -> Option<GlesTexProgram> {
 
 /// A window's elements, front to back (popups, then its surfaces), with its surface tree's top-left
 /// at `at` (physical, output-relative): rounded and dimmed as `[look]` says, faded in.
-pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window, at: Point<i32, Physical>, os: f64) -> Vec<Clip> {
+pub fn window_elements<R: Gfx>(
+    wm: &mut Wm,
+    renderer: &mut R,
+    window: &Window,
+    at: Point<i32, Physical>,
+    os: f64,
+) -> Vec<Clip<WaylandSurfaceRenderElement<R>>> {
     use smithay::wayland::seat::WaylandFocus;
     // X windows as Wayland ones (W10a); one without its surface yet draws nothing.
     let Some(surface) = window.wl_surface().map(|s| s.into_owned()) else {
@@ -238,21 +245,21 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     let win = wm.win_by_window(window).map(|w| (w.id, w.fullscreen, w.dimmed));
     let (id, fullscreen, dimmed) = win.unwrap_or((0, false, false));
     let alpha = alpha_in(wm, id);
-    let tone = tone(wm, id, fullscreen);
+    let tone = if R::EFFECTS { tone(wm, id, fullscreen) } else { Tone { dark: tone(wm, id, fullscreen).dark, ..Tone::default() } };
     let look = &wm.conf.cur.look;
     let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os };
     let modal = if dimmed { look.dim_strength as f32 } else { 0.0 };
     let dim = 1.0 - (1.0 - modal) * (1.0 - tone.dark);
     let surface = &surface;
     let geo = window.geometry();
-    let mut out: Vec<Clip> = PopupManager::popups_for_surface(surface)
+    let mut out: Vec<Clip<WaylandSurfaceRenderElement<R>>> = PopupManager::popups_for_surface(surface)
         .flat_map(|(popup, offset)| {
             let offset = (geo.loc + offset - popup.geometry().loc).to_physical_precise_round(os);
             render_elements_from_surface_tree(renderer, popup.wl_surface(), at + offset, os, alpha, Kind::Unspecified)
         })
         .map(Clip::plain)
         .collect::<Vec<_>>();
-    let mut elems: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+    let mut elems: Vec<WaylandSurfaceRenderElement<R>> =
         render_elements_from_surface_tree(renderer, surface, at, os, alpha, Kind::Unspecified);
     // Its header (R3) right above the window geometry, in the same frame: one clip for both, so
     // the header's top corners are rounded and the content's top ones square.
@@ -271,7 +278,7 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
     // The frame (clip, rounding) takes in the header only when it sits above the window.
     let hh = if wm.header_over() { 0 } else { hh };
     if id != 0 {
-        remember(wm, renderer, id, window);
+        R::remember(wm, renderer, id, window);
     }
     // Without a window of ours (id 0) there is nothing to key ids by: drawn plain.
     if (radius <= 0.0 && dim <= 0.0 && tone.gray <= 0.0 && tone.light <= 0.0) || id == 0 {
@@ -279,10 +286,8 @@ pub fn window_elements(wm: &mut Wm, renderer: &mut GlesRenderer, window: &Window
         out.extend(elems.into_iter().map(Clip::plain));
         return out;
     }
-    let Some(program) = program(wm, renderer) else {
-        out.extend(elems.into_iter().map(Clip::plain));
-        return out;
-    };
+    // Without the shader (Pixman, or it failed to compile): corners as a staircase, dimming as a veil.
+    let program = R::shade_program(wm, renderer);
     let frame_loc = Point::<i32, Logical>::from((geo.loc.x, geo.loc.y - hh));
     let frame_size = Size::<i32, Logical>::from((geo.size.w, geo.size.h + hh));
     let geo_phys = Rectangle::new(at + frame_loc.to_physical_precise_round(os), frame_size.to_physical_precise_round(os));
@@ -374,13 +379,13 @@ pub fn closed(wm: &mut Wm, id: u32) {
 }
 
 trait Plain {
-    fn render_elements_plain(&self, renderer: &mut GlesRenderer, at: Point<i32, Physical>, os: f64) -> Vec<Clip>;
+    fn render_elements_plain<R: Gfx>(&self, renderer: &mut R, at: Point<i32, Physical>, os: f64) -> Vec<Clip<WaylandSurfaceRenderElement<R>>>;
 }
 
 impl Plain for Window {
-    fn render_elements_plain(&self, renderer: &mut GlesRenderer, at: Point<i32, Physical>, os: f64) -> Vec<Clip> {
+    fn render_elements_plain<R: Gfx>(&self, renderer: &mut R, at: Point<i32, Physical>, os: f64) -> Vec<Clip<WaylandSurfaceRenderElement<R>>> {
         use smithay::backend::renderer::element::AsRenderElements;
-        AsRenderElements::<GlesRenderer>::render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
+        AsRenderElements::<R>::render_elements::<WaylandSurfaceRenderElement<R>>(
             self,
             renderer,
             at,
@@ -394,7 +399,7 @@ impl Plain for Window {
 }
 
 /// Remembers a window's main surface texture as it is drawn now (for its fade-out).
-fn remember(wm: &mut Wm, renderer: &GlesRenderer, id: u32, window: &Window) {
+pub(crate) fn remember(wm: &mut Wm, renderer: &GlesRenderer, id: u32, window: &Window) {
     if fade_time(wm).is_none() {
         return;
     }
@@ -480,7 +485,7 @@ pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, 
             let shade = program.clone().filter(|_| g.radius > 0.0).map(|program| {
                 let own = e.geometry(Scale::from(os));
                 let clip = Rectangle::new(geo_at, l.geo.to_physical_precise_round(os));
-                Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, gray: 0.0, light: 0.0, program }
+                Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, gray: 0.0, light: 0.0, program: Some(program) }
             });
             Clip { inner: e, look: shade }
         })
@@ -494,21 +499,22 @@ pub fn drawn_as(wm: &Wm, surface: &Id) -> Option<Id> {
 }
 
 /// A window's surface: Smithay's element, or with corners and dimming (`look`).
-pub struct Clip<E = WaylandSurfaceRenderElement<GlesRenderer>> {
-    inner: E,
-    look: Option<Shade>,
+pub struct Clip<E> {
+    pub(crate) inner: E,
+    pub(crate) look: Option<Shade>,
 }
 
-struct Shade {
+pub(crate) struct Shade {
     id: Id,
     /// The surface's own rectangle and the window geometry, in the physical space it was made in.
-    own: Rectangle<i32, Physical>,
-    clip: Rectangle<i32, Physical>,
-    radius: f32,
-    dim: f32,
-    gray: f32,
-    light: f32,
-    program: GlesTexProgram,
+    pub(crate) own: Rectangle<i32, Physical>,
+    pub(crate) clip: Rectangle<i32, Physical>,
+    pub(crate) radius: f32,
+    pub(crate) dim: f32,
+    pub(crate) gray: f32,
+    pub(crate) light: f32,
+    /// The GLES shader; None: the shader-free clip (gfx::Pixmanlike).
+    pub(crate) program: Option<GlesTexProgram>,
 }
 
 impl<E> Clip<E> {
@@ -554,47 +560,19 @@ impl<E: Element> Element for Clip<E> {
     }
 }
 
-impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Clip<E> {
+impl<R: Gfx, E: RenderElement<R>> RenderElement<R> for Clip<E> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut R::Frame<'_, '_>,
         src: Rectangle<f64, Buffer>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
-    ) -> Result<(), GlesError> {
-        let Some(s) = &self.look else { return self.inner.draw(frame, src, dst, damage, opaque_regions) };
-        let (c0, c1, k) = clip_in_dst(s.own.to_f64(), s.clip.to_f64(), self.inner.src(), self.inner.transform(), src, dst);
-        // Physical output coordinates to gl_FragCoord: the frame's projection and viewport.
-        let m = *frame.projection();
-        let mut vp = [0i32; 4];
-        frame.with_context(|gl| unsafe { gl.GetIntegerv(ffi::VIEWPORT, vp.as_mut_ptr()) })?;
-        let frag = |p: (f64, f64)| {
-            let (x, y) = (p.0 as f32, p.1 as f32);
-            let nx = m[0] * x + m[3] * y + m[6];
-            let ny = m[1] * x + m[4] * y + m[7];
-            (vp[0] as f32 + (nx + 1.0) / 2.0 * vp[2] as f32, vp[1] as f32 + (ny + 1.0) / 2.0 * vp[3] as f32)
-        };
-        let (a, b) = (frag(c0), frag(c1));
-        let rect = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
-        let radius = (s.radius as f64 * k) as f32;
-        let radius = radius.min((rect[2] - rect[0]) / 2.0).min((rect[3] - rect[1]) / 2.0).max(0.0);
-        frame.override_default_tex_program(
-            s.program.clone(),
-            vec![
-                Uniform::new("clip", rect),
-                Uniform::new("radius", radius),
-                Uniform::new("dim", s.dim),
-                Uniform::new("gray", s.gray),
-                Uniform::new("light", s.light),
-            ],
-        );
-        let res = self.inner.draw(frame, src, dst, damage, &[]);
-        frame.clear_tex_program_override();
-        res
+    ) -> Result<(), R::Error> {
+        R::draw_clip(self, frame, src, dst, damage, opaque_regions)
     }
 
-    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         // A shaded surface must be drawn (no plane would round or dim it).
         match self.look {
             Some(_) => None,
@@ -606,7 +584,7 @@ impl<E: RenderElement<GlesRenderer>> RenderElement<GlesRenderer> for Clip<E> {
 /// The window geometry's corners in the coordinates of `dst` (where the frame draws the surface
 /// now: moved, scaled on the map or cut by the split test bed), and the scale from the space the
 /// element was made in to `dst`.
-fn clip_in_dst(
+pub(crate) fn clip_in_dst(
     own: Rectangle<f64, Physical>,
     c: Rectangle<f64, Physical>,
     full_src: Rectangle<f64, Buffer>,

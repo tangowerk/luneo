@@ -79,6 +79,7 @@ pub struct Config {
     pub input: luneo_wmconf::Input,
     pub look: luneo_wmconf::Look,
     pub window_rule: Vec<luneo_wmconf::WindowRule>,
+    pub render: luneo_wmconf::Render,
 }
 
 /// Config keys whose value starts programs or runs commands: the key and everything below it.
@@ -1051,6 +1052,7 @@ impl Config {
                 flash_pct: self.focus.flash_pct,
                 flash_ms: self.focus.flash_ms,
             },
+            render: self.render.clone(),
         }
     }
 
@@ -1997,6 +1999,7 @@ mod tests {
         ("drives", "automount"),
         ("corners", "panel modes only (CornersCfg)"),
         ("focus", "look"),
+        ("render", "luneo-wm's renderer name"),
         ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
@@ -2078,6 +2081,7 @@ mod tests {
         ("look.fullscreen", false, "pseudo or real (wmconf checks it)"),
         ("look.single", false, "an aspect ratio or off (wmconf checks it)"),
         ("look.header", false, "hidden or always (wmconf checks it)"),
+        ("render.backend", false, "auto, gles or pixman (checked)"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
         ("ai.language", false, "a language code"),

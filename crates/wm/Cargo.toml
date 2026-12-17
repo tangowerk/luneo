@@ -11,7 +11,7 @@ name = "luneo-wm"
 path = "src/main.rs"
 
 [dependencies]
-smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat", "xwayland"] }
+smithay = { version = "0.7", default-features = false, features = ["backend_winit", "backend_egl", "renderer_gl", "wayland_frontend", "desktop", "use_system_lib", "backend_drm", "backend_gbm", "backend_libinput", "backend_udev", "backend_session_libseat", "xwayland", "renderer_pixman"] }
 xcursor = "0.3"
 calloop.workspace = true
 libc = "0.2"

@@ -36,7 +36,6 @@ use std::time::Duration;
 
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::element::AsRenderElements;
-use smithay::backend::renderer::gles::GlesRenderer;
 use smithay::desktop::{LayerSurface, Window, WindowSurfaceType, layer_map_for_output};
 use smithay::input::Seat;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
@@ -762,12 +761,12 @@ pub fn by_name(wm: &Wm, name: &str) -> Option<Output> {
 }
 
 /// What a capture of virtual output `output` shows, front to back, in physical px of the output.
-pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<crate::udev::DrmElement> {
+pub fn elements<R: crate::gfx::Gfx>(wm: &Wm, renderer: &mut R, output: &Output) -> Vec<crate::udev::DrmElement<R>> {
     let Some(i) = wm.vouts.outs.iter().position(|v| &v.output == output) else { return Vec::new() };
     let v = &wm.vouts.outs[i];
     let scale = output.current_scale().fractional_scale();
     let mut out = Vec::new();
-    let layer_elements = |renderer: &mut GlesRenderer, out: &mut Vec<crate::udev::DrmElement>, which: &[Layer]| {
+    let layer_elements = |renderer: &mut R, out: &mut Vec<crate::udev::DrmElement<R>>, which: &[Layer]| {
         for &layer in which {
             let ls = layers_on(wm, i, layer);
             let map = layer_map_for_output(output);
@@ -775,7 +774,7 @@ pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<cr
                 let Some(geo) = map.layer_geometry(l) else { continue };
                 let at = geo.loc.to_physical_precise_round(scale);
                 out.extend(
-                    l.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, scale.into(), 1.0)
+                    l.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, scale.into(), 1.0)
                         .into_iter()
                         .map(|e| crate::udev::DrmElement::from(crate::backend::MapElement::from(e))),
                 );
@@ -787,7 +786,7 @@ pub fn elements(wm: &Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<cr
         let at: Point<i32, Physical> =
             (Point::<f64, Logical>::default() - w.geometry().loc.to_f64()).to_physical(scale).to_i32_round();
         out.extend(
-            w.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, scale.into(), 1.0)
+            w.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, scale.into(), 1.0)
                 .into_iter()
                 .map(|e| crate::udev::DrmElement::from(crate::backend::MapElement::from(e))),
         );

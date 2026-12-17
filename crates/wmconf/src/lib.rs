@@ -43,6 +43,27 @@ pub struct WmConfig {
     pub games: Games,
     #[serde(default)]
     pub focus: Focus,
+    #[serde(default)]
+    pub render: Render,
+}
+
+/// `[render]` (B-141): what luneo-wm draws with. Read at its start (a change needs a new login).
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Render {
+    /// "auto" (the GPU; the CPU through Pixman when there is no usable one), "gles" or "pixman".
+    pub backend: String,
+}
+
+impl Default for Render {
+    fn default() -> Self {
+        Render { backend: "auto".into() }
+    }
+}
+
+impl Render {
+    pub const BACKENDS: [&'static str; 3] = ["auto", "gles", "pixman"];
 }
 
 /// `[focus]` as far as luneo-wm reads it (B-152; luneod owns the section).
@@ -733,6 +754,9 @@ impl WmConfig {
         }
         if !FULLSCREEN_MODES.contains(&self.look.fullscreen.as_str()) {
             return err(format!("[look]: fullscreen {:?} is none of {}", self.look.fullscreen, FULLSCREEN_MODES.join(", ")));
+        }
+        if !Render::BACKENDS.contains(&self.render.backend.as_str()) {
+            return err(format!("[render]: backend {:?} is none of {}", self.render.backend, Render::BACKENDS.join(", ")));
         }
         if self.look.single_margin > MAX_GAP {
             return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));

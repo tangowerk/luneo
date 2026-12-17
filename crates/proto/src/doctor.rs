@@ -231,6 +231,20 @@ pub fn config_check(d: &serde_json::Value) -> Option<(Level, String)> {
     Some((Level::Ok, if ok.is_empty() { "read".into() } else { ok.join("; ") }))
 }
 
+/// The "Compositor drawing" row from luneo-wm's `luneo-wm-render` file ("gles\t<GL renderer>" or
+/// "pixman\t<why>").
+pub fn wm_render_check(text: &str) -> Option<(Level, String)> {
+    let (kind, detail) = text.trim_end().split_once('\t').unwrap_or((text.trim(), ""));
+    match kind {
+        "gles" => Some((Level::Ok, format!("GPU (GLES): {detail}"))),
+        "pixman" => Some((
+            Level::Warn,
+            format!("on the CPU (Pixman), without shadows, blur and animations: {detail}. A GPU driver (mesa, nvidia-utils) or a VM with 3D acceleration is much faster"),
+        )),
+        _ => None,
+    }
+}
+
 /// The "Unused settings" row from introspect `.config.dead` ([{key, why}]): None when there are none.
 pub fn dead_keys_check(dead: &serde_json::Value) -> Option<(Level, String)> {
     let a = dead.as_array().filter(|a| !a.is_empty())?;
@@ -300,6 +314,13 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
             detail.push_str(&format!("; no dmabuf: {why}"));
         }
         push("render-path", "Core", "Render path", "how luneod's frames reach the compositor", if dmabuf { Level::Ok } else { Level::Warn }, detail, None);
+    }
+    // What luneo-wm draws with (B-141): the GPU, or Pixman on the CPU.
+    if let Some((level, detail)) = std::env::var_os("XDG_RUNTIME_DIR")
+        .and_then(|d| std::fs::read_to_string(std::path::Path::new(&d).join("luneo-wm-render")).ok())
+        .and_then(|t| wm_render_check(&t))
+    {
+        push("wm-render", "Core", "Compositor drawing", "how luneo-wm draws the screen", level, detail, None);
     }
     // luneo.toml (W9-2: the W8/W9 migration rows folded into one).
     if let Some((level, detail)) = daemon.and_then(config_check) {
@@ -538,6 +559,15 @@ mod tests {
         assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
+    }
+
+    #[test]
+    fn wm_render_row() {
+        assert_eq!(wm_render_check("gles\tAMD Radeon 860M\n").unwrap(), (Level::Ok, "GPU (GLES): AMD Radeon 860M".into()));
+        let (l, d) = wm_render_check("pixman\tegl display: no device\n").unwrap();
+        assert_eq!(l, Level::Warn);
+        assert!(d.contains("egl display: no device"));
+        assert!(wm_render_check("").is_none());
     }
 
     #[test]

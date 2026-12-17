@@ -24,7 +24,6 @@ use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::element::surface::WaylandSurfaceRenderElement;
 use smithay::backend::renderer::gles::GlesRenderer;
-use smithay::backend::renderer::{Bind, ExportMem, Offscreen, Renderer};
 use smithay::reexports::wayland_protocols::ext::foreign_toplevel_list::v1::server::ext_foreign_toplevel_handle_v1::ExtForeignToplevelHandleV1;
 use smithay::reexports::wayland_protocols::ext::image_capture_source::v1::server::{
     ext_foreign_toplevel_image_capture_source_manager_v1::{self as top_mgr, ExtForeignToplevelImageCaptureSourceManagerV1},
@@ -150,7 +149,7 @@ pub fn capture_blocked(wm: &Wm) -> bool {
 }
 
 /// What a frame of `src` shows, front to back, in the frame's physical coordinates.
-fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement> {
+fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement<R>> {
     // A virtual output (A-13) shows test windows only, no screen of the person: also while locked.
     if let Src::Output(name) = src
         && let Some(o) = crate::vout::by_name(wm, name)
@@ -179,7 +178,7 @@ fn elements(wm: &mut Wm, renderer: &mut GlesRenderer, src: &Src, cursor: bool, f
             let at: Point<i32, Physical> = (Point::<f64, smithay::utils::Logical>::default() - w.window.geometry().loc.to_f64()).to_physical(scale).to_i32_round();
             use smithay::backend::renderer::element::AsRenderElements;
             w.window
-                .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, Scale::from(scale), 1.0)
+                .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, Scale::from(scale), 1.0)
                 .into_iter()
                 .map(|e| DrmElement::from(crate::backend::MapElement::from(e)))
                 .collect()
@@ -193,7 +192,11 @@ fn dmabuf_info(wm: &mut Wm) -> Option<(u64, Vec<(u32, Vec<u64>)>)> {
     if let Some(d) = &wm.capture.dmabuf {
         return d.clone();
     }
-    let r = crate::backend::renderer(wm)?;
+    // Pixman (B-141): shared memory only.
+    let Some(crate::gfx::AnyRenderer::Gles(r)) = crate::backend::renderer(wm) else {
+        wm.capture.dmabuf = Some(None);
+        return None;
+    };
     let dev = EGLDevice::device_for_display(r.egl_context().display())
         .and_then(|d| d.render_device_path())
         .ok()
@@ -362,11 +365,36 @@ fn capture_into(wm: &mut Wm, i: usize, buffer: &WlBuffer) -> Result<Option<Vec<R
             _ => return Err(FailureReason::BufferConstraints),
         }
     };
-    let Some(r) = crate::backend::renderer(wm) else { return Err(FailureReason::Unknown) };
-    let renderer: *mut GlesRenderer = r;
-    // SAFETY: the renderer lives in wm.backend / wm.udev, which building elements doesn't touch
-    // (the same split as the backends' render paths).
-    let renderer = unsafe { &mut *renderer };
+    match crate::backend::renderer(wm) {
+        Some(crate::gfx::AnyRenderer::Gles(r)) => {
+            let r: *mut GlesRenderer = r;
+            // SAFETY: the renderer lives in wm.backend / wm.udev, which building elements doesn't
+            // touch (the same split as the backends' render paths).
+            capture_with(wm, i, unsafe { &mut *r }, buffer, src, cursor, size, fs_bg, target, scale, psize)
+        }
+        Some(crate::gfx::AnyRenderer::Pixman(r)) => {
+            let r: *mut smithay::backend::renderer::pixman::PixmanRenderer = r;
+            // SAFETY: as above.
+            capture_with(wm, i, unsafe { &mut *r }, buffer, src, cursor, size, fs_bg, target, scale, psize)
+        }
+        None => Err(FailureReason::Unknown),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_with<R: crate::gfx::Gfx>(
+    wm: &mut Wm,
+    i: usize,
+    renderer: &mut R,
+    buffer: &WlBuffer,
+    src: Src,
+    cursor: bool,
+    size: (i32, i32),
+    fs_bg: Id,
+    target: Target,
+    scale: f64,
+    psize: Size<i32, Physical>,
+) -> Result<Option<Vec<Rectangle<i32, Physical>>>, FailureReason> {
     let elems = elements(wm, renderer, &src, cursor, fs_bg);
     let s = &mut wm.capture.sessions[i];
     let tracker = s.damage.get_or_insert_with(|| OutputDamageTracker::new(psize, scale, Transform::Normal));
@@ -392,14 +420,14 @@ enum Target {
     Dma(smithay::backend::allocator::dmabuf::Dmabuf),
 }
 
-fn write_frame(
-    renderer: &mut GlesRenderer,
+fn write_frame<R: crate::gfx::Gfx>(
+    renderer: &mut R,
     buffer: &WlBuffer,
     target: Target,
     size: (i32, i32),
     psize: Size<i32, Physical>,
     scale: f64,
-    elems: &[DrmElement],
+    elems: &[DrmElement<R>],
 ) -> Result<(), FailureReason> {
     let mut full = OutputDamageTracker::new(psize, scale, Transform::Normal);
     match target {
@@ -412,9 +440,8 @@ fn write_frame(
         }
         Target::Shm(format) => {
             let bsize = smithay::utils::Size::<i32, smithay::utils::Buffer>::from(size);
-            let mut tex: smithay::backend::renderer::gles::GlesTexture =
-                renderer.create_buffer(Fourcc::Abgr8888, bsize).map_err(|_| FailureReason::Unknown)?;
-            let mut fb = renderer.bind(&mut tex).map_err(|_| FailureReason::Unknown)?;
+            let mut tex = renderer.offscreen(bsize).map_err(|_| FailureReason::Unknown)?;
+            let mut fb = renderer.bind_off(&mut tex).map_err(|_| FailureReason::Unknown)?;
             full.render_output(renderer, &mut fb, 0, &elems, CLEAR).map_err(|_| FailureReason::Unknown)?;
             let region = Rectangle::new((0, 0).into(), bsize);
             // BGRA straight from GL where the driver reads it, else RGBA swapped here.

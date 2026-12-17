@@ -25,6 +25,7 @@ use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::utils::Transform;
 use smithay::wayland::dmabuf::DmabufFeedbackBuilder;
 
+use crate::gfx::Gfx;
 use crate::state::Wm;
 
 /// Name of luneo-wm's output in the nested backend.
@@ -54,11 +55,11 @@ impl Backend {
 }
 
 /// The renderer of whichever backend runs (nested or DRM).
-pub fn renderer(wm: &mut Wm) -> Option<&mut GlesRenderer> {
+pub fn renderer(wm: &mut Wm) -> Option<crate::gfx::AnyRenderer<'_>> {
     if let Some(u) = wm.udev.as_mut() {
         return u.renderer();
     }
-    wm.backend.as_mut().map(|b| b.renderer())
+    wm.backend.as_mut().map(|b| crate::gfx::AnyRenderer::Gles(b.renderer()))
 }
 
 /// Opens the host window, creates the output and the dmabuf global, and feeds winit's events
@@ -160,15 +161,15 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
 }
 
 smithay::backend::renderer::element::render_elements! {
-    pub MapElement<=GlesRenderer>;
-    Surface=WaylandSurfaceRenderElement<GlesRenderer>,
-    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    pub MapElement<R> where R: Gfx;
+    Surface=WaylandSurfaceRenderElement<R>,
+    Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Solid=SolidColorRenderElement,
-    Tiled=crate::worldsurf::Tile,
-    Win=crate::look::Clip,
-    ScaledWin=RescaleRenderElement<crate::look::Clip>,
-    CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip>>,
-    Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<smithay::backend::renderer::gles::GlesTexture>>,
+    Tiled=crate::worldsurf::Tile<R>,
+    Win=crate::look::Clip<WaylandSurfaceRenderElement<R>>,
+    ScaledWin=RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>,
+    CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>>,
+    Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -359,10 +360,10 @@ pub fn nested_mode(output: &Output, mode: Mode, scale: f64) {
 /// A fullscreen window on screen, front to back: overlay layers, the window (its popups), black
 /// behind it. Nothing else is drawn: W5's direct scanout hooks in here (one opaque surface of
 /// output size and no overlay surface: put its buffer on the primary plane instead of composing).
-pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> Vec<MapElement> {
+pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec<MapElement<R>> {
     let Some(output) = wm.output.clone() else { return Vec::new() };
     let os = output.current_scale().fractional_scale();
-    let mut out: Vec<MapElement> = Vec::new();
+    let mut out: Vec<MapElement<R>> = Vec::new();
     {
         let layers = layer_map_for_output(&output);
         for layer in crate::layers::stack(&layers, Layer::Overlay, &wm.mapped_layers).iter().rev() {
@@ -370,7 +371,7 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
             let loc = geo.loc.to_physical_precise_round(os);
             out.extend(
                 layer
-                    .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
+                    .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, UScale::from(os), 1.0)
                     .into_iter()
                     .map(MapElement::from),
             );
@@ -383,7 +384,7 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
     let at = loc.to_physical_precise_round(os);
     out.extend(
         window
-            .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, at, UScale::from(os), 1.0)
+            .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, UScale::from(os), 1.0)
             .into_iter()
             .map(MapElement::from),
     );
@@ -394,19 +395,19 @@ pub fn fullscreen_elements(wm: &mut Wm, renderer: &mut GlesRenderer, bg: Id) -> 
 }
 
 /// Layer surfaces' elements, front to back: (overlay and top, bottom and background).
-fn layer_elements(wm: &Wm, output: &Output, renderer: &mut GlesRenderer, os: f64) -> (Vec<MapElement>, Vec<MapElement>) {
+fn layer_elements<R: Gfx>(wm: &Wm, output: &Output, renderer: &mut R, os: f64) -> (Vec<MapElement<R>>, Vec<MapElement<R>>) {
     // The layer map is a lock: take the layer elements, then let go of it (zone() and
     // to_screen() take it again).
     let layers = layer_map_for_output(output);
     let mut collect = |which: &[Layer]| {
-        let mut v: Vec<MapElement> = Vec::new();
+        let mut v: Vec<MapElement<R>> = Vec::new();
         for &l in which {
             for layer in crate::layers::stack(&layers, l, &wm.mapped_layers).iter().rev() {
                 let Some(geo) = layers.layer_geometry(layer) else { continue };
                 let loc = geo.loc.to_physical_precise_round(os);
                 v.extend(
                     layer
-                        .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(renderer, loc, UScale::from(os), 1.0)
+                        .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, UScale::from(os), 1.0)
                         .into_iter()
                         .map(MapElement::from),
                 );
@@ -421,14 +422,14 @@ fn layer_elements(wm: &Wm, output: &Output, renderer: &mut GlesRenderer, os: f64
 /// windows, the windows, those below, the sky, bottom layers. Windows and world surfaces share
 /// the output's integer place in the world, so they move together pixel-exact. Every output at
 /// rest (udev, the split test bed) draws this way while world surfaces exist.
-pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
+pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> Vec<MapElement<R>> {
     let os = output.current_scale().fractional_scale();
     let Some(out_geo) = wm.space.output_geometry(output) else { return Vec::new() };
     let (top, bottom) = layer_elements(wm, output, renderer, os);
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
-    out.extend(crate::look::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(MapElement::from));
+    out.extend(R::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(MapElement::from));
     let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
     for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
@@ -456,10 +457,10 @@ pub fn world_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output)
 /// What the map shows on `output`, front to back: top layers, a window being carried (on the
 /// pointer's output), each card's windows small, live and cut to the card, luneo-wm's own plates
 /// when no luneod draws them, bottom layers (luneod's plates and labels, the background).
-pub fn map_elements(wm: &mut Wm, renderer: &mut GlesRenderer, output: &Output) -> Vec<MapElement> {
+pub fn map_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> Vec<MapElement<R>> {
     let os = output.current_scale().fractional_scale();
     let Some(screen) = wm.screens.iter().position(|s| &s.output == output) else { return Vec::new() };
-    let mut out: Vec<MapElement> = Vec::new();
+    let mut out: Vec<MapElement<R>> = Vec::new();
     let (top, bottom) = layer_elements(wm, output, renderer, os);
     out.extend(top);
     let phys = |p: Point<f64, Logical>| Point::<i32, Physical>::from(((p.x * os).round() as i32, (p.y * os).round() as i32));

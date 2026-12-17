@@ -60,7 +60,9 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 ## Install (Arch Linux)
 **Requirements**: Arch Linux (or an Arch-based distribution), a login manager that lists
 Wayland sessions (greetd, SDDM, GDM …) and a Vulkan GPU driver (`vulkan-radeon`,
-`vulkan-intel` or `nvidia-utils`; software Vulkan is not enough). luneo is its own session
+`vulkan-intel` or `nvidia-utils`). Without a usable GPU (a VM without 3D acceleration) luneo
+still runs, slower: luneo-wm draws on the CPU (Pixman, without shadows, blur and animations) and
+luneod needs `vulkan-swrast`; `luneo doctor` says which way it draws. luneo is its own session
 ("luneo" at the login screen); it does not run inside Plasma, GNOME or Hyprland. Releases up
 to 0.2 ran on Hyprland; from 0.3 on luneo brings its own compositor, luneo-wm. Coming from 0.2:
 your luneo.toml is carried over on the first start (backups next to it), see
@@ -232,6 +234,9 @@ single_min_aspect = 2.0   # from which screen shape (width / height) that applie
 single_margin = 8
 header = "hidden"         # window headers: hidden over the window's top until its grip is clicked or Super+H, or "always" above it
 fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("real": covers the screen; games always do)
+
+[render]
+backend = "auto"          # "gles" (the GPU), "pixman" (the CPU); auto: the GPU unless only a software rasteriser is there (next login)
 ```
 
 Binds: luneo's defaults are in `assets/binds.toml` (Super+Space opens the panel); change them

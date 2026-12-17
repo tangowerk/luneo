@@ -11,7 +11,6 @@ use std::sync::Mutex;
 
 use smithay::backend::renderer::element::surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree};
 use smithay::backend::renderer::element::{Element, Id, Kind, RenderElement, UnderlyingStorage};
-use smithay::backend::renderer::gles::{GlesFrame, GlesRenderer};
 use smithay::backend::renderer::utils::{CommitCounter, DamageSet, OpaqueRegions};
 use smithay::desktop::WindowSurfaceType;
 use smithay::desktop::utils::{bbox_from_surface_tree, send_frames_surface_tree, under_from_surface_tree};
@@ -219,12 +218,12 @@ pub fn rect(wm: &Wm, s: &WorldSurf) -> Option<Rectangle<i32, Logical>> {
 }
 
 /// A tile of a tiled surface: the surface's element with an id of its own per copy.
-pub struct Tile {
-    inner: WaylandSurfaceRenderElement<GlesRenderer>,
+pub struct Tile<R: smithay::backend::renderer::Renderer> {
+    inner: WaylandSurfaceRenderElement<R>,
     id: Id,
 }
 
-impl Element for Tile {
+impl<R: crate::gfx::Gfx> Element for Tile<R> {
     fn id(&self) -> &Id {
         &self.id
     }
@@ -257,18 +256,18 @@ impl Element for Tile {
     }
 }
 
-impl RenderElement<GlesRenderer> for Tile {
+impl<R: crate::gfx::Gfx> RenderElement<R> for Tile<R> {
     fn draw(
         &self,
-        frame: &mut GlesFrame<'_, '_>,
+        frame: &mut R::Frame<'_, '_>,
         src: Rectangle<f64, BufferCoords>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
-    ) -> Result<(), <GlesRenderer as smithay::backend::renderer::RendererSuper>::Error> {
+    ) -> Result<(), R::Error> {
         self.inner.draw(frame, src, dst, damage, opaque_regions)
     }
-    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
         self.inner.underlying_storage(renderer)
     }
 }
@@ -282,12 +281,12 @@ pub enum Proj {
 
 /// World surfaces' elements, front to back, split into those above the windows, those below
 /// (z > SKY_Z) and the sky (z <= SKY_Z).
-pub fn elements(
+pub fn elements<R: crate::gfx::Gfx>(
     wm: &Wm,
-    renderer: &mut GlesRenderer,
+    renderer: &mut R,
     output: &Output,
     proj: Proj,
-) -> (Vec<MapElement>, Vec<MapElement>, Vec<MapElement>) {
+) -> (Vec<MapElement<R>>, Vec<MapElement<R>>, Vec<MapElement<R>>) {
     let os = output.current_scale().fractional_scale();
     let view = wm.space.output_geometry(output).map(|g| g.size).unwrap_or_default();
     let (mut above, mut below, mut sky) = (Vec::new(), Vec::new(), Vec::new());
@@ -315,7 +314,7 @@ pub fn elements(
             Proj::Rest(out) => {
                 let at = (r.loc - out).to_physical_precise_round(os);
                 target.extend(
-                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                    render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
                         renderer,
                         &s.surface,
                         at,
@@ -333,14 +332,14 @@ pub fn elements(
 }
 
 /// The copies of a tiled surface covering the output.
-fn tiles(
+fn tiles<R: crate::gfx::Gfx>(
     s: &WorldSurf,
     r: Rectangle<i32, Logical>,
-    renderer: &mut GlesRenderer,
+    renderer: &mut R,
     proj: Proj,
     view: smithay::utils::Size<i32, Logical>,
     os: f64,
-    out: &mut Vec<MapElement>,
+    out: &mut Vec<MapElement<R>>,
 ) {
     let d = s.tile as f64 / 1000.0;
     // The world point at the screen's top-left; the tiles move d times as far.
@@ -363,7 +362,7 @@ fn tiles(
             let x = ox + i as f64 * tw;
             let y = oy + j as f64 * th;
             let at = Point::<i32, Physical>::from(((x * os).round() as i32, (y * os).round() as i32));
-            let elems = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+            let elems = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<R>>(
                 renderer,
                 &s.surface,
                 at,
