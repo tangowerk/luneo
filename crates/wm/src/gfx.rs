@@ -118,8 +118,10 @@ pub trait Gfx:
     /// Keeps a window's main texture as it is drawn now (its fade-out).
     fn remember(_wm: &mut Wm, _r: &Self, _id: u32, _window: &Window) {}
 
-    /// The fading closed windows an output shows (its place in the world: `out`), front to back.
-    fn ghost_elements(_wm: &mut Wm, _r: &mut Self, _out: Point<i32, Logical>, _os: f64) -> Vec<Clip<TextureRenderElement<Self::TextureId>>> {
+    /// The fading closed windows an output shows (its place in the world: `out`), front to back,
+    /// each with its middle and size (shrinking as it goes).
+    #[allow(clippy::type_complexity)]
+    fn ghost_elements(_wm: &mut Wm, _r: &mut Self, _out: Point<i32, Logical>, _os: f64) -> Vec<(Clip<TextureRenderElement<Self::TextureId>>, Point<i32, Physical>, f64)> {
         Vec::new()
     }
 
@@ -197,7 +199,7 @@ impl Gfx for GlesRenderer {
         crate::look::remember(wm, r, id, window);
     }
 
-    fn ghost_elements(wm: &mut Wm, r: &mut Self, out: Point<i32, Logical>, os: f64) -> Vec<Clip<TextureRenderElement<GlesTexture>>> {
+    fn ghost_elements(wm: &mut Wm, r: &mut Self, out: Point<i32, Logical>, os: f64) -> Vec<(Clip<TextureRenderElement<GlesTexture>>, Point<i32, Physical>, f64)> {
         crate::look::ghost_elements(wm, r, out, os)
     }
 

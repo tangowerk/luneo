@@ -124,21 +124,24 @@ fn profile_label(p: &str) -> &'static str {
     }
 }
 
-/// The `[look]` keys of the effect rows and the values offered (shadow in px, strength in %).
-const FX_KEYS: [&str; 2] = ["shadow", "shadow_strength"];
-const FX_CHOICES: [&[u32]; 2] = [&[0, 10, 18, 30, 48], &[20, 35, 50, 70]];
+/// The `[look]` keys of the effect rows and the values offered (shadow in px, strength and zoom
+/// in %, slide in ms).
+const FX_KEYS: [&str; 4] = ["shadow", "shadow_strength", "fade_zoom", "slide_ms"];
+const FX_CHOICES: [&[u32]; 4] = [&[0, 10, 18, 30, 48], &[20, 35, 50, 70], &[100, 97, 94, 90, 85], &[0, 120, 180, 250, 400]];
 
 fn fx_val(l: &luneo_wmconf::Look, i: usize) -> u32 {
     match i {
         0 => l.shadow,
-        _ => (l.shadow_strength * 100.0).round() as u32,
+        1 => (l.shadow_strength * 100.0).round() as u32,
+        2 => (l.fade_zoom * 100.0).round() as u32,
+        _ => l.slide_ms,
     }
 }
 
 fn fx_json(i: usize, v: u32) -> Json {
     match i {
-        0 => json!(v),
-        _ => json!(v as f64 / 100.0),
+        1 | 2 => json!(v as f64 / 100.0),
+        _ => json!(v),
     }
 }
 
@@ -213,7 +216,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::Notif(2),
             Row::ZoomStep,
         ],
-        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fade, Row::Dim],
+        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -274,7 +277,9 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Focus(1) => s("Darken windows without the focus", "on top of the grey"),
         Row::Focus(_) => s("Flash on focus", "the window that gets the focus lights up briefly"),
         Row::Fx(0) => s("Window shadows", "a soft shadow under each window that isn't fullscreen"),
-        Row::Fx(_) => s("Shadow strength", "how dark the shadow is at the window's edge"),
+        Row::Fx(1) => s("Shadow strength", "how dark the shadow is at the window's edge"),
+        Row::Fx(2) => s("Windows grow when they open", "and shrink when they close, while they fade (Look → Fade windows)"),
+        Row::Fx(_) => s("Windows slide to their new place", "when the layout moves them: a window opens or closes, gaps, layout"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
@@ -827,10 +832,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let (l, w) = texts(Row::Fx(i));
                 c.text(lx + 36.0, ly, &l, label_f, t.text);
                 what(c, w);
-                let off = app.core.config.look.shadow == 0;
+                let look = &app.core.config.look;
                 chooser(c, &match (i, v) {
-                    (0, 0) => "off".to_string(),
+                    (0, 0) | (3, 0) | (2, 100) => "off".to_string(),
                     (0, _) => format!("{v} px"),
+                    (3, _) => format!("{v} ms"),
+                    (2, _) => format!("from {v} %"),
                     _ => format!("{v} %"),
                 });
                 meaning(c, match (i, v) {
@@ -838,9 +845,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     (0, n) if n <= 12 => "tight, close to the window",
                     (0, n) if n <= 20 => "soft, the windows lift off the desktop",
                     (0, _) => "wide and diffuse",
-                    _ if off => "shadows are off",
-                    (_, n) if n <= 35 => "subtle",
-                    _ => "pronounced",
+                    (1, _) if look.shadow == 0 => "shadows are off",
+                    (1, n) if n <= 35 => "subtle",
+                    (1, _) => "pronounced",
+                    (2, _) if !look.fade => "fading is off (Look)",
+                    (2, 100) => "they only fade",
+                    (2, n) if n >= 94 => "a hint of depth",
+                    (2, _) => "a clear zoom",
+                    (_, 0) => "windows jump to their new place",
+                    (_, n) if n <= 180 => "quick",
+                    _ => "slow, easy to follow",
                 });
             }
             Row::Dim => {
@@ -1003,7 +1017,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fx(_)) => (
-            "Drawn on the GPU; luneo-wm on the CPU (no usable GPU, `luneo doctor`) leaves them out. luneo.toml: `[look] shadow`, `shadow_strength`.",
+            "Drawn on the GPU; luneo-wm on the CPU (no usable GPU, `luneo doctor`) leaves them out. luneo.toml `[look]`: shadow, shadow_strength, fade_zoom, slide_ms.",
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fade | Row::Dim) => (

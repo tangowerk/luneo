@@ -138,6 +138,7 @@ impl Wm {
         };
         self.ws.set_default(crate::wspaces::Layout::parse(&look.layout).unwrap_or_default());
         let before = self.ws.list.len();
+        let mut moves = Vec::new();
         self.ws.layout(strips);
         if self.ws.list.len() != before {
             self.ws_dirty = true;
@@ -165,6 +166,9 @@ impl Wm {
             if let Some(x) = w.window.x11_surface() {
                 let size = size.map_or(x.geometry().size, Into::into);
                 crate::xwm::configure(self, x, Rectangle::new(loc, size), fullscreen, maximized);
+                if let Some(old) = self.space.element_location(&w.window).filter(|o| *o != loc) {
+                    moves.push((w.id, old, loc));
+                }
                 if self.space.element_location(&w.window) != Some(loc) {
                     self.space.map_element(w.window.clone(), loc, false);
                     self.places_dirty.insert(w.id);
@@ -202,10 +206,16 @@ impl Wm {
             if toplevel.is_initial_configure_sent() {
                 toplevel.send_pending_configure();
             }
+            if let Some(old) = self.space.element_location(&w.window).filter(|o| *o != loc) {
+                moves.push((w.id, old, loc));
+            }
             if self.space.element_location(&w.window) != Some(loc) {
                 self.space.map_element(w.window.clone(), loc, false);
                 self.places_dirty.insert(w.id);
             }
+        }
+        for (id, old, new) in moves {
+            crate::look::moved(self, id, old, new);
         }
         // Floating windows stay above the tiles (a focused fullscreen window above them).
         self.restack();

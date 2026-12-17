@@ -93,6 +93,8 @@ pub struct Look {
     pub cpu: bool,
     /// Window shadows (GLES only).
     pub shadows: crate::shadow::Shadows,
+    /// Windows sliding to the place the layout gave them: where from (relative to it), since when.
+    slides: HashMap<u32, (Point<f64, Logical>, Instant)>,
 }
 
 /// A window's main surface as last drawn: the texture (shared with Smithay's surface state, no
@@ -151,13 +153,60 @@ pub fn mapped(wm: &mut Wm, id: u32) {
     }
 }
 
-/// Fades are running: every output that shows one renders each frame until they end.
+fn slide_time(wm: &Wm) -> Option<Duration> {
+    let l = &wm.conf.cur.look;
+    (!wm.look.cpu && l.slide_ms > 0).then(|| Duration::from_millis(l.slide_ms as u64))
+}
+
+fn zoom(wm: &Wm) -> f64 {
+    if wm.look.cpu { 1.0 } else { wm.conf.cur.look.fade_zoom.clamp(0.5, 1.0) }
+}
+
+/// Where a sliding window is drawn now, relative to its place.
+fn slide_off(s: &(Point<f64, Logical>, Instant), d: Duration) -> Point<f64, Logical> {
+    let t = (s.1.elapsed().as_secs_f64() / d.as_secs_f64()).clamp(0.0, 1.0);
+    s.0.upscale(1.0 - crate::camera::ease_out(t))
+}
+
+/// The layout moved window `id` from `old` to `new` (world): it slides there, from where it is
+/// drawn now. Not while the pointer carries or resizes a window (it follows the pointer), not for
+/// fullscreen windows, not across outputs (another workspace, another monitor).
+pub fn moved(wm: &mut Wm, id: u32, old: Point<i32, Logical>, new: Point<i32, Logical>) {
+    let Some(d) = slide_time(wm) else { return };
+    if wm.drag.is_some() || wm.win(id).is_none_or(|w| w.fullscreen || w.pseudo_fs) {
+        wm.look.slides.remove(&id);
+        return;
+    }
+    let same = wm.screens.iter().filter_map(|s| wm.space.output_geometry(&s.output)).any(|g| g.contains(old) && g.contains(new));
+    if !same {
+        wm.look.slides.remove(&id);
+        return;
+    }
+    let now = wm.look.slides.get(&id).map_or_else(Point::default, |s| slide_off(s, d));
+    wm.look.slides.insert(id, ((old - new).to_f64() + now, Instant::now()));
+    wm.schedule_redraw();
+}
+
+/// How window `id` is drawn now: its offset from its place (sliding) and its size (1: as it is;
+/// less while it opens).
+pub fn motion(wm: &Wm, id: u32) -> (Point<f64, Logical>, f64) {
+    let off = match (wm.look.slides.get(&id), slide_time(wm)) {
+        (Some(s), Some(d)) => slide_off(s, d),
+        _ => Point::default(),
+    };
+    let z = zoom(wm);
+    let k = if z < 1.0 && wm.look.fades.contains_key(&id) { z + (1.0 - z) * crate::camera::ease_out(alpha_in(wm, id) as f64) } else { 1.0 };
+    (off, k)
+}
+
+/// Fades or slides are running: every output that shows one renders each frame until they end.
 pub fn animating(wm: &Wm) -> bool {
-    !wm.look.fades.is_empty() || !wm.look.ghosts.is_empty()
+    !wm.look.fades.is_empty() || !wm.look.ghosts.is_empty() || !wm.look.slides.is_empty()
 }
 
 /// Drops finished fades (once per frame, before the elements are built).
 pub fn tick(wm: &mut Wm) {
+    tick_slides(wm);
     let Some(d) = fade_time(wm) else {
         forget_fades(wm);
         return;
@@ -165,6 +214,14 @@ pub fn tick(wm: &mut Wm) {
     // A fade that finished still draws this frame (at its end value): the next one has none.
     wm.look.fades.retain(|_, t| t.elapsed() < d + d / 2);
     wm.look.ghosts.retain(|g| g.start.elapsed() < d + d / 2);
+}
+
+/// Drops finished slides (with the fades, once per frame).
+fn tick_slides(wm: &mut Wm) {
+    match slide_time(wm) {
+        Some(d) if wm.drag.is_none() => wm.look.slides.retain(|_, s| s.1.elapsed() < d + d / 4),
+        _ => wm.look.slides.clear(),
+    }
 }
 
 fn forget_fades(wm: &mut Wm) {
@@ -388,6 +445,7 @@ pub fn closed(wm: &mut Wm, id: u32) {
     wm.look.ids.remove(&id);
     wm.look.fades.remove(&id);
     wm.look.last.remove(&id);
+    wm.look.slides.remove(&id);
     crate::shadow::forget(wm, Some(id));
 }
 
@@ -465,20 +523,29 @@ pub fn closing(wm: &mut Wm, window: &Window) {
 }
 
 /// The fading windows an output shows (its place in the world: `out`), front to back.
-pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, Logical>, os: f64) -> Vec<Clip<TextureRenderElement<GlesTexture>>> {
+#[allow(clippy::type_complexity)]
+pub fn ghost_elements(
+    wm: &mut Wm,
+    renderer: &mut GlesRenderer,
+    out: Point<i32, Logical>,
+    os: f64,
+) -> Vec<(Clip<TextureRenderElement<GlesTexture>>, Point<i32, Physical>, f64)> {
     let Some(d) = fade_time(wm) else { return Vec::new() };
     if wm.look.ghosts.is_empty() {
         return Vec::new();
     }
     let ctx = renderer.context_id();
     let program = program(wm, renderer);
+    let z = zoom(wm);
     wm.look
         .ghosts
         .iter()
         .rev()
         .filter(|g| g.last.context == ctx)
         .map(|g| {
-            let a = 1.0 - (g.start.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0);
+            let t = (g.start.elapsed().as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0);
+            let a = 1.0 - t;
+            let k = 1.0 - (1.0 - z) * crate::camera::ease_out(t as f64);
             let l = &g.last;
             let geo_at = (g.at - out).to_physical_precise_round(os);
             let loc = (g.at - out + l.offset).to_f64().to_physical(os);
@@ -500,7 +567,8 @@ pub fn ghost_elements(wm: &mut Wm, renderer: &mut GlesRenderer, out: Point<i32, 
                 let clip = Rectangle::new(geo_at, l.geo.to_physical_precise_round(os));
                 Shade { id: g.id.clone(), own, clip, radius: (g.radius * os) as f32, dim: 0.0, gray: 0.0, light: 0.0, program: Some(program) }
             });
-            Clip { inner: e, look: shade }
+            let mid = (g.at - out + Point::from((l.geo.w / 2, l.geo.h / 2))).to_physical_precise_round(os);
+            (Clip { inner: e, look: shade }, mid, k)
         })
         .collect()
 }

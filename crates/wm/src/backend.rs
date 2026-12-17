@@ -170,6 +170,7 @@ smithay::backend::renderer::element::render_elements! {
     ScaledWin=RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>,
     CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>>,
     Ghost=crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>,
+    ScaledGhost=RescaleRenderElement<crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>,
     Shadow=crate::shadow::Shadow<R>,
 }
 
@@ -430,7 +431,9 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
     let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
     out.extend(above);
-    out.extend(R::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(MapElement::from));
+    out.extend(R::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(|(e, mid, k)| {
+        if k < 1.0 { MapElement::ScaledGhost(RescaleRenderElement::from_element(e, mid, k)) } else { MapElement::Ghost(e) }
+    }));
     let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
     for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
@@ -445,13 +448,31 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
             continue;
         }
-        // Its grip (headers.rs) in front of it.
-        out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
-        out.extend(crate::look::window_elements(wm, renderer, window, at, os).into_iter().map(MapElement::from));
+        // Sliding to a new place, or growing while it opens (look.rs, GPU only).
+        let id = wm.win_by_window(window).map_or(0, |w| w.id);
+        let (off, k) = if R::EFFECTS && id != 0 { crate::look::motion(wm, id) } else { (Point::default(), 1.0) };
+        let at = at + off.to_physical_precise_round(os);
+        // Its grip (headers.rs) in front of it (not while it moves).
+        if off == Point::default() && k == 1.0 {
+            out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
+        }
+        let elems = crate::look::window_elements(wm, renderer, window, at, os);
+        let geo = window.geometry();
+        let mid = at + Point::<i32, Logical>::from((geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2)).to_physical_precise_round(os);
+        if k < 1.0 {
+            out.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, mid, k))));
+        } else {
+            out.extend(elems.into_iter().map(MapElement::from));
+        }
         // Its shadow right behind it.
         if R::EFFECTS && let Some((id, frame, alpha)) = crate::look::shadow_frame(wm, window) {
-            let frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size);
-            out.extend(R::shadow(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
+            let mut frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size).to_f64();
+            frame.loc += off;
+            if k < 1.0 {
+                let c = frame.loc + frame.size.to_point().downscale(2.0);
+                frame = Rectangle::new(c - frame.size.to_point().upscale(k / 2.0), frame.size.upscale(k));
+            }
+            out.extend(R::shadow(wm, renderer, id, frame.to_i32_round(), alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
         }
     }
     out.extend(below);

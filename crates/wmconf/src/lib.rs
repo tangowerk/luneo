@@ -298,6 +298,12 @@ pub struct Look {
     /// Windows fade in and out.
     pub fade: bool,
     pub fade_ms: u32,
+    /// Opening and closing windows grow from / shrink to this size while they fade (1: no
+    /// zoom), 0.5 … 1.
+    #[serde(deserialize_with = "number")]
+    pub fade_zoom: f64,
+    /// A window the layout moves slides to its new place in this many ms (0: it jumps).
+    pub slide_ms: u32,
     /// A soft shadow under each window that isn't fullscreen (GPU only): how far it reaches
     /// past the window in pixels, 0: none.
     pub shadow: u32,
@@ -371,6 +377,8 @@ impl Default for Look {
             dim_strength: 0.5,
             fade: true,
             fade_ms: 170,
+            fade_zoom: 0.94,
+            slide_ms: 180,
             shadow: 18,
             shadow_strength: 0.35,
             layout: "master".into(),
@@ -722,6 +730,8 @@ pub fn default_path() -> PathBuf {
 pub const MAX_GAP: u32 = 200;
 /// The longest shadow (`[look] shadow`).
 pub const MAX_SHADOW: u32 = 64;
+/// The slowest slide (`[look] slide_ms`).
+pub const MAX_SLIDE_MS: u32 = 1000;
 
 impl WmConfig {
     pub fn validate(&self) -> Result<(), Error> {
@@ -770,6 +780,12 @@ impl WmConfig {
         }
         if self.look.single_margin > MAX_GAP {
             return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));
+        }
+        if !(0.5..=1.0).contains(&self.look.fade_zoom) {
+            return err(format!("[look]: fade_zoom {} is outside 0.5 … 1", self.look.fade_zoom));
+        }
+        if self.look.slide_ms > MAX_SLIDE_MS {
+            return err(format!("[look]: slide_ms {} is above {MAX_SLIDE_MS}", self.look.slide_ms));
         }
         if self.look.shadow > MAX_SHADOW {
             return err(format!("[look]: shadow {} is above {MAX_SHADOW}", self.look.shadow));
