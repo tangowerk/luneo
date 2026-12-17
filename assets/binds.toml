@@ -197,9 +197,9 @@ args = { mode = "fullscreen" }
 
 [[bind]]
 keys = "SUPER + SHIFT + F"
-desc = "Full width"
+desc = "Pseudo full screen (the app goes fullscreen, the window keeps its place)"
 dsp = "window.fullscreen"
-args = { mode = "maximized" }
+args = { mode = "pseudo" }
 
 [[bind]]
 keys = "SUPER + LEFT"

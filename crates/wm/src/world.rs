@@ -25,6 +25,8 @@ pub struct Win {
     pub fullscreen: bool,
     /// Asked for fullscreen before its first commit.
     pub want_fullscreen: bool,
+    /// Pseudo fullscreen (P1, pseudofs.rs): the app hears fullscreen, the window keeps its place.
+    pub pseudo_fs: bool,
     /// Fills its workspace's tiling area above the other tiles (A-07; never floating).
     pub maximized: bool,
     /// Asked for the focus without a valid xdg-activation token (A-07); cleared when focused.
@@ -148,7 +150,8 @@ impl Wm {
                 let Some(r) = self.fullscreen_rect(w.id) else { continue };
                 (r.loc, Some((r.size.w, r.size.h)), false)
             } else if w.floating {
-                (self.float_loc(w), w.float_size, false)
+                // Pseudo fullscreen with the client's own size: that size, not one it picks.
+                (self.float_loc(w), w.float_size.or(w.pseudo_fs.then_some(w.size)), false)
             } else {
                 let maxed = if w.maximized { self.ws.max_rect(w.id) } else { None };
                 let Some(r) = maxed.or_else(|| self.ws.rect(w.id)) else { continue };
@@ -156,7 +159,8 @@ impl Wm {
                 let h = self.header_space(w).min(r.h as i32 - 1).max(0);
                 (Point::from((r.x as i32, r.y as i32 + h)), Some((r.w as i32, r.h as i32 - h)), maxed.is_none())
             };
-            let fullscreen = w.fullscreen;
+            // A pseudo fullscreen app hears fullscreen at its place's size.
+            let fullscreen = w.fullscreen || w.pseudo_fs;
             let maximized = w.maximized && !w.fullscreen;
             if let Some(x) = w.window.x11_surface() {
                 let size = size.map_or(x.geometry().size, Into::into);
@@ -577,6 +581,7 @@ impl Wm {
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.fullscreen = on;
             w.want_fullscreen = false;
+            w.pseudo_fs &= !on;
             w.fs_at = fs_at;
             w.before_fs = before_fs;
         }
@@ -968,7 +973,7 @@ impl Wm {
             w.want_fullscreen = false;
         }
         if want_fs {
-            self.set_fullscreen(id, 1);
+            self.app_fullscreen(id, true);
         }
         crate::look::mapped(self, id);
         self.relayout();

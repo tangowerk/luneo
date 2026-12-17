@@ -5,7 +5,7 @@
 use std::cell::Cell;
 
 use luneo_render::Canvas;
-use luneo_wmconf::{HEADER_MODES, LAYOUTS, Look, MAX_GAP};
+use luneo_wmconf::{FULLSCREEN_MODES, HEADER_MODES, LAYOUTS, Look, MAX_GAP};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -24,14 +24,15 @@ const R_SINGLE_MARGIN: usize = 3;
 const R_GAP: usize = 4;
 const R_GAP_OUT: usize = 5;
 const R_ROUNDING: usize = 6;
-const R_DIM: usize = 7;
-const R_DIM_STRENGTH: usize = 8;
-const R_HEADER: usize = 9;
-const R_HEADER_HOLD: usize = 10;
-const R_HEADER_ZONE: usize = 11;
-const R_FADE: usize = 12;
-const R_FADE_MS: usize = 13;
-const ROWS: usize = 14;
+const R_FULLSCREEN: usize = 7;
+const R_DIM: usize = 8;
+const R_DIM_STRENGTH: usize = 9;
+const R_HEADER: usize = 10;
+const R_HEADER_HOLD: usize = 11;
+const R_HEADER_ZONE: usize = 12;
+const R_FADE: usize = 13;
+const R_FADE_MS: usize = 14;
+const ROWS: usize = 15;
 
 /// The `[look]` key of each row.
 const KEYS: [&str; ROWS] = [
@@ -42,6 +43,7 @@ const KEYS: [&str; ROWS] = [
     "gap",
     "gap_out",
     "rounding",
+    "fullscreen",
     "dim_modal",
     "dim_strength",
     "header",
@@ -58,6 +60,7 @@ const LABELS: [&str; ROWS] = [
     "Gap between windows",
     "Gap to the screen edge",
     "Rounded corners",
+    "When an app goes fullscreen",
     "Dim behind dialogs",
     "Dim strength",
     "Window header",
@@ -76,6 +79,7 @@ fn what_of(row: usize) -> &'static str {
         R_GAP => "space between two tiles",
         R_GAP_OUT => "space between the tiles and the edge of the screen",
         R_ROUNDING => "corner radius of every window that isn't fullscreen",
+        R_FULLSCREEN => "the app lays itself out fullscreen; its window keeps its place, or covers the screen",
         R_DIM => "a window darkens while its modal dialog is open",
         R_DIM_STRENGTH => "how dark that window gets",
         R_HEADER => "the bar with folder, git, notes and agent: on the window's top edge, or always above it",
@@ -149,6 +153,7 @@ fn value(l: &Look, row: usize) -> Json {
         R_GAP => json!(l.gap),
         R_GAP_OUT => json!(l.gap_out),
         R_ROUNDING => json!(l.rounding),
+        R_FULLSCREEN => json!(l.fullscreen),
         R_DIM => json!(l.dim_modal),
         R_DIM_STRENGTH => json!(l.dim_strength),
         R_HEADER => json!(l.header),
@@ -223,6 +228,10 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
         R_DIM_STRENGTH => {
             let s = if big { 0.25 } else { 0.05 };
             json!(((l.dim_strength + s * d as f64).clamp(0.0, 1.0) * 100.0).round() / 100.0)
+        }
+        R_FULLSCREEN => {
+            let at = FULLSCREEN_MODES.iter().position(|x| *x == l.fullscreen).unwrap_or(0) as i64;
+            json!(FULLSCREEN_MODES[(at + d).rem_euclid(FULLSCREEN_MODES.len() as i64) as usize])
         }
         R_HEADER => {
             let at = HEADER_MODES.iter().position(|x| *x == l.header).unwrap_or(0) as i64;
@@ -360,7 +369,7 @@ pub fn state(app: &App) -> Json {
         "look": { "layout": l.layout, "single": l.single, "single_min_aspect": l.single_min_aspect,
                   "single_margin": l.single_margin, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
                   "dim_strength": l.dim_strength, "header": l.header, "header_hold_ms": l.header_hold_ms,
-                  "header_zone": l.header_zone, "fade": l.fade, "fade_ms": l.fade_ms },
+                  "header_zone": l.header_zone, "fullscreen": l.fullscreen, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
         "input": crate::setup_wminput::state(app),
     })
@@ -390,6 +399,8 @@ fn shown(l: &Look, row: usize) -> String {
         R_GAP | R_GAP_OUT | R_ROUNDING | R_SINGLE_MARGIN => format!("{} px", value(l, row)),
         R_DIM_STRENGTH => format!("{} %", (l.dim_strength * 100.0).round()),
         R_FADE_MS => format!("{} ms", l.fade_ms),
+        R_FULLSCREEN if l.fullscreen == "pseudo" => "keeps its place".into(),
+        R_FULLSCREEN => "covers the screen".into(),
         R_HEADER if l.header == "hover" => "on the top edge".into(),
         R_HEADER => "always above".into(),
         R_HEADER_HOLD => format!("{:.1} s", l.header_hold_ms as f64 / 1000.0),
@@ -480,6 +491,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         ),
         R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
+        R_FULLSCREEN => (
+            "Keeps its place: alone on a workspace the single window's size, else its tile. Games, X windows and rules cover the screen.",
+            "Super+F covers the screen · Super+Shift+F keeps the place",
+        ),
         R_HEADER | R_HEADER_HOLD | R_HEADER_ZONE => (
             "On the top edge: the bar lies over the window's top while shown and takes no room; always: above the window.",
             "Hold 0 … 15 s · Shift+←→ big steps · Setup → Desktop turns the bars off",

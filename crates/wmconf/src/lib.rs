@@ -231,10 +231,18 @@ pub struct Look {
     pub header_hold_ms: u32,
     /// "hover": how many pixels of a window's top edge show its header.
     pub header_zone: u32,
+    /// What an app's fullscreen request does: "pseudo" tells the app it is fullscreen while the
+    /// window keeps the place its layout gives it (alone on a workspace that is the single
+    /// window's size); "real" covers the monitor. Games, X windows and window rules with
+    /// fullscreen = true always get real fullscreen.
+    pub fullscreen: String,
 }
 
 /// `[look] header` values.
 pub const HEADER_MODES: &[&str] = &["hover", "always"];
+
+/// `[look] fullscreen` values.
+pub const FULLSCREEN_MODES: &[&str] = &["pseudo", "real"];
 
 impl Look {
     /// `single` as width / height; None: off.
@@ -274,6 +282,7 @@ impl Default for Look {
             header: "hover".into(),
             header_hold_ms: 3000,
             header_zone: 6,
+            fullscreen: "pseudo".into(),
         }
     }
 }
@@ -648,6 +657,9 @@ impl WmConfig {
         }
         if !HEADER_MODES.contains(&self.look.header.as_str()) {
             return err(format!("[look]: header {:?} is none of {}", self.look.header, HEADER_MODES.join(", ")));
+        }
+        if !FULLSCREEN_MODES.contains(&self.look.fullscreen.as_str()) {
+            return err(format!("[look]: fullscreen {:?} is none of {}", self.look.fullscreen, FULLSCREEN_MODES.join(", ")));
         }
         if self.look.header_hold_ms > 60_000 {
             return err(format!("[look]: header_hold_ms {} is above 60000", self.look.header_hold_ms));

@@ -183,6 +183,7 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
     if w.placed {
         let id = w.id;
         wm.windows_dirty.insert(id);
+        wm.pseudo_became_game(id);
         crate::proto::changed(wm);
     }
 }

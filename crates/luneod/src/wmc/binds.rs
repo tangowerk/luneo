@@ -24,6 +24,8 @@ pub(super) enum Cmd {
     Fullscreen(u32),
     /// Hyprland's fullscreen mode maximized: fills the workspace's tiling area (set_maximized).
     Maximize(u32),
+    /// Pseudo fullscreen: the app hears fullscreen, the window keeps its place (set_pseudo_fullscreen, v21).
+    Pseudo(u32),
     /// Push-to-talk (`luneo = "dictate start|ai <keysym>"`): run here, not through the CLI, so the
     /// recording exists before luneo-wm's bind_released for the same key can arrive.
     Dictate { hold: String, ai: bool },
@@ -79,6 +81,7 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
         "window.float" => Cmd::Float(float_state(s("action"))),
         "window.fullscreen" if s("mode").is_none_or(|m| m == "fullscreen") => Cmd::Fullscreen(2),
         "window.fullscreen" if s("mode") == Some("maximized") => Cmd::Maximize(2),
+        "window.fullscreen" if s("mode") == Some("pseudo") => Cmd::Pseudo(2),
         "window.swap" => match s("direction") {
             Some(d @ ("l" | "r" | "u" | "d")) => Cmd::Swap(d.into()),
             _ => return None,
@@ -358,7 +361,8 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
         Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),
         Cmd::Maximize(state) if wm.version() >= 5 => wm.set_maximized(0, state),
-        Cmd::Float(_) | Cmd::Fullscreen(_) | Cmd::Maximize(_) => {}
+        Cmd::Pseudo(state) if wm.version() >= 21 => wm.set_pseudo_fullscreen(0, state),
+        Cmd::Float(_) | Cmd::Fullscreen(_) | Cmd::Maximize(_) | Cmd::Pseudo(_) => {}
         Cmd::Dictate { ref hold, ai } => {
             let seq_before = crate::dictate::seq(app);
             let sig = st.keys.get(&id).and_then(|k| dictation_sig(&cmd, *k));
@@ -436,6 +440,8 @@ mod tests {
         assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Fullscreen(2)));
         let t: toml::Table = toml::from_str("mode = \"maximized\"").unwrap();
         assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Maximize(2)));
+        let t: toml::Table = toml::from_str("mode = \"pseudo\"").unwrap();
+        assert_eq!(dsp_cmd("window.fullscreen", Some(&toml::Value::Table(t))), Some(Cmd::Pseudo(2)));
         assert_eq!(parse_button("SUPER + mouse:272"), Some((SUPER, 272)));
         assert_eq!(parse_button("SUPER + SHIFT + mouse:273"), Some((SUPER | SHIFT, 273)));
         assert_eq!(parse_button("SUPER + Q"), None);

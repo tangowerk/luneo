@@ -70,7 +70,7 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -94,6 +94,8 @@ pub struct Window {
     pub game: bool,
     /// luneo-wm shows its header above it (window_flags bit 32, v19, R3).
     pub header: bool,
+    /// Pseudo fullscreen: the app is fullscreen, the window at its place (window_flags bit 64, v21, P1).
+    pub pseudo: bool,
 }
 
 #[derive(Default)]
@@ -178,6 +180,7 @@ const FLAG_MAXIMIZED: u32 = 4;
 const FLAG_MINIMIZED: u32 = 8;
 const FLAG_GAME: u32 = 16;
 const FLAG_HEADER: u32 = 32;
+const FLAG_PSEUDO: u32 = 64;
 
 /// A window's states from its window_flags.
 fn apply_flags(w: &mut Window, flags: u32) {
@@ -187,6 +190,7 @@ fn apply_flags(w: &mut Window, flags: u32) {
     w.minimized = flags & FLAG_MINIMIZED != 0;
     w.game = flags & FLAG_GAME != 0;
     w.header = flags & FLAG_HEADER != 0;
+    w.pseudo = flags & FLAG_PSEUDO != 0;
 }
 
 /// Whether the window with this address (`0x<id>`) is minimized.
@@ -520,7 +524,7 @@ pub fn state(app: &App) -> Json {
             "id": w.id, "app_id": w.app_id, "title": w.title, "pid": w.pid, "workspace": w.workspace,
             "at": [w.place.0, w.place.1], "size": [w.place.2, w.place.3],
             "floating": w.floating, "fullscreen": w.fullscreen,
-            "maximized": w.maximized, "minimized": w.minimized,
+            "maximized": w.maximized, "minimized": w.minimized, "pseudo_fullscreen": w.pseudo,
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "workspace": st.focus.1},
         "map": st.map,

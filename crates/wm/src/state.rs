@@ -774,11 +774,11 @@ impl XdgShellHandler for Wm {
         self.set_minimized(id, 1);
     }
 
-    /// Fullscreen on the one output there is (W5 picks the output asked for).
+    /// Fullscreen on the output its workspace lies on, or pseudo fullscreen (pseudofs.rs).
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
-        let was = self.win(id).is_some_and(|w| w.fullscreen);
-        self.set_fullscreen(id, 1);
+        let was = self.win(id).is_some_and(|w| w.fullscreen || w.pseudo_fs);
+        self.app_fullscreen(id, true);
         // Already fullscreen (or not placed yet with the configure sent): answer with the state.
         if was && surface.is_initial_configure_sent() {
             surface.send_configure();
@@ -787,8 +787,8 @@ impl XdgShellHandler for Wm {
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
-        let was = self.win(id).is_some_and(|w| w.fullscreen || w.want_fullscreen);
-        self.set_fullscreen(id, 0);
+        let was = self.win(id).is_some_and(|w| w.fullscreen || w.want_fullscreen || w.pseudo_fs);
+        self.app_fullscreen(id, false);
         if !was && surface.is_initial_configure_sent() {
             surface.send_configure();
         }
@@ -831,6 +831,7 @@ impl Wm {
             float_size: None,
             fullscreen: false,
             want_fullscreen: false,
+            pseudo_fs: false,
             maximized: false,
             urgent: false,
             minimized: false,

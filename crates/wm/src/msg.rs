@@ -56,6 +56,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   try-bind 'SUPER + W' [FLAGS]  bind the keys for this client (set_bind_flags FLAGS, 8:
                         release), press them as `key` does, print the binding events it heard
   maximize ID 0|1|2     maximized off / on / toggle (ID 0: focused)
+  pseudo ID 0|1|2       pseudo fullscreen off / on / toggle (ID 0: focused)
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
                         when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
@@ -117,7 +118,7 @@ struct Window {
     floating: bool,
     fullscreen: bool,
     urgent: bool,
-    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game, 32 header.
+    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game, 32 header, 64 pseudo fullscreen.
     flags: u32,
     /// window_handle (v16): what apps pass to the portals as its parent_window.
     handles: Vec<String>,
@@ -663,6 +664,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
             }
         }
         "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
+        "pseudo" => wm.set_pseudo_fullscreen(num(a(1))?, num(a(2))?),
         "minimize" => wm.set_minimized(num(a(1))?, num(a(2))?),
         "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
         "focus-quiet" => wm.focus_window_quiet(num(a(1))?),

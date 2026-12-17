@@ -73,8 +73,8 @@ pub struct Bound {
 }
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
-/// v19 window headers, R3).
-pub const VERSION: u32 = 20;
+/// v19 window headers, R3; v21 pseudo fullscreen, P1).
+pub const VERSION: u32 = 21;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -230,6 +230,8 @@ pub const FLAG_MINIMIZED: u32 = 8;
 pub const FLAG_GAME: u32 = 16;
 /// A header is shown above it (set_header, v19, R3).
 pub const FLAG_HEADER: u32 = 32;
+/// Pseudo fullscreen (set_pseudo_fullscreen, v21, P1).
+pub const FLAG_PSEUDO_FULLSCREEN: u32 = 64;
 
 fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
     let mut f = 0;
@@ -240,6 +242,7 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
         (w.minimized, FLAG_MINIMIZED),
         (w.game, FLAG_GAME),
         (wm.header_space(w) > 0, FLAG_HEADER),
+        (w.pseudo_fs, FLAG_PSEUDO_FULLSCREEN),
     ] {
         if on {
             f |= bit;
@@ -464,6 +467,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::SetMaximized { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_maximized(id, state);
+            }
+            R::SetPseudoFullscreen { window, state } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.set_pseudo_fullscreen(id, state);
             }
             R::DisableOutput { name, state } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::outputs_any() {

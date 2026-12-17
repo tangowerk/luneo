@@ -38,6 +38,7 @@ mod msgseats;
 mod outputs;
 mod privileged;
 mod proto;
+mod pseudofs;
 mod rules;
 mod scanfb;
 mod screens;

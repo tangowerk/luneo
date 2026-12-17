@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="20">
+  <interface name="luneo_wm_v1" version="21">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -483,6 +483,20 @@
       <arg name="height" type="uint"/>
     </request>
 
+    <request name="set_pseudo_fullscreen" since="21">
+      <description summary="the app hears fullscreen, the window keeps its place (P1)">
+        state: 0 off, 1 on, 2 toggle. window 0: the focused one. The window keeps the place its
+        layout gives it (alone on a workspace the single window's size, among others its tile, a
+        floating one its size) while xdg_toplevel's state says fullscreen, so the app lays itself
+        out as it does fullscreen. A real fullscreen window steps back into its place; set_fullscreen
+        on a pseudo one makes it real. Apps' own fullscreen requests get it by [look] fullscreen =
+        "pseudo" (games, X windows and rules with fullscreen = true get real fullscreen). X windows
+        ignore it. window_flags tells (bit 64).
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="state" type="uint"/>
+    </request>
+
     <event name="workspace">
       <description summary="a workspace appeared or changed">
         output: the connector of the monitor it lies on (its home's, or, while that monitor is
@@ -603,7 +617,8 @@
     <event name="window_flags" since="7">
       <description summary="a window's states as bits, sent after its window event (A-10)">
         flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 its content type says game
-        (wp-content-type, W10b), 32 a header is shown above it (set_header, v19); later versions
+        (wp-content-type, W10b), 32 a header is shown above it (set_header, v19), 64 pseudo
+        fullscreen (set_pseudo_fullscreen, v21); later versions
         may add bits.
         Comes with every window event to v7 clients (window_state and window_urgent still come
         too).
