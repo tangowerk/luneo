@@ -62,7 +62,9 @@ hardware is untested. Expect rough edges and say what breaks in an issue.
 Wayland sessions (greetd, SDDM, GDM …) and a Vulkan GPU driver (`vulkan-radeon`,
 `vulkan-intel` or `nvidia-utils`; software Vulkan is not enough). luneo is its own session
 ("luneo" at the login screen); it does not run inside Plasma, GNOME or Hyprland. Releases up
-to 0.2 ran on Hyprland; `main` and the `-git` package are the luneo-wm session.
+to 0.2 ran on Hyprland; from 0.3 on luneo brings its own compositor, luneo-wm. Coming from 0.2:
+your luneo.toml is carried over on the first start (backups next to it), see
+[the 0.3.0 notes](docs/release-notes/v0.3.0.md).
 
 luneo is not in the AUR; the package recipes live in this repository.
 

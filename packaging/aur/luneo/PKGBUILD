@@ -1,22 +1,25 @@
 # Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
 pkgname=luneo
 _pkgname=luneo
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
-pkgdesc='Desktop layer for Hyprland: panel, notifications, lock screen, capture, agents (daemon + CLI)'
+pkgdesc='Wayland desktop with its own compositor: panel, notifications, lock screen, capture, agents'
 arch=(x86_64)
 url='https://github.com/tangowerk/luneo'
 license=(GPL-3.0-only)
-# Linked: dbus … opus, libgcc, glibc. Loaded or run at runtime (namcap can't see them):
-# vulkan-icd-loader + a driver, hyprland, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
+# Linked: dbus … opus, libgcc, glibc; luneo-wm: libinput, libseat (seatd), libdrm, libgbm (mesa), libEGL (libglvnd), libgudev.
+# Loaded or run at runtime (namcap can't see them):
+# vulkan-icd-loader + a driver, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
 # the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
-  vulkan-icd-loader vulkan-driver hyprland upower polkit glib2 bash
+  libinput libgudev seatd libdrm mesa libglvnd xdg-desktop-portal pipewire
+  vulkan-icd-loader vulkan-driver upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
-makedepends=(git cargo shaderc clang pkgconf seatd libinput libdrm mesa wayland)
+makedepends=(git cargo shaderc clang pkgconf)
 optdepends=(
+  'xorg-xwayland: X11 apps (Steam, games) in the luneo session'
   'udisks2: mount USB sticks and SD cards'
   'power-profiles-daemon: power profile per power source'
   'networkmanager: network mode, wired check'
@@ -30,10 +33,10 @@ optdepends=(
   'mpv-mpris: music in the media row and media keys'
   'yt-dlp: music mode search'
   'fprintd: fingerprint in the lock screen and polkit dialog'
-  'hyprsunset: nightlight when Hyprland'"'"'s colour control is taken'
   'claude-code: the panel AI and agent awareness through Claude Code'
   'fastflowlm: dictation, speech to text on the NPU (luneo-stt.service)'
   'poppler: PDFs shown in the chats media viewer (pdftoppm)'
+  'xdg-desktop-portal-gtk: file chooser and the other portals luneo does not serve, in the luneo session'
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
 )
 conflicts=(luneo-git)
@@ -57,12 +60,28 @@ build() {
   cargo build --frozen --profile dist --workspace
 }
 
+check() {
+  cd "$_pkgname"
+  # The packaged luneo-lock must not carry the test guest's fake password path (W6).
+  scripts/check-lock-release.sh target/dist/luneo-lock target/dist/luneo-wm
+  # Nor a guest-only switch that opens capture, clipboard, lock or virtual input to every client.
+  scripts/check-test-switches-release.sh target/dist/luneo-wm target/dist/luneod
+}
+
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm luneo-cast; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
+  # The luneo session (luneo-wm as the compositor, W5).
+  install -Dm755 contrib/session/luneo-session "$pkgdir/usr/bin/luneo-session"
+  install -Dm644 contrib/session/luneo.desktop "$pkgdir/usr/share/wayland-sessions/luneo.desktop"
+  install -Dm644 contrib/session/luneo-wm.service "$pkgdir/usr/lib/systemd/user/luneo-wm.service"
+  install -Dm644 contrib/session/luneo-wm-shutdown.target "$pkgdir/usr/lib/systemd/user/luneo-wm-shutdown.target"
+  # luneo's portal backend (luneod on luneo-wm, W7) for XDG_CURRENT_DESKTOP=luneo.
+  install -Dm644 contrib/portal/luneo.portal "$pkgdir/usr/share/xdg-desktop-portal/portals/luneo.portal"
+  install -Dm644 contrib/portal/luneo-portals.conf "$pkgdir/usr/share/xdg-desktop-portal/luneo-portals.conf"
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
   install -Dm644 contrib/systemd/luneo-stt.service "$pkgdir/usr/lib/systemd/user/luneo-stt.service"
 

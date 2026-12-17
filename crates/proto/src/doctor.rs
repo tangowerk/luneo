@@ -227,17 +227,28 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     let enabled = unit(&["is-enabled", "luneod.service"]);
     let active = unit(&["is-active", "luneod.service"]);
     let dev = unit(&["is-active", "luneod-dev.service"]) == "active";
+    // luneo-wm.service wants luneod.service, so the session starts it without an `enable` (fresh package installs).
+    let by_wm = unit(&["show", "luneo-wm.service", "-p", "Wants", "--value"]).split_whitespace().any(|w| w == "luneod.service");
+    let starts = enabled == "enabled" || by_wm;
     push(
         "luneod",
         "Core",
         "luneod service",
         "starts luneo with the luneo session",
-        if enabled == "enabled" || dev { Level::Ok } else { Level::Missing },
-        if dev { "luneod-dev runs (development)".into() } else if enabled == "enabled" { format!("enabled, {active}") } else { "not enabled: systemctl --user enable --now luneod".into() },
+        if starts || dev { Level::Ok } else { Level::Missing },
+        if dev {
+            "luneod-dev runs (development)".into()
+        } else if enabled == "enabled" {
+            format!("enabled, {active}")
+        } else if by_wm {
+            format!("started by the luneo session, {active}")
+        } else {
+            "not enabled: systemctl --user enable --now luneod".into()
+        },
         None,
     );
     // Why luneod isn't there (B-132: doctor said nothing when it mattered most).
-    if daemon.is_none() && session == Session::LuneoWm && !dev && enabled == "enabled" {
+    if daemon.is_none() && session == Session::LuneoWm && !dev && starts {
         let why = crate::spawn::command("journalctl")
             .args(["--user", "-u", "luneod.service", "-n", "30", "-o", "cat", "--no-pager"])
             .stderr(Stdio::null())

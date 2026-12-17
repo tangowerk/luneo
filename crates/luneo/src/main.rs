@@ -338,6 +338,32 @@ fn launch_direct(args: &[String]) -> ExitCode {
     }
 }
 
+/// `luneo restart-wm` without luneod: what luneod's system.restart_wm does (luneo-session's marker,
+/// then stop luneo-wm.service; luneo-session starts the session again without the greeter).
+fn restart_wm_direct(yes: bool) -> ExitCode {
+    if !yes {
+        eprintln!("luneo: luneod isn't running. `luneo restart-wm --yes` restarts luneo-wm directly (closes every app).");
+        return ExitCode::from(3);
+    }
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        eprintln!("luneo: no XDG_RUNTIME_DIR");
+        return ExitCode::FAILURE;
+    };
+    if let Err(e) = std::fs::write(std::path::Path::new(&dir).join("luneo-session-restart"), b"") {
+        eprintln!("luneo: {e}");
+        return ExitCode::FAILURE;
+    }
+    eprintln!("luneo: luneod isn't running; restarting luneo-wm directly");
+    match std::process::Command::new("systemctl").args(["--user", "--no-block", "stop", "luneo-wm.service"]).status() {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -390,6 +416,11 @@ fn main() -> ExitCode {
     // doesn't come up must not leave the user without a terminal).
     if args[0] == "launch" && !dry_run && Conn::open().is_err() {
         return launch_direct(&args[1..]);
+    }
+    // luneod refuses to start while an older luneo-wm runs (it binds exactly its luneo_wm_v1 version):
+    // the restart that fixes that must not need luneod.
+    if args[0] == "restart-wm" && !dry_run && Conn::open().is_err() {
+        return restart_wm_direct(yes);
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);
