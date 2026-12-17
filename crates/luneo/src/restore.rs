@@ -1,21 +1,17 @@
 //! `luneo uninstall`: takes luneo out of this desktop.
 //!
 //! Undoes what luneo changed outside its own files (docs/system-requirements.md): luneod stopped
-//! and disabled (its stop hook drops the runtime key binds), `~/.config/hypr/hyprland.lua` back
-//! from its oldest `hyprland.lua.luneo-bak-*` (luneo's loader of the generated `luneo.lua`), the
-//! app theme includes/links removed from terminal, btop and Neovim configs, the GTK settings
-//! luneo found before its first theme, luneo's copy of Hyprland's window shader (focus effects),
-//! toolkit accessibility (agents) and luneo's hook and status line in Claude Code's settings.
-//! Root parts (helpers, polkit actions, the PAM file) are listed with how to remove them.
-//! Binaries, luneo.toml, luneo's state and the backups stay. Works from a TTY (Hyprland is
-//! reached via `--instance`). Edited files are saved first as `<file>.luneo-restore-<time>`.
+//! and disabled, the app theme includes/links removed from terminal, btop and Neovim configs, the
+//! GTK settings luneo found before its first theme, toolkit accessibility (agents) and luneo's hook
+//! and status line in Claude Code's settings. Root parts (helpers, polkit actions, the PAM file)
+//! are listed with how to remove them. Binaries, luneo.toml, luneo's state and the backups stay.
+//! Works from a TTY. Edited files are saved first as `<file>.luneo-restore-<time>`.
+//! (The Hyprland half — loader, shader copy, reload — went with W9-2: luneo 0.2 stopped writing them.)
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-/// hyprland.lua since M12a: luneo's loader of the generated luneo.lua (hyprconf::LOADER_MARKER).
-const LOADER_MARKER: &str = "-- luneo: generated Hyprland config";
 /// Rendered app theme files (M8d); includes, imports and links pointing here are luneo's.
 const APPTHEME_DIR: &str = "/luneo/theme/";
 /// The comment Setup → System writes above an include line (setup_system.rs).
@@ -24,8 +20,6 @@ const INCLUDE_COMMENT: &str = "# luneo's colours (luneo uninstall removes this l
 const CSS_INCLUDE_COMMENT: &str = "/* luneo's colours (luneo uninstall removes this line) */";
 /// The line above each key luneod sets in gtk-{3,4}.0/settings.ini (apptheme/gtkini.rs `MARKER`).
 const INI_MARKER: &str = "# luneo's colours (luneo uninstall removes this line)";
-/// Marker of luneo's shader copy (focusfx::MARKER).
-const SHADER_MARKER: &str = "// luneo: generated, do not edit";
 /// GTK keys luneo sets on a theme switch (apptheme.rs); their values before the first one are
 /// kept as `gtk_orig` in apptheme.json.
 pub const GTK_KEYS: [&str; 3] = ["color-scheme", "gtk-theme", "accent-color"];
@@ -87,20 +81,6 @@ fn unit_state(args: &[&str]) -> String {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default()
-}
-
-/// hyprctl for the running Hyprland, also from a TTY (no HYPRLAND_INSTANCE_SIGNATURE there).
-fn hyprctl(args: &[&str]) -> Result<(), String> {
-    let mut c = Command::new("hyprctl");
-    if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
-        c.args(["--instance", "0"]);
-    }
-    let out = c.args(args).output().map_err(|e| format!("hyprctl: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if !out.status.success() || text.trim_start().starts_with("error") {
-        return Err(format!("hyprctl: {}", text.trim()));
-    }
-    Ok(())
 }
 
 fn write_with_backup(path: &Path, text: &str, ts: &str) -> Result<(), String> {
@@ -173,7 +153,7 @@ fn unquote(v: &str) -> &str {
 fn root_notes(notes: &mut Vec<String>) {
     let packaged = Command::new("pacman").args(["-Qqo", "/usr/bin/luneod"]).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
     if packaged {
-        notes.push("installed as a package: `sudo pacman -R luneo` then removes the binaries, root helpers, polkit actions and the PAM file (not -Rs: that also removes Hyprland if it came with luneo)".into());
+        notes.push("installed as a package: `sudo pacman -R luneo` then removes the binaries, root helpers, polkit actions and the PAM file".into());
         return;
     }
     let local = Path::new("/usr/local/lib/luneo");
@@ -198,7 +178,6 @@ fn plan() -> (Vec<Step>, Vec<String>) {
     let mut notes: Vec<String> = Vec::new();
     let ts = stamp();
     let cfg = config_dir();
-    let mut hypr_reload = false;
 
     let enabled = unit_state(&["is-enabled", "luneod.service"]);
     let active = unit_state(&["is-active", "luneod.service", "luneod-dev.service"]);
@@ -210,31 +189,7 @@ fn plan() -> (Vec<Step>, Vec<String>) {
                 systemctl_user(&["disable", "--now", "luneod.service"])
             }),
         });
-        notes.push("the panel, lock screen, idle, notifications and polkit dialog came from luneod: start your own (e.g. hypridle, mako, a polkit agent) from hyprland.lua".into());
-    }
-
-    // Hyprland config (M12a): the loader goes, the user's own file comes back.
-    let main = cfg.join("hypr/hyprland.lua");
-    if std::fs::read_to_string(&main).is_ok_and(|t| t.contains(LOADER_MARKER)) {
-        hypr_reload = true;
-        match oldest_backup(&main).and_then(|b| std::fs::read_to_string(&b).ok().map(|t| (b, t))) {
-            Some((b, text)) => {
-                let ts = ts.clone();
-                let path = main.clone();
-                steps.push(Step {
-                    what: format!("{}: back to {}", main.display(), b.display()),
-                    run: Box::new(move || write_with_backup(&path, &text, &ts)),
-                });
-            }
-            None => {
-                let aside = PathBuf::from(format!("{}.luneo-restore-{ts}", main.display()));
-                let path = main.clone();
-                steps.push(Step {
-                    what: format!("{}: luneo's loader moved aside (no backup: Hyprland writes its default config)", main.display()),
-                    run: Box::new(move || std::fs::rename(&path, &aside).map_err(|e| e.to_string())),
-                });
-            }
-        }
+        notes.push("the panel, lock screen, idle, notifications and polkit dialog came from luneod: the luneo session needs it, pick another session at login".into());
     }
 
     // App theming (M8d, B-088): include lines and imports of luneo's rendered files.
@@ -263,7 +218,7 @@ fn plan() -> (Vec<Step>, Vec<String>) {
         let ts = ts.clone();
         steps.push(Step { what, run: Box::new(move || write_with_backup(&file, &text, &ts)) });
     }
-    for name in ["btop/themes/current.theme", "nvim/lua/plugins/theme.lua", "hypr/luneo/theme.lua"] {
+    for name in ["btop/themes/current.theme", "nvim/lua/plugins/theme.lua"] {
         let file = cfg.join(name);
         let Ok(cur) = std::fs::read_link(&file) else { continue };
         if !cur.to_string_lossy().contains(APPTHEME_DIR) {
@@ -305,18 +260,6 @@ fn plan() -> (Vec<Step>, Vec<String>) {
         None if applied.get("gtk").is_some() => notes.push("GTK colour scheme/theme/accent stay as luneo's theme left them (values from before weren't kept)".into()),
         None => {}
     }
-    // Focus effects (B-099): luneo's shader copy.
-    let shader = cfg.join("hypr/shaders/surface.frag");
-    if std::fs::read_to_string(&shader).is_ok_and(|t| t.contains(SHADER_MARKER)) {
-        steps.push(Step {
-            what: format!("remove luneo's window shader {}", shader.display()),
-            run: Box::new(move || {
-                std::fs::remove_file(&shader).map_err(|e| e.to_string())?;
-                let _ = hyprctl(&["reloadshaders"]);
-                Ok(())
-            }),
-        });
-    }
     // Agent accessibility (M8h): toolkit accessibility, only if luneod switched it on.
     let marker = state_dir().join("luneo/a11y-enabled");
     if marker.exists() {
@@ -337,15 +280,6 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             what: format!("remove the MCP server luneo ({cmd}) from Claude Code"),
             run: Box::new(|| quiet(Command::new("claude").args(["mcp", "remove", "-s", "user", "luneo"]))),
         });
-    }
-    if hypr_reload {
-        // No Hyprland running (uninstall from a TTY or ssh after logging out): its next start
-        // reads the restored config, nothing to fix by hand.
-        let reload = || match hyprctl(&["reload"]) {
-            Err(e) if e.contains("no such instance") => Ok(()),
-            r => r,
-        };
-        steps.push(Step { what: "reload Hyprland".into(), run: Box::new(reload) });
     }
     root_notes(&mut notes);
     (steps, notes)
@@ -413,7 +347,7 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
     if steps.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("luneo.toml, luneo's state, the backups and the generated ~/.config/hypr/luneo.lua (no longer loaded) stay.");
+    println!("luneo.toml, luneo's state and the backups stay.");
     if dry_run {
         println!("(dry run: nothing changed; afterwards: {})", back_line(source_checkout(std::env::current_exe().ok().as_deref()).as_deref()).trim_start_matches("Done. "));
         return ExitCode::SUCCESS;

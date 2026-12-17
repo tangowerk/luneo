@@ -58,15 +58,15 @@ Helper paths: luneod tries `/usr/lib/luneo` (package) before `/usr/local/lib/lun
 ## Changes to other programs' configs in the user's home
 
 - Hyprland files (luneo ≤ 0.2; no longer written since W9): the `hyprland.lua`
-  loader (table below) and `~/.config/hypr/shaders/surface.frag` (focus effects). `luneo
-  uninstall` still puts the user's own `hyprland.lua` back and removes the shader if luneo wrote it.
+  loader and `~/.config/hypr/shaders/surface.frag` (focus effects). Since 0.3 (W9-2) `luneo
+  uninstall` leaves them alone: put `~/.config/hypr/hyprland.lua.luneo-bak-*` back by hand if you
+  still use Hyprland.
 
 Also part of the first-login setup / system check (B-095) and of `luneo uninstall` (B-004): each
 is offered (opt-in where it changes behaviour), done by luneo itself, and undone on uninstall.
 
 | What | Needed for | How luneo does it | Undo |
 |---|---|---|---|
-| `~/.config/hypr/hyprland.lua` → loader of the generated `luneo.lua` (luneo ≤ 0.2 only) | Hyprland config (M12a) | no longer written since W9 | `luneo uninstall` restores the backup `hyprland.lua.luneo-bak-*` |
 | `include ~/.local/state/luneo/theme/kitty.conf` in `~/.config/kitty/kitty.conf` (likewise foot/alacritty/ghostty) | app theming (M8d, B-088) | one appended include line | remove that line |
 | GTK settings (gsettings color-scheme, gtk-theme, accent-color) | app theming | applied on theme switch, last value in `apptheme.json` | previous values |
 | `@import` of `~/.local/state/luneo/theme/gtk/gtk-{3,4}.0.css` at the top of `~/.config/gtk-{3,4}.0/gtk.css` | GTK window backgrounds from the theme | luneod adds it when app theming is on (file created if missing, backup otherwise) | remove the comment + import line |

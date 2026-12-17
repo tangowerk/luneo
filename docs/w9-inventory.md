@@ -331,6 +331,9 @@ Each step is its own small commit (or two); none changes behaviour on luneo-wm u
 
 **W9-2 one release later:** drop restore.rs's Hyprland part, doctor `wmconf*` rows fold into
 "Config", (optionally) pre-w8 migration when no supported version predates it.
+Done 2026-12-17 (B-141 step 1): restore.rs without Hyprland, doctor rows → one "Config" row
+(migrations shown only at the start that ran them); pre-w8/pre-w9 migrations stay (KC: upgrades
+from 0.1.x); `config::RETIRED` stays (its keys are from the 2026-12-16 islands change, not W9-1).
 
 ## 7. Biggest risks
 

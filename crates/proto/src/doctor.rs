@@ -204,6 +204,33 @@ pub fn binds_check(w: &serde_json::Value) -> Option<(Level, String)> {
     Some((Level::Ok, d))
 }
 
+/// The "Config" row (W9-2): what is wrong with luneo.toml or its migrations first, else what the
+/// migrations did (one line each), else "read". None without introspection data.
+pub fn config_check(d: &serde_json::Value) -> Option<(Level, String)> {
+    if let Some(hint) = d.pointer("/config/error").and_then(|e| e.as_str()).and_then(wm_rollback_hint) {
+        return Some((Level::Warn, hint));
+    }
+    let w = d.get("wmconf").filter(|w| w.is_object());
+    let mig = w.map(wmconf_check);
+    let binds = d.pointer("/wmconf/w9").and_then(binds_check);
+    let mut warn: Vec<String> = Vec::new();
+    let mut ok: Vec<String> = Vec::new();
+    // A migration is worth a line only at the start that ran it (older ones are history).
+    let ran_now = |p: &str| d.pointer(p).is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()) || v.as_u64().is_some_and(|n| n > 0));
+    for ((level, text), now) in mig.map(|m| (m, ran_now("/wmconf/now"))).into_iter().chain(binds.map(|b| (b, ran_now("/wmconf/w9/now")))) {
+        if level != Level::Ok {
+            warn.push(text);
+        } else if now {
+            ok.push(text);
+        }
+    }
+    if !warn.is_empty() {
+        return Some((Level::Warn, warn.join("; ")));
+    }
+    w?;
+    Some((Level::Ok, if ok.is_empty() { "read".into() } else { ok.join("; ") }))
+}
+
 /// The "Unused settings" row from introspect `.config.dead` ([{key, why}]): None when there are none.
 pub fn dead_keys_check(dead: &serde_json::Value) -> Option<(Level, String)> {
     let a = dead.as_array().filter(|a| !a.is_empty())?;
@@ -274,26 +301,18 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         }
         push("render-path", "Core", "Render path", "how luneod's frames reach the compositor", if dmabuf { Level::Ok } else { Level::Warn }, detail, None);
     }
-    // W8: luneo-wm's own config sections, taken over from [hypr] at luneod's start. An older
-    // luneod (a rollback) rejects the whole file because of them.
-    if let Some(hint) = daemon.and_then(|d| d.pointer("/config/error")).and_then(|e| e.as_str()).and_then(wm_rollback_hint) {
-        push("wmconf-rollback", "Core", "Config for luneo-wm", "monitors, input, look and window rules of the luneo-wm session", Level::Warn, hint, None);
-    }
-    if let Some(w) = daemon.and_then(|d| d.get("wmconf")).filter(|w| w.is_object()) {
-        let (level, detail) = wmconf_check(w);
-        push("wmconf", "Core", "Config for luneo-wm", "monitors, input, look and window rules of the luneo-wm session", level, detail, None);
-    }
-    if let Some((level, detail)) = daemon.and_then(|d| d.pointer("/wmconf/w9")).and_then(binds_check) {
-        push("wmconf-binds", "Core", "Key binds", "your own key binds ([[bind]] in luneo.toml)", level, detail, None);
+    // luneo.toml (W9-2: the W8/W9 migration rows folded into one).
+    if let Some((level, detail)) = daemon.and_then(config_check) {
+        push("config", "Core", "Config", "luneo.toml: monitors, input, look, binds and the rest", level, detail, None);
     }
     if let Some((level, detail)) = daemon.and_then(|d| d.pointer("/config/dead")).and_then(dead_keys_check) {
         push("config-dead", "Core", "Unused settings", "settings this session ignores", level, detail, None);
     }
-    // Binds of Hyprland dispatchers luneo-wm can't run (no luneo_wm_v1 request): said, not dropped silently.
+    // Binds of actions luneo-wm can't run (no luneo_wm_v1 request): said, not dropped silently.
     if let Some(d) = daemon.and_then(|d| d.pointer("/wm/binds_dropped")).and_then(|v| v.as_array()).filter(|a| !a.is_empty()) {
         let names: Vec<&str> = d.iter().filter_map(|x| x.as_str()).collect();
         let detail = format!("{} binds do nothing on luneo-wm (no counterpart yet): {}", names.len(), names.join(", "));
-        push("wm-binds", "Core", "Binds on luneo-wm", "Hyprland key bindings luneo-wm runs", Level::Warn, detail, None);
+        push("wm-binds", "Core", "Binds on luneo-wm", "key binds luneo-wm can't run", Level::Warn, detail, None);
     }
     // Super+Return opens xdg-terminal-exec or the first terminal luneo knows.
     let term = ["xdg-terminal-exec", "kitty", "foot", "ghostty", "alacritty", "wezterm", "konsole", "gnome-terminal", "xterm"].into_iter().find(|t| has(t));
@@ -519,6 +538,22 @@ mod tests {
         assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
+    }
+
+    #[test]
+    fn config_row() {
+        assert!(config_check(&serde_json::json!({})).is_none());
+        assert_eq!(config_check(&serde_json::json!({ "wmconf": {} })).unwrap(), (Level::Ok, "read".into()));
+        let d = serde_json::json!({ "wmconf": { "error": "bad", "w9": { "now": 1, "backup": "/b" } } });
+        assert_eq!(config_check(&d).unwrap(), (Level::Warn, "[hypr] not taken over: bad".into()));
+        let old = serde_json::json!({ "wmconf": { "migrated": ["x"], "now": [], "done_at": "2026-12-14 00:20", "backup": "/a", "w9": { "now": 0, "backup": "/b" } } });
+        assert_eq!(config_check(&old).unwrap(), (Level::Ok, "read".into()));
+        let d = serde_json::json!({ "wmconf": { "migrated": ["x"], "now": ["x"], "w9": { "now": 1, "backup": "/b" } } });
+        let (l, t) = config_check(&d).unwrap();
+        assert_eq!(l, Level::Ok);
+        assert_eq!(t, "1 settings taken over from [hypr]; 1 key binds moved from [[hypr.bind]] to [[bind]] now (backup /b)");
+        let d = serde_json::json!({ "config": { "error": "unknown field `look`" }, "wmconf": {} });
+        assert!(config_check(&d).unwrap().1.contains("luneo.toml.pre-w8"));
     }
 
     #[test]
