@@ -151,6 +151,17 @@ pub struct Gaps {
     pub outer: f64,
 }
 
+/// `[look] single`: a window alone on a very wide screen, centred in an aspect ratio.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Single {
+    /// width / height; 0: off.
+    pub ratio: f64,
+    /// The work area's width / height from which it applies.
+    pub min_aspect: f64,
+    /// px above and below.
+    pub margin: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct Workspace {
     pub id: u32,
@@ -180,6 +191,7 @@ pub struct Workspace {
     /// Its work area's size at the last layout.
     pub view: (i32, i32),
     pub gaps: Gaps,
+    pub single: Single,
 }
 
 impl Workspace {
@@ -201,6 +213,7 @@ impl Workspace {
             origin: (0.0, 0.0),
             view: (0, 0),
             gaps: Gaps::default(),
+            single: Single::default(),
         }
     }
 
@@ -285,10 +298,28 @@ impl Workspace {
         gridsplit::tile(&stack, (i - 1, 1), a, self.gaps.inner)
     }
 
+    /// The only tile on a very wide work area (`[look] single`): centred in its aspect ratio, as
+    /// high as the area less the margins. None: not that case.
+    pub fn single_rect(&self) -> Option<Rect> {
+        let s = self.single;
+        let a = self.area();
+        if self.tiles.len() != 1 || s.ratio <= 0.0 || a.h <= 0.0 || a.w / a.h < s.min_aspect {
+            return None;
+        }
+        let h = (a.h - 2.0 * s.margin).max(a.h / 2.0);
+        let w = (h * s.ratio).round();
+        if w >= a.w {
+            return None;
+        }
+        Some(Rect { x: a.x + ((a.w - w) / 2.0).round(), y: a.y + ((a.h - h) / 2.0).round(), w, h })
+    }
+
     /// The window's rectangle in the world.
     pub fn rect(&self, win: u32) -> Option<Rect> {
         let i = self.index(win)?;
+        let single = self.single_rect();
         let t = match self.layout {
+            _ if single.is_some() => single?,
             Layout::Master => self.master_tile(i),
             Layout::Grid => {
                 let pos = self.grid_pos(win)?;
@@ -375,6 +406,8 @@ pub struct Workspaces {
     seq: u64,
     /// Gaps (luneo.toml `[look]`).
     pub gaps: Gaps,
+    /// `[look] single`.
+    pub single: Single,
     /// The monitors' strips, top to bottom (desk order).
     pub strips: Vec<Strip>,
     /// The strip workspaces of a monitor that is gone lie on (as guests).
@@ -403,6 +436,7 @@ impl Workspaces {
         let id = self.next_id;
         let mut w = Workspace::new(id, home, slot, self.default_layout);
         w.gaps = self.gaps;
+        w.single = self.single;
         if let Some(s) = self.strips.iter().find(|s| s.key == home) {
             w.view = s.view;
         }
@@ -556,7 +590,7 @@ impl Workspaces {
         }
         let mut guests: Vec<usize> = (0..self.list.len()).filter(|&i| !keys.contains(&self.list[i].home)).collect();
         guests.sort_by_key(|&i| (self.list[i].home.clone(), self.list[i].slot));
-        let gaps = self.gaps;
+        let (gaps, single) = (self.gaps, self.single);
         for (i, w) in self.list.iter_mut().enumerate() {
             let (k, pos) = match keys.iter().position(|key| *key == w.home) {
                 Some(k) => (k, w.slot as usize - 1),
@@ -565,6 +599,7 @@ impl Workspaces {
             let s = &strips[k];
             w.view = s.view;
             w.gaps = gaps;
+            w.single = single;
             let pitch = s.view.0 as f64 * 2.0;
             w.origin = ((pos as f64 * pitch).round(), s.y.round());
             // Dividers made for another grid (a window more or less): equal tiles again.
@@ -911,6 +946,34 @@ mod tests {
         // Directions: the master's right neighbour is in the stack.
         assert!(matches!(s.toward(3, (1, 0)), Some(2 | 1)));
         assert_eq!(s.toward(3, (-1, 0)), None);
+    }
+
+    #[test]
+    fn single_window_on_a_wide_screen() {
+        let wide = |s: &mut Workspaces, view| s.layout(vec![Strip { key: "A".into(), view, y: 0.0 }]);
+        let (mut s, id) = ws(1);
+        s.single = Single { ratio: 1.6, min_aspect: 2.0, margin: 8.0 };
+        // 16:9 (1.78 < 2): the full area as before.
+        wide(&mut s, VIEW);
+        assert_eq!(s.rect(1).unwrap().w, 1600.0);
+        // 3440x1440 (2.39): centred 16:10 at full height less the margins.
+        wide(&mut s, (3440, 1440));
+        let (r, o) = (s.rect(1).unwrap(), s.get(id).unwrap().origin);
+        assert_eq!((r.w, r.h), (2278.0, 1424.0));
+        assert_eq!((r.x + r.w / 2.0, r.y + r.h / 2.0), o);
+        // Every layout does it; a second window tiles as usual; off is off.
+        for l in [Layout::Grid, Layout::Dwindle, Layout::Columns] {
+            s.set_layout(id, l);
+            assert_eq!(s.rect(1).unwrap().w, 2278.0, "{l:?}");
+        }
+        s.add(id, 2);
+        wide(&mut s, (3440, 1440));
+        assert!(s.rect(1).unwrap().w != 2278.0);
+        s.remove(2);
+        s.set_layout(id, Layout::Master);
+        s.single.ratio = 0.0;
+        wide(&mut s, (3440, 1440));
+        assert_eq!(s.rect(1).unwrap().w, 3440.0);
     }
 
     #[test]

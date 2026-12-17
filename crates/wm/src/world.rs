@@ -129,6 +129,11 @@ impl Wm {
         self.ws.home_now = self.active_key.clone();
         let look = &self.conf.cur.look;
         self.ws.gaps = crate::wspaces::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
+        self.ws.single = crate::wspaces::Single {
+            ratio: look.single_ratio().unwrap_or(0.0),
+            min_aspect: look.single_min_aspect,
+            margin: look.single_margin as f64,
+        };
         self.ws.set_default(crate::wspaces::Layout::parse(&look.layout).unwrap_or_default());
         let before = self.ws.list.len();
         self.ws.layout(strips);

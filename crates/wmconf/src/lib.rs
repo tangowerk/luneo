@@ -214,6 +214,32 @@ pub struct Look {
     /// The layout a workspace starts with: master, grid, dwindle or columns (Super+L steps
     /// through them per workspace).
     pub layout: String,
+    /// A window alone on a workspace of a very wide monitor: centred in this aspect ratio
+    /// ("16:10"), as high as the screen allows; "off": it fills the screen.
+    pub single: String,
+    /// From which monitor shape (width / height) `single` applies: 2.0 = ultrawide (21:9 is
+    /// 2.39), a 16:10 or 16:9 screen (1.6 / 1.78) keeps the full width.
+    #[serde(deserialize_with = "number")]
+    pub single_min_aspect: f64,
+    /// Pixels above and below such a window.
+    pub single_margin: u32,
+}
+
+impl Look {
+    /// `single` as width / height; None: off.
+    pub fn single_ratio(&self) -> Option<f64> {
+        ratio(&self.single)
+    }
+}
+
+/// "16:10" / "1.6" as width / height (positive, at most 10); None: "off" or unreadable.
+pub fn ratio(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let r = match s.split_once(':') {
+        Some((w, h)) => w.trim().parse::<f64>().ok()? / h.trim().parse::<f64>().ok()?,
+        None => s.parse::<f64>().ok()?,
+    };
+    (r.is_finite() && r > 0.1 && r <= 10.0).then_some(r)
 }
 
 /// The workspace layouts (`[look] layout`, Super+L in this order).
@@ -231,6 +257,9 @@ impl Default for Look {
             fade: true,
             fade_ms: 170,
             layout: "master".into(),
+            single: "16:10".into(),
+            single_min_aspect: 2.0,
+            single_margin: 8,
         }
     }
 }
@@ -596,6 +625,15 @@ impl WmConfig {
         }
         if !LAYOUTS.contains(&self.look.layout.as_str()) {
             return err(format!("[look]: layout {:?} is none of {}", self.look.layout, LAYOUTS.join(", ")));
+        }
+        if self.look.single.trim() != "off" && self.look.single_ratio().is_none() {
+            return err(format!("[look]: single {:?} is no aspect ratio like \"16:10\" (or \"off\")", self.look.single));
+        }
+        if !(self.look.single_min_aspect.is_finite() && (1.0..=10.0).contains(&self.look.single_min_aspect)) {
+            return err(format!("[look]: single_min_aspect {} is outside 1 … 10", self.look.single_min_aspect));
+        }
+        if self.look.single_margin > MAX_GAP {
+            return err(format!("[look]: single_margin {} is above {MAX_GAP}", self.look.single_margin));
         }
         if !(0.0..=1.0).contains(&self.look.dim_strength) {
             return err(format!("[look]: dim_strength {} is outside 0 … 1", self.look.dim_strength));

@@ -18,19 +18,37 @@ use crate::theme::Theme;
 pub const PAGES: [&str; 3] = ["wmlook", "wmrules", "wminput"];
 
 const R_LAYOUT: usize = 0;
-const R_GAP: usize = 1;
-const R_GAP_OUT: usize = 2;
-const R_ROUNDING: usize = 3;
-const R_DIM: usize = 4;
-const R_DIM_STRENGTH: usize = 5;
-const R_FADE: usize = 6;
-const R_FADE_MS: usize = 7;
-const ROWS: usize = 8;
+const R_SINGLE: usize = 1;
+const R_SINGLE_ASPECT: usize = 2;
+const R_SINGLE_MARGIN: usize = 3;
+const R_GAP: usize = 4;
+const R_GAP_OUT: usize = 5;
+const R_ROUNDING: usize = 6;
+const R_DIM: usize = 7;
+const R_DIM_STRENGTH: usize = 8;
+const R_FADE: usize = 9;
+const R_FADE_MS: usize = 10;
+const ROWS: usize = 11;
 
 /// The `[look]` key of each row.
-const KEYS: [&str; ROWS] = ["layout", "gap", "gap_out", "rounding", "dim_modal", "dim_strength", "fade", "fade_ms"];
+const KEYS: [&str; ROWS] = [
+    "layout",
+    "single",
+    "single_min_aspect",
+    "single_margin",
+    "gap",
+    "gap_out",
+    "rounding",
+    "dim_modal",
+    "dim_strength",
+    "fade",
+    "fade_ms",
+];
 const LABELS: [&str; ROWS] = [
     "Default layout",
+    "One window on a wide screen",
+    "Wide screen from",
+    "Margin above and below",
     "Gap between windows",
     "Gap to the screen edge",
     "Rounded corners",
@@ -43,6 +61,9 @@ const LABELS: [&str; ROWS] = [
 fn what_of(row: usize) -> &'static str {
     match row {
         R_LAYOUT => "the layout a workspace starts with (Super+L changes one workspace's)",
+        R_SINGLE => "a window alone on its workspace stays centred in this shape instead of filling an ultrawide",
+        R_SINGLE_ASPECT => "screens at least this much wider than high count as wide (21:9 = 2.39, 16:9 = 1.78)",
+        R_SINGLE_MARGIN => "space above and below that window",
         R_GAP => "space between two tiles",
         R_GAP_OUT => "space between the tiles and the edge of the screen",
         R_ROUNDING => "corner radius of every window that isn't fullscreen",
@@ -52,6 +73,9 @@ fn what_of(row: usize) -> &'static str {
         _ => "how long a fade takes",
     }
 }
+
+/// The shapes offered for a window alone on a wide screen (the file may hold another).
+const SINGLES: [&str; 6] = ["off", "16:10", "16:9", "3:2", "4:3", "21:9"];
 
 /// The largest corner radius offered (the file may hold more).
 const MAX_ROUNDING: u32 = 40;
@@ -105,6 +129,9 @@ fn look(app: &App) -> &Look {
 fn value(l: &Look, row: usize) -> Json {
     match row {
         R_LAYOUT => json!(l.layout),
+        R_SINGLE => json!(l.single),
+        R_SINGLE_ASPECT => json!(l.single_min_aspect),
+        R_SINGLE_MARGIN => json!(l.single_margin),
         R_GAP => json!(l.gap),
         R_GAP_OUT => json!(l.gap_out),
         R_ROUNDING => json!(l.rounding),
@@ -121,7 +148,10 @@ fn changed(app: &App, row: usize) -> bool {
 
 /// Rows greyed out: the strength while dimming is off, the duration while fading is off.
 fn dim(app: &App, row: usize) -> bool {
-    (row == R_DIM_STRENGTH && !look(app).dim_modal) || (row == R_FADE_MS && !look(app).fade)
+    let single_off = look(app).single_ratio().is_none();
+    (row == R_DIM_STRENGTH && !look(app).dim_modal)
+        || (row == R_FADE_MS && !look(app).fade)
+        || (matches!(row, R_SINGLE_ASPECT | R_SINGLE_MARGIN) && single_off)
 }
 
 pub fn counts(app: &App, nav: &str) -> (usize, usize) {
@@ -159,6 +189,15 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
             let at = LAYOUTS.iter().position(|x| *x == l.layout).unwrap_or(0) as i64;
             json!(LAYOUTS[(at + d).rem_euclid(LAYOUTS.len() as i64) as usize])
         }
+        R_SINGLE => {
+            let at = SINGLES.iter().position(|x| *x == l.single.trim()).map_or(if d > 0 { -1 } else { 0 }, |i| i as i64);
+            json!(SINGLES[(at + d).rem_euclid(SINGLES.len() as i64) as usize])
+        }
+        R_SINGLE_ASPECT => {
+            let s = if big { 0.5 } else { 0.1 };
+            json!(((l.single_min_aspect + s * d as f64).clamp(1.0, 4.0) * 100.0).round() / 100.0)
+        }
+        R_SINGLE_MARGIN => int(l.single_margin, 1, 10, MAX_GAP),
         R_GAP => int(l.gap, 1, 10, MAX_GAP),
         R_GAP_OUT => int(l.gap_out, 1, 10, MAX_GAP),
         R_ROUNDING => int(l.rounding, 1, 5, MAX_ROUNDING),
@@ -291,7 +330,8 @@ pub fn state(app: &App) -> Json {
     let l = look(app);
     json!({
         "selected": LABELS[app.ui.setup.wm.sel.min(ROWS - 1)],
-        "look": { "layout": l.layout, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
+        "look": { "layout": l.layout, "single": l.single, "single_min_aspect": l.single_min_aspect,
+                  "single_margin": l.single_margin, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
                   "dim_strength": l.dim_strength, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
         "input": crate::setup_wminput::state(app),
@@ -316,7 +356,10 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
 fn shown(l: &Look, row: usize) -> String {
     match row {
         R_LAYOUT => crate::palette::layout_label(&l.layout).to_string(),
-        R_GAP | R_GAP_OUT | R_ROUNDING => format!("{} px", value(l, row)),
+        R_SINGLE if l.single_ratio().is_none() => "off · fills the screen".into(),
+        R_SINGLE => format!("{} centred", l.single.trim()),
+        R_SINGLE_ASPECT => format!("{:.2} : 1", l.single_min_aspect),
+        R_GAP | R_GAP_OUT | R_ROUNDING | R_SINGLE_MARGIN => format!("{} px", value(l, row)),
         R_DIM_STRENGTH => format!("{} %", (l.dim_strength * 100.0).round()),
         R_FADE_MS => format!("{} ms", l.fade_ms),
         _ => String::new(),
@@ -339,7 +382,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let nf = num_font(t, t.fs_body);
     // Values right of the longest description.
     let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
-    let row_h = ROW_H + 18.0;
+    // Roomy rows where the page has the height, tighter ones on a small screen (no scrolling).
+    let room = (h - DETAIL_H - 12.0 - 4.0 * SUB_H) / ROWS as f32;
+    let row_h = room.clamp(ROW_H, ROW_H + 18.0);
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
@@ -367,6 +412,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         c.text(lx + 36.0, ly, label, ui(t, t.fs_body, is_sel), if grey { t.muted } else { t.text });
         let what = match row {
             R_DIM_STRENGTH if grey => "no effect while dimming is off",
+            R_SINGLE_ASPECT | R_SINGLE_MARGIN if grey => "no effect while it is off",
             R_FADE_MS if grey => "no effect while fading is off",
             _ => what_of(row),
         };
@@ -393,6 +439,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         R_LAYOUT => (
             "Master and stack, grid, dwindle or scrolling columns; an emptied workspace goes back to it.",
             "←→ change · Super+L steps one workspace through them",
+        ),
+        R_SINGLE | R_SINGLE_ASPECT | R_SINGLE_MARGIN => (
+            "Alone on a workspace of an ultrawide, a window keeps this shape, as high as the screen allows, centred.",
+            "Laptop and 16:9 screens stay as they are · two windows tile as usual",
         ),
         R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
@@ -422,6 +472,10 @@ mod tests {
         let l = Look { dim_strength: 0.98, ..Look::default() };
         assert_eq!(stepped(&l, R_DIM_STRENGTH, 1, true), json!(1.0));
         assert_eq!(stepped(&l, R_DIM, 1, false), json!(false));
+        assert_eq!(stepped(&l, R_SINGLE, 1, false), json!("16:9"));
+        assert_eq!(stepped(&l, R_SINGLE, -1, false), json!("off"));
+        assert_eq!(stepped(&l, R_SINGLE_ASPECT, 1, false), json!(2.1));
+        assert_eq!(stepped(&Look { single: "5:4".into(), ..Look::default() }, R_SINGLE, 1, false), json!("off"));
         // A hand-edited radius above the offered maximum only goes down.
         let l = Look { rounding: 60, ..Look::default() };
         assert_eq!(stepped(&l, R_ROUNDING, 1, false), json!(60));

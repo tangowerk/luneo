@@ -224,6 +224,9 @@ kb_layout = "de"
 gap = 5
 gap_out = 5
 rounding = 15
+single = "16:10"          # a window alone on an ultrawide stays centred in this shape ("off": fills it)
+single_min_aspect = 2.0   # from which screen shape (width / height) that applies
+single_margin = 8
 ```
 
 Binds: luneo's defaults are in `assets/binds.toml` (Super+Space opens the panel); change them
