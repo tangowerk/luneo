@@ -40,7 +40,7 @@ optdepends=(
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
 )
 conflicts=(luneo-git)
-backup=(etc/pam.d/luneo)
+backup=(etc/pam.d/luneo etc/nvidia/nvidia-application-profiles-rc.d/50-luneo-wm.json)
 # makepkg's LTO turns libspa's C shims into LTO objects rust-lld can't link.
 options=(!lto)
 install=luneo.install
@@ -100,6 +100,8 @@ package() {
 
   # Lock screen PAM service, root helpers and their polkit actions (docs/system-requirements.md).
   install -Dm644 pam/luneo "$pkgdir/etc/pam.d/luneo"
+  # NVIDIA: without this profile its GL driver keeps freed buffers, and a compositor holds ~1 GiB of VRAM.
+  install -Dm644 contrib/nvidia/50-luneo-wm.json "$pkgdir/etc/nvidia/nvidia-application-profiles-rc.d/50-luneo-wm.json"
   install -Dm755 contrib/root/net-reset "$pkgdir/usr/lib/luneo/net-reset"
   install -Dm755 contrib/root/browser-color "$pkgdir/usr/lib/luneo/browser-color"
   install -Dm755 contrib/root/battery-threshold "$pkgdir/usr/lib/luneo/battery-threshold"

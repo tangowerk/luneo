@@ -245,6 +245,24 @@ pub fn wm_render_check(text: &str) -> Option<(Level, String)> {
     }
 }
 
+/// Where NVIDIA's driver reads application profiles.
+const NVIDIA_PROFILES: &str = "/etc/nvidia/nvidia-application-profiles-rc.d";
+
+/// The "NVIDIA driver" row: `modeset` is nvidia_drm's parameter ("Y"/"N"), `profile` whether a
+/// profile for luneo-wm is installed (contrib/nvidia/50-luneo-wm.json).
+pub fn nvidia_check(modeset: &str, profile: bool) -> (Level, String) {
+    if modeset.trim() != "Y" {
+        return (Level::Missing, "kernel modesetting is off: add nvidia_drm.modeset=1 to the kernel command line".into());
+    }
+    if !profile {
+        return (
+            Level::Warn,
+            format!("no application profile for luneo-wm in {NVIDIA_PROFILES}: the driver may keep ~1 GiB of VRAM (install contrib/nvidia/50-luneo-wm.json there)"),
+        );
+    }
+    (Level::Ok, "modesetting on, VRAM profile installed".into())
+}
+
 /// The "Unused settings" row from introspect `.config.dead` ([{key, why}]): None when there are none.
 pub fn dead_keys_check(dead: &serde_json::Value) -> Option<(Level, String)> {
     let a = dead.as_array().filter(|a| !a.is_empty())?;
@@ -321,6 +339,15 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         .and_then(|t| wm_render_check(&t))
     {
         push("wm-render", "Core", "Compositor drawing", "how luneo-wm draws the screen", level, detail, None);
+    }
+    // NVIDIA's proprietary driver (B-141): kernel modesetting, and the VRAM profile the package ships.
+    if Path::new("/sys/module/nvidia_drm").exists() {
+        let modeset = std::fs::read_to_string("/sys/module/nvidia_drm/parameters/modeset").unwrap_or_default();
+        let profile = std::fs::read_dir(NVIDIA_PROFILES).ok().is_some_and(|d| {
+            d.filter_map(|e| e.ok()).any(|e| std::fs::read_to_string(e.path()).is_ok_and(|t| t.contains("luneo-wm")))
+        });
+        let (level, detail) = nvidia_check(&modeset, profile);
+        push("nvidia", "Core", "NVIDIA driver", "untested with luneo: reports welcome", level, detail, None);
     }
     // luneo.toml (W9-2: the W8/W9 migration rows folded into one).
     if let Some((level, detail)) = daemon.and_then(config_check) {
@@ -559,6 +586,13 @@ mod tests {
         assert_eq!((l, d.as_str()), (Level::Warn, "luneo-wm settings missing; to take them over again: delete /home/user/.config/luneo/luneo.toml.pre-w8 and restart luneod"));
         assert!(wm_rollback_hint("TOML parse error at line 80, column 1\nunknown field `look`, expected one of `theme`, `hypr`").unwrap().contains("luneo.toml.pre-w8"));
         assert!(wm_rollback_hint("unknown field `bogus`").is_none());
+    }
+
+    #[test]
+    fn nvidia_row() {
+        assert_eq!(nvidia_check("Y\n", true).0, Level::Ok);
+        assert_eq!(nvidia_check("Y\n", false).0, Level::Warn);
+        assert_eq!(nvidia_check("N\n", true).0, Level::Missing);
     }
 
     #[test]

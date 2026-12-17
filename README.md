@@ -68,6 +68,14 @@ to 0.2 ran on Hyprland; from 0.3 on luneo brings its own compositor, luneo-wm. C
 your luneo.toml is carried over on the first start (backups next to it), see
 [the 0.3.0 notes](docs/release-notes/v0.3.0.md).
 
+**NVIDIA** (proprietary driver): untested so far, reports are welcome (an issue with the output
+of `luneo doctor` and `journalctl --user -u luneo-wm -b`). It needs kernel modesetting
+(`nvidia_drm.modeset=1`, the default since driver 560) and a driver with explicit sync (555 or
+newer; older ones flicker). The package installs an application profile
+(`/etc/nvidia/nvidia-application-profiles-rc.d/50-luneo-wm.json`) without which the driver keeps
+about 1 GiB of video memory for the compositor; `luneo doctor` checks both. luneo-wm uses one GPU:
+on a laptop with two, monitors wired to the second GPU stay dark.
+
 luneo is not in the AUR; the package recipes live in this repository.
 
 **Release package**: download the package and its checksums from the
