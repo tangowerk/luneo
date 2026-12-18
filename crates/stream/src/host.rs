@@ -197,7 +197,7 @@ impl Host {
     }
 
     /// One command line from luneod.
-    pub fn command(&self, line: &str) {
+    pub fn command(self: &Arc<Self>, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             eprintln!("luneo-stream: not a command: {line}");
             return;
@@ -218,6 +218,10 @@ impl Host {
                 self.devices.lock().unwrap().remove(id);
             }
             "stop" => self.cancel(v["device"].as_str().unwrap_or("")),
+            "display" => {
+                let (d, o) = (v["device"].as_str().unwrap_or(""), v["output"].as_str().unwrap_or(""));
+                crate::session::display(self.clone(), d, o);
+            }
             c => eprintln!("luneo-stream: unknown command {c:?}"),
         }
     }

@@ -8,12 +8,16 @@
 //! Options: `--state DIR` (identity and paired devices), `--name NAME` (shown on devices),
 //! `--bind ADDR` (default every address; tests: 127.0.0.1), `--no-hevc`.
 
+mod control;
 mod host;
 mod http;
 mod ident;
+mod input;
 mod pair;
+mod rs;
 mod rtsp;
 mod session;
+mod video;
 
 use std::net::IpAddr;
 use std::path::PathBuf;
@@ -56,7 +60,13 @@ fn main() {
     };
     let devices = ident::Devices::load(&state);
     let host = Arc::new(host::Host::new(name, ident, devices, hevc));
-    for r in [http::serve(host.clone(), bind), rtsp::serve(host.clone(), bind)] {
+    for r in [
+        http::serve(host.clone(), bind),
+        rtsp::serve(host.clone(), bind),
+        control::serve(host.clone(), bind),
+        session::serve_video(bind),
+        session::serve_audio(bind),
+    ] {
         if let Err(e) = r {
             host.emit(json!({"event": "failed", "reason": e}));
             eprintln!("luneo-stream: {e}");

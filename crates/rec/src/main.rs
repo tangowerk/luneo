@@ -28,6 +28,7 @@ const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window
 [--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
 [--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off] [--encoder auto|vulkan|vaapi|x264]
+       luneo-rec --output NAME --stream-fd FD [--size WxH] [--fps N] [--codec h264|h265] (frames to FD, `idr` on stdin)
        luneo-rec --preview [--camera DEV|auto]
        luneo-rec --test FILE [h264|h265] [vulkan|vaapi|x264]";
 
@@ -88,6 +89,8 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         camera_on: false,
         camera_rect: [0.76, 0.72, 0.2],
         camera_border: [255, 255, 255],
+        stream_fd: None,
+        size: None,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -142,6 +145,19 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
                 let x = u32::from_str_radix(s.trim_start_matches('#'), 16).map_err(|_| "--camera-border takes RRGGBB")?;
                 opts.camera_border = [(x >> 16) as u8, (x >> 8) as u8, x as u8];
             }
+            "--stream-fd" => {
+                opts.stream_fd = Some(need(v)?.parse().map_err(|_| "--stream-fd takes a number")?);
+                opts.desktop = false;
+            }
+            "--size" => {
+                let s = need(v)?;
+                let (w, h) = s.split_once('x').ok_or("--size takes WxH")?;
+                let (w, h): (u32, u32) = (w.parse().map_err(|_| "--size takes WxH")?, h.parse().map_err(|_| "--size takes WxH")?);
+                if !(64..=8192).contains(&w) || !(64..=8192).contains(&h) {
+                    return Err("--size out of 64..8192".into());
+                }
+                opts.size = Some((w & !1, h & !1));
+            }
             "--max-seconds" => opts.max_secs = Some(need(v)?.parse().map_err(|_| "--max-seconds takes a number")?),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
@@ -151,7 +167,11 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         (None, Some(id)) if crop.is_none() => rec::Source::Window(id),
         _ => return Err(USAGE.into()),
     };
-    opts.path = path.ok_or(USAGE)?.into();
+    opts.path = match (path, opts.stream_fd) {
+        (Some(p), _) => p.into(),
+        (None, Some(_)) => "stream".into(),
+        (None, None) => return Err(USAGE.into()),
+    };
     Ok(opts)
 }
 
@@ -252,6 +272,7 @@ fn record(opts: rec::Opts) -> Result<(), String> {
 fn command(rec: &mut rec::Rec, line: &str) {
     match line {
         "pause" => rec.pause(),
+        "idr" => rec.want_idr = true,
         "resume" => rec.resume(),
         "toggle" => {
             if rec.clock.is_paused() {

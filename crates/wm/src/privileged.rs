@@ -42,6 +42,9 @@ pub fn is_luneod_id(dh: &DisplayHandle, id: &ClientId) -> bool {
 /// luneod's helpers that may capture the screen (W7): its recorder and its screen-cast streams,
 /// started by luneod from beside its own binary.
 const CAPTURE_HELPERS: &[&str] = &["luneo-rec", "luneo-cast"];
+/// luneo-stream (B-183) may have luneo-rec capture for it.
+const STREAM_HOSTS: &[&str] = &["luneo-stream"];
+const STREAM_CAPTURE: &[&str] = &["luneo-rec"];
 
 static NESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -86,7 +89,8 @@ pub fn data_control_any() -> bool {
 }
 
 /// Whether the client may capture the screen: luneod itself, or a child of luneod that runs
-/// exactly luneo-rec or luneo-cast from beside luneod's binary (canonical paths: a copied or
+/// exactly luneo-rec or luneo-cast from beside luneod's binary, or luneo-rec under such a luneo-stream (B-183)
+/// (canonical paths: a copied or
 /// symlinked binary of that name elsewhere is refused); in a debug test guest [`capture_any`]
 /// opens it to every client.
 pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
@@ -99,9 +103,17 @@ pub fn may_capture(dh: &DisplayHandle, client: &Client) -> bool {
         return true;
     }
     let stat = std::fs::read_to_string(format!("/proc/{}/stat", cred.pid)).unwrap_or_default();
-    let Some(pp) = parent_pid(&stat).filter(|pp| exe_is_luneod(*pp) && started_as_luneod(*pp)) else { return false };
-    let (Some(exe), Some(luneod)) = (exe_path(cred.pid), exe_path(pp)) else { return false };
-    helper_exe_ok(&exe, &luneod, CAPTURE_HELPERS)
+    let Some(pp) = parent_pid(&stat) else { return false };
+    let Some(exe) = exe_path(cred.pid) else { return false };
+    if exe_is_luneod(pp) && started_as_luneod(pp) {
+        let Some(luneod) = exe_path(pp) else { return false };
+        return helper_exe_ok(&exe, &luneod, CAPTURE_HELPERS);
+    }
+    // luneo-rec started by luneo-stream (B-183), itself luneod's child from beside it.
+    let pstat = std::fs::read_to_string(format!("/proc/{pp}/stat")).unwrap_or_default();
+    let Some(gp) = parent_pid(&pstat).filter(|gp| exe_is_luneod(*gp) && started_as_luneod(*gp)) else { return false };
+    let (Some(stream), Some(luneod)) = (exe_path(pp), exe_path(gp)) else { return false };
+    helper_exe_ok(&stream, &luneod, STREAM_HOSTS) && helper_exe_ok(&exe, &luneod, STREAM_CAPTURE)
 }
 
 /// The binary is one of `names` beside luneod's binary (canonical).

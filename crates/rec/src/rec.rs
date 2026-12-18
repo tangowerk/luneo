@@ -70,7 +70,14 @@ pub struct Opts {
     pub camera_rect: [f32; 3],
     /// Border colour of the webcam box.
     pub camera_border: [u8; 3],
+    /// Stream mode (luneo-stream, B-183): frames go raw to this fd instead of a file.
+    pub stream_fd: Option<i32>,
+    /// Video size (the picture is fitted in, centred); None: the source's.
+    pub size: Option<(u32, u32)>,
 }
+
+/// Stream mode: a frame is written at least this often (a still screen repeats).
+const STREAM_KEEPALIVE_NS: u64 = 1_000_000_000;
 
 /// Webcam frames are composed at most this often when the screen stands still.
 const CAM_NS: u64 = 20_000_000;
@@ -121,6 +128,10 @@ pub struct Rec {
     enc: Option<AnyEnc>,
     /// The file until the encoder's parameter sets are known (ffmpeg: after the first frame).
     file: Option<std::fs::File>,
+    /// Stream mode's frame pipe.
+    stream: Option<std::fs::File>,
+    /// Stream mode: the next frame is an IDR (asked for by the device).
+    pub want_idr: bool,
     nv12: Option<Nv12>,
     caps: Vec<Cap>,
     next_cap: usize,
@@ -194,6 +205,8 @@ impl Rec {
             gpu: None,
             enc: None,
             file: None,
+            stream: None,
+            want_idr: false,
             nv12: None,
             caps: Vec::new(),
             next_cap: 0,
@@ -309,8 +322,9 @@ impl Rec {
         let c = self.constraints.clone().ok_or("no capture constraints")?;
         let (sw, sh) = c.size.ok_or("capture without a buffer size")?;
         // Video size: the crop, or the source; even numbers for 4:2:0.
-        let (w, h) = match &self.opts.source {
-            Source::Output { crop: Some(r), .. } => (r[2], r[3]),
+        let (w, h) = match (&self.opts.source, self.opts.size) {
+            (_, Some(s)) => s,
+            (Source::Output { crop: Some(r), .. }, _) => (r[2], r[3]),
             _ => (sw, sh),
         };
         let (w, h) = ((w & !1).max(2), (h & !1).max(2));
@@ -402,6 +416,12 @@ impl Rec {
         self.enc = Some(enc);
         self.nv12 = Some(nv12);
         self.make_buffers(&c)?;
+        if let Some(fd) = self.opts.stream_fd {
+            use std::os::fd::FromRawFd;
+            // SAFETY: luneo-stream hands this fd over for our use alone.
+            self.stream = Some(unsafe { std::fs::File::from_raw_fd(fd) });
+            return Ok(());
+        }
 
         let file = std::fs::OpenOptions::new()
             .write(true)
@@ -611,6 +631,18 @@ impl Rec {
             self.event(serde_json::json!({"event": "warning", "message": e}));
             self.set_camera(false);
         }
+        // Stream mode on a still screen (the compositor sends frames only after damage): the last
+        // image again once a second, and at once when the device asks for an IDR.
+        if self.stream.is_some()
+            && let Some(i) = self.last_enc
+            && self.frame.as_ref().is_none_or(|f| f.1 != i)
+            && (self.want_idr || now.saturating_sub(self.last_enc_ns) >= STREAM_KEEPALIVE_NS)
+            && let Some(rec) = self.clock.rec_ns(now)
+            && let Err(e) = self.encode_frame(i, rec)
+        {
+            self.stopped = Some(e);
+            return None;
+        }
         // A new webcam frame on a still screen: the last screen image again with it.
         let cam_wait = if self.cam_on {
             if self.cam.as_ref().is_some_and(|c| c.has_new())
@@ -731,7 +763,11 @@ impl Rec {
         let v = enc.value() + 1;
         gpu.convert(&mut cap.img, src, dst, cam_draw, nv12, fence, enc.timeline(), v)?;
         enc.set_value(v);
-        let idr = self.stats.frames == 0 || rec.saturating_sub(self.last_idr) >= GOP_NS;
+        let idr = if self.stream.is_some() {
+            self.stats.frames == 0 || std::mem::take(&mut self.want_idr)
+        } else {
+            self.stats.frames == 0 || rec.saturating_sub(self.last_idr) >= GOP_NS
+        };
         enc.submit(gpu, nv12, idr)?;
         if idr {
             self.last_idr = rec;
@@ -748,6 +784,15 @@ impl Rec {
             let Some(e) = enc.collect(gpu, block)? else { return Ok(()) };
             let codec = enc.codec();
             let Some((rec, t)) = self.in_flight.pop_front() else { return Ok(()) };
+            if self.stream.is_some() {
+                let ms = t.elapsed().as_secs_f64() * 1000.0;
+                self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
+                self.stats.encode_ms_sum += ms;
+                let headers = if e.idr { enc.headers().cloned() } else { None };
+                self.got_video = true;
+                self.write_stream(rec, &e, headers)?;
+                continue;
+            }
             self.open_mp4()?;
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             self.stats.encode_ms_max = self.stats.encode_ms_max.max(ms);
@@ -769,6 +814,40 @@ impl Rec {
                 self.flush(rec);
             }
         }
+        Ok(())
+    }
+
+    /// Stream mode: one access unit (Annex B, parameter sets before an IDR) with a header:
+    /// u32 LE length, u8 flags (1: IDR), u64 LE capture time in µs.
+    fn write_stream(&mut self, rec: u64, e: &crate::encode::Encoded, headers: Option<crate::encode::Headers>) -> Result<(), String> {
+        use std::io::Write;
+        let mut au = Vec::new();
+        let mut put = |n: &[u8]| {
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(n);
+        };
+        match &headers {
+            Some(crate::encode::Headers::Avc { sps, pps }) => {
+                put(sps);
+                put(pps);
+            }
+            Some(crate::encode::Headers::Hevc { vps, sps, pps }) => {
+                put(vps);
+                put(sps);
+                put(pps);
+            }
+            None => {}
+        }
+        for n in &e.nals {
+            put(n);
+        }
+        let mut head = Vec::with_capacity(13);
+        head.extend_from_slice(&(au.len() as u32).to_le_bytes());
+        head.push(e.idr as u8);
+        head.extend_from_slice(&(rec / 1000).to_le_bytes());
+        let s = self.stream.as_mut().ok_or("no stream")?;
+        s.write_all(&head).and_then(|()| s.write_all(&au)).map_err(|e| format!("stream: {e}"))?;
+        self.stats.bytes += (head.len() + au.len()) as u64;
         Ok(())
     }
 
@@ -839,7 +918,7 @@ impl Rec {
             ok = false;
             // Only a file this run created (create_new), never one that was there before.
             let ours = self.file.take().is_some() | self.mp4.take().is_some();
-            if ours {
+            if ours && self.opts.stream_fd.is_none() {
                 let _ = std::fs::remove_file(&self.opts.path);
             }
             self.event(serde_json::json!({"event": "error", "message": "no frames recorded"}));
