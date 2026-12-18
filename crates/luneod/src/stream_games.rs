@@ -316,6 +316,11 @@ pub fn sync(app: &mut App, runs: &mut [(String, String, &mut Run)]) -> Vec<Strin
     ended
 }
 
+/// The game's windows now.
+pub fn windows(app: &App, run: &Run, device: &str) -> Vec<u32> {
+    app.core.wm.windows.iter().filter(|w| is_game_window(&run.kind, device, w)).map(|w| w.id).collect()
+}
+
 /// Whether a run waits for its grace to end (luneod checks again then).
 pub fn waiting(run: &Run) -> bool {
     run.gone_since.is_some()

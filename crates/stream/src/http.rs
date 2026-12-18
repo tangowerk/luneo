@@ -216,7 +216,7 @@ fn route(host: &Host, req: &Req, cert: Option<&[u8]>, local: Option<SocketAddr>,
                 },
                 "/launch" | "/resume" => launch(host, req, &d.id, &d.name, (local, peer), path == "/resume"),
                 "/cancel" => {
-                    host.cancel(&d.id);
+                    host.quit(&d.id);
                     xml("<cancel>1</cancel>")
                 }
                 _ => xml_err(404, path, "Not Found"),

@@ -279,7 +279,12 @@ fn event(app: &mut App, ev: &Json) {
         }
         "launch" => launch(app, ev),
         "input" => input(app, ev),
-        "ended" => ended(app, &s("device")),
+        "ended" => {
+            if ev["quit"].as_bool() == Some(true) {
+                quit_game(app, &s("device"));
+            }
+            ended(app, &s("device"));
+        }
         "error" => eprintln!("luneod: stream for {}: {}", s("device"), s("reason")),
         // Once per host run: /dev/uinput isn't open to the user (docs/system-requirements.md).
         "pads_unavailable" => toast(
@@ -685,6 +690,17 @@ fn input(app: &mut App, ev: &Json) {
             }
         }
         _ => return,
+    }
+    app.flush_wayland();
+}
+
+/// The device quit its game: the game's windows close (else they would land on another monitor).
+fn quit_game(app: &mut App, device: &str) {
+    let Some(run) = app.core.stream.sessions.get(device).and_then(|s| s.game.as_ref()) else { return };
+    let ids = crate::stream_games::windows(app, run, device);
+    let Some(wm) = app.core.wm.wm.clone() else { return };
+    for id in ids {
+        wm.close_window(id);
     }
     app.flush_wayland();
 }

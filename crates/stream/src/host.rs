@@ -7,7 +7,7 @@
 //! - `{"event":"paired","id":ID,"name":NAME}`, `{"event":"pair_failed","name":NAME,"reason":…}`.
 //! - `{"event":"launch","device":ID,"name":NAME,"app":N,"width":W,"height":H,"fps":F}`: a
 //!   device starts streaming (stream config from its ANNOUNCE).
-//! - `{"event":"ended","device":ID}`.
+//! - `{"event":"ended","device":ID,"quit":B}` (quit: the device's person quit the app).
 //!
 //! - `{"event":"applist"}`: a device read the app list (luneod sends the games again).
 //!
@@ -206,10 +206,19 @@ impl Host {
 
     /// /cancel or luneod's stop: the device's stream ends.
     pub fn cancel(&self, device: &str) {
+        self.end(device, false);
+    }
+
+    /// The device quit the app (Moonlight's "Quit app", /cancel): luneod closes a game too.
+    pub fn quit(&self, device: &str) {
+        self.end(device, true);
+    }
+
+    fn end(&self, device: &str, quit: bool) {
         self.launches.lock().unwrap().remove(device);
         if self.running.lock().unwrap().remove(device).is_some() {
             crate::session::stop(device);
-            self.emit(json!({"event": "ended", "device": device}));
+            self.emit(json!({"event": "ended", "device": device, "quit": quit}));
         }
     }
 
