@@ -13,7 +13,7 @@ license=(GPL-3.0-only)
 # the fonts the themes name.
 depends=(
   dbus libpipewire libxkbcommon openssl pam systemd-libs opus libgcc glibc
-  libinput libgudev seatd libdrm mesa libglvnd xdg-desktop-portal pipewire
+  libinput libgudev seatd libdrm mesa libglvnd pixman xdg-desktop-portal pipewire
   vulkan-icd-loader vulkan-driver upower polkit glib2 bash
   adwaita-fonts ttf-jetbrains-mono-nerd
 )
