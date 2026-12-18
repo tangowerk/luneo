@@ -32,8 +32,8 @@ plus that op's parameters (listed in the tool description; `group:op` names one 
 (address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
 undone by the user (`luneo undo`). Reading is free; anything that changes the desktop needs the user's grant once per \
 connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop it any time. \
-screen looks (capture, zoom, ocr, wait, record), mouse and keyboard act like a person at the desk (coordinates are \
-pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and \
+screen looks (capture, zoom, ocr, wait), screen_file saves, compares, annotates and records, mouse and keyboard act like a person at the desk (coordinates are \
+pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and ui_edit \
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
 test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \

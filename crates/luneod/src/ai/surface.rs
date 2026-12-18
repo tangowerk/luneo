@@ -252,15 +252,21 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "screen",
-        intro: "Look at the screen: screenshots, zoom, OCR, waiting for changes, recordings, annotated images.",
+        intro: "Look at the screen (only reads): screenshots, zoom, OCR, waiting for changes, watching over time.",
         ops: &[
             ("capture", "screen_capture"),
             ("zoom", "screen_zoom"),
             ("ocr", "screen_ocr"),
-            ("save", "screen_save"),
-            ("compare", "screen_compare"),
             ("wait", "screen_wait"),
             ("contact_sheet", "screen_contact_sheet"),
+        ],
+    },
+    Group {
+        name: "screen_file",
+        intro: "Screen pictures and videos as files: save a screenshot as PNG, compare with a reference, annotate, record.",
+        ops: &[
+            ("save", "screen_save"),
+            ("compare", "screen_compare"),
             ("record", "screen_record"),
             ("annotate", "image_annotate"),
         ],
@@ -284,8 +290,13 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "ui",
-        intro: "App content through accessibility (AT-SPI): element trees, search, actions on elements.",
-        ops: &[("tree", "window_tree"), ("find", "window_find"), ("act", "window_act")],
+        intro: "App content through accessibility (AT-SPI), only reading: element trees and search.",
+        ops: &[("tree", "window_tree"), ("find", "window_find")],
+    },
+    Group {
+        name: "ui_edit",
+        intro: "Act on app content through accessibility (AT-SPI): press, focus, fill in, select elements by ref.",
+        ops: &[("act", "window_act")],
     },
     Group {
         name: "debug",
@@ -335,12 +346,12 @@ impl Profile {
                 "window" => op != "wait",
                 "app" => op != "exec",
                 "config" => matches!(op, "set" | "unset"),
-                "screen" => matches!(op, "capture" | "zoom" | "ocr" | "wait"),
+                "screen" => op != "contact_sheet",
                 // B-040: the panel's AI may click and type too (it steps the panel aside); holding
                 // buttons or keys stays with external agents.
                 "mouse" => matches!(op, "click" | "move" | "drag" | "scroll"),
                 "keyboard" => matches!(op, "press" | "type" | "wait"),
-                "ui" => true,
+                "ui" | "ui_edit" => true,
                 "debug" => matches!(op, "process" | "health" | "coredumps"),
                 _ => false,
             },
@@ -673,8 +684,23 @@ pub fn tools(internal: &[Json], profile: Profile) -> Vec<Json> {
     v
 }
 
+/// Ops that moved to another group (B-186): the old `group:op` still works, unlisted.
+const MOVED: &[(&str, &str, &str)] = &[
+    ("screen", "save", "screen_file"),
+    ("screen", "compare", "screen_file"),
+    ("screen", "record", "screen_file"),
+    ("screen", "annotate", "screen_file"),
+    ("ui", "act", "ui_edit"),
+];
+
 /// Maps a grouped call to its internal tool and arguments (without `op`).
-pub fn resolve(tool: &str, mut args: Json, profile: Profile) -> Result<(String, Json), String> {
+pub fn resolve(tool: &str, args: Json, profile: Profile) -> Result<(String, Json), String> {
+    let op = args.get("op").and_then(Json::as_str);
+    let tool = MOVED.iter().find(|(g, o, _)| *g == tool && Some(*o) == op).map_or(tool, |(_, _, to)| *to);
+    resolve_in(tool, args, profile)
+}
+
+fn resolve_in(tool: &str, mut args: Json, profile: Profile) -> Result<(String, Json), String> {
     if SINGLE.contains(&tool) {
         if !profile.has_single(tool) {
             return Err(format!("{tool} is not offered here"));
@@ -767,6 +793,9 @@ mod tests {
         assert!(resolve("mouse", json!({ "op": "down" }), Profile::Core).is_err());
         assert!(resolve("test_monitor", json!({}), Profile::Core).is_err());
         assert!(resolve("audio", json!({}), Profile::Full).is_err());
+        // B-186: moved ops keep their old name.
+        assert_eq!(resolve("screen", json!({ "op": "record" }), Profile::Full).unwrap().0, "screen_record");
+        assert_eq!(resolve("ui", json!({ "op": "act", "ref": "e1" }), Profile::Core).unwrap().0, "window_act");
     }
 
     #[test]

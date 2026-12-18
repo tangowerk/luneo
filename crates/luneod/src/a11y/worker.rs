@@ -344,7 +344,7 @@ fn where_job(st: &mut State, r: u32) -> Result<Out, String> {
     let n = node(st.bus()?, &o)?;
     let ext = n.ext.filter(|e| e.2 > 0 && e.3 > 0).ok_or_else(|| format!("{} has no position on screen", label(&n)))?;
     if !n.has(tree::S_SHOWING) {
-        return Err(format!("{} isn't showing (scrolled out or hidden): ui:act scroll first", label(&n)));
+        return Err(format!("{} isn't showing (scrolled out or hidden): ui_edit:act scroll first", label(&n)));
     }
     Ok(Out { text: label(&n), place: Some((win, ext)), ..Out::default() })
 }

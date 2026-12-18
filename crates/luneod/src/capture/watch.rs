@@ -867,7 +867,7 @@ fn record_start(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
                     app,
                     Ok((
                         format!(
-                            "recording {what} into {} ({}x{}); it stops after {max:.0} s of recorded time, or call screen:record with action \"pause\", \"resume\" or \"stop\"",
+                            "recording {what} into {} ({}x{}); it stops after {max:.0} s of recorded time, or call screen_file:record with action \"pause\", \"resume\" or \"stop\"",
                             path.display(),
                             v["w"],
                             v["h"]

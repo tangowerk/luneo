@@ -20,8 +20,10 @@ Protocol details (MCP 2025-11-25, older versions negotiated):
 - Every action is offered or named in `NOT_OFFERED` (crates/luneod/src/ai/surface.rs) with its
   reason; a test fails on a new action left out. The tool list has a byte budget test (full and
   core profile): it is in every agent's context, or loaded per tool by clients with tool search.
-- Tools carry annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`). Only
-  `desktop_state` and `debug` are read-only as a whole: the other groups mix reading and changing ops.
+- Tools carry annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`). Read-only as a
+  whole: `desktop_state`, `screen` (capture, zoom, ocr, wait, contact_sheet), `ui` (tree, find) and
+  `debug`; files and recordings are in `screen_file`, element actions in `ui_edit` (B-186; the old
+  `screen:record`, `ui:act` … still work).
 - Calls of one client run side by side on one luneod connection (the grant belongs to it).
   `notifications/cancelled` drops a question still waiting for the user and stops waits and
   sequences (`mcp.cancel`); calls that sent a `progressToken` get `notifications/progress` every 5 s.
@@ -42,8 +44,8 @@ Setup → Assistants → Agents; `max_px` per capture), the check picture of inp
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen:wait` (returns when a
 window/region/monitor changes, ≤ 120 s), `screen:contact_sheet` (up to 4x4 timestamped frames
 over ≤ 120 s in one image; with `background: true` it keeps taking them while the agent acts and
-`sheet: N` collects the picture) and `screen:record` (start/stop a recording file, ≤ 5 min, prefix
-`luneo-agent-`, stopped by the kill switch; never with the webcam). `screen:annotate` draws arrows,
+`sheet: N` collects the picture) and `screen_file:record` (start/stop a recording file, ≤ 5 min, prefix
+`luneo-agent-`, stopped by the kill switch; never with the webcam). `screen_file:annotate` draws arrows,
 boxes, text, numbered markers, pixelation, highlights and a crop onto a screenshot (image id) or
 file without a window and returns the result; `open: true` opens it in the editor with the
 objects still editable.
@@ -71,7 +73,7 @@ For testing their own programs, agents get more (details in [m9-agent-tools.md](
 `$XDG_RUNTIME_DIR/luneo-agent/`), `window:wait`, `window:set` (position, size, floating,
 fullscreen; undoable), `screen:wait` until a change, stillness or a text (OCR), held keys and
 buttons (`keyboard:down`/`keyboard:up`, `mouse:down`/`mouse:up`, `hold_ms`; released when the user takes
-over, the connection ends or after 30 s), lossless PNG files and `screen:compare` with a diff
+over, the connection ends or after 30 s), lossless PNG files and `screen_file:compare` with a diff
 image, `clipboard:set` and `clipboard:read` (never password-manager entries). `test_monitor`
 creates a virtual monitor of the agent's own (up to 4, `LUNEO-TEST-n`) that the user watches in a
 small preview window: programs started there with `exec workspace=…` can be typed into by window
@@ -86,7 +88,7 @@ AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only 
 Agents read window contents through AT-SPI instead of pixels where apps support it:
 `ui:tree` returns the visible accessibility tree as indented lines with refs
 (`- button "Send" [focused] ref=e12`, fields with their value, text of paragraphs; a ref loads a
-subtree), `ui:find` searches it by role, name or text, and `ui:act` uses an element
+subtree), `ui:find` searches it by role, name or text, and `ui_edit:act` uses an element
 without the mouse: its action (press, toggle …), focus, scroll into view, set or insert text,
 set a value, select. Text, value, selection and checked-state changes go into the undo journal
 (not for password fields). Refs also work in the mouse tools (`ref` instead of x, y: the element's
