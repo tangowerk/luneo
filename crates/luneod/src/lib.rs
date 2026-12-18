@@ -6,6 +6,7 @@ pub mod activation;
 pub mod ai;
 pub mod procid;
 pub mod app;
+pub mod audit;
 pub mod apps;
 pub mod binds;
 pub mod apptheme;

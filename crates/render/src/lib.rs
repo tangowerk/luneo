@@ -329,6 +329,27 @@ impl Renderer {
         }
     }
 
+    /// A fingerprint of the frame painted so far (instances, clips, pending image uploads): equal
+    /// for two frames that would show the same pixels (frame audit, B-195).
+    /// Cheap (a multiply per word): it runs before every frame.
+    pub fn content_hash(&self) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |v: u64| h = (h.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        for i in &self.c.insts {
+            for v in i.rect.iter().chain(&i.color).chain(&i.a).chain(&i.b) {
+                mix(v.to_bits() as u64);
+            }
+        }
+        for (at, clip) in &self.c.clips {
+            mix(*at as u64);
+            for v in clip.unwrap_or([-1; 4]) {
+                mix(v as u32 as u64);
+            }
+        }
+        mix(self.c.uploads.len() as u64);
+        h
+    }
+
     /// Images [`Canvas::image`] asked for but doesn't have, each once until put.
     pub fn take_missing(&mut self) -> Vec<ImageKey> {
         std::mem::take(&mut self.c.missing)

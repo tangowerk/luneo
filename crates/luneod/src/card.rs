@@ -430,14 +430,17 @@ pub fn redraw(app: &mut App) {
 /// Repaints at most once per SOON_GAP however often it is asked (pointer drags, bursts of
 /// Hyprland events): frames committed faster wait in the image pool for Hyprland to release a
 /// buffer, and synchronous paints per motion event pile up into slow motion.
+#[track_caller]
 pub fn refresh_soon(app: &mut App) {
     const SOON_GAP: Duration = Duration::from_millis(16);
     if app.ui.card.soon {
         return;
     }
     app.ui.card.soon = true;
-    let _ = app.handle().insert_source(Timer::from_duration(SOON_GAP), |_, _, app: &mut App| {
+    let at = std::panic::Location::caller();
+    let _ = app.handle().insert_source(Timer::from_duration(SOON_GAP), move |_, _, app: &mut App| {
         app.ui.card.soon = false;
+        crate::audit::cause(at);
         refresh(app);
         TimeoutAction::Drop
     });
@@ -471,7 +474,9 @@ pub fn refresh_viz(app: &mut App) -> bool {
 
 /// Content changed: a settled card repaints now, an animating one on its next frame.
 /// Returns whether it drew.
+#[track_caller]
 pub fn refresh(app: &mut App) -> bool {
+    crate::audit::cause(std::panic::Location::caller());
     matches!(app.ui.card.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0)
 }
 

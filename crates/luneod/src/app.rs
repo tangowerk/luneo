@@ -188,6 +188,10 @@ struct Surf {
     /// Buffer resolution against the output's (world surfaces: soft glows and nebulae draw
     /// smaller and the compositor scales them up).
     res: f32,
+    /// The committed frame's fingerprint (content, sizes, scale): an equal frame isn't committed.
+    last_fp: u64,
+    /// A frame callback waits for the next commit (`request_frame`): that commit must happen.
+    frame_wanted: bool,
 }
 
 impl Surf {
@@ -230,6 +234,8 @@ pub struct Metrics {
     pub last_show_ms: Option<f64>,
     pub shows: u64,
     pub frees: u64,
+    /// Paints equal to the frame shown, not committed (B-195).
+    pub same_skipped: u64,
 }
 
 /// Pointer position over one of our surfaces.
@@ -602,9 +608,10 @@ impl App {
     }
 
     /// Asks for a frame event with the surface's next commit (animation pacing).
-    pub fn request_frame(&self, role: &Role) {
+    pub fn request_frame(&mut self, role: &Role) {
         if let Some(i) = self.idx(role) {
             self.surfs[i].shell.wl_surface().frame(&self.qh, FrameData(role.clone()));
+            self.surfs[i].frame_wanted = true;
         }
     }
 
@@ -965,6 +972,8 @@ impl App {
             free_timer: None,
             scale_timer: None,
             res: 1.0,
+            last_fp: 0,
+            frame_wanted: false,
         });
         if let Some(s) = self.surfs.last_mut().filter(|s| matches!(s.shell, Shell::World(_))) {
             // A world surface has no configure: its size is the client's.
@@ -1015,6 +1024,30 @@ impl App {
         };
         let built = t0.elapsed().as_micros() as u64;
         let s = &mut self.surfs[i];
+        // The same picture as the one shown (an event that changed nothing visible): no render, no
+        // commit (frame audit B-195). Not while a frame callback waits for a commit, nor for
+        // world surfaces and windows (their place or state may ride on the commit).
+        let fp = {
+            let mut f = r.content_hash();
+            for v in [w as u64, h as u64, lw as u64, lh as u64, scale.to_bits()] {
+                f = (f.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+            }
+            f
+        };
+        let same = fp == s.last_fp && s.mapped;
+        if crate::audit::on() {
+            crate::audit::paint(&s.role, same);
+        }
+        if same && !s.frame_wanted && matches!(s.shell, Shell::Layer(_)) {
+            let missing = r.take_missing();
+            self.renderer = Some(r);
+            if !missing.is_empty() {
+                self.request_images(missing);
+            }
+            self.surfs[i].hits = hits;
+            self.metrics.same_skipped += 1;
+            return true;
+        }
         let frame = r.try_render(&mut s.pool, w, h);
         let missing = r.take_missing();
         self.renderer = Some(r);
@@ -1094,6 +1127,8 @@ impl App {
         surface.damage_buffer(0, 0, w as i32, h as i32);
         surface.commit();
         s.mapped = true;
+        s.last_fp = fp;
+        s.frame_wanted = false;
         self.metrics.commits += 1;
         if self.metrics.first_frame_ms.is_none() {
             self.metrics.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
