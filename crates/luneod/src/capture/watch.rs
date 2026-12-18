@@ -200,7 +200,7 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
 }
 
 /// Runs a video tool for MCP connection `client`.
-pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
+pub fn call(app: &mut App, client: u64, req: u64, tool: &str, args: Json, reply: Reply) {
     let a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
@@ -227,8 +227,8 @@ pub fn call(app: &mut App, client: u64, tool: &str, args: Json, reply: Reply) {
         Err(e) => return reply(app, Err(e)),
     };
     match tool {
-        WAIT => wait(app, client, a, t, reply),
-        SHEET => sheet(app, client, a, t, reply),
+        WAIT => wait(app, client, req, a, t, reply),
+        SHEET => sheet(app, client, req, a, t, reply),
         RECORD => record_start(app, client, a, t, reply),
         ASK => ask(app, a, t, reply),
         _ => reply(app, Err(format!("unknown tool {tool}"))),
@@ -306,15 +306,18 @@ fn diff_count(a: &Shot, b: &Shot) -> (u64, u64) {
 // screen_wait
 
 /// Why a running wait/sheet must end: the user stopped this connection's access.
-fn revoked(app: &App, client: u64) -> Option<String> {
+fn revoked(app: &App, client: u64, req: u64) -> Option<String> {
+    if app.cap.agent.is_cancelled(client, req) {
+        return Some("cancelled".into());
+    }
     app.cap.agent.revoked.contains(&client).then(|| "the user stopped desktop control for this connection".to_string())
 }
 
-fn wait(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+fn wait(app: &mut App, client: u64, req: u64, a: Args, t: Tgt, reply: Reply) {
     match a.until.as_deref() {
         None | Some("change") => {}
-        Some("stable") => return wait_stable(app, client, a, t, reply),
-        Some("text") => return wait_text(app, client, a, t, reply),
+        Some("stable") => return wait_stable(app, client, req, a, t, reply),
+        Some("text") => return wait_text(app, client, req, a, t, reply),
         Some(u) => return reply(app, Err(format!("until {u:?}: change, stable or text"))),
     }
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
@@ -328,7 +331,7 @@ fn wait(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
             Err(e) => return reply(app, Err(e)),
         };
         let every = if base.w * base.h > 2_000_000 { Duration::from_millis(500) } else { Duration::from_millis(250) };
-        poll(app, Poll { base, t, start, timeout, threshold, every, client }, reply);
+        poll(app, Poll { base, t, start, timeout, threshold, every, client, req }, reply);
     });
 }
 
@@ -340,11 +343,12 @@ struct Poll {
     threshold: f64,
     every: Duration,
     client: u64,
+    req: u64,
 }
 
 fn poll(app: &mut App, p: Poll, reply: Reply) {
     later(app, p.every, move |app| {
-        if let Some(why) = revoked(app, p.client) {
+        if let Some(why) = revoked(app, p.client, p.req) {
             return reply(app, Err(why));
         }
         let src = p.t.src.clone();
@@ -359,7 +363,7 @@ fn poll(app: &mut App, p: Poll, reply: Reply) {
             if share < p.threshold && waited < p.timeout {
                 return poll(app, Poll { base: p.base, ..p }, reply);
             }
-            if let Some(why) = revoked(app, p.client) {
+            if let Some(why) = revoked(app, p.client, p.req) {
                 return reply(app, Err(why));
             }
             if let Some(why) = super::control::blocked(app, false) {
@@ -381,8 +385,8 @@ fn poll(app: &mut App, p: Poll, reply: Reply) {
 }
 
 /// Ends a wait: checks access again and hands out the last frame.
-fn wait_done(app: &mut App, client: u64, t: Tgt, s: Shot, head: String, reply: Reply) {
-    if let Some(why) = revoked(app, client) {
+fn wait_done(app: &mut App, client: u64, req: u64, t: Tgt, s: Shot, head: String, reply: Reply) {
+    if let Some(why) = revoked(app, client, req) {
         return reply(app, Err(why));
     }
     if let Some(why) = super::control::blocked(app, false) {
@@ -408,9 +412,10 @@ struct Stable {
     min_px: u64,
     every: Duration,
     client: u64,
+    req: u64,
 }
 
-fn wait_stable(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+fn wait_stable(app: &mut App, client: u64, req: u64, a: Args, t: Tgt, reply: Reply) {
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
     let quiet = Duration::from_secs_f64((a.quiet_ms.unwrap_or(700.0) / 1000.0).clamp(0.1, 30.0));
     // A blinking cursor changes a couple of hundred pixels, a new line of text more: "still"
@@ -426,14 +431,14 @@ fn wait_stable(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
         };
         let every = if last.w * last.h > 2_000_000 { Duration::from_millis(200) } else { Duration::from_millis(100) };
         let min_px = threshold.map_or(STILL_PX, |t| (t.clamp(0.0, 1.0) * (last.w * last.h) as f64) as u64).max(1);
-        let st = Stable { last, quiet_since: Instant::now(), t, start, timeout, quiet, min_px, every, client };
+        let st = Stable { last, quiet_since: Instant::now(), t, start, timeout, quiet, min_px, every, client, req };
         stable_poll(app, st, reply);
     });
 }
 
 fn stable_poll(app: &mut App, st: Stable, reply: Reply) {
     later(app, st.every, move |app| {
-        if let Some(why) = revoked(app, st.client) {
+        if let Some(why) = revoked(app, st.client, st.req) {
             return reply(app, Err(why));
         }
         let src = st.t.src.clone();
@@ -452,13 +457,13 @@ fn stable_poll(app: &mut App, st: Stable, reply: Reply) {
             let waited = st.start.elapsed();
             if still >= st.quiet {
                 let head = format!("still for {:.1} s after {:.1} s", still.as_secs_f64(), waited.as_secs_f64());
-                let Stable { last, t, client, .. } = st;
-                return wait_done(app, client, t, last, head, reply);
+                let Stable { last, t, client, req, .. } = st;
+                return wait_done(app, client, req, t, last, head, reply);
             }
             if waited >= st.timeout {
                 let head = format!("still changing after {:.0} s", st.timeout.as_secs_f64());
-                let Stable { last, t, client, .. } = st;
-                return wait_done(app, client, t, last, head, reply);
+                let Stable { last, t, client, req, .. } = st;
+                return wait_done(app, client, req, t, last, head, reply);
             }
             stable_poll(app, st, reply);
         });
@@ -471,10 +476,11 @@ struct TextWait {
     start: Instant,
     timeout: Duration,
     client: u64,
+    req: u64,
     langs: String,
 }
 
-fn wait_text(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+fn wait_text(app: &mut App, client: u64, req: u64, a: Args, t: Tgt, reply: Reply) {
     let Some(pat) = a.text.clone().filter(|p| !p.is_empty()) else {
         return reply(app, Err("until text: `text` (regular expression) missing".into()));
     };
@@ -484,12 +490,12 @@ fn wait_text(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     };
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(30.0).clamp(0.5, MAX_SECS));
     let langs = crate::capture::out::ocr_languages(app);
-    let tw = TextWait { re, t, start: Instant::now(), timeout, client, langs };
+    let tw = TextWait { re, t, start: Instant::now(), timeout, client, req, langs };
     text_poll(app, tw, reply);
 }
 
 fn text_poll(app: &mut App, tw: TextWait, reply: Reply) {
-    if let Some(why) = revoked(app, tw.client) {
+    if let Some(why) = revoked(app, tw.client, tw.req) {
         return reply(app, Err(why));
     }
     let src = tw.t.src.clone();
@@ -520,13 +526,13 @@ fn text_poll(app: &mut App, tw: TextWait, reply: Reply) {
                 });
                 if let Some(line) = hit {
                     let head = format!("found {:?} after {:.1} s in the line {line:?}", tw.re.as_str().trim_start_matches("(?i)"), waited.as_secs_f64());
-                    let TextWait { t, client, .. } = tw;
-                    return wait_done(app, client, t, s, head, reply);
+                    let TextWait { t, client, req, .. } = tw;
+                    return wait_done(app, client, req, t, s, head, reply);
                 }
                 if waited >= tw.timeout {
                     let head = format!("{:?} not found within {:.0} s", tw.re.as_str().trim_start_matches("(?i)"), tw.timeout.as_secs_f64());
-                    let TextWait { t, client, .. } = tw;
-                    return wait_done(app, client, t, s, head, reply);
+                    let TextWait { t, client, req, .. } = tw;
+                    return wait_done(app, client, req, t, s, head, reply);
                 }
                 // About twice a second, OCR time included.
                 let rest = Duration::from_millis(500).saturating_sub(round.elapsed());
@@ -539,7 +545,7 @@ fn text_poll(app: &mut App, tw: TextWait, reply: Reply) {
 // ---------------------------------------------------------------------------------------------
 // screen_contact_sheet
 
-fn sheet(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
+fn sheet(app: &mut App, client: u64, req: u64, a: Args, t: Tgt, reply: Reply) {
     let n = a.frames.unwrap_or(9).clamp(2, 16) as usize;
     let span = a.seconds.unwrap_or(10.0).clamp(0.5, MAX_SECS);
     let step = Duration::from_secs_f64(span / (n - 1) as f64);
@@ -565,7 +571,7 @@ fn sheet(app: &mut App, client: u64, a: Args, t: Tgt, reply: Reply) {
     };
     // Seconds on the frames count from the call (the delay included).
     let start = Instant::now();
-    let go = move |app: &mut App| take_frame(app, Sheet { frames: Vec::new(), n, step, start, delay, t, tile: 0, client }, reply);
+    let go = move |app: &mut App| take_frame(app, Sheet { frames: Vec::new(), n, step, start, delay, t, tile: 0, client, req }, reply);
     if delay.is_zero() { go(app) } else { later(app, delay, go) }
 }
 
@@ -634,10 +640,11 @@ struct Sheet {
     /// Long edge of one tile (from the first frame).
     tile: u32,
     client: u64,
+    req: u64,
 }
 
 fn take_frame(app: &mut App, mut s: Sheet, reply: Reply) {
-    if let Some(why) = revoked(app, s.client) {
+    if let Some(why) = revoked(app, s.client, s.req) {
         return reply(app, Err(why));
     }
     let src = s.t.src.clone();
@@ -685,7 +692,7 @@ fn grid(n: usize, w: u32, h: u32) -> (usize, usize) {
 }
 
 fn finish_sheet(app: &mut App, s: Sheet, reply: Reply) {
-    if let Some(why) = revoked(app, s.client).or_else(|| super::control::blocked(app, false).map(String::from)) {
+    if let Some(why) = revoked(app, s.client, s.req).or_else(|| super::control::blocked(app, false).map(String::from)) {
         return reply(app, Err(format!("not shown: {why}")));
     }
     let what = s.t.what.clone();

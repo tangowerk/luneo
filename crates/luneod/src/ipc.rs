@@ -372,7 +372,10 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
         return None;
     }
     if req.method == method::MCP_CALL {
-        let r = crate::ai::mcp::call(app, client, id, req.params)?;
+        let Some(r) = crate::ai::mcp::call(app, client, id, req.params) else {
+            app.cap.agent.deferred.insert((client, id));
+            return None;
+        };
         return Some(match r {
             Ok(v) => Response::ok(id, v),
             Err(e) => Response::err(id, e),
@@ -390,6 +393,8 @@ pub fn reply(app: &mut App, client: u64, id: u64, mut r: Result<Json, Error>) {
     if let Some(hook) = crate::ai::seq::take_hook(app, id) {
         return hook(app, r);
     }
+    app.cap.agent.deferred.remove(&(client, id));
+    app.cap.agent.cancelled.remove(&(client, id));
     // The first answer after the grant question says so (agents otherwise can't tell whether
     // the user was asked).
     if app.cap.agent.just_granted.remove(&client)
@@ -443,6 +448,11 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             Ok(json!({ "subscribed": s.events }))
         }
         method::MCP_TOOLS => crate::ai::mcp::tools(&req.params).map(|t| json!(t)),
+        method::MCP_CANCEL => {
+            let id = req.params["id"].as_u64().ok_or_else(|| Error::new(code::INVALID_PARAMS, "id missing"))?;
+            crate::ai::mcp::cancel(app, client, id);
+            Ok(Json::Null)
+        }
         method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         method::RELOAD => match daemon::reload_config(app) {
             Ok(changed) => Ok(json!({ "changed": changed })),

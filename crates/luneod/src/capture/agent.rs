@@ -82,9 +82,21 @@ pub struct Agent {
     /// Steps of running sequences waiting for their reply (request id → sequence).
     pub hooks: HashMap<u64, crate::ai::seq::Hook>,
     pub hook_seq: u64,
+    /// `mcp.call` requests (client, id) whose reply comes later.
+    pub deferred: HashSet<(u64, u64)>,
+    /// Deferred requests the client cancelled: their waits and sequences stop at the next check.
+    pub cancelled: HashSet<(u64, u64)>,
+    /// Hook id of a running sequence step → the sequence's request id.
+    pub hook_parent: HashMap<u64, u64>,
 }
 
 impl Agent {
+    /// Whether request `req` of `client` was cancelled: itself, or the sequence it is a step of.
+    pub fn is_cancelled(&self, client: u64, req: u64) -> bool {
+        self.cancelled.contains(&(client, req))
+            || self.hook_parent.get(&req).is_some_and(|parent| self.cancelled.contains(&(client, *parent)))
+    }
+
     pub fn granted(&mut self, client: u64) -> bool {
         match self.grants.get_mut(&client) {
             Some(g) if g.last.elapsed() < GRANT_IDLE => {
@@ -107,6 +119,8 @@ impl Agent {
         self.grants.remove(&client);
         self.revoked.remove(&client);
         self.sheets.client_gone(client);
+        self.deferred.retain(|(c, _)| *c != client);
+        self.cancelled.retain(|(c, _)| *c != client);
     }
 
     /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.

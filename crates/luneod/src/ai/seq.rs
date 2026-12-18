@@ -124,6 +124,9 @@ fn step(app: &mut App, mut run: Run) {
     if !app.cap.agent.grants.contains_key(&run.client) {
         return done(app, run, Some("desktop control for this connection ended".into()));
     }
+    if app.cap.agent.cancelled.contains(&(run.client, run.req)) {
+        return done(app, run, Some("cancelled by the client".into()));
+    }
     let i = run.next;
     let mut s = run.steps[i].clone();
     let pause = s.get("pause_ms").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, MAX_PAUSE_MS);
@@ -168,7 +171,7 @@ fn step(app: &mut App, mut run: Run) {
     let id = HOOK_BASE + app.cap.agent.hook_seq;
     app.cap.agent.hook_seq += 1;
     let params = json!({ "tool": tool, "args": args, "agent": run.agent, "profile": "full" });
-    let client = run.client;
+    let (client, run_req) = (run.client, run.req);
     let what = match keep_as {
         Some(name) => format!("{what} as ${name}"),
         None => what,
@@ -183,7 +186,9 @@ fn step(app: &mut App, mut run: Run) {
             }
         }),
     );
+    app.cap.agent.hook_parent.insert(id, run_req);
     if let Some(r) = super::mcp::call(app, client, id, params) {
+        app.cap.agent.hook_parent.remove(&id);
         app.cap.agent.hooks.remove(&id);
         if let Some((run, what, pause, shot)) = slot.borrow_mut().take() {
             then_shot(app, run, what, pause, shot, r);
@@ -336,6 +341,7 @@ pub fn take_hook(app: &mut App, id: u64) -> Option<Hook> {
     if id < HOOK_BASE {
         return None;
     }
+    app.cap.agent.hook_parent.remove(&id);
     app.cap.agent.hooks.remove(&id)
 }
 

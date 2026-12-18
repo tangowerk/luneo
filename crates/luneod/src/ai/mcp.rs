@@ -357,8 +357,9 @@ fn guest_blocked(name: &str) -> bool {
     actions::guest_refuses(name)
 }
 
-/// Actions that keep their confirmation under a grant and in the palette AI.
-pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown"];
+/// Actions that keep their confirmation under a grant and in the palette AI (restart_wm closes every
+/// app, like a logout).
+pub const POWER: [&str; 4] = ["system.logout", "system.reboot", "system.shutdown", "system.restart_wm"];
 
 /// Config keys that decide what runs, where data goes or who may control luneo: changing them is a way
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
@@ -708,7 +709,7 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     } else if tool == crate::capture::testmon::TOOL {
         crate::capture::testmon::call(app, client, args, reply);
     } else if crate::capture::watch::is_tool(tool) {
-        crate::capture::watch::call(app, client, tool, args, reply);
+        crate::capture::watch::call(app, client, req, tool, args, reply);
     } else {
         crate::capture::agent::call(app, tool, args, reply);
     }
@@ -785,6 +786,32 @@ pub fn agent_done(app: &mut App) {
 }
 
 /// An IPC client disconnected: its waiting confirmations are dropped.
+/// The client cancelled its deferred request `req`: a question still waiting for the user is dropped
+/// (no reply follows: the client expects none), running waits and sequences stop at their next check.
+pub fn cancel(app: &mut App, client: u64, req: u64) {
+    if !app.cap.agent.deferred.contains(&(client, req)) {
+        return;
+    }
+    let mine = |p: &Pending| {
+        matches!(p.kind, PendingKind::Mcp { client: c, req: r, .. } | PendingKind::Grant { client: c, req: r, .. }
+            if c == client && r == req)
+    };
+    if let Some(s) = app.core.ai.session.as_mut() {
+        let queued = s.queue.len();
+        s.queue.retain(|p| !mine(p));
+        let current = s.pending.as_ref().is_some_and(mine);
+        if current {
+            s.pending = None;
+            super::next_pending(app);
+        }
+        if current || app.core.ai.session.as_ref().is_some_and(|s| s.queue.len() != queued) {
+            app.cap.agent.deferred.remove(&(client, req));
+            return;
+        }
+    }
+    app.cap.agent.cancelled.insert((client, req));
+}
+
 pub fn client_gone(app: &mut App, client: u64) {
     // Keys or buttons an agent held must not stay down after its connection ends.
     if app.cap.agent.grants.contains_key(&client) {

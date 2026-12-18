@@ -20,6 +20,47 @@ pub struct Group {
     pub ops: &'static [(&'static str, &'static str)],
 }
 
+/// Internal tools deliberately not offered, with the reason (a test checks that every other one is in
+/// a group: a new action must be placed or listed here).
+pub const NOT_OFFERED: &[(&str, &str)] = &[
+    ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
+    ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
+    ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),
+];
+
+/// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
+const READ_ONLY: &[&str] = &[
+    "desktop_state", "notifications", "find_apps", "ai_wait", "window_wait", "screen_capture", "screen_zoom",
+    "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
+    "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
+    "desktop_agents", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
+    "whatsapp_status", "wait",
+];
+
+/// Internal tools that may destroy something besides the actions without undo (MCP `destructiveHint`).
+const DESTRUCTIVE: &[&str] = &["exec", "app_run"];
+
+/// Groups that reach beyond this computer (MCP `openWorldHint`): programs, web search, networks.
+const OPEN_WORLD: &[&str] = &["app", "media", "network", "bluetooth", "printer"];
+
+/// MCP tool annotations of a tool made of these internal tools (`group`: its name).
+fn annotations(group: &str, ops: &[&str]) -> Json {
+    let actions = crate::actions::list();
+    let destructive = |t: &&str| {
+        DESTRUCTIVE.contains(t)
+            || actions.iter().any(|a| {
+                super::tool_name(&a.name) == *t
+                    && (a.class == luneo_proto::Class::Irreversible || super::mcp::POWER.contains(&a.name.as_str()))
+            })
+    };
+    let read_only = ops.iter().all(|t| READ_ONLY.contains(t));
+    let mut a = json!({ "readOnlyHint": read_only, "openWorldHint": OPEN_WORLD.contains(&group) });
+    if !read_only {
+        a["destructiveHint"] = json!(ops.iter().any(destructive));
+    }
+    a
+}
+
 /// Tools that keep their own name (no op).
 pub const SINGLE: &[&str] = &["desktop_state", "test_monitor", "sequence"];
 
@@ -45,6 +86,7 @@ pub const GROUPS: &[Group] = &[
             ("scale", "display_scale"),
             ("mirror", "display_mirror"),
             ("monitor", "wm_outputs"),
+            ("network_test", "display_network_test"),
         ],
     },
     Group {
@@ -61,6 +103,7 @@ pub const GROUPS: &[Group] = &[
             ("restore", "window_restore"),
             ("workspace", "workspace_focus"),
             ("wait", "window_wait"),
+            ("folder", "window_folder"),
         ],
     },
     Group {
@@ -78,17 +121,31 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "app",
-        intro: "Applications and programs.",
-        ops: &[("find", "find_apps"), ("launch", "app_launch"), ("run", "app_run"), ("exec", "exec")],
+        intro: "Applications, programs and files.",
+        ops: &[("find", "find_apps"), ("launch", "app_launch"), ("run", "app_run"), ("exec", "exec"), ("open", "file_open")],
     },
     Group {
         name: "desktop",
-        intro: "Desktop behaviour: zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions and what agents did.",
-        ops: &[("zoom", "desktop_zoom"), ("key", "desktop_key"), ("keys", "keys_list"), ("undo", "desktop_undo"), ("agents", "desktop_agents")],
+        intro: "Desktop behaviour: zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions (list, answer their questions, type into them, interrupt) and what agents did, dictation.",
+        ops: &[
+            ("zoom", "desktop_zoom"),
+            ("key", "desktop_key"),
+            ("keys", "keys_list"),
+            ("undo", "desktop_undo"),
+            ("agents", "desktop_agents"),
+            ("answer", "session_answer"),
+            ("reply", "session_reply"),
+            ("interrupt", "session_interrupt"),
+            ("dictate", "dictate_start"),
+            ("dictate_stop", "dictate_stop"),
+            ("dictate_cancel", "dictate_cancel"),
+            ("dictate_last", "dictate_last"),
+            ("dictate_undo", "dictate_undo"),
+        ],
     },
     Group {
         name: "system",
-        intro: "Session and power: lock, screensaver, suspend, hibernate, log out, reboot, shut down, stay awake, eject drives.",
+        intro: "Session and power: lock, screensaver, suspend, hibernate, log out, reboot, shut down, restart luneo-wm, stay awake, eject drives.",
         ops: &[
             ("lock", "lock"),
             ("screensaver", "screensaver_show"),
@@ -97,6 +154,7 @@ pub const GROUPS: &[Group] = &[
             ("logout", "system_logout"),
             ("reboot", "system_reboot"),
             ("shutdown", "system_shutdown"),
+            ("restart_wm", "system_restart_wm"),
             ("stay_awake", "idle_stay_awake"),
             ("eject", "drive_eject"),
         ],
@@ -123,6 +181,7 @@ pub const GROUPS: &[Group] = &[
             ("reply", "notify_reply"),
             ("dnd", "notify_dnd"),
             ("mute", "notify_mute"),
+            ("summarize", "notify_summarize"),
         ],
     },
     Group {
@@ -132,7 +191,7 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "network",
-        intro: "NetworkManager: Wi-Fi, connections.",
+        intro: "NetworkManager: Wi-Fi, connections; Tailscale.",
         ops: &[
             ("wifi", "network_wifi"),
             ("scan", "network_scan"),
@@ -141,6 +200,7 @@ pub const GROUPS: &[Group] = &[
             ("forget", "network_forget"),
             ("autoconnect", "network_autoconnect"),
             ("reset_adapter", "network_reset_adapter"),
+            ("tailscale", "network_tailscale"),
         ],
     },
     Group {
@@ -158,7 +218,7 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "config",
-        intro: "luneo's settings (luneo.toml, live, undoable).",
+        intro: "luneo's settings (luneo.toml, live, undoable), keyboard layouts, default apps.",
         ops: &[
             ("set", "config_set"),
             ("unset", "config_unset"),
@@ -166,6 +226,9 @@ pub const GROUPS: &[Group] = &[
             ("wm_rules", "wm_rules"),
             ("bind", "keys_bind"),
             ("claude_limits", "agents_claude_limits"),
+            ("keyboard_layout", "keyboard_layout"),
+            ("default_app", "apps_default"),
+            ("permission_hook", "agents_permission_hook"),
         ],
     },
     Group {
@@ -265,7 +328,10 @@ impl Profile {
         match self {
             Profile::Full => true,
             Profile::Core => match group {
-                "audio" | "display" | "desktop" | "system" | "notify" | "media" | "network" | "bluetooth" => true,
+                "audio" | "notify" | "media" | "network" | "bluetooth" | "system" => true,
+                "display" => op != "network_test",
+                // Dictation needs the user's voice: the user starts it, not the panel's AI.
+                "desktop" => !op.starts_with("dictate"),
                 "window" => op != "wait",
                 "app" => op != "exec",
                 "config" => matches!(op, "set" | "unset"),
@@ -335,12 +401,17 @@ fn param_names(schema: &Json) -> Vec<String> {
 }
 
 /// A smaller, equivalent schema: nullable types become plain (an optional parameter may just be
-/// left out), `oneOf` string constants become an `enum`, rustdoc line breaks become spaces.
+/// left out), `oneOf` string constants become an `enum`, rustdoc line breaks become spaces, `default:
+/// null` and `additionalProperties: false` go (luneod checks the parameters itself), and a choice
+/// between objects of one key each becomes one object whose keys are the choices.
 pub fn lean(v: &Json) -> Json {
     match v {
         Json::Object(m) => {
             let mut out = serde_json::Map::new();
             for (k, x) in m {
+                if (k == "default" && x.is_null()) || (k == "additionalProperties" && *x == json!(false)) {
+                    continue;
+                }
                 let x = match (k.as_str(), x) {
                     ("type", Json::Array(ts)) => {
                         let ts: Vec<&Json> = ts.iter().filter(|t| *t != "null").collect();
@@ -367,6 +438,35 @@ pub fn lean(v: &Json) -> Json {
                     })
                     .collect();
                 out.remove(key);
+                // {a: …} | {b: …} | …: one object, "exactly one of" its keys.
+                let single: Option<Vec<(&String, &Json, Option<&str>)>> = vs
+                    .iter()
+                    .map(|x| {
+                        let p = x["properties"].as_object().filter(|p| p.len() == 1 && x["type"] == "object")?;
+                        let (k, s) = p.iter().next()?;
+                        Some((k, s, x["description"].as_str()))
+                    })
+                    .collect();
+                if let Some(single) = single.filter(|s| s.len() > 1) {
+                    let mut props = serde_json::Map::new();
+                    let mut notes = Vec::new();
+                    for (k, s, d) in single {
+                        props.insert(k.clone(), s.clone());
+                        notes.push(match d {
+                            Some(d) => format!("{k}: {}", d.trim_end_matches('.')),
+                            None => k.clone(),
+                        });
+                    }
+                    out.insert("type".into(), json!("object"));
+                    out.insert("properties".into(), Json::Object(props));
+                    let d = format!("exactly one key: {}", notes.join("; "));
+                    let d = match out.get("description").and_then(Json::as_str) {
+                        Some(o) => format!("{o} ({d})"),
+                        None => d,
+                    };
+                    out.insert("description".into(), json!(d));
+                    continue;
+                }
                 match consts {
                     Some(cs) if !cs.is_empty() => {
                         out.insert("type".into(), json!("string"));
@@ -488,15 +588,9 @@ fn grouped(g: &Group, ops: &[(&str, &Json)]) -> Json {
     for k in order {
         let variants = &props[&k];
         let first = &variants[0].1;
+        // Which ops take a parameter is in the description's op lines ([…]): not repeated here.
         let merged = if variants.iter().all(|(_, v)| v == first) {
-            let mut m = first.clone();
-            // A parameter only some ops take says which (app:exec has no `command`).
-            if variants.len() < ops.len() {
-                let who: Vec<&str> = variants.iter().map(|(op, _)| *op).collect();
-                let d = m["description"].as_str().map(|d| format!("{}: {d}", who.join(", "))).unwrap_or_else(|| format!("{} only", who.join(", ")));
-                m["description"] = json!(d);
-            }
-            m
+            first.clone()
         } else {
             // Same parameter name, different meaning per op: one schema per distinct shape,
             // descriptions joined with the op that means it.
@@ -509,7 +603,7 @@ fn grouped(g: &Group, ops: &[(&str, &Json)]) -> Json {
             }
             let mut descs: Vec<String> = Vec::new();
             for (op, v) in variants {
-                if let Some(d) = v["description"].as_str() {
+                if let Some(d) = v["description"].as_str().map(|d| d.trim_end_matches('.')) {
                     let line = format!("{op}: {d}");
                     if !descs.iter().any(|x| x.ends_with(d)) {
                         descs.push(line);
@@ -557,6 +651,7 @@ pub fn tools(internal: &[Json], profile: Profile) -> Vec<Json> {
             if let Some(d) = t["description"].as_str().map(rename_refs) {
                 t["description"] = json!(d);
             }
+            t["annotations"] = annotations(name, &[name]);
             v.push(t);
         }
     }
@@ -568,7 +663,11 @@ pub fn tools(internal: &[Json], profile: Profile) -> Vec<Json> {
             .filter_map(|(op, t)| by_name.get(t).map(|j| (*op, *j)))
             .collect();
         if !ops.is_empty() {
-            v.push(grouped(g, &ops));
+            let mut t = grouped(g, &ops);
+            let internal: Vec<&str> =
+                g.ops.iter().filter(|(op, _)| profile.has(g.name, op)).map(|(_, t)| *t).collect();
+            t["annotations"] = annotations(g.name, &internal);
+            v.push(t);
         }
     }
     v
@@ -600,6 +699,50 @@ pub fn resolve(tool: &str, mut args: Json, profile: Profile) -> Result<(String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Byte budgets of the tool lists (JSON as sent), see `tool_list_budget`.
+    const FULL_BUDGET: usize = 66_000;
+    const CORE_BUDGET: usize = 36_000;
+
+    #[test]
+    fn every_internal_tool_is_offered_or_excluded() {
+        let grouped: Vec<&str> = GROUPS.iter().flat_map(|g| g.ops.iter().map(|(_, t)| *t)).collect();
+        let mut missing = Vec::new();
+        for t in crate::ai::mcp::internal_tools() {
+            let name = t["name"].as_str().unwrap().to_string();
+            if !SINGLE.contains(&name.as_str())
+                && !grouped.contains(&name.as_str())
+                && !NOT_OFFERED.iter().any(|(n, _)| *n == name)
+            {
+                missing.push(name);
+            }
+        }
+        assert!(missing.is_empty(), "internal tools in no group and not in NOT_OFFERED: {missing:?}");
+        let internal: Vec<String> =
+            crate::ai::mcp::internal_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for t in &grouped {
+            assert!(internal.iter().any(|n| n == t), "group op points to unknown tool {t}");
+        }
+    }
+
+    /// The tool list is in every agent's context (or loaded per tool by clients with tool search): it
+    /// may not grow unnoticed. Raise a budget only on purpose, after trimming what can go.
+    #[test]
+    fn tool_list_budget() {
+        let internal = crate::ai::mcp::internal_tools();
+        for (profile, budget) in [(Profile::Full, FULL_BUDGET), (Profile::Core, CORE_BUDGET)] {
+            let tools = tools(&internal, profile);
+            let mut sizes: Vec<(usize, String)> =
+                tools.iter().map(|t| (t.to_string().len(), t["name"].as_str().unwrap().to_string())).collect();
+            sizes.sort_unstable_by(|a, b| b.cmp(a));
+            let total = serde_json::to_string(&tools).unwrap().len();
+            if let Some(dir) = std::env::var_os("LUNEO_DUMP_TOOLS") {
+                std::fs::write(std::path::Path::new(&dir).join(format!("{profile:?}.json")), serde_json::to_string_pretty(&tools).unwrap()).unwrap();
+            }
+            eprintln!("{profile:?}: {} tools, {total} bytes; largest {:?}", tools.len(), &sizes[..5]);
+            assert!(total <= budget, "{profile:?} tool list is {total} bytes, budget {budget}");
+        }
+    }
 
     #[test]
     fn renames_references() {

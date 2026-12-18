@@ -3,17 +3,29 @@
 //! A thin proxy: `tools/list` and `tools/call` go to luneod (`mcp.tools`, `mcp.call`), which
 //! decides everything (undo journal, confirmations in the palette). `LUNEO_SESSION` is set when
 //! luneod's claude-code provider started this server for a palette request.
+//!
+//! Calls run side by side on one luneod connection (the grant belongs to it): replies are matched by
+//! request id. `notifications/cancelled` becomes `mcp.cancel` (luneod drops a waiting question and
+//! stops waits and sequences) and the call's late reply is dropped. The tool list is cached on disk,
+//! so a client that starts while luneod is down (a restart, no guest yet) still gets its tools; when
+//! luneod's list later differs, `notifications/tools/list_changed` tells the client.
 
-use std::io::{BufRead, Write};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::process::ExitCode;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
-use luneo_proto::method;
+use luneo_proto::{Request, method};
 use serde_json::{Value as Json, json};
 
-use crate::Conn;
+/// MCP versions this server speaks, newest first: the client's is echoed when listed, else the newest.
+const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-/// Protocol version answered when the client doesn't name one.
-const PROTOCOL: &str = "2025-06-18";
+/// A call running this long gets progress notifications (when the client sent a progressToken),
+/// so clients that reset their timeout on progress keep waiting for long waits and recordings.
+const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (luneo-wm, luneo's own compositor). Tools are grouped: each takes `op` \
 plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
@@ -75,127 +87,355 @@ const RESOURCES: &[Resource] = &[
     },
 ];
 
+/// What a request sent to luneod was for.
+enum Kind {
+    /// `tools/list` of the client.
+    Tools,
+    /// The list fetched again after a (re)connect, compared with what the client has.
+    Refresh,
+    /// `tools/call` of the client (its progress token, when it sent one).
+    Call { token: Option<Json>, since: Instant, last: Instant },
+    /// `resources/read`: the resource's index; `introspect` first for the config file.
+    Resource(usize),
+    /// A reply nobody waits for (mcp.cancel).
+    Ignore,
+}
+
+struct Pend {
+    /// The client's request id (Null for our own requests).
+    id: Json,
+    kind: Kind,
+    /// The connection it went out on (set by `send`).
+    on: u64,
+}
+
+enum Msg {
+    Client(String),
+    /// A line from luneod on connection `seq`.
+    Daemon(u64, Json),
+    /// Connection `seq` closed.
+    Gone(u64),
+}
+
 struct Server {
     /// Talks to the guest luneod of scripts/wm-guest.sh instead of the session's.
     guest: bool,
-    conn: Option<Conn>,
+    /// Writer of the luneod connection and its generation.
+    conn: Option<(UnixStream, u64)>,
+    seq: u64,
+    next: u64,
+    pending: HashMap<u64, Pend>,
+    tx: Sender<Msg>,
     /// `LUNEO_SESSION` (set for the panel AI's proxy): a hint; luneod recognises that proxy by its process.
     session: Option<String>,
     agent: Option<String>,
     profile: Option<String>,
+    /// The tool list the client was given (to notice changes).
+    served: Option<Json>,
 }
 
 impl Server {
-    /// Calls luneod. A connection luneod closed (a restart) is replaced once, but only while the request
-    /// can't have reached it (connect or write failed): once written, an error is the answer, so a
-    /// changing call never runs twice. The next call reconnects.
-    fn call(&mut self, m: &str, params: Json) -> Result<Json, String> {
+    /// Sends a request to luneod; connects first when needed. A write that fails is retried once on a
+    /// new connection (luneod never got it). Ok: the luneod request id.
+    fn send(&mut self, m: &str, params: Json, mut pend: Pend) -> Result<u64, String> {
         for attempt in 0..2 {
-            let conn = match self.conn.take() {
-                Some(c) => c,
-                None => if self.guest { Conn::open_at(guest_socket()?)? } else { Conn::open()? },
-            };
-            let conn = self.conn.insert(conn);
-            match conn.send(m, params.clone()) {
-                Ok(_) => break,
+            if self.conn.is_none() {
+                self.connect()?;
+            }
+            let id = self.next;
+            self.next += 1;
+            let mut line = serde_json::to_vec(&Request { id, method: m.into(), params: params.clone() }).map_err(|e| e.to_string())?;
+            line.push(b'\n');
+            let (w, on) = self.conn.as_mut().expect("connected");
+            pend.on = *on;
+            match w.write_all(&line) {
+                Ok(()) => {
+                    self.pending.insert(id, pend);
+                    return Ok(id);
+                }
                 Err(e) => {
-                    self.conn = None;
+                    self.drop_conn();
                     if attempt == 1 {
-                        return Err(e);
+                        return Err(format!("luneod: {e}"));
                     }
                 }
             }
         }
-        match self.conn.as_mut().expect("sent").response() {
-            Ok(r) if r.ok => Ok(r.result.unwrap_or(Json::Null)),
-            Ok(r) => Err(r.error.map_or_else(|| "luneod failed".into(), |e| e.message)),
-            Err(e) => {
-                self.conn = None;
-                Err(e)
+        unreachable!()
+    }
+
+    fn connect(&mut self) -> Result<(), String> {
+        let path = if self.guest { guest_socket()? } else { luneo_proto::socket_path()? };
+        let stream = UnixStream::connect(&path).map_err(|e| format!("luneod not reachable at {}: {e}", path.display()))?;
+        let reader = stream.try_clone().map_err(|e| e.to_string())?;
+        self.seq += 1;
+        let (seq, tx) = (self.seq, self.tx.clone());
+        std::thread::spawn(move || {
+            for line in BufReader::new(reader).lines() {
+                let Ok(line) = line else { break };
+                // Events (subscriptions) aren't used here; anything unparsable is skipped.
+                if let Ok(v) = serde_json::from_str::<Json>(&line)
+                    && v.get("event").is_none()
+                    && tx.send(Msg::Daemon(seq, v)).is_err()
+                {
+                    return;
+                }
+            }
+            let _ = tx.send(Msg::Gone(seq));
+        });
+        self.conn = Some((stream, seq));
+        // A new luneod (or the first one) may offer other tools than the client got.
+        if self.served.is_some() {
+            let _ = self.send(method::MCP_TOOLS, json!({ "profile": self.profile }), Pend { id: Json::Null, kind: Kind::Refresh, on: 0 });
+        }
+        Ok(())
+    }
+
+    fn drop_conn(&mut self) {
+        if let Some((s, _)) = self.conn.take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// luneod closed connection `seq`: every request on it fails (it may have run).
+    fn gone(&mut self, seq: u64, out: &mut impl Write) {
+        if self.conn.as_ref().is_some_and(|(_, g)| *g == seq) {
+            self.conn = None;
+        }
+        let ids: Vec<u64> = self.pending.iter().filter(|(_, p)| p.on == seq).map(|(k, _)| *k).collect();
+        for p in ids.into_iter().filter_map(|k| self.pending.remove(&k)) {
+            match p.kind {
+                Kind::Call { .. } => {
+                    let r = json!({ "content": [{ "type": "text", "text": "luneod closed the connection (restarted?): the call may or may not have run" }], "isError": true });
+                    reply(out, &p.id, Ok(r));
+                }
+                Kind::Tools | Kind::Resource(_) => reply(out, &p.id, Err((-32603, "luneod closed the connection".into()))),
+                Kind::Refresh | Kind::Ignore => {}
             }
         }
     }
 
-    /// A resource's text: a read-only tool's reply, or a file luneod names.
-    fn read_resource(&mut self, r: &Resource) -> Result<String, String> {
-        if r.uri == "luneo://config" {
-            let info = self.call(method::INTROSPECT, Json::Null)?;
-            let path = info["config"]["path"].as_str().ok_or("no config path")?.to_string();
-            return std::fs::read_to_string(&path).or_else(|e| match e.kind() {
-                std::io::ErrorKind::NotFound => Ok(format!("# {path} does not exist: all defaults\n")),
-                _ => Err(format!("{path}: {e}")),
-            });
-        }
-        let args: Json = serde_json::from_str(r.args).map_err(|e| e.to_string())?;
-        let p = json!({ "tool": r.tool, "args": args, "session": self.session, "agent": self.agent, "profile": self.profile });
-        let v = self.call(method::MCP_CALL, p)?;
-        let text = v["text"].as_str().unwrap_or("").to_string();
-        if v["is_error"].as_bool() == Some(true) {
-            return Err(text);
-        }
-        // config:preview answers "N lines" plus JSON with the Lua text: give the Lua itself.
-        if let Some((_, rest)) = text.split_once('\n')
-            && let Ok(j) = serde_json::from_str::<Json>(rest)
-            && let Some(lua) = j["lua"].as_str()
-        {
-            return Ok(lua.to_string());
-        }
-        Ok(text)
+    fn cache_path(&self) -> Option<std::path::PathBuf> {
+        let base = std::env::var_os("XDG_CACHE_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))?;
+        let profile = self.profile.as_deref().filter(|p| !p.is_empty()).unwrap_or("full");
+        let guest = if self.guest { "-guest" } else { "" };
+        Some(base.join("luneo").join(format!("mcp-tools-{profile}{guest}.json")))
     }
 
-    /// The reply's result, or Err((code, message)).
-    fn handle(&mut self, m: &str, params: &Json) -> Result<Json, (i64, String)> {
+    fn store_cache(&self, tools: &Json) {
+        let Some(p) = self.cache_path() else { return };
+        if std::fs::read(&p).ok().and_then(|b| serde_json::from_slice::<Json>(&b).ok()).as_ref() == Some(tools) {
+            return;
+        }
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let tmp = p.with_extension(format!("tmp{}", std::process::id()));
+        if std::fs::write(&tmp, tools.to_string()).is_ok() {
+            let _ = std::fs::rename(&tmp, &p);
+        }
+    }
+
+    fn cached(&self) -> Option<Json> {
+        let b = std::fs::read(self.cache_path()?).ok()?;
+        serde_json::from_slice::<Json>(&b).ok().filter(Json::is_array)
+    }
+
+    /// A message from the client.
+    fn client(&mut self, line: &str, out: &mut impl Write) {
+        let v = match serde_json::from_str::<Json>(line) {
+            Ok(v) => v,
+            Err(e) => return write(out, &json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
+        };
+        let Some(m) = v["method"].as_str() else { return }; // a response to us: none expected
+        let params = &v["params"];
+        let Some(id) = v.get("id").cloned() else {
+            // Notifications: only a cancel needs work.
+            if m == "notifications/cancelled" {
+                self.cancel(&params["requestId"]);
+            }
+            return;
+        };
         match m {
             "initialize" => {
                 self.agent = params["clientInfo"]["name"].as_str().map(str::to_string);
-                Ok(json!({
-                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL),
-                    "capabilities": { "tools": {}, "resources": {} },
+                let asked = params["protocolVersion"].as_str().unwrap_or("");
+                let version = VERSIONS.iter().find(|v| **v == asked).unwrap_or(&VERSIONS[0]);
+                reply(out, &id, Ok(json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": { "listChanged": true }, "resources": {} },
                     "serverInfo": { "name": if self.guest { "luneo-guest" } else { "luneo" }, "version": env!("CARGO_PKG_VERSION") },
                     "instructions": if self.guest { format!("{GUEST_NOTE}{INSTRUCTIONS}") } else { INSTRUCTIONS.to_string() },
-                }))
+                })));
             }
-            "ping" => Ok(json!({})),
-            "resources/list" => Ok(json!({ "resources": RESOURCES.iter().map(|r| json!({
+            "ping" => reply(out, &id, Ok(json!({}))),
+            "resources/list" => reply(out, &id, Ok(json!({ "resources": RESOURCES.iter().map(|r| json!({
                 "uri": r.uri, "name": r.name, "description": r.description, "mimeType": "text/plain",
-            })).collect::<Vec<_>>() })),
-            "resources/templates/list" => Ok(json!({ "resourceTemplates": [] })),
+            })).collect::<Vec<_>>() }))),
+            "resources/templates/list" => reply(out, &id, Ok(json!({ "resourceTemplates": [] }))),
             "resources/read" => {
                 let uri = params["uri"].as_str().unwrap_or("");
-                let Some(r) = RESOURCES.iter().find(|r| r.uri == uri) else {
-                    return Err((-32002, format!("resource not found: {uri}")));
+                let Some(i) = RESOURCES.iter().position(|r| r.uri == uri) else {
+                    return reply(out, &id, Err((-32002, format!("resource not found: {uri}"))));
                 };
-                let text = self.read_resource(r).map_err(|e| (-32603, e))?;
-                Ok(json!({ "contents": [{ "uri": r.uri, "mimeType": "text/plain", "text": text }] }))
+                let r = &RESOURCES[i];
+                let sent = if r.uri == "luneo://config" {
+                    self.send(method::INTROSPECT, Json::Null, Pend { id: id.clone(), kind: Kind::Resource(i), on: 0 })
+                } else {
+                    let args: Json = serde_json::from_str(r.args).unwrap_or(Json::Null);
+                    let p = json!({ "tool": r.tool, "args": args, "session": self.session, "agent": self.agent, "profile": self.profile });
+                    self.send(method::MCP_CALL, p, Pend { id: id.clone(), kind: Kind::Resource(i), on: 0 })
+                };
+                if let Err(e) = sent {
+                    reply(out, &id, Err((-32603, e)));
+                }
             }
             "tools/list" => {
-                let tools = self.call(method::MCP_TOOLS, json!({ "profile": self.profile })).map_err(|e| (-32603, e))?;
-                Ok(json!({ "tools": tools }))
+                let sent = self.send(method::MCP_TOOLS, json!({ "profile": self.profile }), Pend { id: id.clone(), kind: Kind::Tools, on: 0 });
+                if let Err(e) = sent {
+                    // luneod isn't there (yet): the last list it gave, if any; a later connect compares.
+                    match self.cached() {
+                        Some(tools) => {
+                            self.served = Some(tools.clone());
+                            reply(out, &id, Ok(json!({ "tools": tools })));
+                        }
+                        None => reply(out, &id, Err((-32603, e))),
+                    }
+                }
             }
             "tools/call" => {
                 let Some(name) = params["name"].as_str() else {
-                    return Err((-32602, "tools/call: name missing".into()));
+                    return reply(out, &id, Err((-32602, "tools/call: name missing".into())));
                 };
-                let p =
-                    json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent,
-                        "profile": self.profile });
-                Ok(match self.call(method::MCP_CALL, p) {
-                    Ok(r) => {
-                        let mut content = vec![json!({ "type": "text", "text": r["text"].as_str().unwrap_or("") })];
-                        for img in r["images"].as_array().into_iter().flatten() {
-                            if let Some(data) = img.as_str() {
-                                content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
-                            }
-                        }
-                        json!({ "content": content, "isError": r["is_error"].as_bool().unwrap_or(false) })
-                    }
-                    Err(e) => {
-                        json!({ "content": [{ "type": "text", "text": e }], "isError": true })
-                    }
-                })
+                let p = json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent,
+                    "profile": self.profile });
+                let token = params["_meta"].get("progressToken").cloned();
+                let now = Instant::now();
+                let kind = Kind::Call { token, since: now, last: now };
+                if let Err(e) = self.send(method::MCP_CALL, p, Pend { id: id.clone(), kind, on: 0 }) {
+                    reply(out, &id, Ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })));
+                }
             }
-            other => Err((-32601, format!("method not found: {other}"))),
+            other => reply(out, &id, Err((-32601, format!("method not found: {other}")))),
         }
+    }
+
+    /// `notifications/cancelled` for the client's request `id`: luneod stops it, its reply is dropped.
+    fn cancel(&mut self, id: &Json) {
+        let Some(&daemon) = self.pending.iter().find(|(_, p)| &p.id == id && matches!(p.kind, Kind::Call { .. })).map(|(k, _)| k)
+        else {
+            return;
+        };
+        self.pending.remove(&daemon);
+        let _ = self.send(method::MCP_CANCEL, json!({ "id": daemon }), Pend { id: Json::Null, kind: Kind::Ignore, on: 0 });
+    }
+
+    /// A reply from luneod.
+    fn daemon(&mut self, seq: u64, v: Json, out: &mut impl Write) {
+        if self.conn.as_ref().is_none_or(|(_, g)| *g != seq) {
+            return;
+        }
+        let Some(p) = v["id"].as_u64().and_then(|i| self.pending.remove(&i)) else { return };
+        let ok = v["ok"].as_bool() == Some(true);
+        let result = v.get("result").cloned().unwrap_or(Json::Null);
+        let err = || v["error"]["message"].as_str().unwrap_or("luneod failed").to_string();
+        match p.kind {
+            Kind::Ignore => {}
+            Kind::Tools if ok => {
+                self.store_cache(&result);
+                self.served = Some(result.clone());
+                reply(out, &p.id, Ok(json!({ "tools": result })));
+            }
+            Kind::Tools => reply(out, &p.id, Err((-32603, err()))),
+            Kind::Refresh => {
+                if ok && self.served.as_ref() != Some(&result) {
+                    self.store_cache(&result);
+                    self.served = Some(result);
+                    write(out, &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+                }
+            }
+            Kind::Call { .. } => {
+                let r = if ok {
+                    let mut content = vec![json!({ "type": "text", "text": result["text"].as_str().unwrap_or("") })];
+                    for img in result["images"].as_array().into_iter().flatten() {
+                        if let Some(data) = img.as_str() {
+                            content.push(json!({ "type": "image", "data": data, "mimeType": "image/jpeg" }));
+                        }
+                    }
+                    json!({ "content": content, "isError": result["is_error"].as_bool().unwrap_or(false) })
+                } else {
+                    json!({ "content": [{ "type": "text", "text": err() }], "isError": true })
+                };
+                reply(out, &p.id, Ok(r));
+            }
+            Kind::Resource(i) => {
+                let r = &RESOURCES[i];
+                let text = if !ok {
+                    Err(err())
+                } else if r.uri == "luneo://config" {
+                    config_text(&result)
+                } else if result["is_error"].as_bool() == Some(true) {
+                    Err(result["text"].as_str().unwrap_or("").to_string())
+                } else {
+                    Ok(result["text"].as_str().unwrap_or("").to_string())
+                };
+                match text {
+                    Ok(t) => reply(out, &p.id, Ok(json!({ "contents": [{ "uri": r.uri, "mimeType": "text/plain", "text": t }] }))),
+                    Err(e) => reply(out, &p.id, Err((-32603, e))),
+                }
+            }
+        }
+    }
+
+    /// Progress for calls that run long (only those whose client asked with a progressToken).
+    fn progress(&mut self, out: &mut impl Write) {
+        let now = Instant::now();
+        for p in self.pending.values_mut() {
+            if let Kind::Call { token: Some(t), since, last } = &mut p.kind
+                && now.duration_since(*last) >= PROGRESS_EVERY
+            {
+                *last = now;
+                let secs = now.duration_since(*since).as_secs();
+                write(out, &json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                    "params": { "progressToken": t, "progress": secs, "message": format!("still running after {secs} s") } }));
+            }
+        }
+    }
+
+    /// How long the main loop may sleep: until the next progress notification is due.
+    fn next_tick(&self) -> Option<Duration> {
+        self.pending
+            .values()
+            .filter_map(|p| match &p.kind {
+                Kind::Call { token: Some(_), last, .. } => Some(PROGRESS_EVERY.saturating_sub(last.elapsed())),
+                _ => None,
+            })
+            .min()
+    }
+}
+
+/// The config resource: the file luneod's introspection names.
+fn config_text(info: &Json) -> Result<String, String> {
+    let path = info["config"]["path"].as_str().ok_or("no config path")?.to_string();
+    std::fs::read_to_string(&path).or_else(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Ok(format!("# {path} does not exist: all defaults\n")),
+        _ => Err(format!("{path}: {e}")),
+    })
+}
+
+fn reply(out: &mut impl Write, id: &Json, r: Result<Json, (i64, String)>) {
+    write(out, &match r {
+        Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
+        Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+    });
+}
+
+fn write(out: &mut impl Write, v: &Json) {
+    if writeln!(out, "{v}").is_err() || out.flush().is_err() {
+        // The client is gone: nothing left to serve.
+        std::process::exit(0);
     }
 }
 
@@ -221,52 +461,57 @@ fn guest_socket() -> Result<std::path::PathBuf, String> {
 const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested desktop (luneo-wm via scripts/wm-guest.sh) with its own luneod, not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, dictation, WhatsApp, default apps, the user's agent sessions) are refused, and so are commands naming pkexec, sudo or a systemctl/loginctl power verb. Recordings get no desktop sound, microphone or webcam. It is not a sandbox: programs started here (app:exec) run as the user, with the user's files and network. ";
 
 /// How long requests the client sent before closing stdin may still run.
-const GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+const GRACE: Duration = Duration::from_secs(2);
 
 pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
     let session = std::env::var("LUNEO_SESSION").ok().filter(|s| !s.is_empty());
-    let mut srv = Server { guest, conn: None, session, agent: None, profile };
+    let (tx, rx): (Sender<Msg>, Receiver<Msg>) = std::sync::mpsc::channel();
+    let mut srv = Server {
+        guest,
+        conn: None,
+        seq: 0,
+        next: 1,
+        pending: HashMap::new(),
+        tx: tx.clone(),
+        session,
+        agent: None,
+        profile,
+        served: None,
+    };
     // stdin on its own thread: the end of the client is noticed while a call waits in luneod (a grant or a
     // confirmation question). After a short grace the process exits; that closes the luneod connection, and
     // luneod ends the grant and drops the questions this client left.
-    let (tx, rx) = std::sync::mpsc::channel::<String>();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
-            if tx.send(line).is_err() {
+            if tx.send(Msg::Client(line)).is_err() {
                 return;
             }
         }
-        drop(tx);
         std::thread::sleep(GRACE);
         std::process::exit(0);
     });
     let mut out = std::io::stdout().lock();
-    for line in rx {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_str::<Json>(&line) {
-            Err(e) => {
-                Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } }))
-            }
-            Ok(v) => {
-                let id = v.get("id").cloned();
-                // Notifications (initialized, cancelled …: no id) and the client's responses to us (no method)
-                // get no reply.
-                v["method"].as_str().zip(id).map(|(m, id)| match srv.handle(m, &v["params"]) {
-                    Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
-                    Err((code, message)) => {
-                        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
-                    }
-                })
-            }
+    loop {
+        let msg = match srv.next_tick() {
+            Some(d) => match rx.recv_timeout(d) {
+                Ok(m) => Some(m),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(m) => Some(m),
+                Err(_) => break,
+            },
         };
-        if let Some(r) = reply
-            && (writeln!(out, "{r}").is_err() || out.flush().is_err())
-        {
-            break;
+        match msg {
+            Some(Msg::Client(line)) if !line.trim().is_empty() => srv.client(&line, &mut out),
+            Some(Msg::Client(_)) => {}
+            Some(Msg::Daemon(seq, v)) => srv.daemon(seq, v, &mut out),
+            Some(Msg::Gone(seq)) => srv.gone(seq, &mut out),
+            None => {}
         }
+        srv.progress(&mut out);
     }
     ExitCode::SUCCESS
 }
