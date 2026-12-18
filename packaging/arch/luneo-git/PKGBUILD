@@ -22,6 +22,7 @@ optdepends=(
   'xorg-xwayland: X11 apps (Steam, games) in the luneo session'
   'udisks2: mount USB sticks and SD cards'
   'avahi: Moonlight devices find the luneo host on the network by themselves'
+  'steam-devices: gamepads from Moonlight devices (write access to /dev/uinput)'
   'power-profiles-daemon: power profile per power source'
   'networkmanager: network mode, wired check'
   'bluez: Bluetooth mode'
