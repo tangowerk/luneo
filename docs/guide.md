@@ -130,7 +130,7 @@ header = "hidden"         # window headers: hidden over the window's top until i
 fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("real": covers the screen; games always do)
 shadow = 18               # soft shadow under each window, in pixels (0: none); shadow_strength = 0.35
 fade_zoom = 0.94          # windows grow from 94 % as they fade in, shrink as they close (1: no zoom)
-slide_ms = 180            # windows the layout moves slide there (0: they jump)
+slide_ms = 0              # windows the layout moves jump there (e.g. 180: they slide)
 blur = 3                  # the desktop background blurred behind see-through panel, OSD and toasts (Glass), 0: off
 
 [render]

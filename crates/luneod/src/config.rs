@@ -261,7 +261,7 @@ pub struct FocusCfg {
 
 impl Default for FocusCfg {
     fn default() -> Self {
-        FocusCfg { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 150 }
+        FocusCfg { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 0 }
     }
 }
 

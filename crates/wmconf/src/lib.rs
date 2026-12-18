@@ -96,9 +96,10 @@ pub struct Focus {
 
 impl Default for Focus {
     /// KC's choice of 2026-12-05 (B-099): grey, not darker; since 2026-12-18 (KC) no flash but
-    /// a frame, a top line and a lifted shadow that fade in over 150 ms.
+    /// a frame, a top line and a lifted shadow, switched at once (KC 2026-12-18: instant
+    /// reaction over soft transitions; `fade_ms` brings one back).
     fn default() -> Self {
-        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 150 }
+        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 0 }
     }
 }
 
@@ -398,7 +399,8 @@ impl Default for Look {
             fade: true,
             fade_ms: 170,
             fade_zoom: 0.94,
-            slide_ms: 180,
+            // Windows jump to their new place (KC 2026-12-18: instant over animated).
+            slide_ms: 0,
             shadow: 18,
             shadow_strength: 0.35,
             blur: 3,

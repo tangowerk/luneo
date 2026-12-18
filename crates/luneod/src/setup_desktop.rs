@@ -1102,7 +1102,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::Focus(6)) => (
             "How long the grey, the frame, the line and the shadow take when the focus moves (`[focus] fade_ms`).",
-            "←→ choose · del: luneo's default (150 ms)",
+            "←→ choose · del: luneo's default (at once)",
         ),
         Some(Row::Focus(_)) => (
             "The window with the keyboard keeps its colours, so does any fullscreen window; the change takes as long as Focus change takes.",

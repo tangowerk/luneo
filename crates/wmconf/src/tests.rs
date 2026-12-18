@@ -198,7 +198,7 @@ fn games_tearing_reads_only_its_key() {
 fn focus_reads_its_keys_and_leaves_luneods() {
     let d = parse("").unwrap().focus;
     assert_eq!((d.gray, d.dark, d.flash, d.flash_pct, d.flash_ms), (100, 0, false, 20, 100));
-    assert_eq!((d.border, d.top_line, d.lift, d.fade_ms), (true, true, true, 150));
+    assert_eq!((d.border, d.top_line, d.lift, d.fade_ms), (true, true, true, 0));
     let c = parse("[focus]\ngray = 40\ndark = 10\nflash = false\nborder = true\n").unwrap().focus;
     assert_eq!((c.gray, c.dark, c.flash), (40, 10, false));
 }
