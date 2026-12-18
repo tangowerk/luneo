@@ -87,9 +87,9 @@ pub struct Focus {
 }
 
 impl Default for Focus {
-    /// KC's choice of 2026-12-05 (B-099): grey, not darker, a 20 % flash for 100 ms.
+    /// KC's choice of 2026-12-05 (B-099): grey, not darker; the flash off since 2026-12-18 (KC).
     fn default() -> Self {
-        Focus { gray: 100, dark: 0, flash: true, flash_pct: 20, flash_ms: 100 }
+        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100 }
     }
 }
 
