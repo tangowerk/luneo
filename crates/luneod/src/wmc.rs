@@ -547,6 +547,10 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::KeyboardRouted { .. }
                 | ev::Event::SuperHeld { .. }
                 | ev::Event::ModsHeld { .. }
+                // A key press changes nothing luneod shows: its done must not redraw the open panel
+                // before the bind's request goes out (2-5 ms per Super+F, 2026-12-18).
+                | ev::Event::BindPressed { .. }
+                | ev::Event::BindReleased { .. }
         ) {
             st.batch_events += 1;
         }
@@ -623,7 +627,11 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.map_changed = true;
                 crate::mapview::card(app, crate::mapview::Card { output, ws: workspace, rect: [x, y, width, height], flags });
             }
-            ev::Event::BindPressed { id } => binds::run_bind(app, id, true),
+            ev::Event::BindPressed { id } => {
+                binds::run_bind(app, id, true);
+                // Out now, not after whatever else this batch of events makes luneod do.
+                app.flush_wayland();
+            }
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
