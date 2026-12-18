@@ -74,7 +74,7 @@ pub struct Bound {
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1).
-pub const VERSION: u32 = 23;
+pub const VERSION: u32 = 24;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -579,6 +579,16 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::vout::create(wm, resource, &name, width, height, scale, &app_id);
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
+            // v24 (B-183): luneod's only.
+            R::CreateNetworkOutput { .. } | R::RemoveNetworkOutput { .. }
+                if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any()) =>
+            {
+                eprintln!("luneo-wm: a network display request from a client that isn't luneod: ignored");
+            }
+            R::CreateNetworkOutput { name, width, height, refresh, scale, serial } => {
+                crate::netout::create(wm, resource.id(), &name, width, height, refresh, scale, &serial);
+            }
+            R::RemoveNetworkOutput { name } => crate::netout::remove(wm, &resource.id(), &name),
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;
@@ -652,6 +662,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         crate::keycap::cancel(wm, resource);
         crate::outputs::client_gone(wm, &resource.id());
         crate::vout::client_gone(wm, &resource.id());
+        crate::netout::client_gone(wm, &resource.id());
         // luneod gone: no rescue keys known, inhibitors end (constraints.rs).
         crate::constraints::update(wm);
     }

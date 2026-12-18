@@ -209,6 +209,7 @@ pub struct Wm {
     pub zoom: crate::zoom::Zoom,
     /// Virtual outputs for test desktops (luneo_wm_v1 v10, A-13).
     pub vouts: crate::vout::VOuts,
+    pub netouts: crate::netout::NetOuts,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
 
     /// Counts minimizes (A-10, `Win::minimized_at`).
@@ -277,6 +278,7 @@ impl Wm {
             keycap: None,
             zoom: Default::default(),
             vouts,
+            netouts: Default::default(),
             drag: None,
             held: None,
             test_mods: 0,

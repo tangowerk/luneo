@@ -55,7 +55,10 @@ pub fn modes_string(modes: impl IntoIterator<Item = (i32, i32, i32)>, preferred:
 
 /// Every connected output now: changes are sent with the next batch, connectors that went away
 /// as output_removed (and their runtime off is forgotten).
-pub fn set_all(wm: &mut Wm, now: Vec<Known>) {
+pub fn set_all(wm: &mut Wm, mut now: Vec<Known>) {
+    // Network displays (B-183) aren't a backend's: they are added here, as they are now.
+    now.retain(|k| !k.name.starts_with(crate::netout::PREFIX));
+    now.extend(crate::netout::known(wm));
     let o = &mut wm.outputs;
     let gone: Vec<String> =
         o.known.iter().filter(|k| !now.iter().any(|n| n.name == k.name)).map(|k| k.name.clone()).collect();

@@ -57,6 +57,7 @@ mod udev;
 mod vkbd;
 mod vptr;
 mod vout;
+mod netout;
 mod world;
 mod worldsurf;
 mod wspaces;

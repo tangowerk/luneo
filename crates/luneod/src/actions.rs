@@ -834,6 +834,13 @@ pub const ACTIONS: &[Def] = &[
         run: display_mirror_toggle,
     },
     Def {
+        name: "display.network_test",
+        class: Class::ReadOnly,
+        summary: "Guest only (tests, B-183): add or remove a network display without a device",
+        schema: schema::<NetTestParams>,
+        run: display_network_test,
+    },
+    Def {
         name: "audio.output",
         class: Class::Reversible,
         summary: "Switch the audio output device (running streams move along)",
@@ -932,6 +939,7 @@ const GUEST_SAFE: &[&str] = &[
     "display.scale",
     "display.mirror",
     "display.mirror_toggle",
+    "display.network_test",
     "printer.list",
     "printer.options",
     "printer.set",
@@ -4456,6 +4464,41 @@ fn printer_cancel(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::printers::change(app, c).map_err(failed)?;
     }
     Ok(Outcome { effect: what, inverse: None, key: None, state: json!({ "job": p.job }) })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NetTestParams {
+    /// 1..4: network display NET-n.
+    n: u32,
+    /// Add (with size and refresh) or remove.
+    remove: Option<bool>,
+    width: Option<i32>,
+    height: Option<i32>,
+    /// Hz.
+    refresh: Option<f64>,
+    scale: Option<f64>,
+    /// The device id it stands for.
+    serial: Option<String>,
+}
+
+fn display_network_test(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: NetTestParams = params(p)?;
+    if !crate::guest() {
+        return Err(failed("only in a test guest".to_string()));
+    }
+    let name = crate::netdisp::name_of(p.n);
+    if dry {
+        return Ok(Outcome { effect: format!("would change {name}"), inverse: None, key: None, state: Json::Null });
+    }
+    if p.remove == Some(true) {
+        crate::netdisp::remove(app, &name).map_err(failed)?;
+        return Ok(Outcome { effect: format!("{name} removed"), inverse: None, key: None, state: Json::Null });
+    }
+    let mode = (p.width.unwrap_or(1920), p.height.unwrap_or(1080), (p.refresh.unwrap_or(60.0) * 1000.0).round() as i32);
+    let serial = p.serial.unwrap_or_else(|| format!("test{}", p.n));
+    crate::netdisp::add(app, &name, mode, p.scale.unwrap_or(1.0), &serial).map_err(failed)?;
+    Ok(Outcome { effect: format!("{name} {}x{}@{} added", mode.0, mode.1, mode.2), inverse: None, key: None, state: Json::Null })
 }
 
 fn display_mirror_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

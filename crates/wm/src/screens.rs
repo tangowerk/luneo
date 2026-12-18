@@ -115,7 +115,7 @@ pub fn set_active(wm: &mut Wm, i: usize) {
 }
 
 /// A monitor's serial number (EDID), kept on its Output for `desc:` matching (W8).
-struct Serial(String);
+pub struct Serial(pub String);
 
 pub fn set_serial(output: &Output, serial: &str) {
     output.user_data().insert_if_missing(|| Serial(serial.to_string()));
@@ -483,6 +483,7 @@ pub fn config_changed(wm: &mut Wm) {
         // Nested: LUNEO-2 of the split test bed on or off, the outputs for luneod (A-08).
         crate::split::apply(wm);
     }
+    crate::netout::config_changed(wm);
     advertise(wm);
     // The pointer keeps its place on its output; crossing over follows the new layout.
     wm.camera_dirty = true;

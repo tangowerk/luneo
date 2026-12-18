@@ -43,6 +43,7 @@ pub mod files;
 pub mod setup_apps;
 pub mod setup_keyboard;
 pub mod printers;
+pub mod netdisp;
 pub mod setup_printers;
 pub mod setup_time;
 pub mod setup_updates;

@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="23">
+  <interface name="luneo_wm_v1" version="24">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -524,6 +524,38 @@
       </description>
       <arg name="keyboard" type="uint"/>
       <arg name="window" type="uint"/>
+    </request>
+
+    <request name="create_network_output" since="24">
+      <description summary="a screen shown on a network device (B-183)">
+        Adds a network display: a real screen like a connected monitor (workspaces, camera, the
+        screen layout the pointer crosses, output events, the lock covers it) whose picture is
+        not scanned out anywhere but only exists as screen capture of the output (luneo-stream
+        sends it to a Moonlight device). name must start with "NET-" (ASCII letters, digits,
+        - _ . ; at most 64 bytes) and differ from every output; width and height 64..8192
+        physical px; refresh in mHz, 10000..360000 (frame callbacks and capture frames follow
+        it); scale fixed (0 or less: 1; an [[output]] scale for its key wins). make is "luneo",
+        model "Network display", serial the given one (plain characters kept): its key is
+        desc:luneo Network display SERIAL, so [[output]] position and scale and its workspaces
+        belong to that device. At most 4. It is removed with remove_network_output and when the
+        client that created it goes away (like an unplugged monitor: its workspaces become
+        guests elsewhere). A request that breaks a rule is ignored and logged. Only luneod may
+        send it (others are ignored).
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="refresh" type="int"/>
+      <arg name="scale" type="fixed"/>
+      <arg name="serial" type="string"/>
+    </request>
+
+    <request name="remove_network_output" since="24">
+      <description summary="remove a network display (B-183)">
+        Removes a network display this client created. An unknown name, or one another client
+        created, is ignored. Only luneod may send it.
+      </description>
+      <arg name="name" type="string"/>
     </request>
 
     <event name="workspace">
