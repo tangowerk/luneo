@@ -87,6 +87,10 @@ fn run(
         "target.object" => target.as_str(),
         // Only this sink: never the default one instead (that would send the user's sound away).
         "node.dont-fallback" => "true",
+        // The target is the default sink while streaming: WirePlumber then sets target.node=-1 ("follow
+        // default") in the metadata, and on the next rescan that beats target.object and destroys the
+        // dont-fallback stream. dont-move makes it ignore the metadata.
+        "node.dont-move" => "true",
         *pw::keys::NODE_LATENCY => format!("{frame}/{RATE}").as_str(),
     };
     let stream = pw::stream::StreamRc::new(core.clone(), "luneo stream audio", props).map_err(e)?;
