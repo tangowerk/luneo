@@ -92,8 +92,22 @@ fn run(
     let stream = pw::stream::StreamRc::new(core.clone(), "luneo stream audio", props).map_err(e)?;
     let mut pcm: Vec<f32> = Vec::with_capacity(frame * CH * 4);
     let mut dropped = 0u64;
+    // WirePlumber destroys a dont-fallback stream whose target it doesn't know yet (a sink made a
+    // moment ago): noted here, reconnected by the timer below.
+    let lost = std::rc::Rc::new(std::cell::Cell::new(false));
+    let l = lost.clone();
     let listener = stream
         .add_local_listener_with_user_data(())
+        .state_changed(move |_, _, old, new| {
+            if let pw::stream::StreamState::Error(err) = &new {
+                eprintln!("luneo-rec: stream audio: {err}");
+            }
+            if matches!(new, pw::stream::StreamState::Error(_))
+                || matches!(new, pw::stream::StreamState::Unconnected) && !matches!(old, pw::stream::StreamState::Unconnected)
+            {
+                l.set(true);
+            }
+        })
         .process(move |stream, _| {
             let Some(mut buffer) = stream.dequeue_buffer() else { return };
             let datas = buffer.datas_mut();
@@ -138,18 +152,80 @@ fn run(
         .map_err(|e| format!("{e:?}"))?
         .0
         .into_inner();
-    let mut params = [spa::pod::Pod::from_bytes(&values).ok_or("format pod")?];
-    stream
-        .connect(
-            spa::utils::Direction::Input,
-            None,
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS,
-            &mut params,
-        )
-        .map_err(e)?;
+    connect(&stream, &values)?;
+    // Reconnect a lost stream every 500 ms, at most 20 times (the sink shows up within that).
+    let tries = std::cell::Cell::new(0u32);
+    let s = stream.clone();
+    let timer = mainloop.loop_().add_timer(move |_| {
+        if !lost.get() || tries.get() >= 20 {
+            return;
+        }
+        tries.set(tries.get() + 1);
+        let _ = s.disconnect();
+        // After the disconnect: its own state change would mark the stream lost again.
+        lost.set(false);
+        match connect(&s, &values) {
+            Ok(()) => eprintln!("luneo-rec: stream audio reconnected to {target} (try {})", tries.get()),
+            Err(err) => eprintln!("luneo-rec: stream audio reconnect: {err}"),
+        }
+    });
+    let tick = std::time::Duration::from_millis(500);
+    let _ = timer.update_timer(Some(tick), Some(tick));
     let _ = ready.send(Ok(()));
     mainloop.run();
+    drop(timer);
     let _ = stream.disconnect();
     drop(listener);
     Ok(())
+}
+
+/// Connects the capture stream with `values` (the F32 stereo format pod) as its only format.
+fn connect(stream: &pw::stream::StreamRc, values: &[u8]) -> Result<(), String> {
+    let mut params = [spa::pod::Pod::from_bytes(values).ok_or("format pod")?];
+    let flags = pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS | pw::stream::StreamFlags::RT_PROCESS;
+    stream.connect(spa::utils::Direction::Input, None, flags, &mut params).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Read;
+    use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
+    use std::process::Command;
+
+    /// The sink appears after the capture stream asked for it (B-183: WirePlumber destroyed the
+    /// stream then, the device got no sound). Needs the user's PipeWire session: `-- --ignored`.
+    #[test]
+    #[ignore]
+    fn sink_made_after_the_stream_still_gets_captured() {
+        let name = format!("luneo-rec-test-{}", std::process::id());
+        let mut fds = [0i32; 2];
+        // SAFETY: plain pipe(2) into a local array.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: both fds are fresh and owned here.
+        let mut rd = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let audio = super::StreamAudio::start(fds[1], name.clone(), 10).expect("start");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let out = Command::new("pactl")
+            .args(["load-module", "module-null-sink", &format!("sink_name={name}")])
+            .output()
+            .expect("pactl");
+        let module = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert!(out.status.success(), "null sink");
+        // Up to 3 s for the reconnect, then some packets.
+        // SAFETY: fcntl on our own read end.
+        unsafe { libc::fcntl(rd.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) };
+        let mut got = 0usize;
+        let mut buf = [0u8; 4096];
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(4) && got < 2000 {
+            match rd.read(&mut buf) {
+                Ok(n) => got += n,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+        }
+        drop(audio);
+        let _ = Command::new("pactl").args(["unload-module", &module]).status();
+        let _ = rd.into_raw_fd();
+        assert!(got >= 2000, "only {got} bytes of Opus after the sink appeared");
+    }
 }
