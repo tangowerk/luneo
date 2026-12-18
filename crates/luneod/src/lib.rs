@@ -45,6 +45,7 @@ pub mod setup_keyboard;
 pub mod printers;
 pub mod netdisp;
 pub mod stream;
+pub mod stream_games;
 pub mod setup_printers;
 pub mod setup_time;
 pub mod setup_updates;

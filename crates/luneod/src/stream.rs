@@ -58,6 +58,8 @@ struct Sess {
     output: String,
     /// A network display made for this stream (removed at its end).
     net: bool,
+    /// The game it shows (stream_games.rs).
+    game: Option<crate::stream_games::Run>,
     keys: Vec<u32>,
     buttons: Vec<u32>,
     /// Input events from the device (introspect).
@@ -251,7 +253,10 @@ fn event(app: &mut App, ev: &Json) {
         "ready" => {
             app.core.stream.status = "on".into();
             announce(app);
+            send_games(app);
         }
+        // A device read the app list: the next one has the games installed since.
+        "applist" => send_games(app),
         "failed" => app.core.stream.status = s("reason"),
         "pin" => {
             let name = s("device");
@@ -365,7 +370,9 @@ fn launch(app: &mut App, ev: &Json) {
     let name = ev["name"].as_str().unwrap_or("").to_string();
     end(app, &device, false);
     let (w, h, fps) = (ev["width"].as_i64().unwrap_or(1920) as i32, ev["height"].as_i64().unwrap_or(1080) as i32, ev["fps"].as_i64().unwrap_or(60) as i32);
-    let (output, net) = if ev["app"].as_u64() == Some(APP_EXTEND) {
+    let app_id = ev["app"].as_u64().unwrap_or(0) as u32;
+    let game = app_id >= crate::stream_games::DESKTOP_BASE;
+    let (output, net) = if app_id as u64 == APP_EXTEND || game {
         let taken: Vec<String> = app.core.stream.sessions.values().filter(|s| s.net).map(|s| s.output.clone()).collect();
         let Some(out) = (1..=4).map(crate::netdisp::name_of).find(|n| !taken.contains(n)) else {
             send(app, json!({"cmd": "stop", "device": device}));
@@ -384,10 +391,24 @@ fn launch(app: &mut App, ev: &Json) {
         (out, false)
     };
     eprintln!("luneod: {name} shows {output}");
-    app.core.stream.sessions.insert(device.clone(), Sess { name, output: output.clone(), net, keys: Vec::new(), buttons: Vec::new(), inputs: 0, sink: None });
+    app.core.stream.sessions.insert(device.clone(), Sess { name, output: output.clone(), net, keys: Vec::new(), buttons: Vec::new(), inputs: 0, sink: None, game: None });
     let sink = make_sink(app, &device);
     if let Some(s) = app.core.stream.sessions.get_mut(&device) {
         s.sink = sink;
+    }
+    if game {
+        match crate::stream_games::start(app, app_id, &device) {
+            Ok(run) => {
+                if let Some(s) = app.core.stream.sessions.get_mut(&device) {
+                    s.game = Some(run);
+                }
+            }
+            Err(e) => {
+                toast(app, "The game didn't start", &e);
+                send(app, json!({"cmd": "stop", "device": device}));
+                return;
+            }
+        }
     }
     // luneo-rec looks output and sink up by name: told once luneod sees both announced.
     when_output(app, device, output, 40);
@@ -666,6 +687,38 @@ fn input(app: &mut App, ev: &Json) {
         _ => return,
     }
     app.flush_wayland();
+}
+
+fn send_games(app: &mut App) {
+    let games = crate::stream_games::list(app);
+    send(app, crate::stream_games::command(&games));
+}
+
+/// luneo-wm's windows changed: games go to their device's display; a stream whose game is gone
+/// ends.
+pub fn games_sync(app: &mut App) {
+    if !app.core.stream.sessions.values().any(|s| s.game.is_some()) {
+        return;
+    }
+    let mut sessions = std::mem::take(&mut app.core.stream.sessions);
+    let mut runs: Vec<(String, String, &mut crate::stream_games::Run)> =
+        sessions.iter_mut().filter_map(|(d, s)| Some((d.clone(), s.output.clone(), s.game.as_mut()?))).collect();
+    let ended = crate::stream_games::sync(app, &mut runs);
+    let waiting = runs.iter().any(|r| crate::stream_games::waiting(r.2));
+    drop(runs);
+    // Sessions that started meanwhile (none: sync doesn't launch) would be lost: merge back.
+    let newer = std::mem::replace(&mut app.core.stream.sessions, sessions);
+    app.core.stream.sessions.extend(newer);
+    for d in ended {
+        eprintln!("luneod: the game on {d}'s display ended");
+        if let Some(s) = app.core.stream.sessions.get_mut(&d) {
+            s.game = None;
+        }
+        send(app, json!({"cmd": "stop", "device": d}));
+    }
+    if waiting {
+        let _ = crate::capture::control::later(app, std::time::Duration::from_millis(5200), games_sync);
+    }
 }
 
 /// For `luneo introspect`.

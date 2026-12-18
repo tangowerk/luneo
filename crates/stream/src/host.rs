@@ -9,8 +9,11 @@
 //!   device starts streaming (stream config from its ANNOUNCE).
 //! - `{"event":"ended","device":ID}`.
 //!
+//! - `{"event":"applist"}`: a device read the app list (luneod sends the games again).
+//!
 //! From luneod (stdin): `{"cmd":"pin","pin":"1234"}`, `{"cmd":"pin_refuse"}`,
-//! `{"cmd":"unpair","id":ID}`, `{"cmd":"stop","device":ID}`. EOF ends the host.
+//! `{"cmd":"unpair","id":ID}`, `{"cmd":"stop","device":ID}`,
+//! `{"cmd":"games","list":[{"id":N,"name":S,"art":PNG path or null}]}`. EOF ends the host.
 
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
@@ -64,6 +67,8 @@ pub struct Host {
     pub launches: Mutex<HashMap<String, Launch>>,
     /// Running apps by device id.
     running: Mutex<HashMap<String, u32>>,
+    /// Games luneod lists after Extend and Mirror: (id, title, box art PNG).
+    games: Mutex<Vec<(u32, String, Option<std::path::PathBuf>)>>,
     out: Mutex<std::io::Stdout>,
 }
 
@@ -82,6 +87,7 @@ impl Host {
             pin_cv: Condvar::new(),
             launches: Mutex::new(HashMap::new()),
             running: Mutex::new(HashMap::new()),
+            games: Mutex::new(Vec::new()),
             out: Mutex::new(std::io::stdout()),
         }
     }
@@ -97,7 +103,15 @@ impl Host {
     }
 
     pub fn apps(&self) -> Vec<(u32, String)> {
-        vec![(APP_EXTEND, "Extend".into()), (APP_MIRROR, "Mirror".into())]
+        let mut v = vec![(APP_EXTEND, "Extend".into()), (APP_MIRROR, "Mirror".into())];
+        v.extend(self.games.lock().unwrap().iter().map(|(id, name, _)| (*id, name.clone())));
+        v
+    }
+
+    /// The box art of app `id` (PNG bytes).
+    pub fn art(&self, id: u32) -> Option<Vec<u8>> {
+        let path = self.games.lock().unwrap().iter().find(|g| g.0 == id)?.2.clone()?;
+        std::fs::read(path).ok().filter(|b| b.starts_with(b"\x89PNG"))
     }
 
     pub fn running_app(&self, device: &str) -> Option<u32> {
@@ -228,6 +242,17 @@ impl Host {
                 self.emit_devices();
             }
             "stop" => self.cancel(v["device"].as_str().unwrap_or("")),
+            "games" => {
+                let list = v["list"].as_array().map(|a| {
+                    a.iter()
+                        .filter_map(|g| {
+                            let id = g["id"].as_u64().filter(|&i| i > APP_MIRROR as u64 && i <= i32::MAX as u64)? as u32;
+                            Some((id, g["name"].as_str()?.to_string(), g["art"].as_str().map(std::path::PathBuf::from)))
+                        })
+                        .collect()
+                });
+                *self.games.lock().unwrap() = list.unwrap_or_default();
+            }
             "display" => {
                 let (d, o) = (v["device"].as_str().unwrap_or(""), v["output"].as_str().unwrap_or(""));
                 crate::session::display(self.clone(), d, o, v["sink"].as_str());

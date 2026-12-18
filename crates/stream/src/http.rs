@@ -206,8 +206,14 @@ fn route(host: &Host, req: &Req, cert: Option<&[u8]>, local: Option<SocketAddr>,
                 return xml_err(401, path, "The client is not authorized. Certificate verification failed.");
             };
             match path {
-                "/applist" => applist(host),
-                "/appasset" => Resp { status: 404, ctype: "text/plain", body: Vec::new() },
+                "/applist" => {
+                    host.emit(serde_json::json!({"event": "applist"}));
+                    applist(host)
+                }
+                "/appasset" => match req.get("appid").and_then(|a| a.parse::<u32>().ok()).and_then(|id| host.art(id)) {
+                    Some(png) => Resp { status: 200, ctype: "image/png", body: png },
+                    None => Resp { status: 404, ctype: "text/plain", body: Vec::new() },
+                },
                 "/launch" | "/resume" => launch(host, req, &d.id, &d.name, (local, peer), path == "/resume"),
                 "/cancel" => {
                     host.cancel(&d.id);

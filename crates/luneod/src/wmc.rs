@@ -652,6 +652,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::corners::wm_changed(app);
                 crate::games::sync(app);
+                crate::stream::games_sync(app);
                 crate::header::changed(app);
                 // The panel's side column and the palette list minimized windows.
                 if std::mem::take(&mut app.core.wm.minimized_changed) {
