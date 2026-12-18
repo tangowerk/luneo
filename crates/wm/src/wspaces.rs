@@ -180,6 +180,9 @@ pub struct Workspace {
     pub last: Option<u32>,
     /// The master's share of the width.
     pub master: f64,
+    /// The master layout's stack: each window's share of the height (dragged dividers); empty or
+    /// another count than the stack has: equal rows.
+    pub stack: Vec<f64>,
     /// A grid's own dividers; None: equal tiles.
     pub split: Option<Split>,
     /// The dwindle tree (kept in line with `tiles` while the layout is dwindle).
@@ -207,6 +210,7 @@ impl Workspace {
             hidden: Vec::new(),
             last: None,
             master: MASTER,
+            stack: Vec::new(),
             split: None,
             tree: None,
             scroll: 0.0,
@@ -280,6 +284,12 @@ impl Workspace {
     }
 
     /// Tile i of the master layout relative to the origin.
+    /// The master stack's row shares: the dragged ones while they fit the stack, else equal.
+    fn stack_rows(&self) -> Vec<f64> {
+        let k = self.tiles.len().saturating_sub(1).max(1);
+        if self.stack.len() == k { self.stack.clone() } else { vec![1.0 / k as f64; k] }
+    }
+
     fn master_tile(&self, i: usize) -> Rect {
         let a = self.area();
         let n = self.tiles.len();
@@ -294,7 +304,7 @@ impl Workspace {
         }
         // The stack: the right column, one row per window.
         let k = n - 1;
-        let stack = Split { n: k, cols: vec![m, 1.0 - m], rows: vec![1.0 / k as f64; k], last: Vec::new() };
+        let stack = Split { n: k, cols: vec![m, 1.0 - m], rows: self.stack_rows(), last: Vec::new() };
         gridsplit::tile(&stack, (i - 1, 1), a, self.gaps.inner)
     }
 
@@ -800,7 +810,7 @@ impl Workspaces {
         let Some(w) = self.list.iter_mut().find(|w| w.tiled(win)) else { return };
         let (aw, ah) = w.area_size();
         match (w.layout, start) {
-            (Layout::Master, Resize::Master(m)) if w.tiles.len() > 1 => {
+            (Layout::Master, Resize::Master(m, rows)) if w.tiles.len() > 1 => {
                 // The divider between master and stack: the master's right edge, a stack
                 // window's left edge.
                 let i = w.index(win).expect("tile");
@@ -808,6 +818,13 @@ impl Workspaces {
                 if moves {
                     let lo = (min.0 / aw.max(1.0)).max(MASTER_MIN);
                     w.master = (m + d.0 / aw.max(1.0)).clamp(lo, 1.0 - lo);
+                }
+                // A stack window's top or bottom edge: the divider to its neighbour in the stack.
+                if i > 0 && edges.1 != 0 {
+                    let k = w.tiles.len() - 1;
+                    let mut v = if rows.len() == k { rows.clone() } else { vec![1.0 / k as f64; k] };
+                    gridsplit::shift(&mut v, i - 1, edges.1, d.1 / ah.max(1.0), min.1 / ah.max(1.0));
+                    w.stack = v;
                 }
             }
             (Layout::Grid, Resize::Grid(s)) => {
@@ -835,7 +852,7 @@ impl Workspaces {
     pub fn resize_start(&self, win: u32) -> Option<Resize> {
         let w = self.list.iter().find(|w| w.tiled(win))?;
         Some(match w.layout {
-            Layout::Master => Resize::Master(w.master),
+            Layout::Master => Resize::Master(w.master, w.stack_rows()),
             Layout::Grid => Resize::Grid(w.split_now().1),
             Layout::Dwindle => Resize::Dwindle(w.tree.clone()?),
             Layout::Columns => Resize::Columns(w.tiles[w.index(win)?].width),
@@ -849,10 +866,12 @@ impl Workspaces {
         let even = w.tree.as_ref().map(dwindle::halved);
         let changed = w.split.is_some()
             || (w.master - MASTER).abs() > 1e-9
+            || !w.stack.is_empty()
             || even != w.tree
             || w.tiles.iter().any(|t| (t.width - crate::columns::WIDTH).abs() > 1e-9);
         w.split = None;
         w.master = MASTER;
+        w.stack.clear();
         w.tree = even;
         for t in &mut w.tiles {
             t.width = crate::columns::WIDTH;
@@ -877,7 +896,8 @@ impl Workspaces {
 /// Where a resize drag of a tiled window starts from.
 #[derive(Debug, Clone)]
 pub enum Resize {
-    Master(f64),
+    /// The master's width, the stack's row shares.
+    Master(f64, Vec<f64>),
     Grid(Split),
     Dwindle(Node),
     /// The column's width.
@@ -1098,6 +1118,33 @@ mod tests {
         assert!((s.get(id).unwrap().master - 0.75).abs() < 1e-9);
         assert!(s.reset_split(id));
         assert!(!s.reset_split(id));
+    }
+
+    #[test]
+    fn stack_windows_resize_in_height() {
+        let (mut s, id) = ws(3);
+        // The stack from top to bottom (where new windows go doesn't matter here).
+        let order: Vec<u32> = s.get(id).unwrap().tiles.iter().map(|t| t.win).collect();
+        let (a, b) = (order[1], order[2]);
+        let (h2, h3) = (s.get(id).unwrap().rect(a).unwrap().h, s.get(id).unwrap().rect(b).unwrap().h);
+        assert!((h2 - h3).abs() <= 1.0, "equal rows first");
+        // The upper stack window's bottom edge down by 90 px: it grows, the one below shrinks.
+        let start = s.resize_start(a).unwrap();
+        s.resize_tile(a, &start, (-1, 1), (0.0, 90.0), (100.0, 100.0));
+        let w = s.get(id).unwrap();
+        assert!((w.rect(a).unwrap().h - h2 - 90.0).abs() <= 1.0, "{:?}", w.stack);
+        assert!((h3 - w.rect(b).unwrap().h - 90.0).abs() <= 1.0);
+        // The lower one's top edge is the same divider; the master stays as it was.
+        let start = s.resize_start(b).unwrap();
+        s.resize_tile(b, &start, (1, -1), (0.0, -45.0), (100.0, 100.0));
+        let w = s.get(id).unwrap();
+        assert!((w.rect(a).unwrap().h - h2 - 45.0).abs() <= 1.0);
+        assert!((w.master - MASTER).abs() < 1e-9);
+        // A window more in the stack: equal rows again.
+        s.add(id, 4);
+        let w = s.get(id).unwrap();
+        assert!((w.rect(a).unwrap().h - w.rect(b).unwrap().h).abs() <= 1.0);
+        assert!(s.reset_split(id));
     }
 
     #[test]

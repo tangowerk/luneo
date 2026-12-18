@@ -47,7 +47,7 @@ impl Split {
 
 /// Moves the divider on side `side` (-1 before, 1 after) of share k by f, both neighbours at
 /// least `min`.
-fn shift(v: &mut [f64], k: usize, side: i32, f: f64, min: f64) {
+pub fn shift(v: &mut [f64], k: usize, side: i32, f: f64, min: f64) {
     let b = match side {
         1 if k + 1 < v.len() => k,
         -1 if k > 0 => k - 1,
