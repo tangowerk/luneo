@@ -1958,6 +1958,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-stream"
+version = "0.4.0"
+dependencies = [
+ "libc",
+ "openssl",
+ "rusty_enet",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-wa"
 version = "0.4.0"
 dependencies = [
@@ -3145,6 +3156,15 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_enet"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5944ffaf525ad41a2b9192bec1b32bd22f71e8329369c19ccb92a6e04b25937a"
+dependencies = [
+ "js-sys",
+]
 
 [[package]]
 name = "same-file"
