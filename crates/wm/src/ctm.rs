@@ -51,11 +51,12 @@ fn identity(m: &Matrix) -> bool {
     *m == [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 }
 
-/// Puts an output's matrix (or identity) on screen. Nested: nothing to do.
+/// Puts an output's matrix (or identity) on screen. Nested or a network display: nothing to do.
 fn apply(wm: &mut Wm, output: &Output, m: Option<Matrix>) {
-    if wm.udev.is_none() {
+    // A network display has no CRTC: the device shows the colours it is sent (B-183).
+    if wm.udev.is_none() || wm.netouts.outs.iter().any(|n| &n.output == output) {
         if crate::backend::debug() {
-            eprintln!("luneo-wm: ctm {} {m:?} (nested: not applied)", output.name());
+            eprintln!("luneo-wm: ctm {} {m:?} (nested or network: not applied)", output.name());
         }
         return;
     }

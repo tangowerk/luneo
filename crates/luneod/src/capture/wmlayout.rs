@@ -1,6 +1,5 @@
-//! The screen as capture sees it on luneo-wm (W7): outputs side by side in luneo-wm's screen
-//! order (as its virtual pointer lays them out), and windows at the place their output's camera
-//! shows them.
+//! The screen as capture sees it on luneo-wm (W7): outputs where luneo-wm's screen layout puts
+//! them (xdg-output position), and windows at the place their output's camera shows them.
 //!
 //! Window coordinates are global logical layout coordinates: the window's
 //! world place minus the camera of the output that shows it, plus that output's left edge.
@@ -11,15 +10,26 @@ use crate::wintypes::Client;
 
 use super::Out;
 
-/// Outputs on luneo-wm, left to right.
+/// Outputs on luneo-wm where its screen layout puts them (`[[output]]` position, W8), read from
+/// xdg-output; one whose position isn't known yet goes right of the others, top at 0.
 pub(crate) fn outputs(app: &App) -> Vec<Out> {
-    let mut x = 0.0;
+    let layout = app.output_layout();
     let mut v = Vec::new();
+    let mut unplaced = Vec::new();
     for name in app.user_output_names() {
         let Some((w, h)) = app.output_size(Some(&name)) else { continue };
         let scale = (app.output_scale(Some(&name)) as f64).max(0.1);
-        v.push(Out { name, x, y: 0.0, w: w as f64, h: h as f64, scale });
-        x += w as f64;
+        let pos = layout.iter().find(|l| l.0 == name).map(|l| (l.1.0 as f64, l.1.1 as f64));
+        if pos.is_none() {
+            unplaced.push(v.len());
+        }
+        let (x, y) = pos.unwrap_or_default();
+        v.push(Out { name, x, y, w: w as f64, h: h as f64, scale });
+    }
+    let mut right = v.iter().enumerate().filter(|(i, _)| !unplaced.contains(i)).map(|(_, o)| o.x + o.w).fold(0.0, f64::max);
+    for i in unplaced {
+        v[i].x = right;
+        right += v[i].w;
     }
     v
 }
