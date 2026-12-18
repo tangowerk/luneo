@@ -24,7 +24,10 @@ pub const TOOL: &str = "test_monitor";
 /// Name prefix of the headless outputs.
 pub const PREFIX: &str = "LUNEO-TEST";
 /// At most this many test monitors (one per agent connection).
-pub(super) const MAX: usize = 4;
+/// Test monitors agents may have at once (`[agents] max_test_monitors`, 1–16).
+pub(super) fn max(app: &App) -> usize {
+    app.core.config.agents.max_test_monitors.clamp(1, 16) as usize
+}
 /// A closed connection's monitor waits this long for its agent to come back.
 const GRACE: Duration = Duration::from_secs(60);
 

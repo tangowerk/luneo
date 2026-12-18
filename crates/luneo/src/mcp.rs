@@ -30,8 +30,10 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (luneo-wm, luneo's own compositor). Tools are grouped: each takes `op` \
 plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
 (address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
-undone by the user (`luneo undo`). Reading is free; anything that changes the desktop needs the user's grant once per \
-connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop it any time. \
+undone by the user (`luneo undo`). Without a grant desktop_state shows the structure (no titles); anything more needs \
+the user's grant once per connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop \
+it any time. A grant may be limited (read, testmonitor, app, window): desktop_state's first line says yours, \
+access:request asks for another. \
 screen looks (capture, zoom, ocr, wait), screen_file saves, compares, annotates and records, mouse and keyboard act like a person at the desk (coordinates are \
 pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and ui_edit \
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
@@ -130,6 +132,8 @@ struct Server {
     session: Option<String>,
     agent: Option<String>,
     profile: Option<String>,
+    /// `--scope`: the access the registration asks for (B-187).
+    scope: Option<String>,
     /// The tool list the client was given (to notice changes).
     served: Option<Json>,
 }
@@ -285,7 +289,7 @@ impl Server {
                     self.send(method::INTROSPECT, Json::Null, Pend { id: id.clone(), kind: Kind::Resource(i), on: 0 })
                 } else {
                     let args: Json = serde_json::from_str(r.args).unwrap_or(Json::Null);
-                    let p = json!({ "tool": r.tool, "args": args, "session": self.session, "agent": self.agent, "profile": self.profile });
+                    let p = json!({ "tool": r.tool, "args": args, "session": self.session, "agent": self.agent, "profile": self.profile, "scope": self.scope });
                     self.send(method::MCP_CALL, p, Pend { id: id.clone(), kind: Kind::Resource(i), on: 0 })
                 };
                 if let Err(e) = sent {
@@ -310,7 +314,7 @@ impl Server {
                     return reply(out, &id, Err((-32602, "tools/call: name missing".into())));
                 };
                 let p = json!({ "tool": name, "args": params["arguments"], "session": self.session, "agent": self.agent,
-                    "profile": self.profile });
+                    "profile": self.profile, "scope": self.scope });
                 let token = params["_meta"].get("progressToken").cloned();
                 let now = Instant::now();
                 let kind = Kind::Call { token, since: now, last: now };
@@ -463,7 +467,7 @@ const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested d
 /// How long requests the client sent before closing stdin may still run.
 const GRACE: Duration = Duration::from_secs(2);
 
-pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
+pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> ExitCode {
     let session = std::env::var("LUNEO_SESSION").ok().filter(|s| !s.is_empty());
     let (tx, rx): (Sender<Msg>, Receiver<Msg>) = std::sync::mpsc::channel();
     let mut srv = Server {
@@ -476,6 +480,7 @@ pub fn serve(profile: Option<String>, guest: bool) -> ExitCode {
         session,
         agent: None,
         profile,
+        scope,
         served: None,
     };
     // stdin on its own thread: the end of the client is noticed while a call waits in luneod (a grant or a

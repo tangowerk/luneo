@@ -201,6 +201,9 @@ pub struct Control {
     /// The agents' last action with a place was on the virtual test monitor: the pill says so
     /// instead of "paused while you work" (input there isn't paused).
     on_test: bool,
+    /// The test monitor a pointer tool runs on right now (vout::run): [`move_to`] moves only its
+    /// pointer, never the person's.
+    pin: Option<String>,
 }
 
 impl Control {
@@ -1110,7 +1113,8 @@ fn ptr(app: &mut App, out: &str) -> Result<ZwlrVirtualPointerV1, String> {
 
 /// Moves the pointer to a global logical point; returns the output's name and its local point.
 fn move_to(app: &mut App, g: (f64, f64)) -> Result<(ZwlrVirtualPointerV1, String, (f64, f64)), String> {
-    move_on(app, None, g)
+    let pin = app.cap.ctl.pin.clone();
+    move_on(app, pin.as_deref(), g)
 }
 
 /// [`move_to`] on the person's screens (`pin` None: never a test monitor's pointer) or only on
@@ -1290,6 +1294,40 @@ fn drag(app: &mut App, a: In, pin: Option<String>, reply: Reply) {
 }
 
 /// The topmost window at a global logical point on a visible workspace.
+/// Where an input call lands, for limited grants (ai::scope): the caller's test monitor it goes to,
+/// the windows under its points (keys: the window named or the focused one; None: no window), and
+/// whether it only releases what is held.
+pub struct Landing {
+    pub test: Option<String>,
+    pub wins: Vec<Option<String>>,
+    pub release: bool,
+}
+
+pub fn landing(app: &App, client: u64, tool: &str, args: &Json) -> Result<Landing, String> {
+    let a: In = serde_json::from_value(if args.is_null() { json!({}) } else { args.clone() }).map_err(|e| e.to_string())?;
+    let release = matches!(tool, KEY_UP | MOUSE_UP | WAIT);
+    let test = if release { None } else { vout::target(app, Some(client), tool, &a)? };
+    let mut wins = Vec::new();
+    let under = |p: (f64, f64)| window_at(app, p).map(|c| c.address);
+    match tool {
+        KEY | TYPE | KEY_DOWN => wins.push(a.window.clone().or_else(|| super::wmlayout::active_window(app))),
+        CLICK | MOVE | SCROLL | MOUSE_DOWN | DRAG => {
+            if a.path.as_ref().is_some_and(|p| !p.is_empty()) {
+                return Err("path isn't available with limited access".into());
+            }
+            match xy(&a) {
+                Ok((x, y)) => wins.push(under(point(app, &a, x, y)?)),
+                Err(_) => wins.push(cursor_pos(app).and_then(|(x, y)| under((x as f64, y as f64)))),
+            }
+            if let (Some(tx), Some(ty)) = (a.to_x, a.to_y) {
+                wins.push(under(point(app, &a, tx, ty)?));
+            }
+        }
+        _ => {}
+    }
+    Ok(Landing { test, wins, release })
+}
+
 fn window_at(app: &App, (x, y): (f64, f64)) -> Option<crate::wintypes::Client> {
     let (x, y) = (x as i64, y as i64);
     let mut cl = super::wmlayout::clients(app);

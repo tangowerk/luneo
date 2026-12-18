@@ -65,6 +65,8 @@ pub struct Img {
 pub struct Grant {
     pub last: Instant,
     pub agent: String,
+    /// What it covers (B-187).
+    pub scope: crate::ai::scope::Scope,
 }
 
 #[derive(Default)]
@@ -115,8 +117,13 @@ impl Agent {
         }
     }
 
-    pub fn grant(&mut self, client: u64, agent: String) {
-        self.grants.insert(client, Grant { last: Instant::now(), agent });
+    pub fn grant(&mut self, client: u64, agent: String, scope: crate::ai::scope::Scope) {
+        self.grants.insert(client, Grant { last: Instant::now(), agent, scope });
+    }
+
+    /// The scope of a live grant (refreshes its idle time like [`Agent::granted`]).
+    pub fn scope(&mut self, client: u64) -> Option<crate::ai::scope::Scope> {
+        if self.granted(client) { self.grants.get(&client).map(|g| g.scope.clone()) } else { None }
     }
 
     pub fn client_gone(&mut self, client: u64) {

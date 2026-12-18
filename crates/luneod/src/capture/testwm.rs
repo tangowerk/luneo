@@ -194,10 +194,11 @@ pub fn create(app: &mut App, client: u64, size: (i64, i64, f64), reply: Reply) {
         }
         return reply(app, Ok((t, Vec::new())));
     }
-    if testmon::agent_mons(app) >= testmon::MAX {
-        return reply(app, Err(format!("all {} test monitors are in use by other agents", testmon::MAX)));
+    let max = testmon::max(app);
+    if testmon::agent_mons(app) >= max {
+        return reply(app, Err(format!("all {max} test monitors are in use by other agents")));
     }
-    let Some(name) = (1..=testmon::MAX)
+    let Some(name) = (1..=max + MAX_HELD)
         .map(|i| format!("{}-{i}", testmon::PREFIX))
         .find(|n| !app.cap.testmon.mons.iter().any(|m| &m.name == n) && app.output_by_name(n).is_none())
     else {

@@ -118,6 +118,23 @@ pub fn parse_ref(s: &str) -> Result<u32, String> {
     t.parse().map_err(|_| format!("ref {s:?}: expected e<number> from ui:tree"))
 }
 
+/// The window of element `ref` (limited grants check it before reading or acting, ai::scope).
+pub fn ref_window(app: &mut App, rs: &str, then: impl FnOnce(&mut App, Result<String, String>) + 'static) {
+    let r = match parse_ref(rs) {
+        Ok(r) => r,
+        Err(e) => return then(app, Err(e)),
+    };
+    send(
+        app,
+        move |id| Job::Where { id, r },
+        Box::new(move |app: &mut App, res| match res {
+            Ok(Out { place: Some((addr, _)), .. }) if !addr.is_empty() => then(app, Ok(addr)),
+            Ok(_) => then(app, Err("the element's window is unknown: read the window again".into())),
+            Err(e) => then(app, Err(e)),
+        }),
+    );
+}
+
 /// Starts the worker thread on first use.
 fn ensure_worker(app: &mut App) -> Result<(), String> {
     if app.cap.a11y.worker.is_some() {

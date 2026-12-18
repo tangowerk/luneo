@@ -29,7 +29,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
 ];
 
 /// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
-const READ_ONLY: &[&str] = &[
+pub const READ_ONLY: &[&str] = &[
     "desktop_state", "notifications", "find_apps", "ai_wait", "window_wait", "screen_capture", "screen_zoom",
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
@@ -299,6 +299,11 @@ pub const GROUPS: &[Group] = &[
         ops: &[("act", "window_act")],
     },
     Group {
+        name: "access",
+        intro: "Your access to this desktop: ask the user for a different one (read only, your test monitor, one app or window, the whole desktop).",
+        ops: &[("request", "access_request")],
+    },
+    Group {
         name: "debug",
         intro: "Diagnosis for developers: process figures, the journal, core dumps, system health, output of programs started with app:exec. Only reads.",
         ops: &[
@@ -351,7 +356,7 @@ impl Profile {
                 // buttons or keys stays with external agents.
                 "mouse" => matches!(op, "click" | "move" | "drag" | "scroll"),
                 "keyboard" => matches!(op, "press" | "type" | "wait"),
-                "ui" | "ui_edit" => true,
+                "ui" | "ui_edit" | "access" => true,
                 "debug" => matches!(op, "process" | "health" | "coredumps"),
                 _ => false,
             },
@@ -728,7 +733,7 @@ mod tests {
 
     /// Byte budgets of the tool lists (JSON as sent), see `tool_list_budget`.
     const FULL_BUDGET: usize = 66_000;
-    const CORE_BUDGET: usize = 36_000;
+    const CORE_BUDGET: usize = 37_000; // +access (B-187)
 
     #[test]
     fn every_internal_tool_is_offered_or_excluded() {

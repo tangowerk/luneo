@@ -3241,6 +3241,8 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
     }
     let rows = ai_rows(app);
     match k.sym {
+        // An agent's grant question: Tab picks a narrower access (B-187).
+        Keysym::Tab | Keysym::ISO_Left_Tab if empty && crate::ai::grant_tab(app) => true,
         Keysym::Escape => {
             if crate::ai::is_busy(app) {
                 crate::ai::cancel(app);

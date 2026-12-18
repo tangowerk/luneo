@@ -389,8 +389,8 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     if args[0] == "mcp" {
-        let profile = args.iter().position(|a| a == "--profile").and_then(|i| args.get(i + 1)).cloned();
-        return mcp::serve(profile, args.iter().any(|a| a == "--guest"));
+        let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
+        return mcp::serve(flag("--profile"), flag("--scope"), args.iter().any(|a| a == "--guest"));
     }
     if args[0] == "claude-statusline" {
         return statusline::run();

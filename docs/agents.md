@@ -9,12 +9,36 @@ provider: [guide.md](guide.md#ai-providers).
 MCP server for agents: about 20 grouped tools (`audio`, `window`, `screen`, `mouse` …), each with
 an `op` field (`group:op` names one, e.g. `window:focus`), covering all actions except `ai.*`, plus
 `desktop_state` and `test_monitor`. `luneo mcp --profile core` offers the smaller set the panel AI
-uses (no input, test or panel tools). Reading is free; the first changing call per connection asks in the panel for one grant (declined after
-60 s), after that only logout, reboot and shutdown ask again. Reversible changes go to the undo
-journal:
+uses (no input, test or panel tools). Without a grant an agent reads the desktop's structure
+(`desktop_state`: monitors, workspaces, app names, window places; no titles); the first call that
+needs more asks in the panel for one grant per connection (declined after 60 s), after that only
+logout, reboot and shutdown ask again. Reversible changes go to the undo journal:
 ```
 claude mcp add -s user luneo -- luneo mcp
+claude mcp add -s user luneo-test -- luneo mcp --scope testmonitor
 ```
+
+### Limited access (B-187)
+A grant covers one scope:
+- `read`: look only (screenshots, OCR, waits, accessibility, window titles, clipboard,
+  notifications); no input, no changes.
+- `testmonitor`: only the agent's own invisible test monitor: `test_monitor`, `screen` with
+  `output=<its name>`, `app:exec` with `workspace=<its name>`, mouse and keys there (keys with
+  `output`). Nothing of the user's screens, settings, devices, clipboard or notifications.
+- `app:<app id>`: the windows of one app (new windows and dialogs of its process tree too):
+  screenshots of them (`window=`), clicks inside them, keys while one of them has the focus or is
+  named, `window:focus`, `ui` on them. Monitor captures and everything else are refused.
+- `window:<address>`: one window and its floating dialogs, like `app`.
+- `desktop`: everything (as before B-187).
+
+`luneo mcp --scope <scope>` in the registration is what the dialog proposes; without it the dialog
+proposes the narrowest scope the first call needs (a look: `read`, `test_monitor`: `testmonitor`,
+anything else: `desktop`). Tab in the dialog picks a narrower one (desktop › testmonitor › read),
+never a wider one. `access:request` (`scope`, `app`, `window`) asks for another scope later; a
+connection that has a grant gets yes or no (Esc keeps what it has); without `scope` it tells the
+current access, which also heads `desktop_state`. A refused call says why and points to
+`access:request`. desktop_state and the change line only show the windows the scope covers.
+`[agents] max_test_monitors` (default 4) limits test monitors at once.
 
 Protocol details (MCP 2025-11-25, older versions negotiated):
 - Every action is offered or named in `NOT_OFFERED` (crates/luneod/src/ai/surface.rs) with its
@@ -55,10 +79,10 @@ Agents also act like a person at the desk: `mouse:click`, `mouse:move`, `mouse:d
 `mouse:scroll` (coordinates in pixels of the newest screenshot, window-relative or global),
 `keyboard:press` and `keyboard:type` (to the focused window through a virtual keyboard, any character, or
 to a window by address, which gets the focus first) and `keyboard:wait`;
-each can return a screenshot afterwards. An external agent's first changing call per MCP
-connection asks in the panel ("… wants to control the desktop"); that one grant covers
-everything (also closing windows, notification actions and reading the clipboard) and ends with
-the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
+each can return a screenshot afterwards. An external agent's first call that needs a grant asks
+in the panel ("… wants to control the desktop", or the scope it asked for, see Limited access);
+a `desktop` grant covers everything (also closing windows, notification actions and reading the
+clipboard). A grant ends with the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
 the agent and shows each action for ~2 s on the monitor it touches (click: stop), agent clicks
 show a short ring, and real mouse/keyboard input pauses the agent until 3 s after the user's last
 input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant (those connections can't ask again)

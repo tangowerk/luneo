@@ -121,13 +121,18 @@ pub(super) fn go(app: &mut App, client: Option<u64>, tool: &str, a: In, out: Str
 }
 
 fn run(app: &mut App, tool: &str, a: In, out: String, reply: Reply) {
+    if tool == DRAG {
+        return drag(app, a, Some(out), reply);
+    }
+    // The shared pointer tools move through move_to: pinned to this test monitor's pointer.
+    app.cap.ctl.pin = Some(out);
     let r = match tool {
         MOVE => mouse_move(app, &a),
         SCROLL => scroll(app, &a),
         CLICK => click(app, &a),
-        DRAG => return drag(app, a, Some(out), reply),
         _ => Err(format!("{tool} doesn't work on a luneo-wm test monitor")),
     };
+    app.cap.ctl.pin = None;
     match r {
         Ok((text, after)) => finish(app, &a, text, after, reply),
         Err(e) => reply(app, Err(e)),

@@ -26,6 +26,8 @@
 # this guest can host another one, see below). These test switches exist only in a
 # debug luneo-wm: with one in WM_ENV the guest runs target/debug/luneo-wm (`cargo build -p
 # luneo-wm` first; WM_BIN=… picks another binary). luneo-wm always gets LUNEO_GUEST=1. The binary chosen at `start` is kept for `restart`.
+# GUEST_ENV="LUNEO_GUEST_ASK=<agent name>": the guest asks that MCP client for its grant like a
+# real desktop (B-187 dialog tests; others stay auto-granted).
 # Likewise a LUNEO_TEST_* switch in GUEST_ENV (LUNEO_TEST_LID_FILE: the lid from a file,
 # crates/luneod/src/lid.rs) runs target/debug/luneod (LUNEOD_BIN=… picks another).
 # Named instances run side by side (LUNEO_GUEST_NAME=a or .luneo-guest-name, see

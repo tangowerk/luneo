@@ -13,6 +13,7 @@ pub mod claude;
 pub mod llm;
 pub mod mcp;
 pub mod oneshot;
+pub mod scope;
 pub mod secret;
 pub mod seq;
 pub mod surface;
@@ -138,8 +139,9 @@ enum PendingKind {
     Calls(Calls),
     /// An irreversible action called through `luneo mcp`; the IPC reply waits.
     Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
-    /// An external agent's first screen image: grant it for its connection.
-    Grant { client: u64, req: u64, tool: String, args: Json, agent: String },
+    /// An external agent's first call that needs a grant (or its access:request): grant `scope` for
+    /// its connection. `asked`: what it asked for (Tab picks a narrower one, never a wider one).
+    Grant { client: u64, req: u64, tool: String, args: Json, agent: String, scope: scope::Scope, asked: scope::Scope },
 }
 
 #[derive(Clone, Debug)]
@@ -415,6 +417,39 @@ pub fn desktop_state(app: &App, all_settings: bool) -> String {
     s
 }
 
+/// What an external agent may see of the desktop state (B-187).
+pub enum View<'a> {
+    /// Everything (`read`, `desktop`).
+    Full,
+    /// No grant: monitors, workspaces, app names and window places, no titles, workspace names,
+    /// panel, notes or settings.
+    Structure,
+    /// A limited grant: only the windows it covers, and its test monitor.
+    Scoped(&'a scope::Scope),
+}
+
+/// desktop_state for an external agent's connection.
+pub fn desktop_state_view(app: &App, all_settings: bool, view: &View, client: u64) -> String {
+    match view {
+        View::Full => desktop_state(app, all_settings),
+        View::Structure => {
+            let mut s = format!("Time: {}\n", now_local());
+            s.push_str(&wm_lines_with(app, true, &|_| true, Names::None));
+            s
+        }
+        View::Scoped(sc) => {
+            let mut s = format!("Time: {}\n", now_local());
+            s.push_str(&wm_lines_with(app, true, &|w| sc.sees(app, w), Names::OfSeen));
+            if matches!(sc, scope::Scope::TestMonitor) {
+                let t = crate::capture::testmon::of_client(app, client)
+                    .map_or_else(|| "none yet (test_monitor create)".to_string(), crate::capture::testwm::describe);
+                s.push_str(&format!("Your test monitor: {t}\n"));
+            }
+            s
+        }
+    }
+}
+
 fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     let c = &app.core;
     let mut s = format!("Time: {}\n", now_local());
@@ -449,30 +484,51 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
 /// luneo-wm's workspaces and windows (addresses `0x<id>`; positions in the screen layout the
 /// pointer tools use, "off screen" when no output's camera shows the window).
 fn wm_lines(app: &App, detail: bool) -> String {
+    wm_lines_with(app, detail, &|_| true, Names::All)
+}
+
+/// Which window titles and workspace names (folder and project names) wm_lines shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Names {
+    All,
+    /// Of the windows shown and their workspaces only.
+    OfSeen,
+    None,
+}
+
+/// [`wm_lines`] of the windows `see` keeps.
+fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> bool, names: Names) -> String {
     let st = &app.core.wm;
+    let used = |id: u32| st.windows.iter().any(|w| w.workspace == id && see(w));
+    let name = |n: &str| if names != Names::None { format!(" \"{n}\"") } else { String::new() };
+    let ws_name = |i: &crate::wmc::Workspace| match names {
+        Names::All => name(&i.name),
+        Names::OfSeen if used(i.id) => name(&i.name),
+        _ => String::new(),
+    };
     let ws = |id: u32| {
         st.workspaces
             .iter()
             .find(|i| i.id == id)
-            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {} \"{}\" (id {})", i.output, i.slot, i.name, i.id))
+            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {}{} (id {})", i.output, i.slot, ws_name(i), i.id))
     };
-    let used = |id: u32| st.windows.iter().any(|w| w.workspace == id);
-    let names: Vec<String> = st
+    let list: Vec<String> = st
         .workspaces
         .iter()
-        .filter(|i| i.shown || used(i.id) || !i.name.is_empty())
-        .map(|i| format!("{} {} \"{}\" (id {}, {}{})", i.output, i.slot, i.name, i.id, i.layout, if i.shown { ", shown" } else { "" }))
+        .filter(|i| i.shown || used(i.id) || (names == Names::All && !i.name.is_empty()))
+        .map(|i| format!("{} {}{} (id {}, {}{})", i.output, i.slot, ws_name(i), i.id, i.layout, if i.shown { ", shown" } else { "" }))
         .collect();
-    let mut s = format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", names.join(", "));
+    let mut s = format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", list.join(", "));
     let placed = crate::capture::wmlayout::wm_clients(app);
     match st.windows.iter().find(|w| w.id == st.focus.0) {
-        Some(w) => s.push_str(&format!("Focused window: {} \"{}\" (0x{:x})\n", w.app_id, w.title, w.id)),
+        Some(w) if see(w) => s.push_str(&format!("Focused window: {}{} (0x{:x})\n", w.app_id, name(&w.title), w.id)),
+        Some(_) => s.push_str("Focused window: one you don't have access to\n"),
         None => s.push_str("Focused window: none\n"),
     }
     s.push_str("Windows:\n");
-    for w in &st.windows {
+    for w in st.windows.iter().filter(|w| see(w)) {
         let title: String = w.title.chars().take(80).collect();
-        s.push_str(&format!("- 0x{:x} {} \"{title}\" on workspace {}", w.id, w.app_id, ws(w.workspace)));
+        s.push_str(&format!("- 0x{:x} {}{} on workspace {}", w.id, w.app_id, name(&title), ws(w.workspace)));
         let mut flags = Vec::new();
         if w.minimized {
             flags.push("minimized".to_string());
@@ -1296,8 +1352,8 @@ pub fn confirm(app: &mut App) {
             ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": is_error })));
             next_pending(app);
         }
-        PendingKind::Grant { client, req, tool, args, agent } => {
-            app.cap.agent.grant(client, agent);
+        PendingKind::Grant { client, req, tool, args, agent, scope, .. } => {
+            app.cap.agent.grant(client, agent, scope);
             app.cap.agent.just_granted.insert(client);
             crate::capture::control::sync(app);
             // The question goes first (its panel closes when nothing else waits): the granted
@@ -1308,6 +1364,32 @@ pub fn confirm(app: &mut App) {
             }
         }
     }
+}
+
+/// Tab on an agent's grant question: the next narrower scope (after the narrowest, the asked one
+/// again). False: nothing to pick.
+pub fn grant_tab(app: &mut App) -> bool {
+    let Some(PendingKind::Grant { client, agent, scope, asked, .. }) =
+        app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()).map(|p| p.kind.clone())
+    else {
+        return false;
+    };
+    let all = scope::options(app, client, &asked);
+    if all.len() < 2 {
+        return false;
+    }
+    let i = all.iter().position(|x| *x == scope).unwrap_or(0);
+    let next = all[(i + 1) % all.len()].clone();
+    let (effect, detail) = mcp::grant_texts(app, client, &agent, &next, &asked);
+    if let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.as_mut()) {
+        p.effect = effect;
+        p.detail = detail;
+        if let PendingKind::Grant { scope, .. } = &mut p.kind {
+            *scope = next;
+        }
+    }
+    crate::palette::ai_changed(app);
+    true
 }
 
 /// Esc on the pending confirmation: skip / deny it (an API reply's later calls are skipped too).

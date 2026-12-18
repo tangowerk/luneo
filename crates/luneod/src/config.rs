@@ -535,11 +535,13 @@ pub struct AgentsCfg {
     /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
     /// click or key did what it should; smaller than `image_px` by default).
     pub action_image_px: u32,
+    /// How many test monitors agents may have at once (1–16).
+    pub max_test_monitors: u32,
 }
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024 }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4 }
     }
 }
 

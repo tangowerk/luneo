@@ -16,6 +16,7 @@ use luneo_proto::{Call, Class, Error, code};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
+use super::scope::Scope;
 use super::{
     IRREVERSIBLE_DETAIL, NOTES_DOC, Pending, PendingKind, READ_APPS, READ_NOTES, READ_STATE, Session, Turn, changed, exec, find_apps,
     portable, push_step, resolve_app, tool_name, turn_group, wait_for_user,
@@ -87,6 +88,7 @@ pub fn internal_tools() -> Vec<Json> {
     v.extend(crate::a11y::tools());
     v.extend(crate::diag::tools());
     v.push(super::seq::tool());
+    v.push(super::scope::tool());
     v.push(json!({
         "name": READ_APPS,
         "description": "Search the installed applications by name, purpose or keyword; returns names, desktop ids and their extra actions.",
@@ -111,6 +113,10 @@ struct CallParams {
     /// Tool profile of the client (`luneo mcp --profile`).
     #[serde(default)]
     profile: Option<String>,
+    /// The access the registration asks for (`luneo mcp --scope`, B-187): the grant dialog
+    /// proposes it; the agent can't widen it except through access:request.
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
@@ -170,10 +176,22 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     p.tool = tool;
     if p.tool == READ_STATE {
         remember(app, client);
-        return text(super::desktop_state(app, args["settings"].as_bool() == Some(true)), false);
+        let all = args["settings"].as_bool() == Some(true);
+        if panel.is_some() {
+            return text(super::desktop_state(app, all), false);
+        }
+        let scope = app.cap.agent.scope(client);
+        let view = match &scope {
+            Some(s) if s.whole_view() => super::View::Full,
+            Some(s) => super::View::Scoped(s),
+            None => super::View::Structure,
+        };
+        let head = super::scope::status(app, client);
+        return text(format!("{head}\n{}", super::desktop_state_view(app, all, &view, client)), false);
     }
-    // Notification texts are private (codes, messages): the palette's own AI and granted agents only.
-    if p.tool == READ_NOTES && (panel == Some(true) || app.cap.agent.granted(client)) {
+    // Notification texts are private (codes, messages): the palette's own AI and agents whose
+    // access covers them.
+    if p.tool == READ_NOTES && (panel == Some(true) || app.cap.agent.scope(client).is_some_and(|s| s.private_reads())) {
         return text(super::notifications(app), false);
     }
     if p.tool == AI_WAIT {
@@ -195,7 +213,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     let action = actions::list().into_iter().find(|a| offered(&a.name) && tool_name(&a.name) == p.tool);
     let agent_tool_ = is_agent_tool(&p.tool);
-    if action.is_none() && !agent_tool_ && p.tool != READ_NOTES {
+    if action.is_none() && !agent_tool_ && p.tool != READ_NOTES && p.tool != Scope::ACCESS_TOOL {
         return text(format!("unknown tool {}", p.tool), true);
     }
     // A search answers with its tracks once yt-dlp is done (for the palette's own session too:
@@ -260,10 +278,25 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
             Err(e) => text(format!("error: {}", e.message), true),
         };
     }
+    // access:request (B-187): without scope it tells the current access; a scope the grant
+    // already covers needs no question.
+    let mut asked = None;
+    if p.tool == Scope::ACCESS_TOOL {
+        if args["scope"].is_null() {
+            return text(super::scope::status(app, client), false);
+        }
+        match Scope::from_args(&args) {
+            Ok(s) => asked = Some(s),
+            Err(e) => return text(e, true),
+        }
+    }
     // Everything else changes the desktop: one grant per connection, then no more questions
     // (logout, reboot and shutdown still ask).
-    if app.cap.agent.granted(client) {
-        return granted_call(app, client, req, &p.tool, args);
+    if let Some(have) = app.cap.agent.scope(client) {
+        match asked {
+            Some(ref want) if !have.covers(app, want) => {}
+            _ => return granted_call(app, client, req, &p.tool, args),
+        }
     }
     if app.cap.agent.revoked.contains(&client) {
         return text("not allowed: the user stopped desktop control for this connection", true);
@@ -272,28 +305,55 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         return text(format!("not done: {why}"), true);
     }
     let agent = p.agent.filter(|a| !a.trim().is_empty()).unwrap_or_else(|| "agent".into());
+    // What to propose: access:request's scope, else the registration's (`--scope`), else the
+    // narrowest scope the call needs.
+    let scope = match (asked, p.scope.as_deref().filter(|s| !s.trim().is_empty())) {
+        (Some(s), _) => s,
+        (None, Some(s)) => match Scope::parse(s) {
+            Ok(s) => s,
+            Err(e) => return text(format!("luneo mcp --scope: {e}"), true),
+        },
+        (None, None) => super::scope::needed(app, &p.tool, &args),
+    };
     // A guest desktop (scripts/wm-guest.sh) is isolated and nobody sees its screen: access is granted,
     // and actions that would reach the real system are refused in granted_call.
-    if crate::guest() {
-        app.cap.agent.grant(client, agent);
+    // LUNEO_GUEST_ASK=<agent name>: the guest asks that agent like a real desktop (tests of the
+    // grant dialog; another agent drives the dialog).
+    if crate::guest() && std::env::var("LUNEO_GUEST_ASK").ok().is_none_or(|v| v != agent) {
+        app.cap.agent.grant(client, agent, scope);
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
     // Tests without a person at the keyboard (debug builds only).
     #[cfg(debug_assertions)]
     if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
-        app.cap.agent.grant(client, agent);
+        app.cap.agent.grant(client, agent, scope);
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
+    let (effect, detail) = grant_texts(app, client, &agent, &scope, &scope);
+    let ask = format!("{agent} wants to {}", scope.label(app));
+    let kind = PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone(), scope: scope.clone(), asked: scope };
+    ask_external(app, Pending { effect, detail, kind }, agent, ask)
+}
+
+/// The grant question's line and details for `scope` (`asked`: what the agent asked for; Tab
+/// steps through it and the narrower ones).
+pub(super) fn grant_texts(app: &App, client: u64, agent: &str, scope: &Scope, asked: &Scope) -> (String, String) {
     // The name is the client's own claim; the program behind the connection is the kernel's.
     let who = crate::ipc::peer_program(app, client).map_or(String::new(), |p| format!("{p} · "));
-    let pending = Pending {
-        effect: format!("let {agent} control the desktop"),
-        detail: format!("{who}{GRANT_DETAIL}"),
-        kind: PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone() },
+    let all = super::scope::options(app, client, asked);
+    let tab = if all.len() > 1 {
+        let names: Vec<String> =
+            all.iter().map(|s| if s == scope { format!("[{}]", s.name()) } else { s.name() }).collect();
+        format!("tab: {} · ", names.join(" › "))
+    } else {
+        String::new()
     };
-    ask_external(app, pending, agent.clone(), format!("{agent} wants to control the desktop"))
+    let effect = format!("let {agent} {}", scope.label(app));
+    // Keys and choices first: the row cuts the rest.
+    let detail = format!("{tab}enter allows · esc denies · {who}{} for this connection {GRANT_ENDS}", scope.detail());
+    (effect, detail)
 }
 
 /// An agent's typed request reaches the palette through the compositor a moment after its
@@ -345,7 +405,7 @@ const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Second line of the grant question.
-const GRANT_DETAIL: &str = "screen, mouse, keyboard, apps and commands, notifications, messages, settings and the clipboard for this connection, without further questions (autostart, binds, templates, the terminal, default apps, Claude Code hooks, AI, dictation and WhatsApp settings still ask) (ends with it or after 30 min unused; Super+Ctrl+Esc stops it) · enter allows · esc denies";
+const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+Esc stops it)";
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
@@ -446,8 +506,18 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     if let Some(why) = crate::capture::control::sealed(app) {
         return text(format!("not done: {why}"), true);
     }
+    if tool == Scope::ACCESS_TOOL {
+        return text(super::scope::status(app, client), false);
+    }
+    let scope = app.cap.agent.grants.get(&client).map_or(Scope::Desktop, |g| g.scope.clone());
     if tool == READ_NOTES {
+        if !scope.private_reads() {
+            return text(format!("not allowed with your access ({}): notifications. Ask for more with access:request", scope.name()), true);
+        }
         return text(super::notifications(app), false);
+    }
+    if let Err(e) = super::scope::check(app, client, &scope, tool, &args) {
+        return text(e, true);
     }
     crate::capture::testmon::adopt(app, client);
     if tool == super::seq::TOOL {
@@ -646,7 +716,7 @@ fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Jso
         return text("not done: the user stopped the AI's control of mouse and keyboard", true);
     }
     if !app.cap.agent.granted(client) {
-        app.cap.agent.grant(client, super::INPUT_NAME.into());
+        app.cap.agent.grant(client, super::INPUT_NAME.into(), Scope::Desktop);
         crate::capture::control::sync(app);
     }
     if let Some(s) = app.core.ai.session.as_mut() {
@@ -696,13 +766,35 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
         };
         crate::ipc::reply(app, client, req, Ok(v));
     });
+    // A limited grant (B-187): input is checked where it lands once refs are resolved.
+    let scope = app.cap.agent.grants.get(&client).map(|g| g.scope.clone()).filter(|s| *s != Scope::Desktop);
     if crate::capture::control::is_tool(tool) {
         let tool = tool.to_string();
-        crate::a11y::with_ref(app, args, reply, move |app, args, reply| crate::capture::control::call(app, Some(client), &tool, args, reply));
+        crate::a11y::with_ref(app, args, reply, move |app, args, reply| {
+            if let Some(s) = &scope
+                && let Err(e) = super::scope::check_input(app, client, s, &tool, &args)
+            {
+                return reply(app, Err(e));
+            }
+            crate::capture::control::call(app, Some(client), &tool, args, reply)
+        });
     } else if crate::diag::is_tool(tool) {
         crate::diag::call(app, tool, args, reply);
     } else if crate::a11y::is_tool(tool) {
-        crate::a11y::call(app, client, tool, args, reply);
+        // An element ref names its own window: it must be one the grant covers.
+        let rs = args.get("ref").and_then(Json::as_str).map(str::to_string).filter(|r| !r.starts_with("panel:"));
+        match (scope, rs) {
+            (Some(s), Some(rs)) => {
+                let tool = tool.to_string();
+                let r0 = rs.clone();
+                crate::a11y::ref_window(app, &r0, move |app, r| match r {
+                    Ok(addr) if s.sees_addr(app, &addr) => crate::a11y::call(app, client, &tool, args, reply),
+                    Ok(addr) => reply(app, Err(format!("not allowed with your access ({}): element {rs} is in window {addr}", s.name()))),
+                    Err(e) => reply(app, Err(e)),
+                });
+            }
+            _ => crate::a11y::call(app, client, tool, args, reply),
+        }
     } else if crate::capture::launch::is_tool(tool) {
         crate::capture::launch::call(app, client, tool, args, reply);
     } else if crate::capture::clip::is_tool(tool) {
@@ -794,12 +886,23 @@ pub fn agent_done(app: &mut App) {
 pub struct Seen {
     wins: Vec<(u32, String, String, u32, bool)>,
     focus: u32,
+    /// The access the view was taken with: after a change the next view starts afresh.
+    scope: Option<String>,
 }
 
-fn seen_now(app: &App) -> Seen {
+/// The windows client `client` may know of (B-187): a limited grant's only, without a grant no titles.
+fn seen_now(app: &App, client: u64) -> Seen {
     let st = &app.core.wm;
-    let wins = st.windows.iter().map(|w| (w.id, w.app_id.clone(), w.title.clone(), w.workspace, w.minimized)).collect();
-    Seen { wins, focus: st.focus.0 }
+    let scope = app.cap.agent.grants.get(&client).map(|g| &g.scope);
+    let see = |w: &crate::wmc::Window| scope.is_none_or(|s| s.sees(app, w));
+    let wins = st
+        .windows
+        .iter()
+        .filter(|w| see(w))
+        .map(|w| (w.id, w.app_id.clone(), if scope.is_some() { w.title.clone() } else { String::new() }, w.workspace, w.minimized))
+        .collect();
+    let focus = st.windows.iter().find(|w| w.id == st.focus.0).filter(|w| see(w)).map_or(0, |w| w.id);
+    Seen { wins, focus, scope: scope.map(|s| s.name()) }
 }
 
 /// The changes between two views, as short phrases (at most 6, then a count).
@@ -838,14 +941,17 @@ fn seen_changes(app: &App, old: &Seen, new: &Seen) -> Vec<String> {
 
 /// Remembers what `client` now knows (desktop_state shows everything: nothing to report after it).
 pub fn remember(app: &mut App, client: u64) {
-    let now = seen_now(app);
+    let now = seen_now(app, client);
     app.cap.agent.seen.insert(client, now);
 }
 
 /// Puts what changed since the client's previous reply in front of an MCP reply's text.
 pub fn with_changes(app: &mut App, client: u64, v: &mut Json) {
-    let now = seen_now(app);
+    let now = seen_now(app, client);
     let Some(old) = app.cap.agent.seen.insert(client, now.clone()) else { return };
+    if old.scope != now.scope {
+        return;
+    }
     let changes = seen_changes(app, &old, &now);
     if changes.is_empty() {
         return;
