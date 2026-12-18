@@ -173,12 +173,6 @@ desc = "Close window"
 dsp = "window.close"
 
 [[bind]]
-keys = "SUPER + J"
-desc = "Toggle window split"
-dsp = "layout"
-args = "togglesplit"
-
-[[bind]]
 keys = "SUPER + P"
 desc = "Pseudo window"
 dsp = "window.pseudo"
@@ -413,18 +407,6 @@ dsp = "luneo_workspace"
 args = { slot = 10, move = true, follow = false }
 
 [[bind]]
-keys = "SUPER + S"
-desc = "Toggle scratchpad"
-dsp = "workspace.toggle_special"
-args = "scratchpad"
-
-[[bind]]
-keys = "SUPER + SHIFT + S"
-desc = "Move window to scratchpad"
-dsp = "window.move"
-args = { workspace = "special:scratchpad", follow = false }
-
-[[bind]]
 keys = "SUPER + TAB"
 desc = "Next workspace"
 dsp = "focus"
@@ -435,36 +417,6 @@ keys = "SUPER + SHIFT + TAB"
 desc = "Previous workspace"
 dsp = "focus"
 args = { workspace = "m-1" }
-
-[[bind]]
-keys = "SUPER + CTRL + TAB"
-desc = "Former workspace"
-dsp = "focus"
-args = { workspace = "previous_per_monitor" }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + LEFT"
-desc = "Move workspace to left monitor"
-dsp = "workspace.move"
-args = { monitor = "l" }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + RIGHT"
-desc = "Move workspace to right monitor"
-dsp = "workspace.move"
-args = { monitor = "r" }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + UP"
-desc = "Move workspace to up monitor"
-dsp = "workspace.move"
-args = { monitor = "u" }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + DOWN"
-desc = "Move workspace to down monitor"
-dsp = "workspace.move"
-args = { monitor = "d" }
 
 [[bind]]
 keys = "SUPER + SHIFT + CTRL + LEFT"
@@ -536,18 +488,6 @@ args = { next = false }
 keys = "ALT + TAB"
 desc = "Reveal active window on top"
 dsp = "window.bring_to_top"
-
-[[bind]]
-keys = "CTRL + ALT + TAB"
-desc = "Focus on next monitor"
-dsp = "focus"
-args = { monitor = "+1" }
-
-[[bind]]
-keys = "CTRL + ALT + SHIFT + TAB"
-desc = "Focus on previous monitor"
-dsp = "focus"
-args = { monitor = "-1" }
 
 [[bind]]
 keys = "SUPER + code:20"
@@ -664,11 +604,6 @@ desc = "System menu"
 luneo = "panel menu"
 
 # Works without luneod (B-132): a way out when luneod doesn't come up.
-[[bind]]
-keys = "SUPER + SHIFT + ESCAPE"
-desc = "Leave session"
-dsp = "exit"
-
 [[bind]]
 keys = "SUPER + CTRL + ESCAPE"
 desc = "Stop agents"
