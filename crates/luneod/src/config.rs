@@ -53,7 +53,7 @@ pub struct Config {
     pub dictation: DictationCfg,
     /// WhatsApp (B-116): chats in the panel through a linked device.
     pub whatsapp: WhatsappCfg,
-    /// System updates (B-124): checks for pacman/AUR updates and the hint in the panel.
+    /// System updates (B-124): checks for pacman updates and the hint in the panel.
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
@@ -123,6 +123,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("games.calm", "workspaces switch at once, games or not (SPEC 2026-12-16)"),
     ("workspace", "luneo doesn't place windows by folder any more: window rules place apps (SPEC 2026-12-16 R2)"),
     ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
+    ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -434,13 +435,11 @@ pub struct UpdatesCfg {
     pub interval_hours: u32,
     /// A quiet item in the panel's feed when a new set of updates waits (no toast).
     pub notify: bool,
-    /// Also list AUR updates when yay or paru is installed (a query, never a build).
-    pub aur: bool,
 }
 
 impl Default for UpdatesCfg {
     fn default() -> Self {
-        UpdatesCfg { interval_hours: 6, notify: true, aur: true }
+        UpdatesCfg { interval_hours: 6, notify: true }
     }
 }
 
@@ -2335,5 +2334,13 @@ mod tests {
         let keys: Vec<String> = dead_keys(text).into_iter().map(|(k, _)| k).collect();
         assert_eq!(keys.len(), 8, "{keys:?}");
         assert!(dead_keys("[desktop]\nterminal = \"kitty\"\n").is_empty());
+    }
+
+    #[test]
+    fn retired_aur_key_parses() {
+        let text = "[updates]\ninterval_hours = 3\naur = true\n";
+        let c = Config::parse(text).unwrap();
+        assert_eq!(c.updates.interval_hours, 3);
+        assert_eq!(dead_keys(text).into_iter().map(|(k, _)| k).collect::<Vec<_>>(), ["updates.aur"]);
     }
 }

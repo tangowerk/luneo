@@ -1,5 +1,5 @@
-//! Setup → System updates (B-124): what pacman (and the AUR helper) would update, starting the
-//! update in a terminal, the restart hint, and `[updates]` (automatic checks, feed hint, AUR).
+//! Setup → System updates (B-124): what pacman would update, starting the update in a terminal,
+//! the restart hint, and `[updates]` (automatic checks, feed hint). No AUR (SPEC 2026-12-18).
 //! The logic lives in `updates.rs`; this is the page.
 
 use serde_json::{Value as Json, json};
@@ -9,7 +9,7 @@ use crate::app::{App, KeyIn};
 use crate::panel::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
-use crate::updates::{self, Run};
+use crate::updates;
 use luneo_render::Canvas;
 
 #[derive(Default)]
@@ -18,14 +18,11 @@ pub struct Page {
     /// The rows as last painted: a click or Enter acts only when the row under it is still the
     /// same (a check finishing in between shifts the list).
     painted: std::cell::RefCell<Vec<Row>>,
-    /// The AUR risk notice waits for a second Enter.
-    confirm: bool,
 }
 
 impl Page {
     pub fn reset_view(&mut self) {
         self.sel = 0;
-        self.confirm = false;
         self.painted.borrow_mut().clear();
     }
 }
@@ -42,10 +39,6 @@ enum Row {
     Restart,
     News,
     Pkg(usize),
-    /// The helper's `-Sua` in a terminal.
-    Aur,
-    AurCheck,
-    AurPkg(usize),
     Interval,
     Notify,
 }
@@ -65,11 +58,6 @@ fn rows(app: &App) -> Vec<Row> {
     }
     v.push(Row::News);
     v.extend((0..u.pkgs.len()).map(Row::Pkg));
-    if updates::helper().is_some() {
-        v.push(Row::Aur);
-        v.push(Row::AurCheck);
-        v.extend((0..u.aur.len()).map(Row::AurPkg));
-    }
     v.push(Row::Interval);
     v.push(Row::Notify);
     v
@@ -79,13 +67,12 @@ pub fn load(app: &mut App, nav: &str) {
     if nav != "updates" {
         return;
     }
-    app.ui.setup.updates.confirm = false;
     updates::page_opened(app);
 }
 
 pub fn counts(app: &App) -> (usize, usize) {
     let u = &app.core.updates;
-    (u.pkgs.len() + u.aur.len(), 0)
+    (u.pkgs.len(), 0)
 }
 
 fn set(app: &mut App, key: &str, value: Option<Json>) {
@@ -106,15 +93,15 @@ fn set_interval(app: &mut App, step: i64) {
     set(app, "updates.interval_hours", (h != def).then_some(json!(h)));
 }
 
-fn start(app: &mut App, run: Run) {
-    if let Err(e) = updates::ready(app, run) {
+fn start(app: &mut App) {
+    if let Err(e) = updates::ready(app) {
         note(app, &e, true);
         return;
     }
     // The panel holds the keyboard: it closes first, so the terminal maps with the focus and
     // gets pacman's questions and the password.
     crate::palette::close(app);
-    if let Err(e) = updates::run(app, run) {
+    if let Err(e) = updates::run(app) {
         eprintln!("luneod: update not started: {e}");
         let msg = format!("Update not started: {e}");
         put_note_item(app, msg);
@@ -130,13 +117,10 @@ fn put_note_item(app: &mut App, msg: String) {
 }
 
 fn press(app: &mut App, r: Row) {
-    if r != Row::Aur {
-        app.ui.setup.updates.confirm = false;
-    }
     match r {
         Row::Status => updates::check(app, updates::Why::Page),
         Row::Install => crate::setup_system::install(app, updates::tool_missing().into_iter().map(String::from).collect()),
-        Row::Update => start(app, Run::System),
+        Row::Update => start(app),
         Row::Restart => note(app, "restart when it suits you (panel → session menu)", false),
         Row::News => {
             if crate::guest() {
@@ -149,27 +133,6 @@ fn press(app: &mut App, r: Row) {
             }
         }
         Row::Pkg(_) => note(app, "pacman updates everything together: Arch doesn't support partial updates", false),
-        Row::AurPkg(_) => note(app, "AUR packages update with the helper's own prompts: read each PKGBUILD", false),
-        Row::Aur => {
-            if app.core.updates.running.is_some() {
-                note(app, "an update runs already: finish it in its terminal", true);
-                return;
-            }
-            if !updates::aur_confirmed(app) {
-                if !app.ui.setup.updates.confirm {
-                    app.ui.setup.updates.confirm = true;
-                    note(app, "read the AUR notice below: enter again to go on", false);
-                    return;
-                }
-                updates::confirm_aur(app);
-            }
-            app.ui.setup.updates.confirm = false;
-            start(app, Run::Aur);
-        }
-        Row::AurCheck => {
-            let v = !app.core.config.updates.aur;
-            set(app, "updates.aur", (v != crate::config::UpdatesCfg::default().aur).then_some(json!(v)));
-        }
         Row::Interval => set_interval(app, 1),
         Row::Notify => {
             let v = !app.core.config.updates.notify;
@@ -184,22 +147,12 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.updates.sel.min(n.saturating_sub(1));
     let row = list.get(sel).copied();
     match k.sym {
-        Keysym::Escape if app.ui.setup.updates.confirm => {
-            app.ui.setup.updates.confirm = false;
-            note(app, "", false);
-        }
-        Keysym::Down => {
-            app.ui.setup.updates.sel = (sel + 1).min(n.saturating_sub(1));
-            app.ui.setup.updates.confirm = false;
-        }
-        Keysym::Up => {
-            app.ui.setup.updates.sel = sel.saturating_sub(1);
-            app.ui.setup.updates.confirm = false;
-        }
+        Keysym::Down => app.ui.setup.updates.sel = (sel + 1).min(n.saturating_sub(1)),
+        Keysym::Up => app.ui.setup.updates.sel = sel.saturating_sub(1),
         Keysym::Page_Down => app.ui.setup.updates.sel = (sel + 10).min(n.saturating_sub(1)),
         Keysym::Page_Up => app.ui.setup.updates.sel = sel.saturating_sub(10),
         Keysym::Left | Keysym::Right if row == Some(Row::Interval) => set_interval(app, if k.sym == Keysym::Right { 1 } else { -1 }),
-        Keysym::Right if matches!(row, Some(Row::Notify | Row::AurCheck)) => press(app, row.unwrap_or(Row::Notify)),
+        Keysym::Right if row == Some(Row::Notify) => press(app, Row::Notify),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
             if let Some(r) = row.filter(|r| still_shown(app, sel, *r)) {
                 press(app, r);
@@ -232,8 +185,6 @@ pub fn click(app: &mut App, hit: &Hit) {
         app.ui.setup.updates.sel = r;
         if again {
             press(app, row);
-        } else {
-            app.ui.setup.updates.confirm = false;
         }
     }
 }
@@ -246,7 +197,6 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 fn texts(app: &App, r: Row) -> (String, String) {
     let u = &app.core.updates;
-    let h = updates::helper().unwrap_or("yay");
     match r {
         Row::Status => ("Updates".into(), "newer versions in the repositories".into()),
         Row::Install => ("checkupdates can't run".into(), "needs pacman-contrib and fakeroot".into()),
@@ -254,9 +204,6 @@ fn texts(app: &App, r: Row) -> (String, String) {
         Row::Restart => ("Restart recommended".into(), "updated parts run in their new version after a restart".into()),
         Row::News => ("Arch Linux news".into(), "manual steps are announced there".into()),
         Row::Pkg(i) => u.pkgs.get(i).map(|p| (p.name.clone(), String::new())).unwrap_or_default(),
-        Row::Aur => ("Update AUR packages".into(), format!("{h} -Sua in a terminal")),
-        Row::AurCheck => ("Check the AUR".into(), format!("asks {h}, builds nothing")),
-        Row::AurPkg(i) => u.aur.get(i).map(|p| (p.name.clone(), String::new())).unwrap_or_default(),
         Row::Interval => ("Check automatically".into(), "also after a resume, not on power saver".into()),
         Row::Notify => ("Hint in the panel".into(), "a quiet entry in the feed".into()),
     }
@@ -266,7 +213,7 @@ pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
     rows(app)
         .into_iter()
         .enumerate()
-        .filter(|(_, r)| !matches!(r, Row::Pkg(_) | Row::AurPkg(_)))
+        .filter(|(_, r)| !matches!(r, Row::Pkg(_)))
         .map(|(row, r)| {
             let (label, what) = texts(app, r);
             crate::setup::SearchRow { row, label, what }
@@ -280,17 +227,13 @@ pub fn select(app: &mut App, i: usize) {
 
 pub fn hint(app: &App) -> &'static str {
     let p = &app.ui.setup.updates;
-    if p.confirm {
-        return "enter I understand, open the terminal · esc cancel";
-    }
     match rows(app).get(p.sel) {
         Some(Row::Status) => "enter check now · f5 check now · tab sections",
         Some(Row::Install) => "enter install what checkupdates needs (password dialog) · tab sections",
         Some(Row::Update) => "enter update in a terminal (password) · f5 check again · tab sections",
         Some(Row::News) => "enter open the news in the browser · tab sections",
-        Some(Row::Aur) => "enter update AUR packages in a terminal · tab sections",
         Some(Row::Interval) => "←→ change · tab sections",
-        Some(Row::Notify | Row::AurCheck) => "enter switch · tab sections",
+        Some(Row::Notify) => "enter switch · tab sections",
         _ => "↑↓ move · f5 check again · tab sections · esc back",
     }
 }
@@ -300,7 +243,6 @@ pub fn state(app: &App) -> Json {
     json!({
         "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
         "rows": rows(app).len(),
-        "confirm": p.confirm,
     })
 }
 
@@ -336,17 +278,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 18.0;
     let pkg_h = ROW_H;
-    let height = |r: &Row| if matches!(r, Row::Pkg(_) | Row::AurPkg(_)) { pkg_h } else { row_h };
+    let height = |r: &Row| if matches!(r, Row::Pkg(_)) { pkg_h } else { row_h };
     let vx = lx + 36.0 + 280.0;
     let right = lx + lw - 20.0;
-    let helper = updates::helper().unwrap_or("");
     let head_of = |r: &Row, prev: Option<&Row>| -> Option<String> {
         match (r, prev) {
             (Row::Status, _) => Some("System".into()),
-            (Row::Pkg(_), Some(Row::Pkg(_))) | (Row::AurPkg(_), Some(Row::AurPkg(_))) => None,
+            (Row::Pkg(_), Some(Row::Pkg(_))) => None,
             (Row::Pkg(_), _) => Some(format!("Waiting · {}", u.pkgs.len())),
-            (Row::Aur, _) => Some("AUR · unreviewed".into()),
-            (Row::AurPkg(_), _) => Some(format!("AUR waiting · {}", u.aur.len())),
             (Row::Interval, _) => Some("Settings".into()),
             _ => None,
         }
@@ -382,13 +321,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         hits.push(lx, ry, lw, rh, Hit::SetupRow(i));
         let vf = ui(t, t.fs_body, is_sel);
         let vcol = if is_sel { t.text } else { t.muted };
-        if let Row::Pkg(pi) | Row::AurPkg(pi) = *r {
-            let aur = matches!(r, Row::AurPkg(_));
-            let Some(pk) = (if aur { u.aur.get(pi) } else { u.pkgs.get(pi) }) else { ry += rh; continue };
+        if let Row::Pkg(pi) = *r {
+            let Some(pk) = u.pkgs.get(pi) else { ry += rh; continue };
             let cy = ry + rh / 2.0;
             let name = fit(c, &pk.name, vf, vx - lx - 50.0);
             c.text(lx + 36.0, cy, &name, vf, t.text);
-            let (tag, tcol) = if aur { ("AUR, unreviewed".to_string(), t.warn) } else { (pk.repo.clone(), t.faint) };
+            let (tag, tcol) = (pk.repo.clone(), t.faint);
             let tw = c.measure(&tag, sf);
             c.text(right - tw, cy, &tag, sf, tcol);
             let ver = fit(c, &format!("{} → {}", pk.old, pk.new), sf, right - tw - vx - 16.0);
@@ -423,26 +361,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Install => ("install".into(), format!("enter: pacman -S {} (password)", updates::tool_missing().join(" ")), vcol),
             Row::Update => match u.running {
-                Some(Run::System) => ("running …".into(), "in its terminal".into(), t.accent),
+                true => ("running …".into(), "in its terminal".into(), t.accent),
                 _ if u.pkgs.is_empty() && u.tool == Some(true) && u.error.is_none() => ("nothing waiting".into(), "enter runs pacman -Syu anyway".into(), vcol),
                 _ if u.pkgs.is_empty() => ("enter: start".into(), "pacman shows what it would update and asks first".into(), vcol),
                 _ => ("enter: start".into(), "a terminal opens; pacman asks before it changes anything".into(), vcol),
             },
             Row::Restart => (u.restart.join(", "), "updated since this boot".into(), t.warn),
             Row::News => ("archlinux.org/news".into(), "worth a look before big updates".into(), vcol),
-            Row::Aur => {
-                let n = u.aur.len();
-                match u.running {
-                    Some(Run::Aur) => ("running …".into(), "in its terminal".into(), t.accent),
-                    _ if p.confirm => ("enter again to go on".into(), "or esc".into(), t.warn),
-                    _ => {
-                        let v = if !cfg.aur { "not checked".into() } else if n == 0 { "up to date".into() } else { format!("{n} update{}", if n == 1 { "" } else { "s" }) };
-                        let d = u.aur_error.clone().unwrap_or_else(|| format!("{helper} · never automatic"));
-                        (v, d, if n > 0 { t.accent } else { vcol })
-                    }
-                }
-            }
-            Row::AurCheck => (if cfg.aur { "on" } else { "off" }.into(), String::new(), if cfg.aur { t.accent } else { vcol }),
             Row::Interval => {
                 let v = match cfg.interval_hours {
                     0 => "off".to_string(),
@@ -452,7 +377,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 (format!("‹ {v} ›"), "off: only when this page opens".into(), vcol)
             }
             Row::Notify => (if cfg.notify { "on" } else { "off" }.into(), "never a toast".into(), if cfg.notify { t.accent } else { vcol }),
-            Row::Pkg(_) | Row::AurPkg(_) => unreachable!(),
+            Row::Pkg(_) => unreachable!(),
         };
         let s = fit(c, &value, vf, right - vx);
         c.text(vx, ly, &s, vf, vc);
@@ -460,27 +385,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         c.text(vx, dy, &d, sf, t.faint);
         ry += rh;
     }
-    // Detail strip: the AUR notice while an AUR row is selected, else how updates run.
+    // Detail strip: how updates run.
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
-    let aur_row = matches!(list.get(sel), Some(Row::Aur | Row::AurCheck | Row::AurPkg(_)));
-    let (l1, l2, col) = if p.confirm || aur_row {
-        (
-            "AUR packages are submitted by users and not reviewed: a PKGBUILD can run anything as you.".to_string(),
-            if p.confirm {
-                format!("Read each PKGBUILD before you build it. Enter again: I understand, open {helper} -Sua in a terminal · Esc: cancel.")
-            } else {
-                format!("{helper} shows the PKGBUILDs and asks before it builds; luneo never builds AUR packages itself.")
-            },
-            t.warn,
-        )
-    } else {
-        (
-            "Updates run in a terminal you see: pacman's questions stay yours, the password goes through polkit.".to_string(),
-            "Arch updates everything together (no partial updates). Check the news before big updates.".to_string(),
-            t.text,
-        )
-    };
+    let (l1, l2, col) = (
+        "Updates run in a terminal you see: pacman's questions stay yours, the password goes through polkit.".to_string(),
+        "Arch updates everything together (no partial updates). Check the news before big updates.".to_string(),
+        t.text,
+    );
     let l1 = fit(c, &l1, bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, col);
     let l2 = fit(c, &l2, sf, lw - 40.0);

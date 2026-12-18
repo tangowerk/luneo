@@ -5,12 +5,12 @@ binaries).
 
 - `.github/workflows/ci.yml`: every push to `main` and every pull request builds the workspace
   and runs the tests in an `archlinux:latest` container (`scripts/ci.sh test`).
-- `.github/workflows/release.yml`: a pushed tag `vX.Y.Z` builds `packaging/aur/luneo` from that
+- `.github/workflows/release.yml`: a pushed tag `vX.Y.Z` builds `packaging/arch/luneo` from that
   tag (`scripts/ci.sh package vX.Y.Z out`) and creates the GitHub release with the package,
   `sha256sums.txt` and `docs/release-notes/vX.Y.Z.md` as text.
 
 ## Steps
-1. Bump `version` in `Cargo.toml` (workspace) and `pkgver` in `packaging/aur/luneo/PKGBUILD`
+1. Bump `version` in `Cargo.toml` (workspace) and `pkgver` in `packaging/arch/luneo/PKGBUILD`
    (`pkgrel=1`), run `cargo build` so `Cargo.lock` follows.
 2. Write `docs/release-notes/vX.Y.Z.md`.
 3. Test the whole path locally in a container (podman), with a tag that exists only there:

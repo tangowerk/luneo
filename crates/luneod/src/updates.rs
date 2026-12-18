@@ -1,20 +1,17 @@
-//! System updates (B-124): which pacman (and, careful, AUR) updates wait, a quiet hint in the
+//! System updates (B-124): which pacman updates wait, a quiet hint in the
 //! panel's feed, and starting the update in a terminal the user sees.
 //!
 //! Checking: `checkupdates` (pacman-contrib) syncs a copy of the sync databases in luneo's cache
 //! (`CHECKUPDATES_DB`), never as root and never touching pacman's own databases; `pacman -Sl` on
-//! that copy names each package's repository. AUR updates come from the user's helper
-//! (`yay -Qua` / `paru -Qua`): a query of the AUR, no build. Automatic checks run every
+//! that copy names each package's repository. No AUR (SPEC 2026-12-18). Automatic checks run every
 //! `[updates] interval_hours` (wall clock, so a suspend counts), a minute after a resume, never on
 //! the power-saver profile; opening the page checks when the last check is older than 15 min.
 //!
 //! Updating: a terminal (in its own systemd scope, so a luneod restart can't kill pacman mid
 //! transaction) runs `pkexec pacman -Syu` without `--noconfirm`: pacman's questions (replacements,
 //! conflicts, .pacnew) stay with the user, the password goes through polkit (luneo's dialog).
-//! AUR updates open the helper's own interactive `-Sua` in a terminal, never as root and never
-//! with `--noconfirm`, after a one-time confirmation of the AUR's risks.
 //!
-//! Test hooks: fakes for `checkupdates`, `pkexec`, `yay`/`paru` through PATH;
+//! Test hooks: fakes for `checkupdates` and `pkexec` through PATH;
 //! `LUNEO_UPDATES_TEST=1` lets a guest start the (fake) update; `LUNEO_UPDATES_FIRST=<s>` sets
 //! the delay of the first automatic check (default 120 s).
 
@@ -33,7 +30,7 @@ use crate::items::unix_now;
 const ITEM: &str = "luneo:updates";
 /// The restart hint: its own item, untouched by the count logic; stays until dismissed or reboot.
 const ITEM_RESTART: &str = "luneo:updates-restart";
-/// Hard limit for checkupdates and the AUR query (`timeout`), and when luneod stops waiting.
+/// Hard limit for checkupdates (`timeout`), and when luneod stops waiting.
 const CHECK_TIMEOUT_S: u64 = 120;
 /// How often a running update's files are looked at.
 const RUN_POLL: Duration = Duration::from_secs(2);
@@ -45,8 +42,6 @@ const RUN_STALE_S: u64 = 6 * 3600;
 const TICK: Duration = Duration::from_secs(300);
 /// Opening the page checks again after this long.
 const PAGE_FRESH: u64 = 15 * 60;
-/// AUR helpers luneo knows, in order of preference.
-const HELPERS: [&str; 2] = ["yay", "paru"];
 pub const NEWS_URL: &str = "https://archlinux.org/news/";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -54,22 +49,13 @@ pub struct Pkg {
     pub name: String,
     pub old: String,
     pub new: String,
-    /// Repository (core, extra, multilib …); empty when unknown; "aur" for AUR packages.
+    /// Repository (core, extra, multilib …); empty when unknown.
     pub repo: String,
-}
-
-/// Which update runs in a terminal.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Run {
-    System,
-    Aur,
 }
 
 #[derive(Default)]
 pub struct State {
     pub pkgs: Vec<Pkg>,
-    pub aur: Vec<Pkg>,
     /// `checkupdates` is installed (None: not looked yet).
     pub tool: Option<bool>,
     pub checking: bool,
@@ -78,10 +64,10 @@ pub struct State {
     /// Generation of the running check: a late answer of a given-up check is dropped.
     check_gen: u64,
     pub error: Option<String>,
-    pub aur_error: Option<String>,
     /// Unix seconds of the last finished check.
     pub checked: u64,
-    pub running: Option<Run>,
+    /// The system update runs in a terminal.
+    pub running: bool,
     /// The running update: its files and start time.
     job: Option<Job>,
     /// Packages updated since boot that want a restart (kernel, systemd, mesa, Hyprland …).
@@ -98,7 +84,6 @@ pub struct State {
 /// updates.json, so a luneod restart mid-update still refuses a second start and sees the end.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Job {
-    run: Run,
     before: Vec<Pkg>,
     status: PathBuf,
     pid: PathBuf,
@@ -114,8 +99,6 @@ struct Saved {
     checked: u64,
     /// "name new" of the set the feed item last announced.
     notified: Vec<String>,
-    /// The AUR risk notice was confirmed once.
-    aur_ok: bool,
     /// Restart hint and the boot it belongs to.
     restart: Vec<String>,
     boot: String,
@@ -147,7 +130,7 @@ fn load_file(app: &mut App) {
     match u.file.job.take() {
         Some(j) if j.boot == boot => {
             if unix_now().saturating_sub(j.started) < RUN_STALE_S {
-                u.running = Some(j.run);
+                u.running = true;
             }
             u.job = Some(j);
             watch_job(app);
@@ -178,8 +161,8 @@ fn save(app: &mut App) {
 // ---------------------------------------------------------------------------------------------
 // Parsing
 
-/// Lines `name old -> new` (checkupdates, `yay -Qua`, `paru -Qua`); colour codes and anything
-/// after the new version (yay's age, paru's `[ignored]`) are dropped, ignored packages skipped.
+/// Lines `name old -> new` (checkupdates); colour codes and anything after the new version are
+/// dropped, `[ignored]` packages skipped.
 pub fn parse(text: &str, repo: &str) -> Vec<Pkg> {
     text.lines()
         .filter_map(|l| {
@@ -242,15 +225,6 @@ fn kernel_replaced() -> bool {
 // ---------------------------------------------------------------------------------------------
 // Checking
 
-/// The AUR helper to use (first of [`HELPERS`] on PATH).
-pub fn helper() -> Option<&'static str> {
-    helper_from(crate::spawn::has)
-}
-
-fn helper_from(has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    HELPERS.iter().copied().find(|h| has(h))
-}
-
 /// Packages checkupdates needs that are missing (pacman-contrib; fakeroot, its optdepend "for
 /// checkupdates", which it runs to sync its database copy).
 pub fn tool_missing() -> Vec<&'static str> {
@@ -269,7 +243,7 @@ pub fn tool() -> bool {
 }
 
 /// Variables of luneod's environment a check's program gets (systemd-run starts it in the user
-/// manager's environment): fakes in PATH, the AUR helper's cache and config, the language.
+/// manager's environment): fakes in PATH, the cache dir, the language.
 const CHECK_ENV: &[&str] = &["PATH", "HOME", "LANG", "LC_ALL", "LC_MESSAGES", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME"];
 
 /// Runs `cmd args` for a check, with `env` set and no stdin: under `timeout` (killed 10 s after
@@ -351,8 +325,7 @@ fn stop_check_units(wait: bool) {
     let _ = c.arg(format!("{}*", unit_prefix())).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
-/// Set when luneod exits: a check's thread starts no further program (its next one, the AUR
-/// query, would start after the stop).
+/// Set when luneod exits: a check's thread starts no further program.
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// luneod exits (called on SIGTERM/SIGINT already, before the loop ends: a stop of luneod.service
@@ -422,15 +395,14 @@ fn cache_db() -> PathBuf {
 struct Found {
     tool: bool,
     pkgs: Result<Vec<Pkg>, String>,
-    aur: Option<Result<Vec<Pkg>, String>>,
 }
 
 fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b).lines().rev().map(|l| strip_ansi(l).trim().to_string()).find(|l| !l.is_empty()).unwrap_or_default()
 }
 
-/// Runs off the loop: checkupdates (and the AUR helper's query).
-fn run_check(aur: Option<&'static str>) -> Found {
+/// Runs off the loop: checkupdates.
+fn run_check() -> Found {
     let tool = tool();
     let pkgs = if !tool {
         Ok(Vec::new())
@@ -464,24 +436,7 @@ fn run_check(aur: Option<&'static str>) -> Found {
             }
         }
     };
-    let aur = run_check_aur_part(aur);
-    Found { tool, pkgs, aur }
-}
-
-fn run_check_aur_part(aur: Option<&'static str>) -> Option<Result<Vec<Pkg>, String>> {
-    aur.map(|h| {
-        let out = run_limited(h, &["-Qua"], &[]);
-        match out {
-            Err(e) => Err(format!("{h}: {e}")),
-            Ok(o) if timed_out(&o) => Err(format!("{h} -Qua timed out after {CHECK_TIMEOUT_S} s")),
-            Ok(o) => {
-                let v = parse(&String::from_utf8_lossy(&o.stdout), "aur");
-                // pacman's -Qu style: exit 1 with no output means "nothing to update".
-                let err = last_line(&o.stderr);
-                if v.is_empty() && !o.status.success() && err.to_lowercase().contains("error") { Err(err) } else { Ok(v) }
-            }
-        }
-    })
+    Found { tool, pkgs }
 }
 
 /// Why a check comes: the page (the user sees the result: no feed item) or the timer.
@@ -502,8 +457,7 @@ pub fn check(app: &mut App, why: Why) {
     u.checking_since = unix_now();
     u.check_gen += 1;
     let gen_ = u.check_gen;
-    let aur = if app.core.config.updates.aur { helper() } else { None };
-    crate::setup_ai::background(app, move || run_check(aur), move |app, found| finished(app, found, why, gen_));
+    crate::setup_ai::background(app, run_check, move |app, found| finished(app, found, why, gen_));
 }
 
 /// Whether a check that started at `since` is hung at `now` (both programs run under `timeout`,
@@ -536,17 +490,6 @@ fn finished(app: &mut App, f: Found, why: Why, gen_: u64) {
         }
         Err(e) => u.error = Some(e),
     }
-    match f.aur {
-        None => {
-            u.aur.clear();
-            u.aur_error = None;
-        }
-        Some(Ok(v)) => {
-            u.aur = v;
-            u.aur_error = None;
-        }
-        Some(Err(e)) => u.aur_error = Some(e),
-    }
     u.checked = unix_now();
     feed(app, why);
     save(app);
@@ -569,21 +512,14 @@ pub fn page_opened(app: &mut App) {
 
 fn keys(app: &App) -> BTreeSet<String> {
     let u = &app.core.updates;
-    u.pkgs.iter().chain(&u.aur).map(|p| format!("{} {}", p.name, p.new)).collect()
+    u.pkgs.iter().map(|p| format!("{} {}", p.name, p.new)).collect()
 }
 
 fn item_text(app: &App) -> (String, String) {
     let u = &app.core.updates;
-    let n = u.pkgs.len() + u.aur.len();
+    let n = u.pkgs.len();
     let title = format!("{n} update{} available", if n == 1 { "" } else { "s" });
-    let mut parts = Vec::new();
-    if !u.pkgs.is_empty() {
-        parts.push(format!("{} from the Arch repositories", u.pkgs.len()));
-    }
-    if !u.aur.is_empty() {
-        parts.push(format!("{} from the AUR (unreviewed)", u.aur.len()));
-    }
-    (title, format!("{}. Setup → System updates.", parts.join(", ")))
+    (title, format!("{n} from the Arch repositories. Setup → System updates."))
 }
 
 fn put_item(app: &mut App, id: &str, title: String, body: String) {
@@ -663,7 +599,7 @@ pub fn due(now: u64, checked: u64, hours: u32, resumed: Option<u64>) -> bool {
 fn tick(app: &mut App) {
     give_up_hung_check(app);
     let u = &app.core.updates;
-    if u.checking || u.running.is_some() || !due(unix_now(), u.checked, app.core.config.updates.interval_hours, u.resumed_at) {
+    if u.checking || u.running || !due(unix_now(), u.checked, app.core.config.updates.interval_hours, u.resumed_at) {
         return;
     }
     // A guest stays quiet unless a test asks (fakes on PATH).
@@ -673,7 +609,7 @@ fn tick(app: &mut App) {
     if app.core.sysbus.as_ref().and_then(|s| s.power_profile()).as_deref() == Some("power-saver") {
         return;
     }
-    if !tool() && helper().is_none() {
+    if !tool() {
         return;
     }
     app.core.updates.resumed_at = None;
@@ -695,27 +631,16 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// The command that updates: never `--noconfirm` (pacman's and the helper's questions stay with
-/// the user); the AUR helper runs as the user.
-pub fn command(run: Run, helper: &str) -> Vec<String> {
-    match run {
-        Run::System => vec!["pkexec".into(), "pacman".into(), "-Syu".into()],
-        Run::Aur => vec![helper.into(), "-Sua".into()],
-    }
+/// The command that updates: never `--noconfirm` (pacman's questions stay with the user).
+pub fn command() -> Vec<String> {
+    vec!["pkexec".into(), "pacman".into(), "-Syu".into()]
 }
 
 /// The shell line the terminal runs: a heading, the command, its exit code into `status`, and a
 /// pause so the user reads the end.
-fn script(run: Run, helper: &str, status: &std::path::Path, pid: &std::path::Path) -> String {
-    let cmd = command(run, helper).iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
-    let head = match run {
-        Run::System => format!(
-            "echo 'luneo: system update (pkexec pacman -Syu)'; echo 'If pacman asks something unexpected, read {NEWS_URL} first.'"
-        ),
-        Run::Aur => format!(
-            "echo 'luneo: AUR updates with {helper} ({helper} -Sua)'; echo 'AUR packages are submitted by users and not reviewed: read each PKGBUILD before you build it.'"
-        ),
-    };
+fn script(status: &std::path::Path, pid: &std::path::Path) -> String {
+    let cmd = command().iter().map(|w| quote(w)).collect::<Vec<_>>().join(" ");
+    let head = format!("echo 'luneo: system update (pkexec pacman -Syu)'; echo 'If pacman asks something unexpected, read {NEWS_URL} first.'");
     format!(
         "echo $$ > {pf}; printf '\\033]2;luneo: updates\\007'; {head}; echo; {cmd}; s=$?; echo $s > {st}; echo; \
          if [ $s = 0 ]; then echo 'Done.'; else echo \"Ended with exit code $s.\"; fi; \
@@ -725,8 +650,8 @@ fn script(run: Run, helper: &str, status: &std::path::Path, pid: &std::path::Pat
     )
 }
 
-/// Whether `run` can start now; Ok: the AUR helper (empty for the system update).
-pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
+/// Whether the system update can start now.
+pub fn ready(app: &mut App) -> Result<(), String> {
     load_file(app);
     if let Some(j) = &app.core.updates.job
         && unix_now().saturating_sub(j.started) < RUN_STALE_S
@@ -740,38 +665,27 @@ pub fn ready(app: &mut App, run: Run) -> Result<&'static str, String> {
     if unsafe { libc::geteuid() } == 0 {
         return Err("luneod runs as root: updates start only as your user".into());
     }
-    let h = match run {
-        Run::System => {
-            if !crate::spawn::has("pacman") || !crate::spawn::has("pkexec") {
-                return Err("pacman or pkexec missing".into());
-            }
-            if std::path::Path::new("/var/lib/pacman/db.lck").exists() {
-                return Err("pacman is busy (another update or install runs)".into());
-            }
-            ""
-        }
-        Run::Aur => {
-            if !app.core.updates.file.aur_ok {
-                return Err("confirm the AUR notice first".into());
-            }
-            helper().ok_or("no AUR helper (yay or paru) installed")?
-        }
-    };
+    if !crate::spawn::has("pacman") || !crate::spawn::has("pkexec") {
+        return Err("pacman or pkexec missing".into());
+    }
+    if std::path::Path::new("/var/lib/pacman/db.lck").exists() {
+        return Err("pacman is busy (another update or install runs)".into());
+    }
     if crate::spawn::terminal_name().is_none() {
         return Err("no terminal installed".into());
     }
-    Ok(h)
+    Ok(())
 }
 
 /// Opens the terminal with the update. Err: why not (shown as a note).
-pub fn run(app: &mut App, run: Run) -> Result<(), String> {
-    let h = ready(app, run)?;
+pub fn run(app: &mut App) -> Result<(), String> {
+    ready(app)?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let id = format!("{}-{:x}{:08x}", std::process::id(), now.as_secs(), now.subsec_nanos());
     let (status, pid) = job_files(&id);
     let _ = std::fs::remove_file(&status);
     let _ = std::fs::remove_file(&pid);
-    let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(run, h, &status, &pid)]);
+    let term = crate::spawn::terminal_argv(&["sh".into(), "-c".into(), script(&status, &pid)]);
     // Its own scope: a luneod restart must not take a running pacman with it.
     let argv = if crate::spawn::uwsm() {
         crate::spawn::session_argv(&term)
@@ -785,15 +699,12 @@ pub fn run(app: &mut App, run: Run) -> Result<(), String> {
     } else {
         term
     };
-    let before: Vec<Pkg> = match run {
-        Run::System => app.core.updates.pkgs.clone(),
-        Run::Aur => app.core.updates.aur.clone(),
-    };
+    let before: Vec<Pkg> = app.core.updates.pkgs.clone();
     // The terminal's own exit says nothing (single-instance terminals exit at once): the
     // script's files tell when the update ends.
     crate::spawn::spawn(app, &argv, None)?;
-    app.core.updates.job = Some(Job { run, before, status, pid, started: unix_now(), boot: boot_id() });
-    app.core.updates.running = Some(run);
+    app.core.updates.job = Some(Job { before, status, pid, started: unix_now(), boot: boot_id() });
+    app.core.updates.running = true;
     save(app);
     watch_job(app);
     Ok(())
@@ -861,32 +772,22 @@ fn poll_job(app: &mut App) -> bool {
         JobState::Running => true,
         // Keep watching: it may still end; a new start is allowed meanwhile.
         JobState::Stale => {
-            app.core.updates.running = None;
+            app.core.updates.running = false;
             true
         }
         _ => {
             let Some(j) = app.core.updates.job.take() else { return false };
             let _ = std::fs::remove_file(&j.status);
             let _ = std::fs::remove_file(&j.pid);
-            ended(app, j.run, j.before, st);
+            ended(app, j.before, st);
             false
         }
     }
 }
 
-pub fn confirm_aur(app: &mut App) {
-    load_file(app);
-    app.core.updates.file.aur_ok = true;
-    save(app);
-}
-
-pub fn aur_confirmed(app: &App) -> bool {
-    app.core.updates.file.aur_ok
-}
-
 /// The update ended: note what wants a restart, check again.
-fn ended(app: &mut App, run: Run, before: Vec<Pkg>, st: JobState) {
-    app.core.updates.running = None;
+fn ended(app: &mut App, before: Vec<Pkg>, st: JobState) {
+    app.core.updates.running = false;
     let code = match st {
         JobState::Done(c) => Some(c),
         _ => None,
@@ -900,7 +801,7 @@ fn ended(app: &mut App, run: Run, before: Vec<Pkg>, st: JobState) {
         }
         app.core.updates.restart = r;
     }
-    if run == Run::System && kernel_replaced() && !app.core.updates.restart.iter().any(|n| n == "linux" || n.starts_with("linux-")) {
+    if kernel_replaced() && !app.core.updates.restart.iter().any(|n| n == "linux" || n.starts_with("linux-")) {
         app.core.updates.restart.push("linux".into());
     }
     let msg = match st {
@@ -929,22 +830,17 @@ pub fn state(app: &App) -> Json {
     let c = &app.core.config.updates;
     json!({
         "tool": u.tool,
-        "helper": helper(),
         "checking": u.checking,
         "checked": u.checked,
         "error": u.error,
-        "aur_error": u.aur_error,
         "pkgs": u.pkgs,
-        "aur": u.aur,
         "running": u.running,
-        "job": u.job.as_ref().map(|j| json!({ "run": j.run, "started": j.started, "status": j.status, "pid": j.pid })),
+        "job": u.job.as_ref().map(|j| json!({ "started": j.started, "status": j.status, "pid": j.pid })),
         "missing": tool_missing(),
         "restart": u.restart,
-        "aur_confirmed": u.file.aur_ok,
         "notified": u.file.notified.len(),
         "interval_hours": c.interval_hours,
         "notify": c.notify,
-        "check_aur": c.aur,
     })
 }
 
@@ -953,15 +849,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_checkupdates_and_helpers() {
+    fn parses_checkupdates() {
         let v = parse("linux 6.18.1.arch1-1 -> 6.18.2.arch1-1\nmesa 1:25.3.1-1 -> 1:25.3.2-1\n\nnot a line\n", "");
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], Pkg { name: "linux".into(), old: "6.18.1.arch1-1".into(), new: "6.18.2.arch1-1".into(), repo: String::new() });
-        // yay 13 appends the age, paru marks ignored packages, colours are dropped.
-        let y = parse("solidcraft-bin 0.55.0-1 -> 0.63.0-1 [19h9m]\n\u{1b}[1mfoo\u{1b}[0m 1-1 -> 2-1\nbar 1-1 -> 2-1 [ignored]\n", "aur");
-        assert_eq!(y.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["solidcraft-bin", "foo"]);
-        assert_eq!(y[0].new, "0.63.0-1");
-        assert!(y.iter().all(|p| p.repo == "aur"));
+        // Colours are dropped, ignored packages skipped.
+        let y = parse("\u{1b}[1mfoo\u{1b}[0m 1-1 -> 2-1\nbar 1-1 -> 2-1 [ignored]\n", "");
+        assert_eq!(y.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["foo"]);
         let r = parse_repos("core linux 6.18.2.arch1-1 [installed: 6.18.1.arch1-1]\nextra mesa 1:25.3.2-1\n");
         assert_eq!(r.get("linux").map(String::as_str), Some("core"));
         assert_eq!(r.get("mesa").map(String::as_str), Some("extra"));
@@ -990,32 +884,14 @@ mod tests {
     }
 
     #[test]
-    fn never_noconfirm_never_root_for_the_aur() {
-        for h in HELPERS {
-            let c = command(Run::Aur, h);
-            assert_eq!(c[0], h);
-            assert!(!c.iter().any(|w| w.contains("noconfirm")), "{c:?}");
-            assert!(!c.iter().any(|w| w == "pkexec" || w == "sudo"), "{c:?}");
-            let s = script(Run::Aur, h, std::path::Path::new("/tmp/x.status"), std::path::Path::new("/tmp/x.pid"));
-            assert!(!s.contains("noconfirm") && !s.contains("pkexec") && !s.contains("sudo"), "{s}");
-        }
-        let sys = command(Run::System, "");
-        assert_eq!(sys, ["pkexec", "pacman", "-Syu"]);
-        assert!(!script(Run::System, "", std::path::Path::new("/tmp/x"), std::path::Path::new("/tmp/p")).contains("noconfirm"));
-    }
-
-    #[test]
-    fn aur_only_with_a_helper() {
-        assert_eq!(helper_from(|_| false), None);
-        assert_eq!(helper_from(|b| b == "paru"), Some("paru"));
-        assert_eq!(helper_from(|b| b == "paru" || b == "yay"), Some("yay"));
-        // Without a helper the check asks no AUR query at all.
-        assert!(run_check_aur_part(None).is_none());
+    fn never_noconfirm() {
+        assert_eq!(command(), ["pkexec", "pacman", "-Syu"]);
+        assert!(!script(std::path::Path::new("/tmp/x"), std::path::Path::new("/tmp/p")).contains("noconfirm"));
     }
 
     #[test]
     fn script_quotes_the_status_path() {
-        let s = script(Run::System, "", std::path::Path::new("/run/user/1000/it's.status"), std::path::Path::new("/run/p"));
+        let s = script(std::path::Path::new("/run/user/1000/it's.status"), std::path::Path::new("/run/p"));
         assert!(s.contains("echo $s > '/run/user/1000/it'\\''s.status'"), "{s}");
         assert!(s.starts_with("echo $$ > '/run/p';"), "{s}");
     }
@@ -1033,13 +909,13 @@ mod tests {
 
     #[test]
     fn checks_run_in_a_service_of_their_own() {
-        let a = check_unit_args("yay", true);
+        let a = check_unit_args("checkupdates", true);
         for o in ["--user", "--wait", "--pipe", "--collect", "--expand-environment=no", "TimeoutStopSec=5"] {
             assert!(a.iter().any(|x| x == o), "{o} in {a:?}");
         }
-        assert!(a.iter().any(|x| x.starts_with(&format!("--unit={}yay-", unit_prefix()))));
+        assert!(a.iter().any(|x| x.starts_with(&format!("--unit={}checkupdates-", unit_prefix()))));
         assert!(a.iter().any(|x| x.starts_with("RuntimeMaxSec=") && x[14..].parse::<u64>().unwrap() > CHECK_TIMEOUT_S));
-        assert!(!check_unit_args("yay", false).iter().any(|x| x.starts_with("--expand")));
+        assert!(!check_unit_args("checkupdates", false).iter().any(|x| x.starts_with("--expand")));
         let out = |code: i32, stdout: &str, stderr: &str| std::process::Output {
             status: std::os::unix::process::ExitStatusExt::from_raw(code << 8),
             stdout: stdout.into(),
@@ -1082,11 +958,14 @@ mod job_tests {
         let (b, _) = job_files("1-b");
         assert_ne!(a, b, "a stale job never writes into a newer job's status");
         assert!(a.to_string_lossy().ends_with("luneo-update-1-a.status") && ap.to_string_lossy().ends_with("luneo-update-1-a.pid"));
-        let j = Job { run: Run::System, before: Vec::new(), status: a, pid: ap, started: 7, boot: "b".into() };
+        let j = Job { before: Vec::new(), status: a, pid: ap, started: 7, boot: "b".into() };
         let saved = Saved { job: Some(j), ..Default::default() };
         let back: Saved = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
         let j = back.job.expect("job survives a luneod restart");
-        assert_eq!((j.run, j.started, j.boot.as_str()), (Run::System, 7, "b"));
+        assert_eq!((j.started, j.boot.as_str()), (7, "b"));
+        // A job saved by an older luneod (with "run") still loads.
+        let old: Saved = serde_json::from_str(r#"{"aur_ok":true,"job":{"run":"aur","before":[],"status":"/s","pid":"/p","started":1,"boot":"b"}}"#).unwrap();
+        assert!(old.job.is_some());
     }
 
     #[test]

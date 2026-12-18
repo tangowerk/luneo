@@ -20,7 +20,7 @@
 #                   where the new luneod needs the new luneo-wm (`luneo restart-wm` then starts both)
 #   --wm-stats      drop-in luneo-wm.service.d/stats.conf: frame statistics in the journal;
 #                   --no-wm-stats removes it (takes effect at the next luneo session)
-#   --uninstall-wm  removes exactly what the luneo session part installed (before the AUR package goes in) and
+#   --uninstall-wm  removes exactly what the luneo session part installed (before the Arch package goes in) and
 #                   prints the sudo lines for the system files that no package owns
 #   --dry-run       changes nothing, runs no systemctl: says what it would install, remove or run
 # With HOME other than your login home (tests: HOME=/tmp/x) systemctl and claude are skipped: they would act on
@@ -130,7 +130,7 @@ if [ -n "$uninstall" ]; then
     if [ -e "$f" ] && ! owned "$f"; then rm_lines+=("$(printf %q "$f")"); fi
   done
   if [ ${#rm_lines[@]} -gt 0 ]; then
-    echo "The system files of the luneo session stay (no package owns them; the AUR package needs them gone):"
+    echo "The system files of the luneo session stay (no package owns them; the Arch package needs them gone):"
     echo "  sudo rm -f ${rm_lines[*]}"
   fi
   [ -n "$changed" ] || echo "install-user.sh: nothing of the luneo session part is installed"

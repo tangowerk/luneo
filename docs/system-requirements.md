@@ -1,10 +1,10 @@
 # System requirements outside the user's home (2026-12-05)
 
-Everything luneo needs beyond `~/.local` and `~/.config`. Source for the AUR package and for the
+Everything luneo needs beyond `~/.local` and `~/.config`. Source for the Arch package and for the
 planned system check (Setup → System on first login, `luneo doctor`). Keep it current: a feature
 that needs root, a system package or a system service adds its row here when it is built.
 
-| What | Needed for | Check | Today (KC's machine) | AUR package |
+| What | Needed for | Check | Today (KC's machine) | Arch package |
 |---|---|---|---|---|
 | `udisks2` | drive automount/eject (B-045) | UDisks2 on the system bus (`introspect .drives.connected`) | installed with pacman 2026-12-05 | `depends` |
 | `power-profiles-daemon` | power profile per power source (B-052) | `org.freedesktop.UPower.PowerProfiles` on the system bus | present | `optdepends` |
@@ -49,12 +49,11 @@ that needs root, a system package or a system service adds its row here when it 
 | `hwdata` (`/usr/share/hwdata/pnp.ids`) | monitor names in the luneo session (W8): luneo-wm names a DRM output's make from its EDID manufacturer code through pnp.ids, the way libdisplay-info (Hyprland's `desc:`) does, so `[[output]]` entries with `desc:<make> <model> <serial>` match. Without the file the make is the three-letter code and `desc:` entries migrated from Hyprland don't match | `test -r /usr/share/hwdata/pnp.ids`; luneo-wm logs `output <connector> (<make> <model> <serial>)` at each plug-in | present (pulled in by systemd) | `depends` (luneo-git; also a dependency of systemd/libdisplay-info) |
 | `pacman-contrib` (`checkupdates`) + `fakeroot` (pacman-contrib 1.13 optdepend "for checkupdates") | Setup → System updates (B-124): lists waiting updates without root (`checkupdates` syncs a copy of the sync databases into `~/.cache/luneo/checkup-db`, pacman's own databases stay untouched), names their repo with `pacman -Sl` on that copy; checks every `[updates] interval_hours` (default 6, wall clock), a minute after a resume, never on the power-saver profile | `luneo doctor` (checkupdates, fakeroot), `introspect .updates.missing` | pacman-contrib not installed, fakeroot present (2026-12-14); the page offers the missing ones as a package row (pkexec pacman -S, like Setup → System); checkupdates and the AUR query run under `timeout 120` | `optdepends` (both) |
 | `pkexec` + polkit's own action `org.freedesktop.policykit.exec` (auth_admin), `pacman` | starting the system update (B-124): a terminal in its own systemd scope (a luneod restart can't kill pacman) runs `pkexec pacman -Syu` **without** `--noconfirm`; its end is read from the files the script writes (`$XDG_RUNTIME_DIR/luneo-update-<pid>.{pid,status}`), not from the terminal's exit (single-instance terminals exit at once), and a second start is refused until then (after 6 h it counts as stale); the password goes through polkit (luneo's dialog; a terminal outside the session may get pkexec's text prompt instead). No luneo root helper, no luneo polkit action: the same path as Setup → System's package installs (B-095). luneo refuses while `/var/lib/pacman/db.lck` exists | `introspect .updates.running` | present (polkit, pacman) | — (polkit is a dependency of luneo already) |
-| an AUR helper (`yay` or `paru`), optional | AUR updates in Setup → System updates (B-124): listed through `yay -Qua` / `paru -Qua` (a query of the AUR, no build, no root, `[updates] aur`); updated only on the user's Enter (plus a one-time confirmation of the AUR's risks) in a terminal with the helper's own interactive `-Sua`: luneo never builds AUR packages, never runs the helper as root, never passes `--noconfirm` | `introspect .updates.helper` | yay present | not shipped (the user's choice) |
 | hyprland-protocols' CTM XML (luneo-wm serves the protocol) | nightlight (B-083) | — | vendored in the repo, build only | — |
 | `cups` + `avahi` + `nss-mdns` (cups.socket + avahi-daemon.service enabled, `mdns_minimal [NOTFOUND=return]` before `resolve` in `/etc/nsswitch.conf`) | printers (B-125): driverless IPP Everywhere discovery, queue, default printer, options | `lpstat -r`, `systemctl is-active avahi-daemon`, `getent hosts <printer>.local` | cups + nss-mdns installed with pacman 2026-12-18; services/nsswitch: KC (prüfen) | `optdepends`; Setup → Printers offers the install (pkexec) |
 
 Helper paths: luneod tries `/usr/lib/luneo` (package) before `/usr/local/lib/luneo` (scripts/)
-(`luneo_proto::helper`). The packages: `packaging/aur/luneo/PKGBUILD` (release tag) and `packaging/aur/luneo-git/PKGBUILD` (B-047), local test build
+(`luneo_proto::helper`). The packages: `packaging/arch/luneo/PKGBUILD` (release tag) and `packaging/arch/luneo-git/PKGBUILD` (B-047), local test build
 `scripts/test-pkgbuild.sh`.
 
 ## Changes to other programs' configs in the user's home

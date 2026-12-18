@@ -29,7 +29,7 @@ PSS), no wakeups while idle, one consistent style, every change undoable.
   diff), an MCP server with desktop tools for agents, and AI input in the search (`<`).
 - **Undo**: every change luneo makes can be taken back with Super+Ctrl+Z (`luneo undo`).
 - **Crash toasts** in plain words, the technical report one click further.
-- **System updates** in Setup: what pacman would update (and, if you use yay or paru, the AUR),
+- **System updates** in Setup: what pacman would update,
   a quiet entry in the panel when new updates wait, the update itself in a terminal you see,
   and a restart hint after kernel, systemd or Mesa updates.
 
@@ -76,7 +76,7 @@ newer; older ones flicker). The package installs an application profile
 about 1 GiB of video memory for the compositor; `luneo doctor` checks both. luneo-wm uses one GPU:
 on a laptop with two, monitors wired to the second GPU stay dark.
 
-luneo is not in the AUR; the package recipes live in this repository.
+luneo is not in the AUR and won't be; the Arch package recipes live in this repository.
 
 **Release package**: download the package and its checksums from the
 [latest release](https://github.com/tangowerk/luneo/releases/latest) (built by GitHub Actions),
@@ -95,12 +95,12 @@ Then log out and choose the **luneo** session at the login screen; it starts lun
 luneod. If luneod doesn't come up, **Ctrl+Alt+Return** still opens a terminal (run
 `luneo doctor` there) and **Super+Shift+Escape** ends the session.
 
-**From source**: `packaging/aur/luneo` builds the latest release tag, `packaging/aur/luneo-git`
+**From source**: `packaging/arch/luneo` builds the latest release tag, `packaging/arch/luneo-git`
 the current `main`:
 
 ```sh
 git clone https://github.com/tangowerk/luneo.git
-cd luneo/packaging/aur/luneo        # or luneo-git
+cd luneo/packaging/arch/luneo       # or luneo-git
 makepkg -si                         # build dependencies come from the official repos
 ```
 
@@ -109,7 +109,7 @@ the lock screen's PAM file, the root helpers with their polkit actions and luneo
 optional features list their packages as optdepends. Before removing the package run
 `luneo uninstall` as your user (it undoes luneo's changes in your home), then
 `sudo pacman -R luneo` (or `luneo-git`). Don't use `-Rs` unless you want luneo's dependencies
-gone too. AUR helpers can build the same directories (`paru -Bi .` or `yay -Bi .`).
+gone too.
 
 ## First steps
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
@@ -363,14 +363,12 @@ System updates (Setup → System updates): `checkupdates` (packages `pacman-cont
 the page offers them) looks for updates without root, every 6 h, a minute after a resume, never on the
 power-saver profile. A new set of updates puts one quiet entry into the panel's feed (no
 toast). "Update the system" opens a terminal with `pkexec pacman -Syu`: pacman's questions stay
-yours, nothing runs with `--noconfirm`. With `yay` or `paru` installed the page also lists AUR
-updates (a query, no build); updating them opens the helper's own `-Sua` in a terminal after a
-one-time confirmation: AUR packages are user-submitted and unreviewed, read each PKGBUILD.
+yours, nothing runs with `--noconfirm`. AUR packages are not listed: update them with your AUR
+helper.
 ```toml
 [updates]
 interval_hours = 6   # 0: only when the page opens
 notify = true        # the feed entry
-aur = true           # list AUR updates when yay or paru is installed
 ```
 
 Polkit agent: luneod registers as the session's authentication agent (`[polkit] enabled = true`,
