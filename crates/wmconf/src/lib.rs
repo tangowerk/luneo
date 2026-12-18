@@ -54,11 +54,14 @@ pub struct WmConfig {
 pub struct Render {
     /// "auto" (the GPU; the CPU through Pixman when there is no usable one), "gles" or "pixman".
     pub backend: String,
+    /// Windows straight on the GPU's overlay planes (less composing). Off by default: with them a
+    /// window could vanish for a frame on amdgpu (B-183 finding, 2026-12-18).
+    pub overlay_planes: bool,
 }
 
 impl Default for Render {
     fn default() -> Self {
-        Render { backend: "auto".into() }
+        Render { backend: "auto".into(), overlay_planes: false }
     }
 }
 

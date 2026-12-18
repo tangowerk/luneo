@@ -1397,7 +1397,7 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     if h.vrr == Vrr::Fullscreen && h.vrr_on != fullscreen {
         h.vrr_on = h.drm.with_compositor(|c| c.use_vrr(fullscreen)).is_ok() && fullscreen;
     }
-    let flags = if no_scanout { FrameFlags::empty() } else { FrameFlags::DEFAULT };
+    let flags = if no_scanout { FrameFlags::empty() } else { scanout_flags(wm.conf.cur.render.overlay_planes) };
     let mut scanout = false;
     let mut primary: Option<Id> = None;
     let mut why: Option<Option<RenderingReason>> = None;
@@ -1544,6 +1544,12 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     });
 }
 
+/// Planes a frame may use: primary (fullscreen games) and cursor always, overlay planes only with
+/// `[render] overlay_planes` (on amdgpu a window could vanish for a frame with them).
+fn scanout_flags(overlay: bool) -> FrameFlags {
+    if overlay { FrameFlags::DEFAULT } else { FrameFlags::DEFAULT - FrameFlags::ALLOW_OVERLAY_PLANE_SCANOUT }
+}
+
 /// A mirroring output's frame (B-156): the source's picture, fitted (mirror.rs). No tearing, no
 /// per-surface feedback; the surfaces hear their frames from the source.
 fn render_mirror_s<S: Stack>(wm: &mut Wm, output: &Output, src: &Output) {
@@ -1558,7 +1564,8 @@ fn render_mirror_s<S: Stack>(wm: &mut Wm, output: &Output, src: &Output) {
     let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     let (at, k) = crate::mirror::place(output, src);
-    let res = crate::blur::placed(at, k, || h.drm.render_frame(renderer, &elements, CLEAR, FrameFlags::DEFAULT))
+    let flags = scanout_flags(wm.conf.cur.render.overlay_planes);
+    let res = crate::blur::placed(at, k, || h.drm.render_frame(renderer, &elements, CLEAR, flags))
         .map(|r| (!r.is_empty).then(|| r.states.clone()));
     let feedback = match &res {
         Ok(Some(states)) => Some(crate::present::take(wm, output, states)),

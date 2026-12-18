@@ -10,6 +10,10 @@ needs a new login; `LUNEO_WM_RENDER` overrides it for tests). `auto` takes GLES 
 fails or GL_RENDERER is a software rasteriser (llvmpipe, softpipe, swrast): drawing through
 llvmpipe costs more CPU than Pixman. `gles` fails the start instead of falling back.
 
+`[render] overlay_planes = false` (default; read per frame): frames use the primary plane (direct
+scanout of a fullscreen game) and the cursor plane, never overlay planes. With overlay planes a
+window vanished for one frame on amdgpu when right/middle clicks were spammed into it (2026-12-18).
+
 luneo-wm writes what it chose to `$XDG_RUNTIME_DIR/luneo-wm-render` (`gles\t<GL renderer>` or
 `pixman\t<why>`); `luneo doctor` shows it as "Compositor drawing" (warn on Pixman).
 
