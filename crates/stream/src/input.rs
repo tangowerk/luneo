@@ -121,6 +121,10 @@ pub fn decode(p: &[u8]) -> Option<Value> {
 
 /// An INPUT_DATA payload from `device`'s control stream.
 pub fn packet(host: &Host, device: &str, p: &[u8]) {
+    if std::env::var_os("LUNEO_STREAM_DEBUG").is_some() {
+        let head: Vec<String> = p.iter().take(16).map(|b| format!("{b:02x}")).collect();
+        eprintln!("luneo-stream: input {} bytes: {}", p.len(), head.join(" "));
+    }
     if let Some(mut v) = decode(p) {
         v["event"] = json!("input");
         v["device"] = json!(device);

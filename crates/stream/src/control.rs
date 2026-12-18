@@ -175,6 +175,9 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
                             match open_message(&c.key, packet.data()) {
                                 Ok((REQUEST_IDR, _)) => crate::session::request_idr(&c.device),
                                 Ok((INPUT_DATA, p)) => crate::input::packet(&host, &c.device, &p),
+                                Ok((t, p)) if std::env::var_os("LUNEO_STREAM_DEBUG").is_some() => {
+                                    eprintln!("luneo-stream: control type {t:#06x}, {} bytes", p.len())
+                                }
                                 Ok(_) => {}
                                 Err(e) => eprintln!("luneo-stream: control from {}: {e}", c.device),
                             }

@@ -167,6 +167,7 @@ impl Host {
             Ok(cert) => {
                 let d = self.devices.lock().unwrap().add(&s.device, &cert)?;
                 self.emit(json!({"event": "paired", "id": d.id, "name": d.name}));
+                self.emit_devices();
                 Ok(())
             }
             Err(e) => {
@@ -197,6 +198,12 @@ impl Host {
     }
 
     /// One command line from luneod.
+    /// The paired devices for luneod (Setup lists them).
+    pub fn emit_devices(&self) {
+        let list: Vec<Value> = self.devices.lock().unwrap().list.iter().map(|d| json!({"id": d.id, "name": d.name})).collect();
+        self.emit(json!({"event": "devices", "list": list}));
+    }
+
     pub fn command(self: &Arc<Self>, line: &str) {
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             eprintln!("luneo-stream: not a command: {line}");
@@ -216,6 +223,7 @@ impl Host {
                 let id = v["id"].as_str().unwrap_or("");
                 self.cancel(id);
                 self.devices.lock().unwrap().remove(id);
+                self.emit_devices();
             }
             "stop" => self.cancel(v["device"].as_str().unwrap_or("")),
             "display" => {

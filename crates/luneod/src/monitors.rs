@@ -568,7 +568,8 @@ pub fn changed(app: &mut App) {
     let seen = app.ui.seen_outputs.get_or_insert_with(HashSet::new);
     let mut new = Vec::new();
     for n in &names {
-        if seen.insert(n.0.clone()) && !first && !crate::capture::testmon::is_test(&n.0) {
+        // A network display comes from a Moonlight device the user just started: no notice.
+        if seen.insert(n.0.clone()) && !first && !crate::capture::testmon::is_test(&n.0) && !n.0.starts_with("NET-") {
             new.push(n.clone());
         }
     }

@@ -21,6 +21,7 @@ makedepends=(git cargo shaderc clang pkgconf)
 optdepends=(
   'xorg-xwayland: X11 apps (Steam, games) in the luneo session'
   'udisks2: mount USB sticks and SD cards'
+  'avahi: Moonlight devices find the luneo host on the network by themselves'
   'power-profiles-daemon: power profile per power source'
   'networkmanager: network mode, wired check'
   'bluez: Bluetooth mode'
@@ -74,7 +75,7 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm luneo-cast; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-wa luneo-wm luneo-cast luneo-stream; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
   # The luneo session (luneo-wm as the compositor, W5).

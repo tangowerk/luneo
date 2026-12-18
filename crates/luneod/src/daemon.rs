@@ -82,6 +82,8 @@ pub struct Core {
     pub voicenote: crate::voicenote::State,
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
+    /// Moonlight host (B-183).
+    pub stream: crate::stream::State,
     /// Control from the phone through the own chat (M17c).
     pub chatctl: crate::chatctl::Ctl,
     /// System updates (B-124).
@@ -107,6 +109,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     crate::wmc::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
+    }
+    if old.stream.enabled != app.core.config.stream.enabled {
+        crate::stream::sync(app);
     }
     {
         let (a, b) = (&old.dictation, &app.core.config.dictation);
@@ -357,6 +362,7 @@ pub fn introspect(app: &App) -> Json {
     v["render"] = app.render_path().into();
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);
+    v["stream"] = crate::stream::state(app);
     v["updates"] = crate::updates::state(app);
     v["printers"] = crate::printers::state(app);
     v
@@ -427,6 +433,7 @@ pub fn run() -> Result<(), String> {
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);
     crate::whatsapp::start(&mut app);
+    crate::stream::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();
     crate::chatshrink::sweep();

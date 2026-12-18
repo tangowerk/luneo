@@ -309,6 +309,8 @@ enum Secret {
     Wifi(crate::network::Wifi),
     /// A model name typed by hand (Setup → AI, when the provider gives no list). Shown in clear.
     Model(String),
+    /// The PIN a Moonlight device shows while it pairs (device name). Shown in clear.
+    StreamPin(String),
 }
 
 impl Secret {
@@ -317,6 +319,7 @@ impl Secret {
             Secret::ApiKey(p) => format!("API key for {p}: "),
             Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
             Secret::Model(p) => format!("Model for {p}: "),
+            Secret::StreamPin(d) => format!("PIN shown on {d}: "),
         }
     }
 }
@@ -2994,6 +2997,32 @@ pub fn ask_model(app: &mut App, provider: &str, current: &str) {
     draw(app);
 }
 
+/// Opens the panel's input for the PIN a pairing Moonlight device shows.
+pub fn ask_stream_pin(app: &mut App, device: &str) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query.clear();
+        p.cursor = 0;
+        p.sub = None;
+        p.secret = Some(Secret::StreamPin(device.to_string()));
+        p.note = Some((format!("{device} wants to show this desktop: type the PIN it shows, Enter pairs, Esc refuses"), false));
+    }
+    draw(app);
+}
+
+/// The pairing ended elsewhere (cancelled on the device): the PIN input goes.
+pub fn stream_pin_gone(app: &mut App) {
+    if let Some(p) = app.ui.pal.open.as_mut()
+        && matches!(p.secret, Some(Secret::StreamPin(_)))
+    {
+        p.secret = None;
+        p.query.clear();
+        p.note = None;
+    }
+    if is_open(app) {
+        draw(app);
+    }
+}
+
 /// Whether the panel asks for a password (dictation stays out of it).
 pub fn secret_open(app: &App) -> bool {
     app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())
@@ -3458,6 +3487,9 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
             p.secret = None;
             p.query.clear();
             p.note = None;
+            if matches!(secret, Secret::StreamPin(_)) {
+                crate::stream::pin(app, "");
+            }
             search(app);
         }
         Keysym::Return | Keysym::KP_Enter => {
@@ -3482,6 +3514,12 @@ fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                     if !m.is_empty() {
                         crate::setup_ai::typed_model(app, &provider, m);
                     }
+                }
+                Secret::StreamPin(_) => {
+                    p.note = None;
+                    crate::stream::pin(app, &key);
+                    close(app);
+                    return true;
                 }
                 Secret::Wifi(w) => {
                     p.note = None;
@@ -4263,7 +4301,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         _ if p.secret.is_some() => {
             let label = p.secret.as_ref().map(Secret::label).unwrap_or_default();
             let lw = c.text(tx, cy, &label, qf, t.muted);
-            let dots: String = if matches!(p.secret, Some(Secret::Model(_))) {
+            let dots: String = if matches!(p.secret, Some(Secret::Model(_) | Secret::StreamPin(_))) {
                 p.query.clone()
             } else {
                 "•".repeat(p.query.chars().count().min(40))
@@ -4654,6 +4692,7 @@ pub fn state(app: &App) -> Json {
                 Secret::ApiKey(p) => format!("api key {p}"),
                 Secret::Wifi(w) => format!("wifi password {}", w.ssid),
                 Secret::Model(p) => format!("model {p}"),
+                Secret::StreamPin(d) => format!("stream pin {d}"),
             }),
             "ai_view": ai_view(app),
             "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),

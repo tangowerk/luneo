@@ -13,6 +13,7 @@ mod host;
 mod http;
 mod ident;
 mod input;
+mod net;
 mod pair;
 mod rs;
 mod rtsp;
@@ -74,5 +75,6 @@ fn main() {
         }
     }
     host.emit(json!({"event": "ready"}));
+    host.emit_devices();
     host.read_commands();
 }

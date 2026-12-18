@@ -150,6 +150,9 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
         .name("rtsp".into())
         .spawn(move || {
             for s in l.incoming().flatten() {
+                if !s.peer_addr().is_ok_and(|a| crate::net::allowed(a.ip())) {
+                    continue;
+                }
                 let h = host.clone();
                 std::thread::spawn(move || conn(&h, s));
             }

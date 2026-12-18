@@ -140,6 +140,9 @@ pub fn serve(host: Arc<Host>, bind: std::net::IpAddr) -> Result<(), String> {
         .name("http".into())
         .spawn(move || {
             for s in plain.incoming().flatten() {
+                if !s.peer_addr().is_ok_and(|a| crate::net::allowed(a.ip())) {
+                    continue;
+                }
                 let h = h.clone();
                 std::thread::spawn(move || plain_conn(&h, s));
             }
@@ -149,6 +152,9 @@ pub fn serve(host: Arc<Host>, bind: std::net::IpAddr) -> Result<(), String> {
         .name("https".into())
         .spawn(move || {
             for s in tls.incoming().flatten() {
+                if !s.peer_addr().is_ok_and(|a| crate::net::allowed(a.ip())) {
+                    continue;
+                }
                 let (h, a) = (host.clone(), acceptor.clone());
                 std::thread::spawn(move || tls_conn(&h, &a, s));
             }

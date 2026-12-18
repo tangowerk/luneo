@@ -91,7 +91,7 @@ pub fn serve_video(bind: IpAddr) -> Result<(), String> {
             let mut buf = [0u8; 64];
             loop {
                 let Ok((n, from)) = rx.recv_from(&mut buf) else { continue };
-                if n < 16 {
+                if n < 16 || !crate::net::allowed(from.ip()) {
                     continue;
                 }
                 let payload = String::from_utf8_lossy(&buf[..16]).to_string();

@@ -364,7 +364,7 @@ pub const POWER: [&str; 3] = ["system.logout", "system.reboot", "system.shutdown
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
 /// Keys that start programs are `config::STARTS_PROGRAMS` (one place, with tests); these are the
 /// ones that redirect data or control luneo.
-const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule", "palette.web_search"];
+const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule", "palette.web_search", "stream"];
 
 /// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
 /// or removing the parent changes the child too).

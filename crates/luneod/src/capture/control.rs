@@ -2651,7 +2651,7 @@ pub fn state(app: &App) -> Json {
 // ---------------------------------------------------------------------------------------------
 // Helpers
 
-fn now_ms() -> u32 {
+pub(crate) fn now_ms() -> u32 {
     let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: plain clock read into a local.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
