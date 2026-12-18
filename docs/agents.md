@@ -16,10 +16,29 @@ journal:
 claude mcp add -s user luneo -- luneo mcp
 ```
 
+Protocol details (MCP 2025-11-25, older versions negotiated):
+- Every action is offered or named in `NOT_OFFERED` (crates/luneod/src/ai/surface.rs) with its
+  reason; a test fails on a new action left out. The tool list has a byte budget test (full and
+  core profile): it is in every agent's context, or loaded per tool by clients with tool search.
+- Tools carry annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`). Only
+  `desktop_state` and `debug` are read-only as a whole: the other groups mix reading and changing ops.
+- Calls of one client run side by side on one luneod connection (the grant belongs to it).
+  `notifications/cancelled` drops a question still waiting for the user and stops waits and
+  sequences (`mcp.cancel`); calls that sent a `progressToken` get `notifications/progress` every 5 s.
+- The tool list is cached in `~/.cache/luneo/mcp-tools-<profile>[-guest].json`: a client that
+  starts while luneod is down (a restart, no guest yet) still gets its tools, and
+  `notifications/tools/list_changed` follows when luneod's list differs.
+- Each reply starts with `[since your last call: …]` when windows opened, closed, moved,
+  minimized or the focus changed since the client's previous reply (after `desktop_state`: from
+  there), so an agent often needs no screenshot to see what its click did.
+
 ## Seeing the screen
 Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at full resolution)
-and `screen:ocr`. Images go out as JPEG with the long edge ≤ 1568 px; the full-resolution copy
+and `screen:ocr`. Images go out as JPEG with the long edge `[agents] image_px` (default 1568,
+Setup → Assistants → Agents; `max_px` per capture), the check picture of input calls with
+`screenshot: true` with `action_image_px` (default 1024: ~870 instead of ~2050 tokens at 16:10);
+`screen:zoom` always uses `image_px`. The full-resolution copy
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen:wait` (returns when a
 window/region/monitor changes, ≤ 120 s), `screen:contact_sheet` (up to 4x4 timestamped frames
 over ≤ 120 s in one image; with `background: true` it keeps taking them while the agent acts and

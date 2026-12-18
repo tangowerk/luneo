@@ -208,6 +208,16 @@ pub fn build(r: &Req) -> (String, Vec<(String, String)>, Json) {
                     ),
                 }
             }
+            // Second breakpoint on the newest block: each step of a tool loop reads the conversation so
+            // far from the cache instead of paying for it again (the first one covers tools + system).
+            if let Some(block) = messages
+                .last_mut()
+                .and_then(|m| m["content"].as_array_mut())
+                .and_then(|c| c.last_mut())
+                .and_then(Json::as_object_mut)
+            {
+                block.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+            }
             let tools: Vec<Json> =
                 r.tools.iter().map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.schema })).collect();
             let mut body = json!({
@@ -513,6 +523,9 @@ mod tests {
         assert_eq!(m[1]["content"][0]["type"], "tool_use");
         assert_eq!(m[2]["content"][0]["type"], "tool_result");
         assert_eq!(m[2]["content"][1]["text"], "danke");
+        // The newest block is the second cache breakpoint; nothing else in the messages carries one.
+        assert_eq!(m[2]["content"][1]["cache_control"]["type"], "ephemeral");
+        assert_eq!(b["messages"].to_string().matches("cache_control").count(), 1);
         assert_eq!(b["output_config"]["effort"], "low");
     }
 

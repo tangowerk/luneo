@@ -147,7 +147,7 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
                 src: Source::Output(o.name.clone()),
                 crop: None,
                 what: format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale),
-                map: Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None },
+                map: Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None, edge: None },
                 area: Area::Output(o.name),
             })
         }
@@ -169,7 +169,7 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
                 src: Source::Window(c.stable_id),
                 crop: None,
                 what: format!("window {} ({}, {:?}) at {},{} size {}x{}", c.address, c.class, c.title, c.at.0, c.at.1, c.size.0, c.size.1),
-                map: Map { src: Src::Window(c.address), off: (0.0, 0.0), scale: -(c.size.0 as f64), zoom: None },
+                map: Map { src: Src::Window(c.address), off: (0.0, 0.0), scale: -(c.size.0 as f64), zoom: None, edge: None },
                 area: Area::Window(win),
             })
         }
@@ -191,7 +191,7 @@ fn resolve(app: &App, a: &Args) -> Result<Tgt, String> {
                 src: Source::Output(o.name.clone()),
                 crop: Some(r),
                 what: format!("region {x},{y} {w}x{h} of monitor {} (scale {})", o.name, o.scale),
-                map: Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale, zoom: None },
+                map: Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale, zoom: None, edge: None },
                 area: Area::Region(o.name, r),
             })
         }

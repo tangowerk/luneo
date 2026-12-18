@@ -19,6 +19,8 @@ enum Row {
     ZoomStep,
     /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer.
     Agent(usize),
+    /// `[agents]` picture size: 0 image_px, 1 action_image_px.
+    AgentImg(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
     /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode (W10b), 4 tearing (W10c).
@@ -203,6 +205,19 @@ fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
 const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
 
+/// Long edges offered for agents' screenshots (`[agents] image_px`, `action_image_px`).
+const IMAGE_PX: [u32; 5] = [512, 768, 1024, 1280, 1568];
+const IMAGE_KEYS: [&str; 2] = ["image_px", "action_image_px"];
+
+fn image_val(c: &crate::config::AgentsCfg, i: usize) -> u32 {
+    if i == 0 { c.image_px } else { c.action_image_px }
+}
+
+/// Roughly the tokens a 16:10 picture of this long edge costs an AI (width × height / 750).
+fn image_tokens(px: u32) -> u32 {
+    (px as f64 * px as f64 * 0.625 / 750.0).round() as u32
+}
+
 #[derive(Default)]
 pub struct Page {
     sel: usize,
@@ -242,7 +257,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
         ],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
-        "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
+        "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
         "games" => (0..GAME_KEYS.len()).map(Row::Game).collect(),
         _ => Vec::new(),
@@ -259,6 +274,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
+        Row::AgentImg(i) => image_val(&app.core.config.agents, i) != image_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
         Row::Game(2) => app.core.config.games.power_profile != crate::config::GamesCfg::default().power_profile,
         Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
@@ -292,6 +308,8 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::LidDocked => s("Lid closed, with an external monitor", "e.g. at the desk"),
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Agent(i) => s(AGENT_TEXTS[i].0, AGENT_TEXTS[i].1),
+        Row::AgentImg(0) => s("Screenshot size for agents", "smaller pictures cost an AI fewer tokens"),
+        Row::AgentImg(_) => s("Screenshot size after an agent's click or key", "the check picture of input calls"),
         Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the panel's status line"),
         Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
@@ -389,6 +407,12 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
+        }
+        Row::AgentImg(i) => {
+            let cur = image_val(&app.core.config.agents, i);
+            let cur = *IMAGE_PX.iter().min_by_key(|p| p.abs_diff(cur)).unwrap_or(&IMAGE_PX[4]);
+            let v = cycle(&IMAGE_PX, cur, d);
+            set(app, &format!("agents.{}", IMAGE_KEYS[i]), (v != image_val(&Default::default(), i)).then_some(json!(v)));
         }
         Row::Agent(i) => {
             let v = !agent_val(&app.core.config.agents, i);
@@ -524,6 +548,11 @@ fn reset(app: &mut App, r: Row) {
     let key = match r {
         Row::LidDocked => "lid_docked",
         Row::ZoomStep => "zoom_step",
+        Row::AgentImg(i) => {
+            set(app, &format!("agents.{}", IMAGE_KEYS[i]), None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Agent(i) => {
             set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
             note(app, "back to luneo's default", false);
@@ -792,6 +821,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "how much one press zooms in or out");
                 chooser(c, &format!("×{}", c_.zoom_step).replace('.', ","));
                 meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
+            }
+            Row::AgentImg(i) => {
+                let label = if i == 0 { "Screenshot size" } else { "After a click or key" };
+                c.text(lx + 36.0, ly, label, label_f, t.text);
+                what(c, if i == 0 { "the pictures agents look at" } else { "the check picture of input calls" });
+                let px = image_val(&app.core.config.agents, i);
+                chooser(c, &format!("{px} px"));
+                meaning(c, &format!("about {} tokens per picture; screen:zoom still shows details", image_tokens(px)));
             }
             Row::Agent(i) => {
                 let (l, w) = AGENT_TEXTS[i];
@@ -1083,6 +1120,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::ClaudeLimits) => (
             "Puts luneo's command into Claude Code's settings (statusLine); your own status line keeps showing.",
             "space on/off · del: off (Claude Code's settings as before)",
+        ),
+        Some(Row::AgentImg(_)) => (
+            "Long edge of the screenshots agents get over MCP; fewer pixels, fewer tokens per picture.",
+            "←→ choose · del: luneo's default",
         ),
         Some(Row::Agent(_)) => (
             "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",

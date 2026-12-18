@@ -169,6 +169,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     };
     p.tool = tool;
     if p.tool == READ_STATE {
+        remember(app, client);
         return text(super::desktop_state(app, args["settings"].as_bool() == Some(true)), false);
     }
     // Notification texts are private (codes, messages): the palette's own AI and granted agents only.
@@ -786,6 +787,74 @@ pub fn agent_done(app: &mut App) {
 }
 
 /// An IPC client disconnected: its waiting confirmations are dropped.
+/// Windows (id, app, title, workspace, minimized) and the focused window as an MCP client last
+/// heard of them: each reply starts with what changed since (new and closed windows, moves, focus),
+/// so an agent often needs no screenshot to see that its click opened a dialog.
+#[derive(Clone, Default)]
+pub struct Seen {
+    wins: Vec<(u32, String, String, u32, bool)>,
+    focus: u32,
+}
+
+fn seen_now(app: &App) -> Seen {
+    let st = &app.core.wm;
+    let wins = st.windows.iter().map(|w| (w.id, w.app_id.clone(), w.title.clone(), w.workspace, w.minimized)).collect();
+    Seen { wins, focus: st.focus.0 }
+}
+
+/// The changes between two views, as short phrases (at most 6, then a count).
+fn seen_changes(app: &App, old: &Seen, new: &Seen) -> Vec<String> {
+    let ws = |id: u32| {
+        app.core.wm.workspaces.iter().find(|i| i.id == id).map_or_else(|| format!("id {id}"), |i| format!("{} {}", i.output, i.slot))
+    };
+    let short = |t: &str| t.chars().take(60).collect::<String>();
+    let mut out = Vec::new();
+    for w in &new.wins {
+        match old.wins.iter().find(|o| o.0 == w.0) {
+            None => out.push(format!("new window 0x{:x} {} \"{}\" on workspace {}", w.0, w.1, short(&w.2), ws(w.3))),
+            Some(o) if o.3 != w.3 => out.push(format!("0x{:x} moved to workspace {}", w.0, ws(w.3))),
+            Some(o) if o.4 != w.4 => out.push(format!("0x{:x} {}", w.0, if w.4 { "minimized" } else { "restored" })),
+            Some(_) => {}
+        }
+    }
+    for o in &old.wins {
+        if !new.wins.iter().any(|w| w.0 == o.0) {
+            out.push(format!("closed 0x{:x} {} \"{}\"", o.0, o.1, short(&o.2)));
+        }
+    }
+    if old.focus != new.focus {
+        out.push(match new.wins.iter().find(|w| w.0 == new.focus) {
+            Some(w) => format!("focus now 0x{:x} {} \"{}\"", w.0, w.1, short(&w.2)),
+            None => "no window focused".into(),
+        });
+    }
+    if out.len() > 6 {
+        let more = out.len() - 5;
+        out.truncate(5);
+        out.push(format!("{more} more changes (desktop_state shows all)"));
+    }
+    out
+}
+
+/// Remembers what `client` now knows (desktop_state shows everything: nothing to report after it).
+pub fn remember(app: &mut App, client: u64) {
+    let now = seen_now(app);
+    app.cap.agent.seen.insert(client, now);
+}
+
+/// Puts what changed since the client's previous reply in front of an MCP reply's text.
+pub fn with_changes(app: &mut App, client: u64, v: &mut Json) {
+    let now = seen_now(app);
+    let Some(old) = app.cap.agent.seen.insert(client, now.clone()) else { return };
+    let changes = seen_changes(app, &old, &now);
+    if changes.is_empty() {
+        return;
+    }
+    if let Some(t) = v.get("text").and_then(Json::as_str) {
+        v["text"] = json!(format!("[since your last call: {}]\n{t}", changes.join("; ")));
+    }
+}
+
 /// The client cancelled its deferred request `req`: a question still waiting for the user is dropped
 /// (no reply follows: the client expects none), running waits and sequences stop at their next check.
 pub fn cancel(app: &mut App, client: u64, req: u64) {

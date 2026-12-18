@@ -848,6 +848,8 @@ fn shoot(app: &mut App, text: String, after: After, reply: Reply) {
         (_, Some(o)) => json!({ "target": "monitor", "output": o }),
         (_, None) => json!({ "target": "monitor" }),
     };
+    let mut args = args;
+    args["max_px"] = json!(app.core.config.agents.action_image_px.clamp(256, agent::LONG_EDGE));
     agent::call(
         app,
         agent::CAPTURE,

@@ -44,6 +44,8 @@ pub struct Map {
     /// A monitor seen through Hyprland's cursor zoom: (factor, logical x, y of the view's top
     /// left corner on the monitor); NaN corners: a free camera, position unknown.
     pub zoom: Option<(f64, f64, f64)>,
+    /// Long edge of the picture handed out (None: `[agents] image_px`).
+    pub edge: Option<u32>,
 }
 
 /// One image handed out: where its full-resolution pixels are and how they map.
@@ -88,6 +90,8 @@ pub struct Agent {
     pub cancelled: HashSet<(u64, u64)>,
     /// Hook id of a running sequence step → the sequence's request id.
     pub hook_parent: HashMap<u64, u64>,
+    /// What each MCP client last heard of the windows (replies report changes since).
+    pub seen: HashMap<u64, crate::ai::mcp::Seen>,
 }
 
 impl Agent {
@@ -120,6 +124,7 @@ impl Agent {
         self.revoked.remove(&client);
         self.sheets.client_gone(client);
         self.deferred.retain(|(c, _)| *c != client);
+        self.seen.remove(&client);
         self.cancelled.retain(|(c, _)| *c != client);
     }
 
@@ -256,7 +261,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": CAPTURE,
-            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from desktop_state, also on hidden workspaces, where it may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge ≤ 1568 px) and an image id for screen_zoom / screen_ocr / screen_save / screen_compare. save: true (or `file`, an absolute .png path) also writes the lossless full-resolution PNG (default folder ~/Pictures/Screenshots, name agent-…).",
+            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from desktop_state, also on hidden workspaces, where it may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge `max_px`, default the user's setting, at most 1568: smaller costs fewer tokens) and an image id for screen_zoom / screen_ocr / screen_save / screen_compare. save: true (or `file`, an absolute .png path) also writes the lossless full-resolution PNG (default folder ~/Pictures/Screenshots, name agent-…).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -265,6 +270,7 @@ pub fn tools() -> Vec<Json> {
                     "save": { "type": "boolean" },
                     "file": { "type": "string" },
                     "cursor": { "type": "boolean", "description": "false: without the mouse pointer (default: with it)" },
+                    "max_px": { "type": "integer", "minimum": 256, "maximum": 1568 },
                     "window": { "type": "string" },
                     "x": { "type": "number" }, "y": { "type": "number" }, "w": { "type": "number" }, "h": { "type": "number" }
                 }
@@ -350,6 +356,7 @@ struct Args {
     save: Option<bool>,
     file: Option<String>,
     cursor: Option<bool>,
+    max_px: Option<u32>,
     reference: Option<String>,
     reference_image: Option<u64>,
     fuzz: Option<f64>,
@@ -425,7 +432,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("no such output".into()));
             };
             let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
-            let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None };
+            let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None, edge: a.max_px };
             grab_one(app, Source::Output(o.name), None, what, map, reply);
         }
         "all" => {
@@ -439,7 +446,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
             for o in outs {
                 let what = format!("monitor {} at {},{} ({}x{} logical, scale {})", o.name, o.x, o.y, o.w, o.h, o.scale);
                 let acc = acc.clone();
-                let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None };
+                let map = Map { src: Src::Output(o.name.clone()), off: (0.0, 0.0), scale: o.scale, zoom: None, edge: a.max_px };
                 grab_one(
                     app,
                     Source::Output(o.name),
@@ -486,7 +493,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 if visible { "" } else { "; on a hidden workspace, the image may be stale" }
             );
             let lw = c.size.0 as f64;
-            let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw, zoom: None };
+            let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw, zoom: None, edge: a.max_px };
             grab_one(app, Source::Window(c.stable_id), None, what, map, reply);
         }
         "region" => {
@@ -499,7 +506,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 return reply(app, Err("region: empty".into()));
             }
             let what = format!("region {x},{y} {w}x{h} of monitor {} (scale {})", o.name, o.scale);
-            let map = Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale, zoom: None };
+            let map = Map { src: Src::Output(o.name.clone()), off: (r.0 as f64, r.1 as f64), scale: o.scale, zoom: None, edge: a.max_px };
             grab_one(app, Source::Output(o.name), Some(r), what, map, reply);
         }
         t => reply(app, Err(format!("unknown target {t:?}"))),
@@ -581,6 +588,7 @@ fn mapped(app: &mut App, s: Shot, what: String, mut map: Map, view: Option<(f64,
     }
     app.cap.agent.next += 1;
     let id = app.cap.agent.next;
+    let edge = map.edge.unwrap_or(app.core.config.agents.image_px).clamp(256, LONG_EDGE);
     let path = dir().join(format!("{id}.png"));
     let p2 = path.clone();
     background(
@@ -589,7 +597,7 @@ fn mapped(app: &mut App, s: Shot, what: String, mut map: Map, view: Option<(f64,
         move || -> Result<(Vec<u8>, (u32, u32), (u32, u32)), String> {
             std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
             std::fs::write(&p2, png(&s)?).map_err(|e| e.to_string())?;
-            let small = fit(&s, LONG_EDGE);
+            let small = fit(&s, edge);
             Ok((jpeg(&small)?, (s.w, s.h), (small.w, small.h)))
         },
         move |app: &mut App, r| match r {
@@ -638,6 +646,8 @@ fn zoom(app: &mut App, a: Args, reply: Reply) {
     let path = img.path.clone();
     let mut map = img.map.clone();
     map.off = (map.off.0 + r.0 as f64, map.off.1 + r.1 as f64);
+    // A closer look gets the full setting, also of a small overview picture.
+    map.edge = None;
     background(
         app,
         "luneo-agent",

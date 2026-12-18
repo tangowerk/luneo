@@ -529,11 +529,17 @@ pub struct AgentsCfg {
     /// Show where an agent works: the pointer glides to its target with the agent's name beside
     /// it, keyboard input frames the window it goes to.
     pub show_pointer: bool,
+    /// Long edge in pixels of the screenshots agents get (screen:capture, screen:wait …); smaller
+    /// pictures cost an AI fewer tokens, screen:zoom still shows any part at full resolution.
+    pub image_px: u32,
+    /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
+    /// click or key did what it should; smaller than `image_px` by default).
+    pub action_image_px: u32,
 }
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024 }
     }
 }
 
