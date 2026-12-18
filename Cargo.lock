@@ -1871,7 +1871,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luneo"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "luneo-proto",
  "serde_json",
@@ -1879,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-cast"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "pipewire",
@@ -1890,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-edit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "calloop 0.14.5",
  "cosmic-text",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-lock"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "calloop 0.14.5",
  "cosmic-text",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -1933,7 +1933,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-rec"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ash",
  "calloop 0.14.5",
@@ -1949,7 +1949,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-render"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ash",
  "cosmic-text",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wa"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "dbus",
  "diesel",
@@ -1977,7 +1977,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "calloop 0.14.5",
  "inotify",
@@ -1996,7 +1996,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wmconf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "regex-lite",
  "schemars",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "luneod"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "calloop 0.14.5",
  "dbus",
