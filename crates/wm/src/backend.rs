@@ -488,6 +488,20 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         if off == Point::default() && k == 1.0 {
             out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
         }
+        // Its frame (window geometry with the header above it), output-relative, where it moves
+        // and grows: the focus frame in front of it, the shadow behind it.
+        let frame = if R::EFFECTS { crate::look::shadow_frame(wm, window) } else { None }.map(|(id, frame, alpha)| {
+            let mut frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size).to_f64();
+            frame.loc += off;
+            if k < 1.0 {
+                let c = frame.loc + frame.size.to_point().downscale(2.0);
+                frame = Rectangle::new(c - frame.size.to_point().upscale(k / 2.0), frame.size.upscale(k));
+            }
+            (id, frame.to_i32_round(), alpha)
+        });
+        if let Some((id, frame, alpha)) = frame {
+            out.extend(R::focus_frame(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
+        }
         let elems = crate::look::window_elements(wm, renderer, window, at, os);
         let geo = window.geometry();
         let mid = at + Point::<i32, Logical>::from((geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2)).to_physical_precise_round(os);
@@ -501,14 +515,8 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
             }
         }
         // Its shadow right behind it.
-        if R::EFFECTS && let Some((id, frame, alpha)) = crate::look::shadow_frame(wm, window) {
-            let mut frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size).to_f64();
-            frame.loc += off;
-            if k < 1.0 {
-                let c = frame.loc + frame.size.to_point().downscale(2.0);
-                frame = Rectangle::new(c - frame.size.to_point().upscale(k / 2.0), frame.size.upscale(k));
-            }
-            out.extend(R::shadow(wm, renderer, id, frame.to_i32_round(), alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
+        if let Some((id, frame, alpha)) = frame {
+            out.extend(R::shadow(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
         }
     }
     out.extend(below);

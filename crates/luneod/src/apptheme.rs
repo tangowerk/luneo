@@ -919,6 +919,11 @@ mod tests {
                 if rel.extension().is_some_and(|e| e == "toml") {
                     assert!(text.parse::<toml::Table>().is_ok(), "{rel:?} is no valid TOML");
                 }
+                // luneo-wm's colours (crates/wm focusfx.rs reads `accent = #rrggbb`).
+                if rel == Path::new("luneo-wm-colors") {
+                    let line = text.lines().find(|l| l.starts_with("accent = ")).unwrap_or_default();
+                    assert!(valid_color(line.trim_start_matches("accent = ")), "{text}");
+                }
             }
         }
     }

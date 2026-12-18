@@ -84,12 +84,21 @@ pub struct Focus {
     pub flash_pct: u8,
     /// For how long (ms).
     pub flash_ms: u32,
+    /// A thin frame in the theme's accent around the focused window.
+    pub border: bool,
+    /// A 2 px accent line along the focused window's top edge.
+    pub top_line: bool,
+    /// The focused window's shadow deeper, as if it lay on top.
+    pub lift: bool,
+    /// Grey, frame, line and shadow change over this long (ms, 0: at once).
+    pub fade_ms: u32,
 }
 
 impl Default for Focus {
-    /// KC's choice of 2026-12-05 (B-099): grey, not darker; the flash off since 2026-12-18 (KC).
+    /// KC's choice of 2026-12-05 (B-099): grey, not darker; since 2026-12-18 (KC) no flash but
+    /// a frame, a top line and a lifted shadow that fade in over 150 ms.
     fn default() -> Self {
-        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100 }
+        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 150 }
     }
 }
 

@@ -4,6 +4,7 @@
 
 mod gfx;
 mod touch;
+mod focusfx;
 mod shadow;
 mod blur;
 mod activation;

@@ -82,6 +82,28 @@ fn focus_pct(c: &crate::config::FocusCfg, i: usize) -> u8 {
     if i == 0 { c.gray } else { c.dark }
 }
 
+/// Focus rows 2–5 are switches: flash, frame, top line, lifted shadow; 6 is the fade.
+const FOCUS_KEYS: [&str; 7] = ["focus.gray", "focus.dark", "focus.flash", "focus.border", "focus.top_line", "focus.lift", "focus.fade_ms"];
+const FOCUS_FADES: [u32; 5] = [0, 80, 150, 250, 400];
+
+fn focus_bool(c: &crate::config::FocusCfg, i: usize) -> bool {
+    match i {
+        2 => c.flash,
+        3 => c.border,
+        4 => c.top_line,
+        _ => c.lift,
+    }
+}
+
+fn focus_bool_texts(i: usize) -> (&'static str, &'static str) {
+    match i {
+        2 => ("Flash on focus", "the window that gets the focus lights up briefly"),
+        3 => ("Frame around the focused window", "a thin line in the theme's accent"),
+        4 => ("Accent line on top", "a 2 px line along the focused window's top edge"),
+        _ => ("Lift the focused window", "its shadow deeper, as if it lay on top"),
+    }
+}
+
 /// Fade choices: the theme's own, off (1 ms), then fixed durations.
 const FADES: [Option<u32>; 6] = [None, Some(1), Some(60), Some(120), Some(200), Some(300)];
 
@@ -218,7 +240,7 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::Notif(2),
             Row::ZoomStep,
         ],
-        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
+        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::ClaudeLimits],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -255,7 +277,8 @@ fn changed(app: &App, r: Row) -> bool {
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
         Row::Fade => fade_val(app).is_some(),
         Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
-        Row::Focus(2) => app.core.config.focus.flash != crate::config::FocusCfg::default().flash,
+        Row::Focus(i @ 2..=5) => focus_bool(&app.core.config.focus, i) != focus_bool(&Default::default(), i),
+        Row::Focus(6) => app.core.config.focus.fade_ms != crate::config::FocusCfg::default().fade_ms,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
         Row::Fx(i) => fx_val(&app.core.config.look, i) != fx_val(&Default::default(), i),
     }
@@ -277,7 +300,8 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Dim => s("Darken behind the panel", "the desktop around the open panel"),
         Row::Focus(0) => s("Grey windows without the focus", "only the focused window keeps its colours; fullscreen ones too"),
         Row::Focus(1) => s("Darken windows without the focus", "on top of the grey"),
-        Row::Focus(_) => s("Flash on focus", "the window that gets the focus lights up briefly"),
+        Row::Focus(i @ 2..=5) => s(focus_bool_texts(i).0, focus_bool_texts(i).1),
+        Row::Focus(_) => s("Focus change takes", "how softly the focus moves"),
         Row::Fx(0) => s("Window shadows", "a soft shadow under each window that isn't fullscreen"),
         Row::Fx(1) => s("Shadow strength", "how dark the shadow is at the window's edge"),
         Row::Fx(2) => s("Windows grow when they open", "and shrink when they close, while they fade (Look → Fade windows)"),
@@ -456,9 +480,15 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = cycle(&DIMS, near, d);
             set(app, "panel.dim_pct", (v != crate::config::PanelCfg::default().dim_pct).then_some(json!(v)));
         }
-        Row::Focus(2) => {
-            let v = !app.core.config.focus.flash;
-            set(app, "focus.flash", (v != crate::config::FocusCfg::default().flash).then_some(json!(v)));
+        Row::Focus(i @ 2..=5) => {
+            let v = !focus_bool(&app.core.config.focus, i);
+            set(app, FOCUS_KEYS[i], (v != focus_bool(&Default::default(), i)).then_some(json!(v)));
+        }
+        Row::Focus(6) => {
+            let cur = app.core.config.focus.fade_ms;
+            let near = *FOCUS_FADES.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&150);
+            let v = cycle(&FOCUS_FADES, near, d);
+            set(app, "focus.fade_ms", (v != crate::config::FocusCfg::default().fade_ms).then_some(json!(v)));
         }
         Row::Fx(i) => {
             let cur = fx_val(&app.core.config.look, i);
@@ -569,7 +599,7 @@ fn reset(app: &mut App, r: Row) {
             return;
         }
         Row::Focus(i) => {
-            set(app, ["focus.gray", "focus.dark", "focus.flash"][i.min(2)], None);
+            set(app, FOCUS_KEYS[i.min(6)], None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -612,7 +642,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) => false,
         _ => {
             change(app, r, -1);
             true
@@ -638,7 +668,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -812,10 +842,19 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some(_) => "the same for every theme".to_string(),
                 });
             }
-            Row::Focus(2) => {
-                c.text(lx + 36.0, ly, "Flash on focus", label_f, t.text);
-                what(c, "the window that gets the focus lights up briefly");
-                toggle(c, t, vx, ly, app.core.config.focus.flash);
+            Row::Focus(i @ 2..=5) => {
+                let (l, w) = focus_bool_texts(i);
+                c.text(lx + 36.0, ly, l, label_f, t.text);
+                what(c, w);
+                toggle(c, t, vx, ly, focus_bool(&app.core.config.focus, i));
+            }
+            Row::Focus(6) => {
+                let v = app.core.config.focus.fade_ms;
+                let (l, w) = texts(Row::Focus(6));
+                c.text(lx + 36.0, ly, &l, label_f, t.text);
+                what(c, w);
+                chooser(c, &if v == 0 { "at once".to_string() } else { format!("{v} ms") });
+                meaning(c, if v == 0 { "no transition" } else if v <= 150 { "quick and soft" } else { "slow" });
             }
             Row::Focus(i) => {
                 let v = focus_pct(&app.core.config.focus, i);
@@ -1018,10 +1057,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::Focus(2)) => (
             "Lights the window up for a moment when the keyboard goes to it (`[focus] flash_pct`, `flash_ms` in luneo.toml).",
+            "space on/off · del: luneo's default (off)",
+        ),
+        Some(Row::Focus(3..=5)) => (
+            "Drawn by luneo-wm in the theme's accent; they fade in and out with the focus change (GPU only).",
             "space on/off · del: luneo's default (on)",
         ),
+        Some(Row::Focus(6)) => (
+            "How long the grey, the frame, the line and the shadow take when the focus moves (`[focus] fade_ms`).",
+            "←→ choose · del: luneo's default (150 ms)",
+        ),
         Some(Row::Focus(_)) => (
-            "The window with the keyboard keeps its colours, so does any fullscreen window; the change is instant.",
+            "The window with the keyboard keeps its colours, so does any fullscreen window; the change takes as long as Focus change takes.",
             "←→ choose · del: luneo's default",
         ),
         Some(Row::Fx(_)) => (

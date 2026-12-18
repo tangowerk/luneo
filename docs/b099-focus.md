@@ -32,3 +32,17 @@ window doesn't flash. Setup → Effects: grey (0/25/50/75/100 %), darker (0–50
 strength and time only in luneo.toml. luneod's flash layer surface (`luneo_flash`) is gone.
 Guest-checked: inactive window black and white, focused in colour, flash (40 %, 4 s) on a focus change
 and off afterwards, colours kept while the panel is open, no flash when it closes.
+
+## Subtler focus (2026-12-18)
+
+KC: the flash goes (`flash` off by default), instead: a soft change, a frame, a top line and a
+lifted shadow (crates/wm focusfx.rs, GPU only, all on by default, each in Setup → Effects):
+- `fade_ms` (150): grey, darkening, frame, line and shadow ease out from the old focused window to
+  the new one; 0 changes them at once.
+- `border`: a 1 px frame, `top_line`: a 2 px line along the top edge (following the top corners),
+  both on the window's outermost pixels (visible without gaps and at the screen edge), in the
+  theme's accent. luneo-wm reads it from luneod's rendered app theme
+  (`$XDG_STATE_HOME/luneo/theme/luneo-wm-colors`, template `assets/templates/luneo-wm-colors`)
+  and checks the file's mtime at each focus change; without it a calm blue.
+- `lift`: the focused window's shadow at 1.3 × `shadow_strength` and 1.4 × the spread, the others
+  at 0.7 ×.

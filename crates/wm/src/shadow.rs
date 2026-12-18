@@ -106,9 +106,12 @@ pub fn element(wm: &mut Wm, r: &mut GlesRenderer, id: u32, frame: Rectangle<i32,
     if look.shadow == 0 || look.shadow_strength <= 0.0 || id == 0 {
         return None;
     }
-    let spread = look.shadow;
+    // The focused window lies higher (focusfx.rs): a deeper, wider shadow.
+    let (lift, reach) = crate::focusfx::shadow_lift(wm, id);
+    let look = &wm.conf.cur.look;
+    let spread = (look.shadow as f32 * reach).round() as u32;
     let corner = look.rounding;
-    let strength = look.shadow_strength.clamp(0.0, 1.0) as f32;
+    let strength = (look.shadow_strength.clamp(0.0, 1.0) as f32 * lift).min(1.0);
     let program = program(wm, r)?;
     let s = spread as i32;
     let area = Rectangle::<i32, Logical>::new((frame.loc.x - s, frame.loc.y - s).into(), (frame.size.w + 2 * s, frame.size.h + 2 * s).into());

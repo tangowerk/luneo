@@ -251,11 +251,17 @@ pub struct FocusCfg {
     pub flash_ms: u32,
     /// A thin accent frame around the focused window, none around the others (B-114).
     pub border: bool,
+    /// A 2 px accent line along the focused window's top edge.
+    pub top_line: bool,
+    /// The focused window's shadow deeper.
+    pub lift: bool,
+    /// Grey, frame, line and shadow change over this long (ms, 0: at once).
+    pub fade_ms: u32,
 }
 
 impl Default for FocusCfg {
     fn default() -> Self {
-        FocusCfg { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true }
+        FocusCfg { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 150 }
     }
 }
 
@@ -1062,6 +1068,10 @@ impl Config {
                 flash: self.focus.flash,
                 flash_pct: self.focus.flash_pct,
                 flash_ms: self.focus.flash_ms,
+                border: self.focus.border,
+                top_line: self.focus.top_line,
+                lift: self.focus.lift,
+                fade_ms: self.focus.fade_ms.min(1000),
             },
             render: self.render.clone(),
         }

@@ -93,6 +93,8 @@ pub struct Look {
     pub cpu: bool,
     /// Window shadows (GLES only).
     pub shadows: crate::shadow::Shadows,
+    /// The focused window's frame, top line and the soft focus change (GLES only).
+    pub focus: crate::focusfx::FocusFx,
     /// Blur behind luneo's surfaces and windows with a blur rule (GLES only).
     pub blur: crate::blur::Blur,
     /// Windows sliding to the place the layout gave them: where from (relative to it), since when.
@@ -203,12 +205,13 @@ pub fn motion(wm: &Wm, id: u32) -> (Point<f64, Logical>, f64) {
 
 /// Fades or slides are running: every output that shows one renders each frame until they end.
 pub fn animating(wm: &Wm) -> bool {
-    !wm.look.fades.is_empty() || !wm.look.ghosts.is_empty() || !wm.look.slides.is_empty()
+    !wm.look.fades.is_empty() || !wm.look.ghosts.is_empty() || !wm.look.slides.is_empty() || crate::focusfx::animating(wm)
 }
 
 /// Drops finished fades (once per frame, before the elements are built).
 pub fn tick(wm: &mut Wm) {
     tick_slides(wm);
+    crate::focusfx::tick(wm);
     let Some(d) = fade_time(wm) else {
         forget_fades(wm);
         return;
@@ -393,7 +396,7 @@ struct Tone {
 
 /// The window that shows its colours: the focused one, else the last focused (the keyboard on
 /// the panel or a layer keeps it in colour).
-fn coloured(wm: &Wm) -> Option<u32> {
+pub(crate) fn coloured(wm: &Wm) -> Option<u32> {
     wm.focused.or_else(|| wm.history.last().copied())
 }
 
@@ -402,11 +405,15 @@ fn tone(wm: &Wm, id: u32, fullscreen: bool) -> Tone {
     if id == 0 || fullscreen {
         return Tone::default();
     }
-    if coloured(wm) == Some(id) {
-        let lit = wm.look.flash.is_some_and(|(w, t)| w == id && t.elapsed() < flash_time(wm));
-        return Tone { light: if lit { f.flash_pct.min(100) as f32 / 100.0 } else { 0.0 }, ..Tone::default() };
+    let coloured = coloured(wm) == Some(id);
+    // Softly in and out of colour while the focus moves (focusfx.rs).
+    let off = 1.0 - crate::focusfx::weight(wm, id, coloured);
+    let lit = coloured && wm.look.flash.is_some_and(|(w, t)| w == id && t.elapsed() < flash_time(wm));
+    Tone {
+        gray: f.gray.min(100) as f32 / 100.0 * off,
+        dark: f.dark.min(100) as f32 / 100.0 * off,
+        light: if lit { f.flash_pct.min(100) as f32 / 100.0 } else { 0.0 },
     }
-    Tone { gray: f.gray.min(100) as f32 / 100.0, dark: f.dark.min(100) as f32 / 100.0, light: 0.0 }
 }
 
 fn flash_time(wm: &Wm) -> Duration {
@@ -416,6 +423,7 @@ fn flash_time(wm: &Wm) -> Duration {
 /// The keyboard went to window `id` (`prev`: the window in colour before): colours change at the
 /// next frame, a window new in colour flashes (not after the panel gave the keyboard back).
 pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
+    crate::focusfx::focus_changed(wm, id, prev);
     let f = &wm.conf.cur.focus;
     if prev == Some(id) || !f.flash || f.flash_pct == 0 || wm.win(id).is_none_or(|w| w.fullscreen) {
         return;
@@ -449,6 +457,7 @@ pub fn closed(wm: &mut Wm, id: u32) {
     wm.look.last.remove(&id);
     wm.look.slides.remove(&id);
     crate::shadow::forget(wm, Some(id));
+    crate::focusfx::forget(wm, id);
 }
 
 trait Plain {

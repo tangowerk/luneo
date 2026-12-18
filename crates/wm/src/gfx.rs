@@ -129,6 +129,10 @@ pub trait Gfx:
     fn shadow(_wm: &mut Wm, _r: &mut Self, _id: u32, _frame: Rectangle<i32, Logical>, _alpha: f32) -> Option<PixelShaderElement> {
         None
     }
+    /// The focused window's frame and top line (drawn like a shadow, in front of the window).
+    fn focus_frame(_wm: &mut Wm, _r: &mut Self, _id: u32, _frame: Rectangle<i32, Logical>, _alpha: f32) -> Option<PixelShaderElement> {
+        None
+    }
     /// Draws a shadow (only the GPU makes them).
     fn draw_shadow(
         _el: &PixelShaderElement,
@@ -220,6 +224,9 @@ impl Gfx for GlesRenderer {
 
     fn shadow(wm: &mut Wm, r: &mut Self, id: u32, frame: Rectangle<i32, Logical>, alpha: f32) -> Option<PixelShaderElement> {
         crate::shadow::element(wm, r, id, frame, alpha)
+    }
+    fn focus_frame(wm: &mut Wm, r: &mut Self, id: u32, frame: Rectangle<i32, Logical>, alpha: f32) -> Option<PixelShaderElement> {
+        crate::focusfx::element(wm, r, id, frame, alpha)
     }
     fn draw_shadow(
         el: &PixelShaderElement,
