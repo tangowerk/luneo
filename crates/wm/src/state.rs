@@ -521,6 +521,10 @@ impl Wm {
         }
         // A new size (after a resize, floating, fullscreen): luneod hears the window's place again.
         let size = window.geometry().size;
+        // Its new size is there: a fullscreen change shows now (world.rs `Held`).
+        if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.held.is_some_and(|h| h.size != (size.w, size.h))) {
+            w.held = None;
+        }
         if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.placed && w.size != (size.w, size.h)) {
             w.size = (size.w, size.h);
             let id = w.id;
@@ -857,6 +861,7 @@ impl Wm {
             minimized_at: 0,
             fs_at: None,
             before_fs: None,
+            held: None,
             size: (0, 0),
             app_id: String::new(),
             title: String::new(),

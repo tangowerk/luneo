@@ -444,7 +444,8 @@ pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
 /// sits above it) relative to the geometry's top left, and its fade-in alpha. None: fullscreen
 /// or not one of luneo-wm's windows.
 pub fn shadow_frame(wm: &Wm, window: &Window) -> Option<(u32, Rectangle<i32, Logical>, f32)> {
-    let w = wm.win_by_window(window).filter(|w| !w.fullscreen)?;
+    // Held (world.rs `Held`): the frame as before the fullscreen change.
+    let w = wm.win_by_window(window).filter(|w| w.held().map_or(!w.fullscreen, |h| h.framed))?;
     let geo = window.geometry();
     let hh = if wm.header_over() { 0 } else { wm.header_of(w.id).map_or(0, |(_, r)| r.size.h.max(0)).min(wm.header_h(w)) };
     Some((w.id, Rectangle::new((0, -hh).into(), (geo.size.w, geo.size.h + hh).into()), alpha_in(wm, w.id)))

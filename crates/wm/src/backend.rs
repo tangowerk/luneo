@@ -469,6 +469,9 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
     let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
     for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
+        // Where it was before a fullscreen change until its client has the new size.
+        let held = wm.win_by_window(window).and_then(|w| w.held()).map(|h| h.loc);
+        let loc = held.unwrap_or(loc);
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
         // Out of view: nothing to draw (as Smithay's space leaves them out). With popups: a menu
         // reaching onto the next output is drawn there too.
@@ -484,8 +487,8 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         let id = wm.win_by_window(window).map_or(0, |w| w.id);
         let (off, k) = if R::EFFECTS && id != 0 { crate::look::motion(wm, id) } else { (Point::default(), 1.0) };
         let at = at + off.to_physical_precise_round(os);
-        // Its grip (headers.rs) in front of it (not while it moves).
-        if off == Point::default() && k == 1.0 {
+        // Its grip (headers.rs) in front of it (not while it moves or is held).
+        if off == Point::default() && k == 1.0 && held.is_none() {
             out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
         }
         // Its frame (window geometry with the header above it), output-relative, where it moves

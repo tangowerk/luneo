@@ -41,6 +41,8 @@ pub struct Win {
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
     pub before_fs: Option<Rectangle<i32, Logical>>,
+    /// Drawn as before a fullscreen change until the client has its new size (`Held`).
+    pub held: Option<Held>,
     /// Size at the last commit (a change is sent as its place).
     pub size: (i32, i32),
     pub app_id: String,
@@ -61,7 +63,36 @@ pub struct Win {
     pub game: bool,
 }
 
+/// A window going into or out of fullscreen keeps its old picture (place, frame) until the client
+/// commits its new size: the old buffer at the new place, with a frame of its old size, showed for
+/// a frame or two (a frame growing out to the screen edge, KC 2026-12-19). Both change in one
+/// frame instead; a client that doesn't resize is let go after `hold_time`.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    /// Its place in the space before the change.
+    pub loc: Point<i32, Logical>,
+    /// Its size then: a commit with another size ends the hold.
+    pub size: (i32, i32),
+    /// Whether it had a frame (it wasn't fullscreen).
+    pub framed: bool,
+    pub until: std::time::Instant,
+}
+
+/// The longest a window waits for its client's new size (LUNEO_WM_HOLD_MS for tests with a
+/// stopped client).
+fn hold_time() -> std::time::Duration {
+    static T: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    std::time::Duration::from_millis(*T.get_or_init(|| {
+        std::env::var("LUNEO_WM_HOLD_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(150)
+    }))
+}
+
 impl Win {
+    /// Its hold, while it lasts.
+    pub fn held(&self) -> Option<&Held> {
+        self.held.as_ref().filter(|h| std::time::Instant::now() < h.until)
+    }
+
     pub fn surface(&self) -> Option<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
         use smithay::wayland::seat::WaylandFocus;
         self.window.wl_surface().map(|s| s.into_owned())
@@ -278,7 +309,7 @@ impl Wm {
         if self.map.is_some() || self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
             return None;
         }
-        let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed)?;
+        let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed && w.held().is_none())?;
         let out = self.space.output_geometry(self.output.as_ref()?)?;
         let at = self.space.element_location(&w.window)?;
         // The window's geometry origin is where luneo-wm put it.
@@ -575,6 +606,10 @@ impl Wm {
         crate::grab::cancel(self, Some(id));
         let Some(w) = self.win(id) else { return };
         let before_fs = if on { self.space.element_geometry(&w.window) } else { None };
+        let held = self.space.element_location(&w.window).map(|loc| {
+            let size = w.window.geometry().size;
+            Held { loc, size: (size.w, size.h), framed: !w.fullscreen, until: std::time::Instant::now() + hold_time() }
+        });
         // A floating window goes fullscreen where the camera looks now (at its middle on the map).
         let fs_at = if on && w.floating {
             let t = self.camera.target();
@@ -594,6 +629,17 @@ impl Wm {
             w.pseudo_fs &= !on;
             w.fs_at = fs_at;
             w.before_fs = before_fs;
+            w.held = held;
+        }
+        // Let go after hold_time if the client never answers with a new size.
+        if held.is_some() {
+            let _ = self.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(hold_time()), move |_, _, wm| {
+                if let Some(w) = wm.wins.iter_mut().find(|w| w.id == id && w.held.is_some_and(|h| h.until <= std::time::Instant::now())) {
+                    w.held = None;
+                    wm.schedule_redraw();
+                }
+                smithay::reexports::calloop::timer::TimeoutAction::Drop
+            });
         }
         self.windows_dirty.insert(id);
         self.relayout();
