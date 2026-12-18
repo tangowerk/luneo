@@ -100,6 +100,9 @@ pub struct VOuts {
     orphans: Vec<Window>,
     /// A frame tick is queued.
     tick: bool,
+    /// When the last tick ran (since luneo-wm's start): ticks keep a fixed 60 Hz phase, like a
+    /// monitor's vblank (B-113).
+    last_tick: Option<Duration>,
     /// The test seats, created with luneo-wm before any client connects (see `with_seats`);
     /// empty when seat names can't be read (tseat::names_readable).
     pool: Vec<PoolSeat>,
@@ -723,14 +726,28 @@ pub fn destroyed(wm: &mut Wm, surface: &smithay::wayland::shell::xdg::ToplevelSu
     before != wm.vouts.orphans.len()
 }
 
+/// How long until the next tick: the next 60 Hz boundary after `last`, so a client's own drawing
+/// time doesn't add to the frame period (it did, B-113: 16.7 ms after each commit gave 35–60 Hz).
+fn next_tick_in(last: Option<Duration>, now: Duration) -> Duration {
+    match last {
+        Some(last) if now >= last => {
+            let since = (now - last).as_micros() % FRAME.as_micros();
+            FRAME - Duration::from_micros(since as u64)
+        }
+        _ => FRAME,
+    }
+}
+
 fn tick_soon(wm: &mut Wm) {
     if wm.vouts.tick {
         return;
     }
     wm.vouts.tick = true;
-    let r = wm.handle.insert_source(Timer::from_duration(FRAME), |_, _, wm| {
+    let delay = next_tick_in(wm.vouts.last_tick, wm.start.elapsed());
+    let r = wm.handle.insert_source(Timer::from_duration(delay), |_, _, wm| {
         wm.vouts.tick = false;
         let now = wm.start.elapsed();
+        wm.vouts.last_tick = Some(now);
         let mut released = crate::games::Released::new(FRAME);
         for v in &wm.vouts.outs {
             let o = &v.output;
@@ -810,6 +827,19 @@ pub fn advertise(wm: &Wm, right: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ticks_keep_their_phase() {
+        let ms = |m: f64| Duration::from_micros((m * 1000.0) as u64);
+        // No tick yet: one frame.
+        assert_eq!(next_tick_in(None, ms(5.0)), FRAME);
+        // A client that commits 10 ms after the tick still gets the next one 16.667 ms after it.
+        assert_eq!(next_tick_in(Some(ms(100.0)), ms(110.0)), FRAME - ms(10.0));
+        // Late (two frames idle and a bit): the next boundary on the same grid.
+        let d = next_tick_in(Some(ms(100.0)), ms(100.0) + FRAME * 2 + ms(3.0));
+        assert_eq!(d, FRAME - ms(3.0));
+        assert!(next_tick_in(Some(ms(100.0)), ms(100.0)) == FRAME);
+    }
 
     #[test]
     fn create_rules() {
