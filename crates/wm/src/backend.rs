@@ -288,6 +288,9 @@ pub fn render(wm: &mut Wm) {
         None if render_failed => crate::lock::Frame::Failed,
         None => crate::lock::Frame::Unchanged,
     };
+    if crate::audit::on() {
+        crate::audit::output_frame(outcome == crate::lock::Frame::Queued);
+    }
     if outcome == crate::lock::Frame::Queued {
         presented(wm, &states);
     }
@@ -471,7 +474,8 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         let Some(loc) = wm.space.element_location(window) else { continue };
         // Where it was before a fullscreen change until its client has the new size.
         let held = wm.win_by_window(window).and_then(|w| w.held()).map(|h| h.loc);
-        let loc = held.unwrap_or(loc);
+        // New, appearing with the change it waits for.
+        let Some(loc) = held.map_or(Some(loc), |h| h) else { continue };
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
         // Out of view: nothing to draw (as Smithay's space leaves them out). With popups: a menu
         // reaching onto the next output is drawn there too.

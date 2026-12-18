@@ -118,11 +118,11 @@ pub fn animating(wm: &Wm) -> bool {
     wm.look.focus.change.is_some_and(|(_, _, s)| s.elapsed() < fade_time(wm))
 }
 
-/// Drops a finished change (once per frame, with the fades). It still draws this frame at its
-/// end value: the next one has none.
+/// Drops a finished change (once per frame, with the fades): without one this frame draws the
+/// end state and is the last.
 pub fn tick(wm: &mut Wm) {
     let d = fade_time(wm);
-    if wm.look.focus.change.is_some_and(|(_, _, s)| s.elapsed() >= d + d / 2) {
+    if wm.look.focus.change.is_some_and(|(_, _, s)| s.elapsed() >= d) {
         wm.look.focus.change = None;
     }
 }

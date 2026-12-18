@@ -332,14 +332,24 @@ impl Wm {
     }
 
     /// Asks for one repaint at the next quiet moment of the event loop.
+    #[track_caller]
     pub fn schedule_redraw(&mut self) {
+        if crate::audit::on() {
+            crate::audit::asked(std::panic::Location::caller());
+        }
         if self.redraw_scheduled {
             return;
         }
         self.redraw_scheduled = true;
         self.handle.insert_idle(|wm| {
             wm.redraw_scheduled = false;
+            if crate::audit::on() {
+                crate::audit::begin();
+            }
             crate::backend::render(wm);
+            if crate::audit::on() {
+                crate::audit::end(wm);
+            }
             crate::capture::rendered(wm);
         });
     }
@@ -521,10 +531,8 @@ impl Wm {
         }
         // A new size (after a resize, floating, fullscreen): luneod hears the window's place again.
         let size = window.geometry().size;
-        // Its new size is there: a fullscreen change shows now (world.rs `Held`).
-        if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.held.is_some_and(|h| h.size != (size.w, size.h))) {
-            w.held = None;
-        }
+        // Its new size is there: a held change may show now (world.rs `Held`).
+        self.held_commit(&window);
         if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.placed && w.size != (size.w, size.h)) {
             w.size = (size.w, size.h);
             let id = w.id;

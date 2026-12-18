@@ -63,19 +63,44 @@ pub struct Win {
     pub game: bool,
 }
 
-/// A window going into or out of fullscreen keeps its old picture (place, frame) until the client
-/// commits its new size: the old buffer at the new place, with a frame of its old size, showed for
-/// a frame or two (a frame growing out to the screen edge, KC 2026-12-19). Both change in one
-/// frame instead; a client that doesn't resize is let go after `hold_time`.
+/// A window whose place changes keeps its old picture (place, frame) until every client that got
+/// a new size in the same change has committed it: the old buffer at the new place, with a frame
+/// of its old size, showed for a frame or two (Super+F, then every tiling change: frame audit
+/// B-195, KC 2026-12-19). All of them change in one frame instead, a new window appears in it;
+/// clients that don't answer are let go after `hold_time`.
 #[derive(Clone, Copy, Debug)]
 pub struct Held {
-    /// Its place in the space before the change.
-    pub loc: Point<i32, Logical>,
-    /// Its size then: a commit with another size ends the hold.
-    pub size: (i32, i32),
+    /// Its place in the space before the change (None: it is new, not drawn yet).
+    pub loc: Option<Point<i32, Logical>>,
     /// Whether it had a frame (it wasn't fullscreen).
     pub framed: bool,
+    /// Its client hasn't committed the size it was configured to yet.
+    pub wait: bool,
     pub until: std::time::Instant,
+}
+
+/// A window before a relayout: id, place, fullscreen, configured size.
+type Was = (u32, Option<Point<i32, Logical>>, bool, Option<(i32, i32)>);
+
+/// The size luneo-wm last sent `window` (xdg toplevels).
+fn configured(window: &Window) -> Option<(i32, i32)> {
+    use smithay::wayland::compositor::with_states;
+    use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+    let t = window.toplevel()?;
+    with_states(t.wl_surface(), |states| {
+        let d = states.data_map.get::<XdgToplevelSurfaceData>()?.lock().ok()?;
+        d.current_server_state().size.map(|s| (s.w, s.h))
+    })
+}
+
+/// Whether `window`'s client has committed the last size luneo-wm configured (X windows: always).
+pub fn caught_up(window: &Window) -> bool {
+    use smithay::wayland::compositor::with_states;
+    use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+    let Some(t) = window.toplevel() else { return true };
+    with_states(t.wl_surface(), |states| {
+        states.data_map.get::<XdgToplevelSurfaceData>().and_then(|d| d.lock().ok()).is_none_or(|d| d.current_server_state().size == d.current.size)
+    })
 }
 
 /// The longest a window waits for its client's new size (LUNEO_WM_HOLD_MS for tests with a
@@ -170,6 +195,9 @@ impl Wm {
         self.ws.set_default(crate::wspaces::Layout::parse(&look.layout).unwrap_or_default());
         let before = self.ws.list.len();
         let mut moves = Vec::new();
+        // Where each window was before (a change shows in one frame: `Held`).
+        let was: Vec<Was> =
+            self.wins.iter().map(|w| (w.id, self.space.element_location(&w.window), w.fullscreen, configured(&w.window))).collect();
         self.ws.layout(strips);
         if self.ws.list.len() != before {
             self.ws_dirty = true;
@@ -248,6 +276,7 @@ impl Wm {
         for (id, old, new) in moves {
             crate::look::moved(self, id, old, new);
         }
+        self.hold_changed(&was);
         // Floating windows stay above the tiles (a focused fullscreen window above them).
         self.restack();
         // Every camera on a workspace of its own strip (a monitor came or went).
@@ -259,6 +288,93 @@ impl Wm {
             }
         }
         crate::proto::changed(self);
+        self.schedule_redraw();
+    }
+
+    /// After a relayout: when a client still has to answer a new size, every window that moved or
+    /// is new keeps its old picture until all have answered (`Held`). Not with sliding windows
+    /// (look.rs animates the move), nor while the pointer drags a divider or window (each motion
+    /// relayouts: the tiles follow at once).
+    fn hold_changed(&mut self, was: &[Was]) {
+        if crate::look::slides(self) || self.drag.is_some() {
+            return;
+        }
+        // A client that got a new size now and hasn't committed it (one that lags from before,
+        // e.g. a stopped one, doesn't hold this change).
+        let resized = |w: &Win| {
+            was.iter().find(|x| x.0 == w.id).is_some_and(|x| x.3 != configured(&w.window)) && !caught_up(&w.window)
+        };
+        if !self.wins.iter().any(|w| w.placed && !w.minimized && resized(w)) {
+            return;
+        }
+        let until = std::time::Instant::now() + hold_time();
+        let mut any = false;
+        let waits: Vec<u32> = self.wins.iter().filter(|w| resized(w)).map(|w| w.id).collect();
+        for w in self.wins.iter_mut().filter(|w| w.placed && !w.minimized) {
+            let Some(&(_, old, fullscreen, _)) = was.iter().find(|x| x.0 == w.id) else { continue };
+            let now = self.space.element_location(&w.window);
+            let wait = waits.contains(&w.id);
+            if w.held.is_some_and(|h| h.until > std::time::Instant::now()) {
+                // Already held (an earlier change): it keeps that picture, maybe waits now.
+                if let Some(h) = w.held.as_mut() {
+                    h.wait |= wait;
+                }
+                continue;
+            }
+            if now.is_none() || (old == now && !wait) {
+                continue;
+            }
+            w.held = Some(Held { loc: old, framed: !fullscreen, wait, until });
+            any = true;
+        }
+        if any {
+            self.hold_timer();
+        }
+    }
+
+    /// Holds end after `hold_time` even if a client never answers.
+    fn hold_timer(&mut self) {
+        let _ = self.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(hold_time()), |_, _, wm| {
+            let now = std::time::Instant::now();
+            let mut ended = false;
+            for w in wm.wins.iter_mut().filter(|w| w.held.is_some_and(|h| h.until <= now)) {
+                if crate::audit::on() {
+                    eprintln!("luneo-wm: audit hold of window {} ({}) timed out{}", w.id, w.app_id, if w.held.is_some_and(|h| h.wait) { " waiting" } else { "" });
+                }
+                w.held = None;
+                ended = true;
+            }
+            if ended {
+                wm.schedule_redraw();
+            }
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+    }
+
+    /// `window` committed: once no held window waits for its client any more, all show their new
+    /// places in the next frame.
+    pub fn held_commit(&mut self, window: &Window) {
+        let Some(w) = self.wins.iter_mut().find(|w| &w.window == window && w.held.is_some_and(|h| h.wait)) else { return };
+        if !caught_up(&w.window) {
+            return;
+        }
+        if let Some(h) = w.held.as_mut() {
+            h.wait = false;
+        }
+        let now = std::time::Instant::now();
+        if self.wins.iter().any(|w| w.held.is_some_and(|h| h.wait && h.until > now)) {
+            return;
+        }
+        let mut n = 0;
+        for w in &mut self.wins {
+            if let Some(h) = w.held.take() {
+                n += 1;
+                if crate::audit::on() && n == 1 {
+                    let ms = hold_time().saturating_sub(h.until.saturating_duration_since(now)).as_millis();
+                    eprintln!("luneo-wm: audit hold released after {ms} ms");
+                }
+            }
+        }
         self.schedule_redraw();
     }
 
@@ -606,9 +722,11 @@ impl Wm {
         crate::grab::cancel(self, Some(id));
         let Some(w) = self.win(id) else { return };
         let before_fs = if on { self.space.element_geometry(&w.window) } else { None };
-        let held = self.space.element_location(&w.window).map(|loc| {
-            let size = w.window.geometry().size;
-            Held { loc, size: (size.w, size.h), framed: !w.fullscreen, until: std::time::Instant::now() + hold_time() }
+        let held = self.space.element_location(&w.window).map(|loc| Held {
+            loc: Some(loc),
+            framed: !w.fullscreen,
+            wait: true,
+            until: std::time::Instant::now() + hold_time(),
         });
         // A floating window goes fullscreen where the camera looks now (at its middle on the map).
         let fs_at = if on && w.floating {
@@ -631,15 +749,8 @@ impl Wm {
             w.before_fs = before_fs;
             w.held = held;
         }
-        // Let go after hold_time if the client never answers with a new size.
         if held.is_some() {
-            let _ = self.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(hold_time()), move |_, _, wm| {
-                if let Some(w) = wm.wins.iter_mut().find(|w| w.id == id && w.held.is_some_and(|h| h.until <= std::time::Instant::now())) {
-                    w.held = None;
-                    wm.schedule_redraw();
-                }
-                smithay::reexports::calloop::timer::TimeoutAction::Drop
-            });
+            self.hold_timer();
         }
         self.windows_dirty.insert(id);
         self.relayout();

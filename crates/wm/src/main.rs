@@ -8,6 +8,7 @@ mod focusfx;
 mod shadow;
 mod blur;
 mod activation;
+mod audit;
 mod backend;
 mod cursor;
 mod grab;

@@ -1303,6 +1303,9 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
     crate::lock::send_frames(wm, &output);
     if again {
         render_output_s::<S>(wm, &output);
+        if crate::audit::on() {
+            crate::audit::end(wm);
+        }
     }
 }
 
@@ -1470,6 +1473,9 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         }
     };
     let queued = outcome == Frame::Queued;
+    if crate::audit::on() {
+        crate::audit::output_frame(queued);
+    }
     h.queued = queued;
     let mirrored = queued && gpu.heads.iter().any(|m| m.mirrors.as_ref() == Some(output));
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
@@ -1792,6 +1798,9 @@ pub fn elements<R: crate::gfx::Gfx>(
 ) -> Vec<DrmElement<R>> {
     let mut out: Vec<DrmElement<R>> = Vec::new();
     let scale = output.current_scale().fractional_scale();
+    if crate::audit::on() && wm.map.is_none() {
+        crate::audit::windows(wm, output);
+    }
     if active && cursor {
         // Zoomed, the pointer grows with the picture.
         let zoom = crate::zoom::factor(wm, output);

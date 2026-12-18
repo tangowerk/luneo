@@ -157,6 +157,11 @@ pub fn mapped(wm: &mut Wm, id: u32) {
     }
 }
 
+/// Windows slide to new places (`[look] slide_ms`).
+pub fn slides(wm: &Wm) -> bool {
+    slide_time(wm).is_some()
+}
+
 fn slide_time(wm: &Wm) -> Option<Duration> {
     let l = &wm.conf.cur.look;
     (!wm.look.cpu && l.slide_ms > 0).then(|| Duration::from_millis(l.slide_ms as u64))
@@ -216,15 +221,17 @@ pub fn tick(wm: &mut Wm) {
         forget_fades(wm);
         return;
     };
-    // A fade that finished still draws this frame (at its end value): the next one has none.
-    wm.look.fades.retain(|_, t| t.elapsed() < d + d / 2);
-    wm.look.ghosts.retain(|g| g.start.elapsed() < d + d / 2);
+    // A finished fade is dropped before the frame: without one the window draws at its end value
+    // (alpha 1, a ghost gone), so that frame is the last one (a longer tail drew frames that
+    // changed nothing: frame audit B-195).
+    wm.look.fades.retain(|_, t| t.elapsed() < d);
+    wm.look.ghosts.retain(|g| g.start.elapsed() < d);
 }
 
 /// Drops finished slides (with the fades, once per frame).
 fn tick_slides(wm: &mut Wm) {
     match slide_time(wm) {
-        Some(d) if wm.drag.is_none() => wm.look.slides.retain(|_, s| s.1.elapsed() < d + d / 4),
+        Some(d) if wm.drag.is_none() => wm.look.slides.retain(|_, s| s.1.elapsed() < d),
         _ => wm.look.slides.clear(),
     }
 }
