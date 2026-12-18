@@ -276,6 +276,12 @@ fn event(app: &mut App, ev: &Json) {
         "input" => input(app, ev),
         "ended" => ended(app, &s("device")),
         "error" => eprintln!("luneod: stream for {}: {}", s("device"), s("reason")),
+        // Once per host run: /dev/uinput isn't open to the user (docs/system-requirements.md).
+        "pads_unavailable" => toast(
+            app,
+            "Gamepads from Moonlight don't work",
+            &format!("luneo needs /dev/uinput (package steam-devices or game-devices-udev). {}", s("reason")),
+        ),
         e => eprintln!("luneod: luneo-stream event {e:?}"),
     }
     if ev["event"] != "input" {
@@ -636,8 +642,26 @@ fn input(app: &mut App, ev: &Json) {
             }
             p.frame();
         }
+        "touch" => {
+            // Fractions of the picture → logical px of the device's display (Mirror shows
+            // another monitor scaled: no touch there).
+            if !app.core.stream.sessions.get(device).is_some_and(|s| s.net) {
+                return;
+            }
+            let Some(o) = crate::capture::outputs(app).into_iter().find(|o| o.name == output) else { return };
+            let (x, y) = (ev["x"].as_f64().unwrap_or(0.0) * o.w, ev["y"].as_f64().unwrap_or(0.0) * o.h);
+            let (kind, id) = (ev["touch"].as_u64().unwrap_or(9) as u32, ev["id"].as_u64().unwrap_or(0) as u32);
+            if let Err(e) = crate::netdisp::touch(app, &output, kind, id, x, y) {
+                eprintln!("luneod: stream touch: {e}");
+            }
+        }
         "text" => {
-            // On-screen keyboards of phones and TVs send text: comes with step 2.
+            // On-screen keyboards of phones and TVs send text (≤ 32 bytes a packet), typed into
+            // the focused window like dictation.
+            let text = ev["text"].as_str().unwrap_or("");
+            if !text.is_empty() && let Err(e) = crate::capture::control::type_focused(app, text) {
+                eprintln!("luneod: stream text: {e}");
+            }
         }
         _ => return,
     }

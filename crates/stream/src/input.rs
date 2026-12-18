@@ -2,7 +2,9 @@
 //! luneod, which feeds them to luneo-wm on the device's display:
 //! `{"event":"input","device":ID,"kind":"key","code":EVDEV,"down":B}`, `"rel"` (dx, dy),
 //! `"abs"` (x, y as fractions of the picture), `"button"` (button: 1 left 2 middle 3 right
-//! 4 back 5 forward, down), `"scroll"` (dy, dx in 1/120 notches, down/right positive), `"text"`.
+//! 4 back 5 forward, down), `"scroll"` (dy, dx in 1/120 notches, down/right positive), `"text"`,
+//! `"touch"` (touch: 0 down 1 motion 2 up 3 cancel-all, id, x, y as fractions; a pen is one
+//! more finger, id [`PEN_ID`]).
 
 use serde_json::{Value, json};
 
@@ -84,6 +86,32 @@ pub fn vk_to_evdev(vk: u8) -> Option<u16> {
     })
 }
 
+/// The id a pen's point gets (fingers keep the device's ids).
+pub const PEN_ID: u32 = 0xFFFF_0000;
+
+fn lef32(p: &[u8], at: usize) -> Option<f64> {
+    Some(f32::from_le_bytes(p.get(at..at + 4)?.try_into().ok()?) as f64)
+}
+
+/// Moonlight's touch event type → network_touch kind (hover and button-only events: None; a
+/// single cancelled point ends like a lift).
+fn touch_kind(t: u8) -> Option<u32> {
+    Some(match t {
+        1 => 0,
+        3 => 1,
+        2 | 4 => 2,
+        7 => 3,
+        _ => return None,
+    })
+}
+
+fn touch(kind: u8, id: u32, x: f64, y: f64) -> Option<Value> {
+    if !(x.is_finite() && y.is_finite()) {
+        return None;
+    }
+    Some(json!({"kind": "touch", "touch": touch_kind(kind)?, "id": id, "x": x.clamp(0.0, 1.0), "y": y.clamp(0.0, 1.0)}))
+}
+
 fn be16(p: &[u8], at: usize) -> Option<i16> {
     Some(i16::from_be_bytes([*p.get(at)?, *p.get(at + 1)?]))
 }
@@ -115,6 +143,8 @@ pub fn decode(p: &[u8]) -> Option<Value> {
         // Windows: positive is away from the user (up); luneo: positive scrolls down.
         0x0A => json!({"kind": "scroll", "dy": -(be16(b, 0)? as i32), "dx": 0}),
         0x5500_0001 => json!({"kind": "scroll", "dy": 0, "dx": be16(b, 0)? as i32}),
+        0x5500_0002 => touch(*b.first()?, u32::from_le_bytes(b.get(4..8)?.try_into().ok()?), lef32(b, 8)?, lef32(b, 12)?)?,
+        0x5500_0003 => touch(*b.first()?, PEN_ID, lef32(b, 4)?, lef32(b, 8)?)?,
         _ => return None,
     })
 }
@@ -154,6 +184,18 @@ mod tests {
         assert_eq!(decode(&pkt(0x0A, &[0, 120, 0, 120, 0, 0])).unwrap()["dy"], -120);
         assert_eq!(decode(&pkt(0x17, "hé".as_bytes())).unwrap()["text"], "hé");
         assert!(decode(&pkt(0x0C, &[0; 20])).is_none());
+        // Finger 7 down at (0.25, 0.75); hover is nothing; a pen moves as its own point.
+        let mut t = vec![1, 0, 0xff, 0xff, 7, 0, 0, 0];
+        t.extend_from_slice(&0.25f32.to_le_bytes());
+        t.extend_from_slice(&0.75f32.to_le_bytes());
+        t.extend_from_slice(&[0; 12]);
+        assert_eq!(decode(&pkt(0x5500_0002, &t)).unwrap(), json!({"kind": "touch", "touch": 0, "id": 7, "x": 0.25, "y": 0.75}));
+        t[0] = 0;
+        assert!(decode(&pkt(0x5500_0002, &t)).is_none());
+        let mut pen = vec![3, 1, 0, 0];
+        pen.extend_from_slice(&0.5f32.to_le_bytes());
+        pen.extend_from_slice(&1.5f32.to_le_bytes());
+        assert_eq!(decode(&pkt(0x5500_0003, &pen)).unwrap(), json!({"kind": "touch", "touch": 1, "id": PEN_ID, "x": 0.5, "y": 1.0}));
         assert_eq!(vk_to_evdev(0x5A), Some(44));
         assert_eq!(vk_to_evdev(0x7B), Some(88));
     }

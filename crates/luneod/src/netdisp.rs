@@ -28,6 +28,17 @@ pub fn add(app: &mut App, name: &str, (w, h, refresh_mhz): (i32, i32, i32), scal
     Ok(())
 }
 
+/// A finger on network display `name` (v25): kind 0 down, 1 motion, 2 up, 3 cancel; x, y in
+/// logical px of the display.
+pub fn touch(app: &mut App, name: &str, kind: u32, id: u32, x: f64, y: f64) -> Result<(), String> {
+    let wm = wm(app)?;
+    if wm.version() < 25 {
+        return Err("touch needs luneo_wm_v1 v25".into());
+    }
+    wm.network_touch(name.to_string(), kind, id, x, y);
+    Ok(())
+}
+
 /// Removes network display `name` (like unplugging a monitor).
 pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
     let wm = wm(app)?;

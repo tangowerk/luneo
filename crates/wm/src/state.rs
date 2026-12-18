@@ -210,6 +210,8 @@ pub struct Wm {
     /// Virtual outputs for test desktops (luneo_wm_v1 v10, A-13).
     pub vouts: crate::vout::VOuts,
     pub netouts: crate::netout::NetOuts,
+    /// Touch points that are down (touch.rs).
+    pub touch: crate::touch::Touch,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
 
     /// Counts minimizes (A-10, `Win::minimized_at`).
@@ -230,6 +232,7 @@ impl Wm {
         let conf = crate::config::Config::load();
         crate::input::add_keyboard(&mut seat, &conf.cur.input);
         seat.add_pointer();
+        seat.add_touch();
         // Test seats exist before any client connects (vout.rs `with_seats`).
         let vouts = crate::vout::VOuts::with_seats(&mut seat_state, &dh, &seat);
         Wm {
@@ -279,6 +282,7 @@ impl Wm {
             zoom: Default::default(),
             vouts,
             netouts: Default::default(),
+            touch: Default::default(),
             drag: None,
             held: None,
             test_mods: 0,

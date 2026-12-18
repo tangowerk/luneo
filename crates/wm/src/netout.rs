@@ -135,6 +135,11 @@ pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
     }
 }
 
+/// The network display `name` if `owner` created it.
+pub fn owned(wm: &Wm, owner: &ObjectId, name: &str) -> Option<Output> {
+    wm.netouts.outs.iter().find(|n| n.output.name() == name && n.owner == *owner).map(|n| n.output.clone())
+}
+
 /// The client that created network displays went away: they all go.
 pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
     while let Some(i) = wm.netouts.outs.iter().position(|n| n.owner == *owner) {
@@ -145,6 +150,7 @@ pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
 fn drop_at(wm: &mut Wm, i: usize) {
     let n = wm.netouts.outs.remove(i);
     eprintln!("luneo-wm: network display {} gone", n.output.name());
+    crate::touch::cancel_all(wm);
     if let Some(t) = n.timer {
         wm.handle.remove(t);
     }

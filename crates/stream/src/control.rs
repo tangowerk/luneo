@@ -15,6 +15,7 @@ use crate::host::Host;
 const REQUEST_IDR: u16 = 0x0302;
 const INPUT_DATA: u16 = 0x0206;
 const TERMINATION: u16 = 0x0109;
+const RUMBLE: u16 = 0x010b;
 /// The server ended the stream (graceful).
 pub const TERM_CLOSED: u32 = 0x8003_0023;
 
@@ -104,6 +105,7 @@ pub fn seal_message(key: &[u8; 16], seq: u32, ty: u16, payload: &[u8]) -> Result
 struct Conn {
     peer: enet::PeerID,
     device: String,
+    name: String,
     key: [u8; 16],
     seq: u32,
 }
@@ -120,13 +122,22 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
         .name("control".into())
         .spawn(move || {
             let mut conns: Vec<Conn> = Vec::new();
+            let mut pads = crate::pad::Pads::default();
             loop {
-                let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
-                // SAFETY: one valid pollfd.
-                unsafe { libc::poll(&mut p, 1, 10) };
+                let mut fds: Vec<libc::pollfd> = std::iter::once(fd).chain(pads.fds()).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+                // SAFETY: valid pollfds.
+                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 10) };
+                for (device, payload) in pads.poll() {
+                    let Some(c) = conns.iter_mut().find(|c| c.device == device) else { continue };
+                    if let Ok(m) = seal_message(&c.key, c.seq, RUMBLE, &payload) {
+                        c.seq += 1;
+                        let _ = eh.peer_mut(c.peer).send(0, &enet::Packet::reliable(m.as_slice()));
+                    }
+                }
                 while let Ok(c) = rx.try_recv() {
                     match c {
                         Ctl::Terminate(device, code) => {
+                            pads.drop_device(&device);
                             if let Some(i) = conns.iter().position(|c| c.device == device) {
                                 let mut c = conns.remove(i);
                                 if let Ok(m) = seal_message(&c.key, c.seq, TERMINATION, &code.to_be_bytes()) {
@@ -151,11 +162,11 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
                     match ev {
                         enet::EventNoRef::Connect { peer, data } => {
                             match crate::session::by_connect_data(data) {
-                                Some((device, key)) => {
+                                Some((device, name, key)) => {
                                     eh.peer_mut(peer).set_timeout(0, 10_000, 15_000);
                                     conns.retain(|c| c.device != device);
                                     eprintln!("luneo-stream: control connected for {device}");
-                                    conns.push(Conn { peer, device, key, seq: 0 });
+                                    conns.push(Conn { peer, device, name, key, seq: 0 });
                                 }
                                 None => {
                                     eprintln!("luneo-stream: control connect with unknown data {data}");
@@ -166,6 +177,7 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
                         enet::EventNoRef::Disconnect { peer, .. } => {
                             if let Some(i) = conns.iter().position(|c| c.peer == peer) {
                                 let c = conns.remove(i);
+                                pads.drop_device(&c.device);
                                 eprintln!("luneo-stream: control gone for {}", c.device);
                                 host.cancel(&c.device);
                             }
@@ -174,7 +186,15 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
                             let Some(c) = conns.iter().find(|c| c.peer == peer) else { continue };
                             match open_message(&c.key, packet.data()) {
                                 Ok((REQUEST_IDR, _)) => crate::session::request_idr(&c.device),
-                                Ok((INPUT_DATA, p)) => crate::input::packet(&host, &c.device, &p),
+                                Ok((INPUT_DATA, p)) => {
+                                    let mut warn = |e: String| {
+                                        eprintln!("luneo-stream: no gamepads: {e}");
+                                        host.emit(serde_json::json!({"event": "pads_unavailable", "reason": e}));
+                                    };
+                                    if !pads.packet(&c.device, &c.name, &p, &mut warn) {
+                                        crate::input::packet(&host, &c.device, &p);
+                                    }
+                                }
                                 Ok((t, p)) if std::env::var_os("LUNEO_STREAM_DEBUG").is_some() => {
                                     eprintln!("luneo-stream: control type {t:#06x}, {} bytes", p.len())
                                 }

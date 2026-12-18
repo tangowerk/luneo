@@ -87,9 +87,9 @@ pub fn stop(device: &str) {
     }
 }
 
-/// The ENet connect data of a waiting or running session: (device, key).
-pub fn by_connect_data(data: u32) -> Option<(String, [u8; 16])> {
-    sessions().lock().unwrap().values().find(|s| s.launch.connect_data == data).map(|s| (s.launch.device.clone(), s.launch.key))
+/// The ENet connect data of a waiting or running session: (device, device name, key).
+pub fn by_connect_data(data: u32) -> Option<(String, String, [u8; 16])> {
+    sessions().lock().unwrap().values().find(|s| s.launch.connect_data == data).map(|s| (s.launch.device.clone(), s.launch.device_name.clone(), s.launch.key))
 }
 
 pub fn request_idr(device: &str) {

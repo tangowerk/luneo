@@ -73,8 +73,8 @@ pub struct Bound {
 }
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
-/// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1).
-pub const VERSION: u32 = 24;
+/// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch).
+pub const VERSION: u32 = 25;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -580,7 +580,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveVirtualOutput { name } => crate::vout::remove(wm, &resource.id(), &name),
             // v24 (B-183): luneod's only.
-            R::CreateNetworkOutput { .. } | R::RemoveNetworkOutput { .. }
+            R::CreateNetworkOutput { .. } | R::RemoveNetworkOutput { .. } | R::NetworkTouch { .. }
                 if !(wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::vout_any()) =>
             {
                 eprintln!("luneo-wm: a network display request from a client that isn't luneod: ignored");
@@ -589,6 +589,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::netout::create(wm, resource.id(), &name, width, height, refresh, scale, &serial);
             }
             R::RemoveNetworkOutput { name } => crate::netout::remove(wm, &resource.id(), &name),
+            R::NetworkTouch { name, kind, id, x, y } => crate::touch::network(wm, &resource.id(), &name, kind, id, x, y),
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;

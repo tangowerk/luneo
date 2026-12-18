@@ -86,7 +86,9 @@ fn respond(w: &mut impl Write, code: u16, cseq: &str, extra: &[(String, String)]
 /// The DESCRIBE payload: codecs, encryption, audio layouts.
 pub fn describe(hevc: bool) -> String {
     let mut s = String::new();
-    s.push_str("a=x-ss-general.featureFlags:0\n");
+    // 0x01: pen/touch events (without it devices turn touch into mouse input). Controller
+    // touchpads and motion (0x02) aren't handled.
+    s.push_str("a=x-ss-general.featureFlags:1\n");
     s.push_str("a=x-ss-general.encryptionSupported:5\n");
     s.push_str("a=x-ss-general.encryptionRequested:1\n");
     if hevc {

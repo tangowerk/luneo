@@ -3,6 +3,7 @@
 //! luneod runs inside it as a client.
 
 mod gfx;
+mod touch;
 mod shadow;
 mod blur;
 mod activation;

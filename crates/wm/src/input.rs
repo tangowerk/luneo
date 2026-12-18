@@ -711,6 +711,11 @@ enum Action {
 
 /// A click gives the keyboard to what it hits: a layer surface that takes the keyboard, or a
 /// window (raised).
+/// A finger coming down focuses like a click (touch.rs).
+pub fn touch_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Serial) {
+    click_focus(wm, pos, serial);
+}
+
 fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Serial) {
     let Some(output) = wm.output.clone() else { return };
     let out_loc = wm.space.output_geometry(&output).unwrap_or_default().loc.to_f64();

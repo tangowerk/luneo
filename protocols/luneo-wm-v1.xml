@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="24">
+  <interface name="luneo_wm_v1" version="25">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -556,6 +556,23 @@
         created, is ignored. Only luneod may send it.
       </description>
       <arg name="name" type="string"/>
+    </request>
+
+    <request name="network_touch" since="25">
+      <description summary="a finger on a network display (B-183 step 2)">
+        A touch point of the device that shows a network display this client created: kind 0
+        down, 1 motion, 2 up, 3 cancel (every point still down on any display ends). id: the
+        device's id for the point (a down with an id already down is ignored); x, y: logical
+        px from the display's top-left, clamped to it. A point goes to the surface under it at
+        down and stays with it; down makes the display the active monitor and focuses like a
+        click. A frame follows every request. Ignored while the map is open and from clients
+        other than luneod.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="kind" type="uint"/>
+      <arg name="id" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
     </request>
 
     <event name="workspace">

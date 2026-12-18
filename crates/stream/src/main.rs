@@ -15,6 +15,7 @@ mod http;
 mod ident;
 mod input;
 mod net;
+mod pad;
 mod pair;
 mod rs;
 mod rtsp;
