@@ -8,6 +8,7 @@
 //! Options: `--state DIR` (identity and paired devices), `--name NAME` (shown on devices),
 //! `--bind ADDR` (default every address; tests: 127.0.0.1), `--no-hevc`.
 
+mod audio;
 mod control;
 mod host;
 mod http;

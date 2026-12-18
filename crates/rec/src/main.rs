@@ -12,6 +12,7 @@ mod gpu;
 mod mp4;
 mod opus;
 mod rec;
+mod streamaudio;
 
 use std::fs::File;
 use std::io::{BufRead, Write};
@@ -29,6 +30,7 @@ const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
 [--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off] [--encoder auto|vulkan|vaapi|x264]
        luneo-rec --output NAME --stream-fd FD [--size WxH] [--fps N] [--codec h264|h265] (frames to FD, `idr` on stdin)
+                 [--audio-fd FD --audio-target SINK [--audio-ms 5|10|20]] (Opus of SINK's monitor to FD)
        luneo-rec --preview [--camera DEV|auto]
        luneo-rec --test FILE [h264|h265] [vulkan|vaapi|x264]";
 
@@ -91,6 +93,9 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         camera_border: [255, 255, 255],
         stream_fd: None,
         size: None,
+        audio_fd: None,
+        audio_target: None,
+        audio_ms: 5,
     };
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -158,6 +163,9 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
                 }
                 opts.size = Some((w & !1, h & !1));
             }
+            "--audio-fd" => opts.audio_fd = Some(need(v)?.parse().map_err(|_| "--audio-fd takes a number")?),
+            "--audio-target" => opts.audio_target = Some(need(v)?),
+            "--audio-ms" => opts.audio_ms = need(v)?.parse().map_err(|_| "--audio-ms takes a number")?,
             "--max-seconds" => opts.max_secs = Some(need(v)?.parse().map_err(|_| "--max-seconds takes a number")?),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),
         }
@@ -204,6 +212,11 @@ fn record(opts: rec::Opts) -> Result<(), String> {
     }
     rec.setup()?;
     rec.start();
+    // Stream mode sound: its own PipeWire thread, kept until the end.
+    let _audio = match (rec.opts.audio_fd, rec.opts.audio_target.clone()) {
+        (Some(fd), Some(target)) => Some(streamaudio::StreamAudio::start(fd, target, rec.opts.audio_ms)?),
+        _ => None,
+    };
 
     let mut ev: EventLoop<rec::Rec> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let handle = ev.handle();

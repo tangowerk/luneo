@@ -40,6 +40,8 @@ pub struct State {
     pub status: String,
     /// Paired devices (id, name), as luneo-stream lists them.
     pub devices: Vec<(String, String)>,
+    /// The default output before a device's took over (back when the last device ends).
+    prev_sink: Option<String>,
     /// avahi-publish-service announcing the host (Moonlight lists it without typing an address).
     mdns: Option<u32>,
 }
@@ -60,6 +62,8 @@ struct Sess {
     buttons: Vec<u32>,
     /// Input events from the device (introspect).
     inputs: u64,
+    /// The device's sound output (a null sink luneo-rec takes the monitor of); gone with the proxy.
+    sink: Option<(String, pipewire::node::Node)>,
 }
 
 struct Kb {
@@ -374,19 +378,93 @@ fn launch(app: &mut App, ev: &Json) {
         (out, false)
     };
     eprintln!("luneod: {name} shows {output}");
-    app.core.stream.sessions.insert(device.clone(), Sess { name, output: output.clone(), net, keys: Vec::new(), buttons: Vec::new(), inputs: 0 });
-    // luneo-rec looks the output up by name: told once luneod sees it announced.
+    app.core.stream.sessions.insert(device.clone(), Sess { name, output: output.clone(), net, keys: Vec::new(), buttons: Vec::new(), inputs: 0, sink: None });
+    let sink = make_sink(app, &device);
+    if let Some(s) = app.core.stream.sessions.get_mut(&device) {
+        s.sink = sink;
+    }
+    // luneo-rec looks output and sink up by name: told once luneod sees both announced.
     when_output(app, device, output, 40);
 }
 
-fn when_output(app: &mut App, device: String, output: String, tries: u32) {
-    if !app.core.stream.sessions.get(&device).is_some_and(|s| s.output == output) {
+/// The device's sound output: a PipeWire null sink named after it.
+fn make_sink(app: &mut App, device: &str) -> Option<(String, pipewire::node::Node)> {
+    let name = app.core.stream.sessions.get(device)?.name.clone();
+    let audio = app.core.audio.as_ref()?;
+    let node_name = format!("luneo-stream-{device}");
+    let props = pipewire::properties::properties! {
+        "factory.name" => "support.null-audio-sink",
+        "node.name" => node_name.as_str(),
+        "node.description" => format!("{name} (Moonlight)").as_str(),
+        "media.class" => "Audio/Sink",
+        "audio.position" => "FL,FR",
+        "object.linger" => "false",
+        "monitor.channel-volumes" => "true",
+        // Never chosen by WirePlumber on its own: luneod makes it the default explicitly.
+        "priority.session" => "0",
+        "priority.driver" => "0",
+    };
+    match audio.core().create_object::<pipewire::node::Node>("adapter", &props) {
+        Ok(n) => Some((node_name, n)),
+        Err(e) => {
+            eprintln!("luneod: sound output for {name}: {e}");
+            None
+        }
+    }
+}
+
+/// Makes the device's sink the default output (not on a guest: the real default stays).
+fn take_default(app: &mut App, sink: &str) {
+    if crate::guest() {
         return;
     }
-    if app.output_by_name(&output).is_some() {
-        return send(app, json!({"cmd": "display", "device": device, "output": output}));
+    let Some(audio) = app.core.audio.as_mut() else { return };
+    let cur = audio.default_output();
+    if cur.as_deref().is_some_and(|c| !c.starts_with("luneo-stream-")) {
+        app.core.stream.prev_sink = cur;
+    }
+    if let Err(e) = audio.set_default_output(sink) {
+        eprintln!("luneod: default output {sink}: {e}");
+    }
+}
+
+/// A device's sink goes: the default goes back to another device's, else to the one before.
+fn give_back_default(app: &mut App, sink: &str) {
+    if crate::guest() {
+        return;
+    }
+    let other = app.core.stream.sessions.values().find_map(|s| s.sink.as_ref().map(|(n, _)| n.clone()));
+    let back = other.or_else(|| app.core.stream.prev_sink.clone());
+    let Some(audio) = app.core.audio.as_mut() else { return };
+    if audio.default_output().as_deref() != Some(sink) {
+        return;
+    }
+    if let Some(b) = back
+        && let Err(e) = audio.set_default_output(&b)
+    {
+        eprintln!("luneod: default output back to {b}: {e}");
+    }
+    if app.core.stream.sessions.is_empty() {
+        app.core.stream.prev_sink = None;
+    }
+}
+
+fn when_output(app: &mut App, device: String, output: String, tries: u32) {
+    let Some(s) = app.core.stream.sessions.get(&device).filter(|s| s.output == output) else { return };
+    let sink = s.sink.as_ref().map(|(n, _)| n.clone());
+    let sink_ready = sink.as_ref().is_none_or(|n| app.core.audio.as_ref().is_some_and(|a| a.outputs().iter().any(|o| o.name == *n)));
+    if app.output_by_name(&output).is_some() && sink_ready {
+        if let Some(n) = &sink {
+            take_default(app, n);
+        }
+        return send(app, json!({"cmd": "display", "device": device, "output": output, "sink": sink}));
     }
     if tries == 0 {
+        if app.output_by_name(&output).is_some() {
+            // No sound output came: the picture goes alone.
+            eprintln!("luneod: no sound output for {device}");
+            return send(app, json!({"cmd": "display", "device": device, "output": output}));
+        }
         eprintln!("luneod: {output} did not appear");
         send(app, json!({"cmd": "stop", "device": device}));
         return;
@@ -399,8 +477,13 @@ fn ended(app: &mut App, device: &str) {
 }
 
 fn end(app: &mut App, device: &str, say: bool) {
-    let Some(s) = app.core.stream.sessions.remove(device) else { return };
+    let Some(mut s) = app.core.stream.sessions.remove(device) else { return };
     release(app, &s);
+    if let Some((name, node)) = s.sink.take() {
+        give_back_default(app, &name);
+        // The proxy's end removes the sink (object.linger off).
+        drop(node);
+    }
     if s.net {
         if let Err(e) = crate::netdisp::remove(app, &s.output) {
             eprintln!("luneod: {e}");

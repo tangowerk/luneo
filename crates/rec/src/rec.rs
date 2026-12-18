@@ -74,6 +74,11 @@ pub struct Opts {
     pub stream_fd: Option<i32>,
     /// Video size (the picture is fitted in, centred); None: the source's.
     pub size: Option<(u32, u32)>,
+    /// Stream mode sound: Opus packets to this fd, from `audio_target`'s monitor.
+    pub audio_fd: Option<i32>,
+    pub audio_target: Option<String>,
+    /// Milliseconds per audio packet (the device's choice).
+    pub audio_ms: u32,
 }
 
 /// Stream mode: a frame is written at least this often (a still screen repeats).

@@ -28,6 +28,7 @@ fn gf() -> &'static Gf {
     })
 }
 
+#[cfg(test)]
 pub fn mul(a: u8, b: u8) -> u8 {
     if a == 0 || b == 0 {
         return 0;

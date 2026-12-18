@@ -38,6 +38,8 @@ pub struct Launch {
     pub ping: String,
     /// X-SS-Connect-Data (ENet connect data).
     pub connect_data: u32,
+    /// The mode asked for at /launch (WxHxFPS); RTSP's ANNOUNCE decides, this is for the log.
+    #[allow(dead_code)]
     pub mode: Option<(u32, u32, u32)>,
     /// The device's address (RTSP connections are matched to it).
     pub ip: Option<std::net::IpAddr>,
@@ -228,7 +230,7 @@ impl Host {
             "stop" => self.cancel(v["device"].as_str().unwrap_or("")),
             "display" => {
                 let (d, o) = (v["device"].as_str().unwrap_or(""), v["output"].as_str().unwrap_or(""));
-                crate::session::display(self.clone(), d, o);
+                crate::session::display(self.clone(), d, o, v["sink"].as_str());
             }
             c => eprintln!("luneo-stream: unknown command {c:?}"),
         }
