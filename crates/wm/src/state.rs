@@ -122,6 +122,8 @@ pub struct Wm {
     pub map: Option<crate::map::MapState>,
     /// A timer for the next flight frame is pending.
     pub anim_timer: bool,
+    /// When luneo-wm last told a client a binding was pressed (the bind's round trip, proto.rs).
+    pub bind_sent: Option<std::time::Instant>,
     /// When the current flight frame was due (the beat of the next one).
     pub frame_start: Option<std::time::Instant>,
     /// luneo_wm_v1 clients and what changed since the last batch they got.
@@ -266,6 +268,7 @@ impl Wm {
             camera: crate::camera::Camera::new(),
             map: None,
             anim_timer: false,
+            bind_sent: None,
             frame_start: None,
             proto: crate::proto::Proto::new::<Wm>(&dh),
             windows_dirty: Default::default(),

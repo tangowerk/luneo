@@ -122,6 +122,21 @@ pub fn bind_pressed(wm: &mut Wm, client: usize, id: u32) {
     if let Some(c) = wm.proto.clients.get(client) {
         c.res.bind_pressed(id);
         c.res.done();
+        wm.bind_sent = Some(std::time::Instant::now());
+    }
+}
+
+/// A window binding runs in luneod: the key goes there (bind_pressed) and its window request comes
+/// back. That round trip is the binding's delay: logged when it reaches a frame at 120 Hz, every
+/// time with LUNEO_WM_STATS (measurements, 2026-12-18).
+fn bind_round_trip(wm: &mut Wm, what: &str) {
+    let Some(t) = wm.bind_sent.take() else { return };
+    let ms = t.elapsed().as_secs_f64() * 1000.0;
+    if ms > 1000.0 {
+        return;
+    }
+    if ms >= 8.0 || std::env::var_os("LUNEO_WM_STATS").is_some() {
+        eprintln!("luneo-wm: bind round trip {what} {ms:.2} ms");
     }
 }
 
@@ -397,6 +412,25 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         // same opcodes: nothing it sends is done.
         if resource.version() < VERSION {
             return;
+        }
+        if wm.bind_sent.is_some() {
+            let what = match &request {
+                R::FocusWindow { .. } => Some("focus_window"),
+                R::CloseWindow { .. } => Some("close_window"),
+                R::MoveWindow { .. } => Some("move_window"),
+                R::MoveWindowTo { .. } => Some("move_window_to"),
+                R::Go { .. } => Some("go"),
+                R::SetFloating { .. } => Some("set_floating"),
+                R::SetFullscreen { .. } => Some("set_fullscreen"),
+                R::SetMaximized { .. } => Some("set_maximized"),
+                R::SetPseudoFullscreen { .. } => Some("set_pseudo_fullscreen"),
+                R::SetLayout { .. } => Some("set_layout"),
+                R::ShowHeaders { .. } => Some("show_headers"),
+                _ => None,
+            };
+            if let Some(w) = what {
+                bind_round_trip(wm, w);
+            }
         }
         match request {
             R::Destroy => {}
