@@ -38,6 +38,9 @@ optdepends=(
   'poppler: PDFs shown in the chats media viewer (pdftoppm)'
   'xdg-desktop-portal-gtk: file chooser and the other portals luneo does not serve, in the luneo session'
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
+  'cups: printing (Setup → Printers sets it up)'
+  'avahi: finding network printers'
+  'nss-mdns: .local names of network printers'
 )
 conflicts=(luneo-git)
 backup=(etc/pam.d/luneo etc/nvidia/nvidia-application-profiles-rc.d/50-luneo-wm.json)
@@ -106,6 +109,7 @@ package() {
   install -Dm755 contrib/root/browser-color "$pkgdir/usr/lib/luneo/browser-color"
   install -Dm755 contrib/root/battery-threshold "$pkgdir/usr/lib/luneo/battery-threshold"
   install -Dm755 contrib/root/sleep-delay "$pkgdir/usr/lib/luneo/sleep-delay"
+  install -Dm755 contrib/root/printing-setup "$pkgdir/usr/lib/luneo/printing-setup"
   install -d "$pkgdir/usr/share/polkit-1/actions"
   sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.net-reset.policy \
     > "$pkgdir/usr/share/polkit-1/actions/org.luneo.net-reset.policy"
@@ -113,6 +117,8 @@ package() {
     > "$pkgdir/usr/share/polkit-1/actions/org.luneo.battery-threshold.policy"
   sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.sleep-delay.policy \
     > "$pkgdir/usr/share/polkit-1/actions/org.luneo.sleep-delay.policy"
+  sed 's|/usr/local/lib/luneo/|/usr/lib/luneo/|' contrib/root/org.luneo.printing-setup.policy \
+    > "$pkgdir/usr/share/polkit-1/actions/org.luneo.printing-setup.policy"
   install -Dm644 contrib/root/org.luneo.browser-color.policy "$pkgdir/usr/share/polkit-1/actions/org.luneo.browser-color.policy"
 
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

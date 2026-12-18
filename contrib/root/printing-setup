@@ -1,0 +1,41 @@
+#!/bin/bash
+# luneo: sets up printing on this machine (root helper, run through pkexec from Setup → Printers).
+# No arguments. Installs cups, avahi and nss-mdns (pacman --needed), enables cups.socket and
+# avahi-daemon.service, and puts `mdns_minimal [NOTFOUND=return]` into the hosts line of
+# /etc/nsswitch.conf (before resolve, else before dns) so network printers' .local names resolve.
+# Each step is skipped when already done. Installed with the polkit action org.luneo.printing-setup
+# (admin password: it installs packages and changes system files).
+set -euo pipefail
+export PATH=/usr/bin:/bin
+(( $# == 0 )) || { echo "usage: printing-setup" >&2; exit 2; }
+# Test switches (a copy of nsswitch.conf, no pacman/systemctl) only when not running as root.
+NSS=/etc/nsswitch.conf TEST=
+if (( EUID != 0 )); then NSS=${LUNEO_NSSWITCH:-$NSS} TEST=${LUNEO_PRINTING_NO_SYSTEM:-}; fi
+
+if [[ -z $TEST ]]; then
+  echo "installing cups avahi nss-mdns …"
+  pacman -S --needed --noconfirm cups avahi nss-mdns
+  echo "enabling cups.socket avahi-daemon.service …"
+  systemctl enable --now cups.socket avahi-daemon.service
+fi
+
+line=$(grep -E '^hosts:' "$NSS" || true)
+if [[ -z $line ]]; then
+  echo "no hosts line in $NSS: add mdns_minimal [NOTFOUND=return] yourself" >&2
+elif [[ $line == *mdns* ]]; then
+  echo "$NSS already resolves .local names"
+else
+  if [[ $line =~ [[:space:]]resolve([[:space:]]|$) ]]; then
+    new=$(sed -E 's/[[:space:]]resolve([[:space:]]|$)/ mdns_minimal [NOTFOUND=return] resolve\1/' <<<"$line")
+  elif [[ $line =~ [[:space:]]dns([[:space:]]|$) ]]; then
+    new=$(sed -E 's/[[:space:]]dns([[:space:]]|$)/ mdns_minimal [NOTFOUND=return] dns\1/' <<<"$line")
+  else
+    new="$line mdns_minimal"
+  fi
+  cp -p "$NSS" "$NSS.pre-luneo"
+  awk -v new="$new" '/^hosts:/ && !done { print new; done = 1; next } { print }' "$NSS" > "$NSS.tmp"
+  chmod --reference="$NSS" "$NSS.tmp"
+  mv "$NSS.tmp" "$NSS"
+  echo "$NSS: $new (backup $NSS.pre-luneo)"
+fi
+echo "printing is set up"

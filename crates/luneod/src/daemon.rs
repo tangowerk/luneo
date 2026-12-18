@@ -86,6 +86,8 @@ pub struct Core {
     pub chatctl: crate::chatctl::Ctl,
     /// System updates (B-124).
     pub updates: crate::updates::State,
+    /// Printers through CUPS (B-125).
+    pub printers: crate::printers::State,
 }
 
 /// Makes `cfg` the running config.
@@ -356,6 +358,7 @@ pub fn introspect(app: &App) -> Json {
     v["dictation"] = crate::dictate::state_json(app);
     v["whatsapp"] = crate::whatsapp::state(app);
     v["updates"] = crate::updates::state(app);
+    v["printers"] = crate::printers::state(app);
     v
 }
 

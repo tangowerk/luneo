@@ -102,6 +102,17 @@ pub const GROUPS: &[Group] = &[
         ],
     },
     Group {
+        name: "printer",
+        intro: "Printers through CUPS: list, options, default printer, add or remove, test page, cancel a job.",
+        ops: &[
+            ("list", "printer_list"),
+            ("options", "printer_options"),
+            ("set", "printer_set"),
+            ("test_page", "printer_test_page"),
+            ("cancel", "printer_cancel"),
+        ],
+    },
+    Group {
         name: "notify",
         intro: "Notifications and the panel's items.",
         ops: &[
