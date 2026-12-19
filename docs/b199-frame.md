@@ -26,7 +26,7 @@ frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 - A real fullscreen window takes the frame away from its monitor (the app gets the whole monitor,
   B-199 Q7); it comes back when fullscreen ends. Agent test monitors get no frame.
 - Drawn only when what it shows changes; the clock ticks once a minute (idle: ~8 wakeups per 30 s).
-- Setup → Desktop → "luneo frame" (`[desktop] frame`, default on).
+- Always on since B-199 2b (`[desktop] frame` is retired; doctor names it as an old key).
 
 ## Testing
 `luneo --json introspect | jq .frame` lists the surfaces and every app entry with its global

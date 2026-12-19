@@ -183,7 +183,7 @@ fn fire(app: &mut App, role: &Role) {
         return;
     }
     // Already showing that mode: leave it (a second hit would only flicker).
-    if palette::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == mode) {
+    if (palette::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == mode)) || crate::pages::focused(app) == Some(mode) {
         return;
     }
     palette::open_mode(app, Some(output.clone()), mode);

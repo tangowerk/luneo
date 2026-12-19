@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 
 use luneo_proto::Call;
-use luneo_render::{Canvas, Rgba};
+use luneo_render::Canvas;
 use serde_json::json;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -178,7 +178,7 @@ pub fn opened(app: &mut App) {
     refresh(app);
     // The list view shows icons only: no window grabs (cheaper, nothing to wait for); the start
     // page's tiles always show pictures (B-199 step 2).
-    if !app.core.config.panel.window_previews && !app.ui.card.start {
+    if !app.ui.card.start {
         return;
     }
     // Every window (luneo-wm renders hidden ones too, from their surfaces).
@@ -259,13 +259,12 @@ pub fn refresh(app: &mut App) {
 /// On luneo-wm (B-133): a group per monitor, a box per workspace with windows (and the shown
 /// one), windows placed as they lie there.
 fn refresh_wm(app: &mut App) {
-    let own = std::process::id() as i32;
     let wins: Vec<crate::wmc::Window> = app
         .core
         .wm
         .apps
         .iter()
-        .filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && w.pid != own))
+        .filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && crate::pages::is_app_window(w)))
         .cloned()
         .collect();
     let mut run = Vec::new();
@@ -426,212 +425,7 @@ pub fn first_target(app: &App) -> Option<Target> {
 // ---------------------------------------------------------------------------------------------
 // Paint
 
-const HD: f32 = 20.0;
 const GAP: f32 = 12.0;
-const MON: f32 = 22.0;
-const MIN_H: f32 = 46.0;
-const BH_MAX: f32 = 260.0;
-
-fn per_row(w: f32, bw: f32) -> usize {
-    (((w + GAP) / (bw + GAP)).floor() as usize).max(1)
-}
-
-fn box_w(g: &Group, w: f32, bh: f32) -> f32 {
-    (bh * g.aspect).min(w)
-}
-
-/// Where everything goes: box height, monitor labels (x, y, w) and boxes (group, workspace,
-/// x, y, w); the y below.
-struct Place {
-    bh: f32,
-    labels: Vec<(f32, f32, f32)>,
-    boxes: Vec<(usize, usize, f32, f32, f32)>,
-    end: f32,
-}
-
-/// Monitors side by side when every monitor's boxes fit one row, else stacked; the larger boxes
-/// win. Box height is capped so everything fits `max_h`.
-fn place(ov: &Ov, x: f32, y: f32, w: f32, max_h: f32) -> Place {
-    let min_h = if ov.min.is_empty() { 0.0 } else { MON + MIN_H + GAP };
-    let ng = ov.groups.len();
-    // Side by side: width is linear in the box height.
-    let units: f32 = ov.groups.iter().map(|g| g.ws.len() as f32 * g.aspect).sum();
-    let gaps: f32 = ov.groups.iter().map(|g| g.ws.len().saturating_sub(1) as f32 * GAP).sum::<f32>() + ng.saturating_sub(1) as f32 * 2.0 * GAP;
-    let row_bh = ((w - gaps) / units.max(0.01)).min(BH_MAX).min(max_h - min_h - MON - HD - GAP);
-    let stack_h = |bh: f32| -> f32 {
-        ov.groups
-            .iter()
-            .map(|g| {
-                let rows = g.ws.len().div_ceil(per_row(w, box_w(g, w, bh)));
-                MON + rows as f32 * (HD + bh) + rows.saturating_sub(1) as f32 * GAP + GAP
-            })
-            .sum::<f32>()
-            + min_h
-    };
-    let mut stack_bh = BH_MAX;
-    while stack_bh > 36.0 && stack_h(stack_bh) > max_h {
-        stack_bh -= 4.0;
-    }
-    let mut p = Place { bh: 0.0, labels: Vec::new(), boxes: Vec::new(), end: y };
-    if ng > 0 && row_bh >= stack_bh && row_bh >= 36.0 {
-        p.bh = row_bh.floor();
-        let mut gx = x;
-        for (gi, g) in ov.groups.iter().enumerate() {
-            let bw = box_w(g, w, p.bh);
-            let gw = g.ws.len() as f32 * (bw + GAP) - GAP;
-            p.labels.push((gx, y, gw));
-            for wi in 0..g.ws.len() {
-                p.boxes.push((gi, wi, gx + wi as f32 * (bw + GAP), y + MON, bw));
-            }
-            gx += gw + 2.0 * GAP;
-        }
-        p.end = y + MON + HD + p.bh + GAP;
-    } else {
-        p.bh = stack_bh;
-        let mut cy = y;
-        for (gi, g) in ov.groups.iter().enumerate() {
-            p.labels.push((x, cy, w));
-            cy += MON;
-            let bw = box_w(g, w, p.bh);
-            let n = per_row(w, bw);
-            for wi in 0..g.ws.len() {
-                p.boxes.push((gi, wi, x + (wi % n) as f32 * (bw + GAP), cy + (wi / n) as f32 * (HD + p.bh + GAP), bw));
-            }
-            let rows = g.ws.len().div_ceil(n);
-            cy += rows as f32 * (HD + p.bh) + rows.saturating_sub(1) as f32 * GAP + GAP;
-        }
-        p.end = cy;
-    }
-    p
-}
-
-/// Paints the overview into (x, y, w) using at most `max_h`; returns the height used.
-#[allow(clippy::too_many_arguments)]
-pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Option<&Drag>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
-    if ov.is_empty() {
-        return 0.0;
-    }
-    let pl = place(ov, x, y, w, max_h);
-    let bh = pl.bh;
-    let mf = panel::ui(t, t.fs_label, false);
-    let nf = panel::num(t, t.fs_small, false);
-    let mon_line = |c: &mut Canvas, lx: f32, ly: f32, lw: f32, s: &str| {
-        let l = panel::label(t, s);
-        let tw = c.text(lx, ly + MON / 2.0 - 2.0, &l, mf, t.faint);
-        c.rect(lx + tw + 8.0, ly + MON / 2.0 - 2.0, (lw - tw - 8.0).max(0.0), t.border.max(1.0), t.line);
-    };
-    let dragged = drag.filter(|d| (d.3 - d.1).abs() >= 4.0 || (d.4 - d.2).abs() >= 4.0).map(|d| d.0.as_str());
-    for (g, &(lx, ly, lw)) in ov.groups.iter().zip(&pl.labels) {
-        mon_line(c, lx, ly, lw, &g.monitor);
-    }
-    // Where the dragged window sits in its box (the miniature keeps the grab offset).
-    let mut ghost: Option<(f32, f32, f32, f32)> = None;
-    for &(gi, wi, bx, by, bw) in &pl.boxes {
-        let ws = &ov.groups[gi].ws[wi];
-        {
-            // Header: number (name), window count.
-            let id = if ws.new { format!("+ {}", ws.key) } else { ws.key.clone() };
-            let idf = panel::num(t, t.fs_body, ws.active);
-            let col_id = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
-            let mut hx = bx + 2.0;
-            hx += c.text(hx, by + HD / 2.0 - 2.0, &id, idf, col_id);
-            if !ws.label.is_empty() {
-                let l = panel::fit(c, &ws.label, panel::ui(t, t.fs_small, false), bw * 0.5);
-                hx += 6.0 + c.text(hx + 6.0, by + HD / 2.0 - 2.0, &l, panel::ui(t, t.fs_small, false), t.text);
-            }
-            let cnt = match ws.wins.len() {
-                _ if ws.new => String::new(),
-                0 => "empty".to_string(),
-                1 => "1 window".to_string(),
-                k => format!("{k} windows"),
-            };
-            c.text(hx + 8.0, by + HD / 2.0 - 2.0, &cnt, nf, t.faint);
-            if ws.focused && t.ws_underline {
-                let iw = c.measure(&id, idf);
-                c.rect(bx + 1.0, by + HD - 4.0, iw + 2.0, 2.0, t.active);
-            }
-            let (ty, r) = (by + HD, (t.radius * 0.5).clamp(2.0, 8.0));
-            c.rrect(bx, ty, bw, bh, r, Rgba(255, 255, 255, 8));
-            let edge = if dragged.is_some() && drag.is_some_and(|d| d.3 >= bx && d.3 < bx + bw && d.4 >= ty && d.4 < ty + bh) {
-                t.accent
-            } else if ws.active {
-                t.line_strong
-            } else {
-                t.line
-            };
-            c.border(bx, ty, bw, bh, r, t.border.max(1.0), edge);
-            hits.push(bx, by, bw, HD + bh, Hit::Workspace(ws.id));
-            if sel == Some(&Target::Ws(ws.id)) {
-                c.border(bx - 3.0, ty - 3.0, bw + 6.0, bh + 6.0, r + 2.0, 2.0, t.accent);
-            }
-            for win in &ws.wins {
-                let (wx, wy) = (bx + 2.0 + win.rect[0] * (bw - 4.0), ty + 2.0 + win.rect[1] * (bh - 4.0));
-                let (ww, wh) = ((win.rect[2] * (bw - 4.0) - 2.0).max(6.0), (win.rect[3] * (bh - 4.0) - 2.0).max(6.0));
-                let faded = dragged == Some(win.address.as_str());
-                if faded {
-                    ghost = Some((wx, wy, ww, wh));
-                    c.set_alpha(c.alpha() * 0.4);
-                }
-                window(c, t, win, wx, wy, ww, wh, sel == Some(&Target::Win(win.address.clone())));
-                if faded {
-                    c.set_alpha(c.alpha() / 0.4);
-                }
-                hits.push(wx, wy, ww, wh, Hit::OvWin(win.address.clone()));
-            }
-        }
-    }
-    let mut cy = pl.end;
-    if !ov.min.is_empty() {
-        mon_line(c, x, cy, w, "Hidden");
-        cy += MON;
-        let mut mx = x;
-        let tf = panel::ui(t, t.fs_small, false);
-        for win in &ov.min {
-            let tw = MIN_H * 1.6;
-            let label = panel::fit(c, win.caption(), tf, 200.0);
-            let from = if win.ws.is_empty() { String::new() } else { format!("from ws {}", win.ws) };
-            let cw = tw + 16.0 + c.measure(&label, tf).max(c.measure(&from, nf)) + 10.0;
-            if mx + cw > x + w && mx > x {
-                break;
-            }
-            let r = (t.radius * 0.6).min(10.0);
-            c.border(mx, cy, cw, MIN_H, r, t.border.max(1.0), t.line);
-            if sel == Some(&Target::Min(win.address.clone())) {
-                c.border(mx - 3.0, cy - 3.0, cw + 6.0, MIN_H + 6.0, r + 2.0, 2.0, t.accent);
-            }
-            let (ix, iy, ih) = (mx + 4.0, cy + 4.0, MIN_H - 8.0);
-            c.rrect(ix, iy, tw, ih, 3.0, t.surface_hi);
-            if !win.snap.is_some_and(|k| c.image(ix, iy, tw, ih, 3.0, k)) {
-                panel::app_icon(c, t, ix + (tw - 20.0) / 2.0, iy + (ih - 20.0) / 2.0, 20.0, win.icon, &win.class);
-            }
-            c.text(ix + tw + 8.0, cy + MIN_H / 2.0 - 8.0, &label, tf, t.text);
-            c.text(ix + tw + 8.0, cy + MIN_H / 2.0 + 8.0, &from, nf, t.muted);
-            hits.push(mx, cy, cw, MIN_H, Hit::OvMin(win.address.clone()));
-            mx += cw + 10.0;
-        }
-        cy += MIN_H + GAP;
-    }
-    // The dragged window follows the pointer as a miniature of itself (snapshot, title bar),
-    // enlarged when it is tiny, lifted by a shadow.
-    if let (Some(d), Some(a), Some((wx, wy, ww, wh))) = (drag, dragged, ghost)
-        && let Some(win) = ov.win(a)
-    {
-        let k = (140.0 / ww).clamp(1.0, 1.8);
-        let (gw, gh) = (ww * k, wh * k);
-        // Keep the point that was grabbed under the pointer.
-        let (ox, oy) = ((d.1 - wx).clamp(0.0, ww) * k, (d.2 - wy).clamp(0.0, wh) * k);
-        let (gx, gy) = (d.3 - ox, d.4 - oy);
-        c.shadow(gx, gy + 6.0, gw, gh, 4.0, 18.0, Rgba(0, 0, 0, 150));
-        c.set_alpha(c.alpha() * 0.92);
-        window(c, t, win, gx, gy, gw, gh, false);
-        c.set_alpha(c.alpha() / 0.92);
-        c.border(gx, gy, gw, gh, 3.0, 2.0, t.accent);
-    }
-    cy - y
-}
-
-// ---------------------------------------------------------------------------------------------
-// List view (default since 2026-12-11): one line per workspace, its windows as icon + title chips
 
 /// A tile of the start page's "Running" grid: picture area over a line with glyph, name, place.
 const RUN_META: f32 = 44.0;
@@ -704,212 +498,6 @@ pub fn paint_grid(app: &App, c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Ta
     bottom - y
 }
 
-const LIST_ROW: f32 = 32.0;
-const CHIP_H: f32 = 26.0;
-const CHIP_MAX: f32 = 240.0;
-
-/// A Claude Code session's terminal (its identity names it).
-fn is_agent(w: &Win) -> bool {
-    w.ident.as_deref().is_some_and(|i| i.starts_with("Claude Code"))
-}
-
-/// A chip's caption: a directory shortened to its last part ("Claude Code · ~/projects/luneo"
-/// → "Claude Code · luneo"), so what tells two terminals apart survives the width.
-fn short_caption(cap: &str) -> String {
-    let (head, path) = match cap.rsplit_once(" · ") {
-        Some((h, p)) => (Some(h), p),
-        None => (None, cap),
-    };
-    let last = if path.starts_with('/') || path.starts_with("~/") {
-        path.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(path)
-    } else {
-        path
-    };
-    match head {
-        Some(h) => format!("{h} · {last}"),
-        None => last.to_string(),
-    }
-}
-
-/// Width of a window chip: icon, optional agent dot, the caption fitted to `max`.
-fn chip_w(c: &mut Canvas, t: &Theme, w: &Win, max: f32) -> (f32, String) {
-    let f = panel::ui(t, t.fs_small, false);
-    let lead = 8.0 + 16.0 + 6.0 + if is_agent(w) { 12.0 } else { 0.0 };
-    let cap = panel::fit(c, &short_caption(w.caption()), f, (max - lead - 9.0).max(24.0));
-    (lead + c.measure(&cap, f) + 9.0, cap)
-}
-
-fn chip(c: &mut Canvas, t: &Theme, w: &Win, cap: &str, x: f32, y: f32, cw: f32, sel: bool) {
-    let r = (t.radius * 0.5).clamp(2.0, 6.0);
-    c.rrect(x, y, cw, CHIP_H, r, t.surface);
-    c.border(x, y, cw, CHIP_H, r, t.border.max(1.0), if w.focused { t.line_strong } else { t.line });
-    if sel {
-        c.border(x - 3.0, y - 3.0, cw + 6.0, CHIP_H + 6.0, r + 2.0, 2.0, t.accent);
-    }
-    let mid = y + CHIP_H / 2.0;
-    let mut tx = x + 8.0;
-    if is_agent(w) {
-        c.rrect(tx, mid - 3.5, 7.0, 7.0, 3.5, t.accent);
-        tx += 12.0;
-    }
-    panel::app_icon(c, t, tx, mid - 8.0, 16.0, w.icon, &w.class);
-    tx += 22.0;
-    c.text(tx, mid, cap, panel::ui(t, t.fs_small, false), if w.focused { t.text } else { t.muted });
-}
-
-/// Column widths of the list view.
-const COL_MIN: f32 = 84.0;
-const COL_MAX: f32 = 230.0;
-const COL_GAP: f32 = 8.0;
-/// Header line of a column (its key, name or "empty").
-const COL_HD: f32 = 24.0;
-/// Window chips shown per column before "+N".
-const COL_ROWS: usize = 6;
-
-/// Paints the list view into (x, y, w) using at most `max_h`; returns the height used. Each
-/// monitor gets a line of workspace columns (KC 2026-12-12), its windows as chips under the
-/// workspace's key, and a "new" column (a click opens it, a drop moves the window there). Hits
-/// match the picture view (workspaces, window chips, minimized), so keys, clicks and drags work
-/// the same.
-#[allow(clippy::too_many_arguments)]
-pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Option<&Drag>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
-    if ov.is_empty() {
-        return 0.0;
-    }
-    let mf = panel::ui(t, t.fs_label, false);
-    let nf = panel::num(t, t.fs_body, false);
-    let ef = panel::ui(t, t.fs_small, false);
-    let dragged = drag.filter(|d| (d.3 - d.1).abs() >= 4.0 || (d.4 - d.2).abs() >= 4.0).map(|d| d.0.as_str());
-    let over = |cx: f32, cy: f32, cw: f32, ch: f32| dragged.is_some() && drag.is_some_and(|d| d.3 >= cx && d.3 < cx + cw && d.4 >= cy && d.4 < cy + ch);
-    let r = (t.radius * 0.5).clamp(2.0, 6.0);
-    let bottom = y + max_h;
-    let mut cy = y;
-    let mut ghost: Option<(String, f32)> = None;
-    for g in &ov.groups {
-        let cols = g.ws.len();
-        let per_line = (((w + COL_GAP) / (COL_MIN + COL_GAP)).floor() as usize).clamp(1, cols.max(1));
-        let col_w = ((w - (per_line as f32 - 1.0) * COL_GAP) / per_line as f32).min(COL_MAX).floor();
-        // Rows of chips: the fullest workspace (at least one line, at most COL_ROWS + "+N").
-        let most = g.ws.iter().map(|ws| ws.wins.len()).max().unwrap_or(0).clamp(1, COL_ROWS + 1);
-        let col_h = COL_HD + most as f32 * (CHIP_H + 4.0) + 4.0;
-        let lines = cols.div_ceil(per_line);
-        if cy + MON + col_h > bottom {
-            break;
-        }
-        c.text(x, cy + MON / 2.0, &panel::label(t, &g.monitor), mf, t.faint);
-        cy += MON;
-        for k in 0..cols {
-            let (line, pos) = (k / per_line, k % per_line);
-            let (bx, by) = (x + pos as f32 * (col_w + COL_GAP), cy + line as f32 * (col_h + COL_GAP));
-            if by + col_h > bottom {
-                break;
-            }
-            let Some(ws) = g.ws.get(k) else { continue };
-            let hot = over(bx, by, col_w, col_h);
-            if hot {
-                c.rrect(bx, by, col_w, col_h, r, t.accent.with_alpha(0.12));
-            }
-            let edge = if hot { t.accent } else if ws.active { t.line_strong } else if ws.new { t.line.with_alpha(0.5) } else { t.line };
-            c.border(bx, by, col_w, col_h, r, t.border.max(1.0), edge);
-            hits.push(bx, by, col_w, col_h, Hit::Workspace(ws.id));
-            // Header: the key (cyan on the focused monitor's visible one), its name or "empty".
-            let hy = by + COL_HD / 2.0 + 1.0;
-            let kc = if ws.focused { t.active } else if ws.active { t.text } else { t.muted };
-            let key = if ws.new { format!("+ {}", ws.key) } else { ws.key.clone() };
-            let kw = c.text(bx + 8.0, hy, &key, nf, kc);
-            if ws.active && t.ws_underline {
-                c.rect(bx + 7.0, hy + 9.0, kw + 2.0, 2.0, if ws.focused { t.active } else { t.line_strong });
-            }
-            let note = if !ws.label.is_empty() { ws.label.clone() } else if ws.wins.is_empty() { "empty".into() } else { String::new() };
-            if !note.is_empty() {
-                // A workspace's folder stands out like the agents' (B-128); a plain name stays quiet.
-                let (f, col) = if ws.named { (panel::ui(t, t.fs_body, true), t.accent) } else { (ef, t.faint) };
-                let l = panel::fit(c, &note, f, col_w - kw - 24.0);
-                c.text(bx + 8.0 + kw + 8.0, hy, &l, f, col);
-            }
-            if sel == Some(&Target::Ws(ws.id)) {
-                c.border(bx - 3.0, by - 3.0, col_w + 6.0, col_h + 6.0, r + 2.0, 2.0, t.accent);
-            }
-            let chip_w_max = col_w - 8.0;
-            let mut wy = by + COL_HD;
-            for (i, win) in ws.wins.iter().enumerate() {
-                if i == COL_ROWS && ws.wins.len() > COL_ROWS + 1 {
-                    c.text(bx + 8.0, wy + CHIP_H / 2.0, &format!("+{} more", ws.wins.len() - COL_ROWS), ef, t.muted);
-                    break;
-                }
-                let (_, cap) = chip_w(c, t, win, chip_w_max);
-                let faded = dragged == Some(win.address.as_str());
-                if faded {
-                    ghost = Some((cap.clone(), chip_w_max));
-                    c.set_alpha(c.alpha() * 0.4);
-                }
-                chip(c, t, win, &cap, bx + 4.0, wy, chip_w_max, sel == Some(&Target::Win(win.address.clone())));
-                if faded {
-                    c.set_alpha(c.alpha() / 0.4);
-                }
-                hits.push(bx + 4.0, wy, chip_w_max, CHIP_H, Hit::OvWin(win.address.clone()));
-                wy += CHIP_H + 4.0;
-            }
-        }
-        cy += lines as f32 * (col_h + COL_GAP) - COL_GAP + 8.0;
-    }
-    if !ov.min.is_empty() && cy + MON + LIST_ROW <= bottom {
-        c.text(x, cy + MON / 2.0, &panel::label(t, "Hidden"), mf, t.faint);
-        cy += MON;
-        let mid = cy + LIST_ROW / 2.0;
-        let mut cx = x;
-        for win in &ov.min {
-            let (cw, cap) = chip_w(c, t, win, CHIP_MAX);
-            if cx + cw > x + w {
-                break;
-            }
-            chip(c, t, win, &cap, cx, mid - CHIP_H / 2.0, cw, sel == Some(&Target::Min(win.address.clone())));
-            hits.push(cx, mid - CHIP_H / 2.0, cw, CHIP_H, Hit::OvMin(win.address.clone()));
-            cx += cw + 6.0;
-        }
-        cy += LIST_ROW;
-    }
-    // The dragged window follows the pointer as its chip.
-    if let (Some(d), Some(a), Some((cap, cw))) = (drag, dragged, ghost)
-        && let Some(win) = ov.win(a)
-    {
-        let (gx, gy) = (d.3 - cw / 2.0, d.4 - CHIP_H / 2.0);
-        c.shadow(gx, gy + 4.0, cw, CHIP_H, 4.0, 12.0, Rgba(0, 0, 0, 150));
-        chip(c, t, win, &cap, gx, gy, cw, false);
-        c.border(gx, gy, cw, CHIP_H, 4.0, 2.0, t.accent);
-    }
-    cy - y
-}
-
-/// One window rectangle: snapshot (or icon), a title bar with icon and caption.
-#[allow(clippy::too_many_arguments)]
-fn window(c: &mut Canvas, t: &Theme, win: &Win, x: f32, y: f32, w: f32, h: f32, sel: bool) {
-    let r = 3.0;
-    c.rrect(x, y, w, h, r, Rgba(18, 20, 24, 255));
-    let shown = win.snap.is_some_and(|k| c.image(x, y, w, h, r, k));
-    if !shown {
-        let s = (h * 0.4).clamp(10.0, 28.0).min(w * 0.6);
-        panel::app_icon(c, t, x + (w - s) / 2.0, y + (h - s) / 2.0 + if h > 40.0 { 6.0 } else { 0.0 }, s, win.icon, &win.class);
-    }
-    if h >= 30.0 && w >= 48.0 {
-        let bar = 16.0_f32.min(h * 0.4);
-        c.rrect(x, y, w, bar, r, Rgba(0, 0, 0, 150));
-        let mut tx = x + 3.0;
-        if w >= 70.0 {
-            panel::app_icon(c, t, tx, y + (bar - 11.0) / 2.0, 11.0, win.icon, &win.class);
-            tx += 14.0;
-        }
-        let f = panel::ui(t, 10.5, false);
-        let s = panel::fit(c, win.caption(), f, x + w - tx - 3.0);
-        c.text(tx, y + bar / 2.0, &s, f, Rgba(216, 216, 216, 255));
-    }
-    // The active window: a quiet light edge; the accent is the keyboard selection only.
-    let edge = if win.focused { Rgba(150, 156, 168, 255) } else { Rgba(44, 48, 57, 255) };
-    c.border(x, y, w, h, r, 1.0, edge);
-    if sel {
-        c.border(x - 3.0, y - 3.0, w + 6.0, h + 6.0, r + 2.0, 2.0, t.accent);
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Input
@@ -1177,35 +765,6 @@ mod tests {
             ws: id.to_string(),
         };
         Ws { id, key: id.to_string(), label: String::new(), named: false, active: false, focused: false, new: false, wins: vec![w; n] }
-    }
-
-    #[test]
-    fn chip_captions_keep_the_last_directory() {
-        assert_eq!(short_caption("Claude Code · ~/projects/luneo"), "Claude Code · luneo");
-        assert_eq!(short_caption("~/projects/vidlib"), "vidlib");
-        assert_eq!(short_caption("~"), "~");
-        assert_eq!(short_caption("GTA 6 auf dem PC? Die wilden Port-Projekte"), "GTA 6 auf dem PC? Die wilden Port-Projekte");
-        assert_eq!(short_caption("/"), "/");
-    }
-
-    #[test]
-    fn side_by_side_when_it_fits() {
-        let ov = Ov {
-            groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: vec![ws(1, 2)] }],
-            min: Vec::new(),
-            run: Vec::new(),
-        };
-        let p = place(&ov, 0.0, 0.0, 970.0, 500.0);
-        assert_eq!(p.labels.len(), 2);
-        assert_eq!(p.labels[0].1, p.labels[1].1, "one row");
-        assert!(p.bh > 200.0);
-        let last = p.boxes.last().unwrap();
-        assert!(last.2 + last.4 <= 970.0);
-        // Many workspaces: stacked, everything inside the height.
-        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new(), run: Vec::new() };
-        let p = place(&many, 0.0, 0.0, 970.0, 500.0);
-        assert!(p.labels[1].1 > p.labels[0].1, "stacked");
-        assert!(p.end <= 500.0 + 1.0, "{}", p.end);
     }
 
     #[test]

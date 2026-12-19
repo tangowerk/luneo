@@ -5,7 +5,6 @@
 use luneo_render::{Canvas, Font, SpanStyle};
 
 use crate::items::{self, Item, Kind, Urgency};
-use crate::status::Load;
 use crate::sysbus::{NetKind, SysState};
 use crate::theme::{ICON_FONT, Theme};
 
@@ -320,11 +319,6 @@ pub struct WsView {
     pub focused: bool,
 }
 
-pub struct StatusView<'a> {
-    pub load: &'a Load,
-    pub sys: Option<&'a SysState>,
-}
-
 pub struct Gauge {
     pub name: &'static str,
     /// 0..1
@@ -334,9 +328,6 @@ pub struct Gauge {
     pub dim: bool,
 }
 
-/// Radius of a status line gauge ring.
-const GAUGE_R: f32 = 14.0;
-const GAUGE_GAP: f32 = 16.0;
 /// Older than this, the subscription gauges are shown greyed with their time.
 const CLAUDE_STALE: i64 = 30 * 60;
 
@@ -371,45 +362,6 @@ pub fn claude_gauges(l: &luneo_proto::claude::Limits) -> Vec<Gauge> {
     v
 }
 
-/// A ring of radius `r` (stroke `w`) from angle `a0` to `a1` (radians, 0 = right, counter-
-/// clockwise); the renderer's arcs span at most half a turn, so longer ones go in pieces.
-fn ring(c: &mut Canvas, cx: f32, cy: f32, r: f32, w: f32, a0: f32, a1: f32, col: luneo_render::Rgba) {
-    let mut a = a0;
-    while a < a1 - 0.001 {
-        let b = (a + std::f32::consts::PI).min(a1);
-        c.arc(cx, cy, r, w, a, b, col);
-        a = b;
-    }
-}
-
-/// A small ring gauge at `x` centred on `cy`, the value and the name beside it (KC 2026-12-11:
-/// the half circles were taller than the rest of the line). Returns its width.
-fn gauge(c: &mut Canvas, t: &Theme, g: &Gauge, x: f32, cy: f32, paint: bool) -> f32 {
-    use std::f32::consts::{FRAC_PI_2, TAU};
-    let (r, w) = (GAUGE_R, 4.0);
-    let hot = g.value >= 0.85 && !g.dim;
-    let fill = if g.dim { t.faint } else if hot { t.warn } else { t.accent };
-    let pct = format!("{:.0} %", g.value * 100.0);
-    let vf = num(t, t.fs_body, false);
-    let nf = num(t, t.fs_small - 1.0, false);
-    let name = match &g.sub {
-        Some(s) => format!("{} · {}", g.name, s.trim_start_matches("until ")),
-        None => g.name.to_string(),
-    };
-    let tw = c.measure(&pct, vf).max(c.measure(&name, nf));
-    if paint {
-        let (ax, ay) = (x + r + w / 2.0, cy);
-        ring(c, ax, ay, r, w, 0.0, TAU, t.surface_hi);
-        let f = g.value.clamp(0.01, 1.0);
-        // From the top, clockwise.
-        ring(c, ax, ay, r, w, FRAC_PI_2 - TAU * f, FRAC_PI_2, fill);
-        let tx = x + 2.0 * r + w + 7.0;
-        c.text(tx, cy - 7.0, &pct, vf, if hot { t.warn } else if g.dim { t.muted } else { t.text });
-        c.text(tx, cy + 9.0, &name, nf, if hot { t.warn } else { t.muted });
-    }
-    2.0 * r + w + 7.0 + tw
-}
-
 /// The network chip of the card's status line: the real connection (Ethernet, the Wi-Fi network
 /// with its strength, offline), whether that is bad, and whether a VPN is up.
 pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String, bool, bool) {
@@ -430,41 +382,6 @@ pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String
 
 pub const VPN_GLYPH: &str = I_VPN;
 
-/// Gauges right-aligned at `right`, vertically centred on `cy` (network, VPN and the battery are
-/// chips among the quick settings). Returns the left edge of what was drawn.
-pub fn paint_status(c: &mut Canvas, t: &Theme, v: &StatusView, right: f32, cy: f32) -> f32 {
-    let mut x = right;
-    // Gauges (B-096): system load, then Claude Code's subscription limits when known.
-    let l = v.load;
-    let mut sys: Vec<Gauge> = vec![
-        Gauge { name: "CPU", value: l.cpu.value, sub: None, dim: false },
-        Gauge { name: "RAM", value: l.ram.value, sub: (l.ram_gb.1 > 0.0).then(|| format!("{:.0}/{:.0} GB", l.ram_gb.0, l.ram_gb.1)), dim: false },
-    ];
-    if let Some(g) = l.gpu {
-        sys.push(Gauge { name: "GPU", value: g.value, sub: None, dim: false });
-    }
-    let ai = l.claude.as_ref().map(claude_gauges).unwrap_or_default();
-    for (i, g) in ai.iter().rev().enumerate() {
-        if i > 0 {
-            x -= GAUGE_GAP;
-        }
-        x -= gauge(c, t, g, 0.0, cy, false);
-        gauge(c, t, g, x, cy, true);
-    }
-    if !ai.is_empty() {
-        x -= GAUGE_GAP;
-        c.rect(x, cy - 16.0, t.border, 32.0, t.line);
-        x -= GAUGE_GAP;
-    }
-    for (i, g) in sys.iter().rev().enumerate() {
-        if i > 0 {
-            x -= GAUGE_GAP;
-        }
-        x -= gauge(c, t, g, 0.0, cy, false);
-        gauge(c, t, g, x, cy, true);
-    }
-    x - 16.0
-}
 
 // ---------------------------------------------------------------------------------------------
 // Column

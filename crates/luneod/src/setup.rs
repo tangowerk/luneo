@@ -297,6 +297,11 @@ fn cur_mon(app: &App) -> Option<&crate::monitors::Mon> {
 
 /// Monitors changed (hotplug, reload, a revert): refresh an open Monitors page.
 pub fn monitors_changed(app: &mut App) {
+    crate::pages::also(app, crate::palette::Mode::Setup, monitors_changed_here);
+    monitors_changed_here(app);
+}
+
+fn monitors_changed_here(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Setup) && !app.ui.setup.opts.is_empty() {
         load_monitors(app);
         crate::card::refresh_soon(app);

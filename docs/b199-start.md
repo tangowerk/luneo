@@ -21,7 +21,7 @@ apps that monitor showed are hidden until it closes.
   audio, network, Bluetooth, battery; power buttons Lock, Log out, Restart, Shut down), the music
   line, the notifications.
 - No dimming, no card: a light veil over the luneo surface (the background picture shows through).
-- Setup and Chats still open as before, now filling the app area (2b makes every page a luneo app).
+- Setup, Chats and the other pages are luneo apps since 2b (docs/b199-pages.md).
 - The pickers (emoji, clipboard, folder) stay the old centred card over the focused app; it isn't
   hidden (2c makes them popups).
 
@@ -34,7 +34,7 @@ apps that monitor showed are hidden until it closes.
   with exclusive zone 0 (the app area), keyboard exclusive, `luneo-start`. `stage_changed` closes
   it once luneo-wm reported the start view and then another layout; it opens it when the active
   monitor's view has no app. `luneo introspect` `.card.start`.
-- Tiles always grab pictures (also with `[panel] window_previews = false`): luneo-wm renders a
+- Tiles always grab pictures (`[panel] window_previews` is retired since 2b): luneo-wm renders a
   hidden window's last frame from its surfaces, one grab at a time, dropped when it closes.
 - Idle: no 1 s meter tick on the start page unless agents show (guest: 2 context switches / 30 s
   with the start page open).

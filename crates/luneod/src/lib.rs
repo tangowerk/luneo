@@ -140,6 +140,7 @@ pub mod lookup;
 pub mod media;
 pub mod osd;
 pub mod palette;
+pub mod pages;
 pub mod card;
 pub mod chats;
 pub mod chatshrink;

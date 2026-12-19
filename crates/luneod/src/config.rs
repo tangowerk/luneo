@@ -127,6 +127,8 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
     ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
     ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes (B-199)"),
+    ("panel.window_previews", "the start page's running tiles always show the apps' pictures (B-199 2b)"),
+    ("desktop.frame", "luneo's frame is always there: the start page and the app list are luneo's desktop (B-199 2b)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -224,9 +226,6 @@ pub struct DesktopCfg {
     /// Terminal luneo opens for shells and terminal apps (binary name, e.g. `kitty`); empty: the
     /// first one installed (B-121, Setup → Default apps).
     pub terminal: String,
-    /// luneo's frame on every monitor (B-199): a status line on top and the app list on the left;
-    /// windows keep out of both.
-    pub frame: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -557,7 +556,6 @@ impl Default for DesktopCfg {
             zoom_step: 1.0,
             app_scopes: true,
             terminal: String::new(),
-            frame: true,
         }
     }
 }
@@ -844,9 +842,6 @@ pub struct PanelCfg {
     /// Other windows stay usable while the panel is open (clicking one focuses it, the panel
     /// stays; no darkening). false: the panel holds the keyboard and a click outside closes it.
     pub shared: bool,
-    /// The dashboard's workspaces show window pictures; false: one line per workspace with the
-    /// windows' icons and titles (KC 2026-12-11), no window grabs.
-    pub window_previews: bool,
     /// The player line becomes a synthwave horizon that moves with the music (only while the
     /// panel is open and music plays).
     pub visualizer: bool,
@@ -862,7 +857,6 @@ impl Default for PanelCfg {
             vpn_devices: Vec::new(),
             dim_pct: 40,
             shared: true,
-            window_previews: false,
             visualizer: true,
             toast_ms: 4000,
             toast_max: 3,

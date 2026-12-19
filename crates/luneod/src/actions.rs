@@ -3068,6 +3068,15 @@ fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
 fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
     let mode = panel_mode(&p)?;
+    if crate::pages::is_page(mode) {
+        // A luneo app: the toggle closes it when it has the keyboard, else shows it.
+        let close = crate::pages::focused(app) == Some(mode);
+        if !dry {
+            if close { crate::pages::close(app, mode) } else { palette::open_mode(app, p.output, mode) }
+        }
+        let effect = format!("{} {}", crate::pages::title(mode), if close { "closed" } else { "opened" });
+        return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "open": !close }) });
+    }
     let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
     // Shared mode with a window holding the keyboard: the toggle focuses the panel instead.
     if !open && crate::card::wants_keyboard(app) {
@@ -3084,8 +3093,8 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
-    if !crate::palette::is_open(app) {
-        return Err(Error::new(code::INVALID_PARAMS, "the panel is closed (panel:show opens it)"));
+    if !crate::palette::is_open(app) && crate::pages::focused(app).is_none() {
+        return Err(Error::new(code::INVALID_PARAMS, "the panel is closed and no luneo app has the keyboard (panel:show opens one)"));
     }
     let rows = crate::card::rows(app);
     Ok(Outcome { effect: format!("{} rows", rows.len()), inverse: None, key: None, state: json!(rows) })
@@ -3135,12 +3144,20 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             palette::open_mode(app, p.output, mode);
         }
         // Setup: text left in the field would hide the page asked for (typing searches).
-        if p.query.is_some() || mode == palette::Mode::Setup {
-            palette::set_query(app, &query);
-        }
-        // The search over all settings builds its rows as the text changes (typing does this in card).
-        if mode == palette::Mode::Setup {
-            crate::setup::query_changed(app);
+        let fill = |app: &mut App| {
+            if p.query.is_some() || mode == palette::Mode::Setup {
+                palette::set_query(app, &query);
+            }
+            // The search over all settings builds its rows as the text changes (typing does this in card).
+            if mode == palette::Mode::Setup {
+                crate::setup::query_changed(app);
+                crate::card::refresh(app);
+            }
+        };
+        if crate::pages::is_page(mode) {
+            crate::pages::with(app, mode, fill);
+        } else {
+            fill(app);
         }
         if submit && shell {
             palette::submit_shell(app, p.background.unwrap_or(false)).map_err(failed)?;
@@ -3936,7 +3953,7 @@ fn bt_discover(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let on = p.on.unwrap_or(true);
     if !dry {
         // From the panel's search row tied to the open mode; from outside (AI, MCP) only by time.
-        let tied = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Bluetooth);
+        let tied = crate::pages::hosting(app) == Some(crate::palette::Mode::Bluetooth);
         crate::bluetooth::discover(app, on, tied);
     }
     let effect = if on { format!("searching for {} s", crate::bluetooth::DISCOVER_FOR.as_secs()) } else { "search stopped".into() };

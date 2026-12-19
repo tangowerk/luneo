@@ -112,6 +112,8 @@ pub enum Role {
     FrameTop(String),
     /// The frame's app list on the left of an output (B-199, crate::frame).
     FrameList(String),
+    /// A luneo app (B-199 2b, crate::pages): one panel page (Setup, Audio …) as an xdg toplevel.
+    Page(String),
 }
 
 /// The shell role object of a surface.
@@ -688,6 +690,10 @@ impl App {
 
     /// Global logical origin of a surface (output position plus its place on the output).
     pub fn surface_global(&self, role: &Role) -> Option<(f64, f64)> {
+        if let Role::Page(_) = role {
+            // A toplevel lies where luneo-wm placed its window.
+            return crate::pages::origin(self, role);
+        }
         let s = &self.surfs[self.idx(role)?];
         let (x, y) = self.surface_origin(s)?;
         let name = s.spec.output.as_deref()?;
@@ -983,7 +989,7 @@ impl App {
         let shell = if matches!(role, Role::World(_)) {
             let Some(w) = crate::worldsurf::shell(self, surface, qh) else { return };
             Shell::World(w)
-        } else if matches!(role, Role::Preview(_)) {
+        } else if matches!(role, Role::Preview(_) | Role::Page(_)) {
             let Some(xdg) = self.xdg_shell.as_ref() else {
                 eprintln!("luneod: no xdg-shell for {role:?}");
                 return;
@@ -1007,7 +1013,7 @@ impl App {
         };
         let spec = Spec { output: output.is_some().then(|| spec.output.clone()).flatten(), ..spec };
         // A toplevel has no output before it maps: start with the focused one's scale.
-        let scale120 = spec.output.as_ref().or(if matches!(role, Role::Preview(_)) { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
+        let scale120 = spec.output.as_ref().or(if matches!(role, Role::Preview(_) | Role::Page(_)) { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
         self.surfs.push(Surf {
             role,
             spec,
@@ -1242,6 +1248,7 @@ impl App {
                         app.redraw(&role);
                     }
                 }
+                crate::pages::refresh_all(app);
                 crate::filechooser::image_done(app);
                 crate::frame::images_loaded(app);
                 TimeoutAction::Drop
@@ -1758,7 +1765,8 @@ impl App {
 
     /// The card's surface (drags start from it).
     pub(crate) fn card_surface(&self) -> Option<wl_surface::WlSurface> {
-        self.surfs.iter().find(|s| s.role == Role::Card).map(|s| s.shell.wl_surface().clone())
+        let host = crate::pages::host(self);
+        self.surfs.iter().find(|s| s.role == host).map(|s| s.shell.wl_surface().clone())
     }
 }
 

@@ -417,7 +417,7 @@ impl Palette {
         self.sub.as_ref().map_or(self.sel, |s| s.sel)
     }
 
-    fn new(output: Option<String>) -> Palette {
+    pub(crate) fn new(output: Option<String>) -> Palette {
         Palette {
             query: String::new(),
             cursor: 0,
@@ -1369,6 +1369,11 @@ fn chat_entries(app: &App) -> Vec<Entry> {
 
 /// WhatsApp's chat list changed: the Chats mode keeps its selection.
 pub fn whatsapp_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Chats, whatsapp_changed_here);
+    whatsapp_changed_here(app);
+}
+
+fn whatsapp_changed_here(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Chats) {
         crate::chats::list_changed(app);
         crate::card::refresh_soon(app);
@@ -1378,11 +1383,19 @@ pub fn whatsapp_changed(app: &mut App) {
 /// Opens the Chats mode on a chat, focused (a toast's Open).
 pub fn open_chat(app: &mut App, chat: &str) {
     open_mode(app, None, Mode::Chats);
-    crate::chats::focus_chat(app, chat);
-    crate::card::refresh(app);
+    let chat = chat.to_string();
+    crate::pages::with(app, Mode::Chats, |app| {
+        crate::chats::focus_chat(app, &chat);
+        crate::card::refresh(app);
+    });
 }
 
 pub fn music_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Music, music_changed_here);
+    music_changed_here(app);
+}
+
+fn music_changed_here(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Music) {
         mode_changed(app);
         crate::card::refresh_soon(app);
@@ -1391,6 +1404,11 @@ pub fn music_changed(app: &mut App) {
 
 /// Audio changed (PipeWire): refresh an open audio mode or the card's tile.
 pub fn audio_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Audio, audio_changed_here);
+    audio_changed_here(app);
+}
+
+fn audio_changed_here(app: &mut App) {
     if !is_open(app) {
         return;
     }
@@ -1402,6 +1420,11 @@ pub fn audio_changed(app: &mut App) {
 
 /// Network changed: refresh an open network mode.
 pub fn network_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Network, network_changed_here);
+    network_changed_here(app);
+}
+
+fn network_changed_here(app: &mut App) {
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Network) {
         mode_changed(app);
         crate::card::refresh_soon(app);
@@ -1431,6 +1454,11 @@ fn mode_changed(app: &mut App) {
 /// Bluetooth state changed: refresh an open Bluetooth mode (keeping the selection) or the
 /// dashboard's tile.
 pub fn bluetooth_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Bluetooth, bluetooth_changed_here);
+    bluetooth_changed_here(app);
+}
+
+fn bluetooth_changed_here(app: &mut App) {
     let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
     if mode == Mode::Bluetooth && app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_none()) {
         let sel_key = app.ui.pal.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
@@ -2451,6 +2479,17 @@ fn select_current(app: &mut App) {
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     crate::capture::portal::palette_closed(app);
     let output = output.or_else(|| app.output.clone());
+    // B-199 2b: pages are luneo apps of their own; the system menu is the start page's System box.
+    if crate::pages::is_page(mode) {
+        return crate::pages::open(app, mode, output);
+    }
+    if crate::pages::hosting(app).is_some() {
+        // Asked from inside a luneo app (its palette is in `pal.open`): the start page opens
+        // once the page's event is done.
+        let _ = app.handle().insert_idle(move |app| open_mode(app, output, mode));
+        return;
+    }
+    let mode = if mode == Mode::Menu { Mode::All } else { mode };
     if let Some(p) = app.ui.pal.open.as_ref() {
         if p.output == output {
             if p.mode != mode {
@@ -2468,9 +2507,27 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     app.ui.pal.apps.refresh();
     app.refresh_icon_theme();
     crate::card::load_lookup(app);
-    let mut pal = Palette::new(output.clone());
-    pal.mode = mode;
-    app.ui.pal.open = Some(Box::new(pal));
+    app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
+    init_page(app, mode);
+    crate::card::open(app, output);
+    if std::env::var_os("LUNEO_DEBUG").is_some() {
+        eprintln!("luneod: card open in {:?}", t0.elapsed());
+    }
+}
+
+/// Fills the fresh palette in `pal.open` for `mode` (the start page, a picker or a luneo app).
+pub fn init_page(app: &mut App, mode: Mode) {
+    if app.ui.pal.frecency.is_none() {
+        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    }
+    app.ui.pal.apps.refresh();
+    app.refresh_icon_theme();
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.mode = mode;
+    }
+    if mode == Mode::Keys {
+        crate::card::load_lookup(app);
+    }
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
@@ -2480,17 +2537,15 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
     }
-    crate::network::mode(app, mode == Mode::Network);
+    if mode == Mode::Network {
+        crate::network::mode(app, true);
+    }
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
     }
     search(app);
     select_current(app);
-    crate::card::open(app, output);
-    if std::env::var_os("LUNEO_DEBUG").is_some() {
-        eprintln!("luneod: card open in {:?}", t0.elapsed());
-    }
 }
 
 /// Switches the open card to `mode` in place (`back`: Esc returns to the full search).
@@ -2587,11 +2642,16 @@ pub fn hide(app: &mut App) {
     crate::capture::portal::palette_closed(app);
     restore_previews(app);
     let Some(mut p) = app.ui.pal.open.take() else { return };
+    if p.mode == Mode::Network || crate::pages::hosting(app) == Some(Mode::Network) {
+        crate::network::mode(app, false);
+    }
+    if let Some(page) = crate::pages::hosting(app) {
+        return crate::pages::closed(app, page);
+    }
     if p.mode == Mode::Clipboard {
         app.clip.unload();
     }
     app.ui.pal.dir_for = None;
-    crate::network::mode(app, false);
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     crate::ai::end(app);
     // Only what the fade-out shows is kept.
@@ -3698,6 +3758,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         }
         return;
     }
+    let in_page = crate::pages::hosting(app).is_some();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let in_sub = p.sub.is_some();
     let rows = p.rows.get().max(1) as i64;
@@ -3722,7 +3783,7 @@ pub fn key(app: &mut App, k: KeyIn) {
                     crate::whatsapp::open(app, &chat, true);
                 }
                 return;
-            } else if p.back || p.mode == Mode::Setup {
+            } else if (p.back || p.mode == Mode::Setup) && !in_page {
                 switch_mode(app, Mode::All, false);
                 return;
             } else {
@@ -3925,9 +3986,9 @@ fn ai_picked(p: &Palette) -> Option<(String, usize)> {
 
 /// Row `i` of the shown list as (key, title, group, selected), for panel refs (main list only:
 /// not in a sub menu or the AI view).
-pub fn row_info(app: &App, i: usize) -> Option<(String, String, String, bool)> {
-    let p = app.ui.pal.open.as_ref()?;
-    if p.sub.is_some() || ai_view(app) {
+pub fn row_info(app: &App, p: &Palette, i: usize) -> Option<(String, String, String, bool)> {
+    let start = app.ui.pal.open.as_deref().is_some_and(|o| std::ptr::eq(o, p));
+    if p.sub.is_some() || (start && ai_view(app)) {
         return None;
     }
     p.results.get(i).map(|e| (e.key.clone(), e.title.clone(), e.group.clone(), p.sel == i))
@@ -4657,15 +4718,13 @@ pub(crate) fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &st
     cy + 14.0
 }
 
-/// The main area (x, y, w, h): the AI view, the dashboard (workspace row + recent list, `ws`
-/// given), or the list of results / a mode with its preview.
+/// The main area (x, y, w, h): the AI view, or the list of results / a mode with its preview.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_main(
     c: &mut Canvas,
     t: &Theme,
     p: &Palette,
     ai: Option<&AiView>,
-    ws: Option<&crate::overview::State>,
     x: f32,
     y: f32,
     w: f32,
@@ -4677,19 +4736,7 @@ pub fn paint_main(
         paint_ai(c, t, p, v, x, y + 8.0, w, h - 16.0, hits);
         return;
     }
-    let mut cy = y;
-    if let Some(st) = ws {
-        if !st.ov.is_empty() {
-            cy = main_section(c, t, x, cy, "Apps");
-            let sel = if p.area == Area::Ws { st.sel.as_ref() } else { None };
-            // The overview takes what it needs up to about two thirds; the recent list the rest.
-            let max_h = (y + h - cy) * 0.68;
-            cy += crate::overview::paint(c, t, &st.ov, sel, st.drag.as_ref(), x + pad, cy + 4.0, w - 2.0 * pad, max_h, hits) + 4.0;
-        }
-        cy = main_section(c, t, x, cy, if p.results.is_empty() { "Nothing used yet" } else { "Recent" });
-    } else {
-        cy += 6.0;
-    }
+    let mut cy = y + 6.0;
     let (items, sel, scroll) = match &p.sub {
         Some(s) => (&s.items, s.sel, s.scroll),
         None => (&p.results, p.sel, p.scroll),
@@ -4698,7 +4745,7 @@ pub fn paint_main(
     let grouped = p.sub.is_none()
         && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music)
             || (p.mode == Mode::Keys && p.help_from.is_some())
-            || (p.mode == Mode::All && ws.is_none() && items.iter().any(|e| !e.group.is_empty())));
+            || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
     let fit_rows = ((y + h - 6.0 - cy) / ROW_H).floor() as usize;
     let groups = if grouped {
@@ -4711,7 +4758,7 @@ pub fn paint_main(
     p.rows.set(rows);
     let mut scroll = scroll;
     follow(&sel, &mut scroll, rows);
-    if items.is_empty() && ws.is_none() {
+    if items.is_empty() {
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {

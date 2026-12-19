@@ -32,7 +32,6 @@ enum Row {
     /// `[desktop] app_scopes`: each app in its own systemd scope.
     AppScopes,
     /// `[desktop] frame`: status line and app list on every monitor (B-199).
-    Frame,
     /// Claude Code's status line feeds the subscription gauges (agents.claude_limits).
     ClaudeLimits,
     /// `[corners]` action of a corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
@@ -51,7 +50,6 @@ enum Row {
     Fx(usize),
     /// `[panel] shared`: other windows stay usable while the panel is open.
     PanelShared,
-    PanelPreviews,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
@@ -242,7 +240,6 @@ fn rows(app: &App) -> Vec<Row> {
 fn rows_of(app: &App, page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
-            Row::Frame,
             Row::Corner(0),
             Row::Corner(1),
             Row::Corner(2),
@@ -250,7 +247,6 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::CornerDelay,
             Row::CornerFull,
             Row::PanelShared,
-            Row::PanelPreviews,
             Row::PanelViz,
             Row::Notif(0),
             Row::Notif(1),
@@ -286,13 +282,11 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
-        Row::PanelPreviews => app.core.config.panel.window_previews != crate::config::PanelCfg::default().window_previews,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
         Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
-        Row::Frame => app.core.config.desktop.frame != crate::config::DesktopCfg::default().frame,
         Row::ClaudeLimits => crate::agents::statusline_on(),
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
@@ -336,9 +330,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
-        Row::Frame => s("luneo frame", "status line on top and the app list on the left of every monitor"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
-        Row::PanelPreviews => s("Window pictures in the apps overview", "the panel shows each window as a small picture instead of icon and title"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
         Row::Notif(1) => s("Right click on a notification", "in the panel"),
@@ -449,10 +441,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.panel.shared;
             set(app, "panel.shared", (v != crate::config::PanelCfg::default().shared).then_some(json!(v)));
         }
-        Row::PanelPreviews => {
-            let v = !app.core.config.panel.window_previews;
-            set(app, "panel.window_previews", (v != crate::config::PanelCfg::default().window_previews).then_some(json!(v)));
-        }
         Row::PanelViz => {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
@@ -479,10 +467,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::AppScopes => {
             let v = !app.core.config.desktop.app_scopes;
             set(app, "desktop.app_scopes", (v != crate::config::DesktopCfg::default().app_scopes).then_some(json!(v)));
-        }
-        Row::Frame => {
-            let v = !app.core.config.desktop.frame;
-            set(app, "desktop.frame", (v != crate::config::DesktopCfg::default().frame).then_some(json!(v)));
         }
         Row::ClaudeLimits => claude_limits(app, !crate::agents::statusline_on()),
         Row::Corner(i) => {
@@ -583,11 +567,6 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
-        Row::PanelPreviews => {
-            set(app, "panel.window_previews", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::PanelViz => {
             set(app, "panel.visualizer", None);
             note(app, "back to luneo's default", false);
@@ -610,11 +589,6 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::AppScopes => {
             set(app, "desktop.app_scopes", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::Frame => {
-            set(app, "desktop.frame", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -682,7 +656,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Frame | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -718,7 +692,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Frame | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
@@ -774,7 +748,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Crash => Some("Crashes"),
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
-        Row::Frame => Some("Windows"),
         Row::Grant(0) => Some("Remembered access · agents that don't ask again"),
         _ => None,
     };
@@ -999,11 +972,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
                 toggle(c, t, vx, ly, app.core.config.drives.automount);
             }
-            Row::Frame => {
-                c.text(lx + 36.0, ly, "luneo frame", label_f, t.text);
-                what(c, "status line on top and the app list on the left of every monitor");
-                toggle(c, t, vx, ly, app.core.config.desktop.frame);
-            }
             Row::AppScopes => {
                 c.text(lx + 36.0, ly, "Each app in its own scope", label_f, t.text);
                 what(c, "memory per app is visible; when memory runs out, only that app is stopped");
@@ -1013,11 +981,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Keep other windows usable", label_f, t.text);
                 what(c, "a click beside the open panel focuses that window, the panel stays; its hotkey brings it back");
                 toggle(c, t, vx, ly, app.core.config.panel.shared);
-            }
-            Row::PanelPreviews => {
-                c.text(lx + 36.0, ly, "Window pictures in the workspaces", label_f, t.text);
-                what(c, "off: one line per workspace with each window's icon and title (fits more, no screen grabs)");
-                toggle(c, t, vx, ly, app.core.config.panel.window_previews);
             }
             Row::Notif(2) => {
                 let (l, w) = texts(*r);
@@ -1092,10 +1055,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "Only removable drives and disk images you set up; internal disks are never touched.",
             "space on/off · del: luneo's default",
         ),
-        Some(Row::Frame) => (
-            "Clock, agents, music and status on top; every open app on the left, a click brings it up. Windows keep out of both.",
-            "space on/off · del: luneo's default (on)",
-        ),
         Some(Row::AppScopes) => (
             if crate::spawn::uwsm() { "uwsm is installed: it starts each app in a scope itself, this switch has no effect." } else { "systemd-run --user --scope app-luneo-<app>-….scope; see them with systemctl --user status." },
             "space on/off · del: luneo's default (on)",
@@ -1113,10 +1072,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
 
-        Some(Row::PanelPreviews) => (
-            "On: the dashboard shows each window as a small picture (taken when the panel opens). Off: icon and title per window, all workspaces in a few lines.",
-            "space on/off · del: luneo's default (off)",
-        ),
         Some(Row::PanelViz) => (
             "On: while music plays and the panel is open, the player line becomes a synthwave horizon that listens to the player: the sun's stripes breathe with the bass, mountains follow the spectrum, the neon floor runs toward you with a push on every kick, the cover flickers like a worn tape. Nothing runs while the panel is closed; paused, the scene comes to rest and stops.",
             "space on/off · del: luneo's default (on)",

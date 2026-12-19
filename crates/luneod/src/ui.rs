@@ -72,6 +72,8 @@ pub struct Ui {
     toast_wait: Option<RegistrationToken>,
     toast_waited: bool,
     pub pal: palette::State,
+    /// luneo apps (B-199 2b): pages as toplevels of their own.
+    pub pages: crate::pages::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
     pub setup: crate::setup::State,
@@ -171,6 +173,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
         Role::FrameTop(_) | Role::FrameList(_) => crate::frame::redraw(app, role),
+        Role::Page(_) => crate::pages::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -491,6 +494,7 @@ pub fn closed(app: &mut App, role: &Role) {
             app.ui.toast_phase = Phase::Hidden;
         }
         Role::Preview(n) => crate::capture::preview::closed(app, n),
+        Role::Page(n) => crate::pages::close_request(app, n),
         _ => {}
     }
 }
@@ -852,6 +856,17 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::frame::input(app, &ev) {
         return;
     }
+    // A luneo app's events run the card's handlers with the page as their host.
+    if crate::pages::hosting(app).is_none()
+        && let Some(mode) = crate::pages::event_page(app, &ev)
+    {
+        if matches!(ev, Input::Click(..) | Input::RightClick(..)) {
+            app.ui.pages.press = Some(mode);
+        }
+        let ev = crate::pages::as_card(ev);
+        crate::pages::with(app, mode, |app| input(app, ev));
+        return;
+    }
     match ev {
         Input::Enter(r @ Role::Corner(..)) => crate::corners::enter(app, r),
         Input::Leave(ref r @ Role::Corner(..)) => crate::corners::leave(app, &r.clone()),
@@ -1000,6 +1015,7 @@ pub fn toast_ids(app: &App) -> Vec<String> {
 pub fn state(app: &App) -> serde_json::Value {
     json!({
         "panel": card::state(app),
+        "pages": crate::pages::state(app),
         "search": palette::state(app),
         "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),

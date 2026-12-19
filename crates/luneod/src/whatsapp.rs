@@ -890,7 +890,8 @@ fn reload_open(app: &mut App) {
 
 /// The Chats mode is on screen.
 pub fn viewing_chats(app: &App) -> bool {
-    crate::card::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Chats)
+    crate::pages::is_open(app, crate::palette::Mode::Chats)
+        || (crate::card::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Chats))
 }
 
 /// Shows a chat (Chats mode): loads its newest messages. Read receipts go with `read`.

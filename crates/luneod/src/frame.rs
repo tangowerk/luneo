@@ -170,9 +170,6 @@ struct TopView {
 /// Outputs that get a frame: KC's monitors (no agent test monitors) without a fullscreen window
 /// (a real fullscreen app gets the whole monitor, Q7).
 fn outputs(app: &App) -> Vec<String> {
-    if !app.core.config.desktop.frame {
-        return Vec::new();
-    }
     app.user_output_names().into_iter().filter(|o| !crate::wmc::fullscreen_on(&app.core.wm, o)).collect()
 }
 
@@ -383,6 +380,9 @@ fn top_view(app: &App, output: &str) -> TopView {
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
 /// the app's own name; the title goes small below.
 pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<String>) {
+    if let Some(id) = crate::pages::identity(w) {
+        return id;
+    }
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
@@ -474,11 +474,10 @@ fn send_keys(app: &mut App) {
 }
 
 fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
-    let own = std::process::id() as i32;
     // luneo-wm's order (places); windows it lists that luneod hasn't heard of yet wait.
     let order = app.core.wm.apps.clone();
     let wins: Vec<crate::wmc::Window> =
-        order.iter().filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && w.pid != own)).cloned().collect();
+        order.iter().filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && crate::pages::is_app_window(w))).cloned().collect();
     let focused = app.core.wm.focus.0;
     let mut out = Vec::new();
     for w in &wins {
@@ -875,5 +874,5 @@ pub fn state(app: &App) -> serde_json::Value {
             }
         }
     }
-    serde_json::json!({ "enabled": app.core.config.desktop.frame, "surfaces": surfaces, "apps": apps })
+    serde_json::json!({ "surfaces": surfaces, "apps": apps })
 }
