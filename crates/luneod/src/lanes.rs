@@ -1414,10 +1414,11 @@ mod tests {
         // Claude Code's proposal, kept to the session.
         let a = ask("Write", json!({}), json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));
         assert_eq!(rules_of(&always_updates(&a)), (vec![], true));
-        let a = ask("Bash", json!({ "command": "git commit -m x" }), json!([{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "git commit:*" }], "behavior": "allow", "destination": "localSettings" }]));
+        // The shape Claude Code 2026-12 sends (seen in a real run): "git commit *", for localSettings.
+        let a = ask("Bash", json!({ "command": "git commit -m x" }), json!([{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "git commit *" }], "behavior": "allow", "destination": "localSettings" }]));
         let u = always_updates(&a);
         assert_eq!(u[0]["destination"], "session");
-        assert_eq!(rules_of(&u), (vec!["Bash(git commit:*)".to_string()], false));
+        assert_eq!(rules_of(&u), (vec!["Bash(git commit *)".to_string()], false));
         // No proposal: the exact command, or the tool.
         let a = ask("Bash", json!({ "command": "wc -w hallo.txt" }), Json::Null);
         assert_eq!(rules_of(&always_updates(&a)).0, vec!["Bash(wc -w hallo.txt)".to_string()]);
