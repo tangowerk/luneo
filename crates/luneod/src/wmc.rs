@@ -237,6 +237,23 @@ pub fn view_on<'a>(st: &'a State, output: &str) -> Option<&'a Workspace> {
     st.workspaces.iter().find(|w| w.shown && w.output == output)
 }
 
+/// A window by id.
+pub fn window(st: &State, id: u32) -> Option<&Window> {
+    st.windows.iter().find(|w| w.id == id)
+}
+
+/// The apps a monitor shows side by side, left first (tiled ones; floating apps excluded).
+pub fn tiles(st: &State, output: &str) -> Vec<u32> {
+    let mut t: Vec<&Window> = st
+        .apps
+        .iter()
+        .filter_map(|id| window(st, *id))
+        .filter(|w| !w.floating && !w.hidden && w.workspace != 0 && st.workspaces.iter().any(|s| s.id == w.workspace && s.output == output))
+        .collect();
+    t.sort_by_key(|w| w.place.0);
+    t.iter().map(|w| w.id).collect()
+}
+
 /// An app's identity (v28 set_app_key): luneo-wm keeps its place by it.
 pub fn set_app_key(app: &App, id: u32, key: &str) {
     if let Some(wm) = &app.core.wm.wm {
@@ -728,6 +745,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::corners::wm_changed(app);
                 crate::frame::wm_changed(app);
+                crate::dualview::wm_changed(app);
                 crate::card::stage_changed(app);
                 crate::games::sync(app);
                 crate::stream::games_sync(app);

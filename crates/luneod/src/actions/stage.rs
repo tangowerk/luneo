@@ -44,7 +44,7 @@ fn app_of(st: &State, id: u32) -> Option<u32> {
 }
 
 fn win(st: &State, id: u32) -> Option<&Window> {
-    st.windows.iter().find(|w| w.id == id)
+    crate::wmc::window(st, id)
 }
 
 /// The monitor showing an app ("" when hidden).
@@ -53,17 +53,7 @@ fn monitor_of(st: &State, id: u32) -> String {
     st.workspaces.iter().find(|s| s.id == w.workspace).map(|s| s.output.clone()).unwrap_or_default()
 }
 
-/// The apps a monitor shows side by side, left first (tiled ones; floating apps excluded).
-fn tiles(st: &State, output: &str) -> Vec<u32> {
-    let mut t: Vec<&Window> = st
-        .apps
-        .iter()
-        .filter_map(|id| win(st, *id))
-        .filter(|w| !w.floating && !w.hidden && w.workspace != 0 && st.workspaces.iter().any(|s| s.id == w.workspace && s.output == output))
-        .collect();
-    t.sort_by_key(|w| w.place.0);
-    t.iter().map(|w| w.id).collect()
-}
+use crate::wmc::tiles;
 
 fn label(app: &mut App, id: u32) -> String {
     let st = &app.core.wm;

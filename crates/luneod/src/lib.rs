@@ -141,6 +141,7 @@ pub mod media;
 pub mod osd;
 pub mod palette;
 pub mod pages;
+pub mod dualview;
 pub mod card;
 pub mod chats;
 pub mod chatshrink;

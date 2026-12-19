@@ -114,6 +114,10 @@ pub enum Role {
     FrameList(String),
     /// A luneo app (B-199 2b, crate::pages): one panel page (Setup, Audio …) as an xdg toplevel.
     Page(String),
+    /// A dual view's ratio at its divider while it changes, on an output (B-199 3, crate::dualview).
+    DualTag(String),
+    /// The drop zone of an app dragged from the frame's list, over an output's app area.
+    DualDrop(String),
 }
 
 /// The shell role object of a surface.

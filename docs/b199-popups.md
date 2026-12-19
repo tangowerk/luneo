@@ -12,9 +12,10 @@
 ## No wallpaper
 - KC 2026-12-19: there is no classic background any more; the space shows apps, luneo apps and
   the start page. Themes stay (looked at again later).
-- `background.rs` draws one calm luneo surface per output from the theme colours (shader
-  backdrop: surface colour, a darker bottom, a faint accent glow). A theme switch crossfades
-  (`[background] fade_ms`, default 400); otherwise nothing is committed.
+- `background.rs` draws one luneo surface per output, flat in the frame's colour (KC: the luneo
+  frame covers the whole screen, apps have their place inside it; a first gradient with an accent
+  glow still read as a wallpaper). A theme switch crossfades (`[background] fade_ms`, default
+  400); otherwise nothing is committed.
 - Removed: the Backgrounds picker/app (`luneo panel backgrounds`, Super+Ctrl+W), image loading
   for backgrounds, the per-theme pick. The Themes app previews each theme as its luneo surface.
 - Retired keys: `[background] path`, `[background] enabled`.

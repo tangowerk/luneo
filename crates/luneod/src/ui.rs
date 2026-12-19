@@ -74,6 +74,7 @@ pub struct Ui {
     pub pal: palette::State,
     /// luneo apps (B-199 2b): pages as toplevels of their own.
     pub pages: crate::pages::State,
+    pub dual: crate::dualview::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
     pub setup: crate::setup::State,
@@ -174,6 +175,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Corner(..) => crate::corners::redraw(app, role),
         Role::FrameTop(_) | Role::FrameList(_) => crate::frame::redraw(app, role),
         Role::Page(_) => crate::pages::redraw(app, role),
+        Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -1016,6 +1018,7 @@ pub fn state(app: &App) -> serde_json::Value {
     json!({
         "panel": card::state(app),
         "pages": crate::pages::state(app),
+        "dual": crate::dualview::state(app),
         "search": palette::state(app),
         "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),

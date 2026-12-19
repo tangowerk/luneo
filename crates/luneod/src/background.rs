@@ -1,6 +1,6 @@
 //! The luneo surface (B-199, KC 2026-12-19: no wallpaper any more): one layer surface per output on
-//! the background layer showing a calm backdrop from the theme colours (shader, no file). A theme
-//! switch crossfades from the old colours; otherwise nothing is committed.
+//! the background layer in the frame's colour, so the frame covers the whole screen and the apps
+//! lie inside it. A theme switch crossfades from the old colour; otherwise nothing is committed.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -34,18 +34,11 @@ pub struct Bg {
     anim: Option<RegistrationToken>,
 }
 
-/// Backdrop colours for a theme.
+/// The surface's colours for a theme: flat, the frame's colour (KC 2026-12-19: the luneo frame
+/// covers the whole screen, apps have their place inside it; no picture, no gradient).
 pub fn procedural(t: &Theme) -> Proc {
     let base = Rgba(t.surface.0, t.surface.1, t.surface.2, 255);
-    let mix = |c: Rgba, o: Rgba, f: f32| {
-        let m = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * f).round() as u8;
-        Rgba(m(c.0, o.0), m(c.1, o.1), m(c.2, o.2), 255)
-    };
-    Proc {
-        top: mix(base, Rgba(255, 255, 255, 255), 0.05),
-        bottom: mix(base, Rgba(0, 0, 0, 255), 0.5),
-        glow: Rgba(t.accent.0, t.accent.1, t.accent.2, 34),
-    }
+    Proc { top: base, bottom: base, glow: Rgba(0, 0, 0, 0) }
 }
 
 pub fn expand(path: &str) -> PathBuf {
@@ -155,10 +148,10 @@ pub fn redraw(app: &mut App, role: &Role) {
     let ease = 1.0 - (1.0 - t) * (1.0 - t);
     app.present(role, |_, c, w, h| {
         if let Some(p) = prev {
-            c.backdrop(0.0, 0.0, w, h, p.top, p.bottom, p.glow);
+            c.rect(0.0, 0.0, w, h, p.top);
         }
         c.set_alpha(if prev.is_some() { ease } else { 1.0 });
-        c.backdrop(0.0, 0.0, w, h, cur.top, cur.bottom, cur.glow);
+        c.rect(0.0, 0.0, w, h, cur.top);
         c.set_alpha(1.0);
         Hits::default()
     });

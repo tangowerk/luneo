@@ -783,8 +783,24 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(r, x, y) if output_of(r).is_some() => {
             let out = output_of(r).unwrap_or_default().to_string();
-            if let Some(h) = hit_at(app, r, *x, *y) {
-                act(app, &out, h);
+            match hit_at(app, r, *x, *y) {
+                // An app shows on release: a press that moves on drags it into the app area
+                // (B-199 3, crate::dualview).
+                Some(FHit::App(id)) => crate::dualview::press(app, &out, id, *x, *y),
+                Some(h) => act(app, &out, h),
+                None => {}
+            }
+            true
+        }
+        Input::Motion(r @ Role::FrameList(o), x, y) => {
+            let o = o.clone();
+            let _ = r;
+            crate::dualview::motion(app, &o, *x, *y);
+            true
+        }
+        Input::Release(r, ..) if output_of(r).is_some() => {
+            if let Some((out, id)) = crate::dualview::release(app) {
+                act(app, &out, FHit::App(id));
             }
             true
         }

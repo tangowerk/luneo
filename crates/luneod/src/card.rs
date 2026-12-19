@@ -1026,7 +1026,7 @@ fn card_box(c: &mut Canvas, t: &Theme, g: &Geo, start: usize, hits: &mut Hits) {
         return;
     }
     if g.start {
-        // The start page: a calm veil over the luneo surface behind it (its picture shows through).
+        // The start page: the frame's colour, over the luneo surface of the same colour.
         let s = t.surface;
         c.under(start, |c| c.rect(g.x, g.y, g.w, g.h, Rgba(s.0, s.1, s.2, 150)));
         hits.push_under(g.x, g.y, g.w, g.h, Hit::Open);
