@@ -751,6 +751,21 @@ impl App {
         Some((x, y))
     }
 
+    /// What the frame's exclusive zones (B-199) take off an output: (width, height) in logical px.
+    pub fn frame_zone(&self, output: Option<&str>) -> (f32, f32) {
+        let Some(output) = output else { return (0.0, 0.0) };
+        let (mut w, mut h) = (0.0, 0.0);
+        for e in self.surfs.iter().filter(|e| e.exclusive > 0 && e.mapped && e.spec.output.as_deref() == Some(output)) {
+            let a = e.spec.anchor;
+            if a.contains(Anchor::LEFT) != a.contains(Anchor::RIGHT) {
+                w += e.exclusive as f32;
+            } else if a.contains(Anchor::TOP) != a.contains(Anchor::BOTTOM) {
+                h += e.exclusive as f32;
+            }
+        }
+        (w, h)
+    }
+
     /// Gives a layer surface an exclusive zone (B-199 frame: the windows keep out of it).
     pub fn set_exclusive_zone(&mut self, role: &Role, zone: i32) {
         let Some(i) = self.idx(role) else { return };

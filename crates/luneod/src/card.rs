@@ -149,8 +149,19 @@ fn surface_size(g: &Geo) -> (u32, u32) {
     ((g.w + 2.0 * g.x).ceil() as u32, (g.y + g.h + g.below).ceil() as u32)
 }
 
+/// The room the card has: the output without luneo's frame (B-199 S2: the panel lies in the card
+/// area, status line and app list stay beside it).
 fn out_size(app: &App, output: Option<&str>) -> (f32, f32) {
-    app.output_size(output).unwrap_or((1920.0, 1080.0))
+    let (w, h) = app.output_size(output).unwrap_or((1920.0, 1080.0));
+    let (zw, zh) = app.frame_zone(output);
+    (w - zw, h - zh)
+}
+
+/// The card and its catcher keep out of the frame's zones (0) when the frame is there, else they
+/// cover the whole output (-1).
+fn keep_out_of_frame(app: &mut App, role: Role, output: Option<&str>) {
+    let zone = if app.frame_zone(output) != (0.0, 0.0) { 0 } else { -1 };
+    app.set_exclusive_zone(&role, zone);
 }
 
 fn spec(app: &App, output: Option<String>) -> Spec {
@@ -228,11 +239,14 @@ pub fn open(app: &mut App, output: Option<String>) {
     }
     let s = spec(app, output.clone());
     app.place(Role::Card, s);
+    let o = app.ui.card.output.clone();
+    keep_out_of_frame(app, Role::Card, o.as_deref());
     // Shared mode needs no catcher: clicks beside the on-demand card reach the windows.
     if app.core.config.panel.shared {
         app.unmap(&Role::Catcher);
     } else {
         app.place(Role::Catcher, catcher_spec(output.clone()));
+        keep_out_of_frame(app, Role::Catcher, output.as_deref());
         // Its configure may come after the card's first frame: paint it whenever it is ready.
         app.ui.card.catcher_dirty = true;
     }
@@ -264,6 +278,8 @@ pub fn take_keyboard(app: &mut App) {
     app.unmap(&Role::Card);
     let sp = spec(app, app.ui.card.output.clone());
     app.place(Role::Card, sp);
+    let o = app.ui.card.output.clone();
+    keep_out_of_frame(app, Role::Card, o.as_deref());
     app.ui.card.phase = Phase::Pending;
 }
 
@@ -287,8 +303,10 @@ pub fn come_back(app: &mut App) {
     }
     let out = app.ui.card.output.clone();
     app.place(Role::Card, spec(app, out.clone()));
+    keep_out_of_frame(app, Role::Card, out.as_deref());
     if !app.core.config.panel.shared {
         app.place(Role::Catcher, catcher_spec(out.clone()));
+        keep_out_of_frame(app, Role::Catcher, out.as_deref());
         app.ui.card.catcher_dirty = true;
     }
     app.ui.card.phase = Phase::Pending;
@@ -334,6 +352,8 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         let mut sp = spec(app, app.ui.card.output.clone());
         sp.keyboard = KeyboardInteractivity::None;
         app.place(Role::Card, sp);
+        let o = app.ui.card.output.clone();
+        keep_out_of_frame(app, Role::Card, o.as_deref());
         app.ui.card.fading = Some(last);
             app.ui.card.phase = Phase::Leaving(app.anim_start());
         frame(app);
@@ -1702,6 +1722,8 @@ pub fn theme_changed(app: &mut App) {
     let s = spec(app, out);
     let same = app.surface_spec(&Role::Card) == Some(&s);
     app.place(Role::Card, s);
+    let o = app.ui.card.output.clone();
+    keep_out_of_frame(app, Role::Card, o.as_deref());
     if same {
         refresh(app);
     }

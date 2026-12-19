@@ -213,6 +213,11 @@ pub struct Wm {
     /// Keys of pressed bindings flagged release: (keycode, client, binding id, input device id);
     /// their release sends bind_released (v5, hold-to-talk).
     pub held_binds: Vec<crate::input::Held>,
+    /// A binding on the Super key itself waits for Super to go up alone (B-199 S2): its key code,
+    /// client, binding id and when it went down; any other key, button or wheel drops it.
+    pub super_tap: Option<(u32, usize, u32, std::time::Instant)>,
+    /// Super+wheel: the scroll not yet worth a step to the next / previous app.
+    pub super_wheel: f64,
     /// A running capture_next_key (v8, A-11, keycap.rs).
     pub keycap: Option<crate::keycap::Capture>,
     /// Desktop zoom (set_zoom v9, A-12, zoom.rs).
@@ -290,6 +295,8 @@ impl Wm {
             camera_dirty: false,
             suppressed: Vec::new(),
             held_binds: Vec::new(),
+            super_tap: None,
+            super_wheel: 0.0,
             keycap: None,
             zoom: Default::default(),
             vouts,

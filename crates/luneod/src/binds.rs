@@ -103,7 +103,7 @@ mod tests {
     #[test]
     fn defaults_parse() {
         let d = defaults().unwrap();
-        assert!(d.len() > 100, "{}", d.len());
+        assert!(d.len() > 50, "{}", d.len());
         assert!(d.iter().all(|b| b.get("keys").and_then(Value::as_str).is_some()));
         assert!(d.iter().any(|b| norm(b).as_deref() == Some("SUPER + RETURN")));
     }

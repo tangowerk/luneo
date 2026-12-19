@@ -166,15 +166,15 @@ desc = "Keyboard backlight next level"
 luneo = "kbd cycle"
 locked = true
 
-# --- Binds: windows, workspaces and monitors ---
+# --- Binds: apps (Super+1–9, Super+Tab, Super+D, Super+←/→ are luneo-wm's own: B-199) ---
 [[bind]]
 keys = "SUPER + W"
-desc = "Close window"
+desc = "Close the app"
 dsp = "window.close"
 
 [[bind]]
 keys = "SUPER + T"
-desc = "Toggle window floating/tiling"
+desc = "Float an app over its view, or back"
 dsp = "window.float"
 args = { action = "toggle" }
 
@@ -185,333 +185,57 @@ dsp = "window.fullscreen"
 args = { mode = "fullscreen" }
 
 [[bind]]
-keys = "SUPER + SHIFT + F"
-desc = "Pseudo full screen (the app goes fullscreen, the window keeps its place)"
-dsp = "window.fullscreen"
-args = { mode = "pseudo" }
-
-[[bind]]
-keys = "SUPER + H"
-desc = "Window headers: show or hide the bars of all windows"
-dsp = "window.headers"
-
-# Tile sizes (B-194): by key name, so they follow the layout (German: the - and + keys right of the letters).
-[[bind]]
 keys = "SUPER + minus"
-desc = "Window narrower"
+desc = "Dual view: the focused half narrower"
 dsp = "window.resize"
 args = { x = -80, y = 0, relative = true }
 repeating = true
 
 [[bind]]
 keys = "SUPER + plus"
-desc = "Window wider"
+desc = "Dual view: the focused half wider"
 dsp = "window.resize"
 args = { x = 80, y = 0, relative = true }
 repeating = true
 
 [[bind]]
-keys = "SUPER + SHIFT + minus"
-desc = "Window lower"
-dsp = "window.resize"
-args = { x = 0, y = -60, relative = true }
-repeating = true
-
-[[bind]]
-keys = "SUPER + SHIFT + plus"
-desc = "Window taller"
-dsp = "window.resize"
-args = { x = 0, y = 60, relative = true }
-repeating = true
-
-[[bind]]
-keys = "SUPER + LEFT"
-desc = "Focus on left window"
-dsp = "focus"
-args = { direction = "l" }
-
-[[bind]]
-keys = "SUPER + RIGHT"
-desc = "Focus on right window"
-dsp = "focus"
-args = { direction = "r" }
-
-[[bind]]
-keys = "SUPER + UP"
-desc = "Focus on above window"
-dsp = "focus"
-args = { direction = "u" }
-
-[[bind]]
-keys = "SUPER + DOWN"
-desc = "Focus on below window"
-dsp = "focus"
-args = { direction = "d" }
-
-# Workspaces 1-10 on the number row: the focused monitor's own in [desktop] workspace_mode = "monitor",
-# the shared workspaces 1-10 in "shared".
-[[bind]]
-keys = "SUPER + code:10"
-desc = "Switch to workspace 1"
-dsp = "luneo_workspace"
-args = { slot = 1 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:10"
-desc = "Move window to workspace 1"
-dsp = "luneo_workspace"
-args = { slot = 1, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:10"
-desc = "Move window silently to workspace 1"
-dsp = "luneo_workspace"
-args = { slot = 1, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:11"
-desc = "Switch to workspace 2"
-dsp = "luneo_workspace"
-args = { slot = 2 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:11"
-desc = "Move window to workspace 2"
-dsp = "luneo_workspace"
-args = { slot = 2, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:11"
-desc = "Move window silently to workspace 2"
-dsp = "luneo_workspace"
-args = { slot = 2, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:12"
-desc = "Switch to workspace 3"
-dsp = "luneo_workspace"
-args = { slot = 3 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:12"
-desc = "Move window to workspace 3"
-dsp = "luneo_workspace"
-args = { slot = 3, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:12"
-desc = "Move window silently to workspace 3"
-dsp = "luneo_workspace"
-args = { slot = 3, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:13"
-desc = "Switch to workspace 4"
-dsp = "luneo_workspace"
-args = { slot = 4 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:13"
-desc = "Move window to workspace 4"
-dsp = "luneo_workspace"
-args = { slot = 4, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:13"
-desc = "Move window silently to workspace 4"
-dsp = "luneo_workspace"
-args = { slot = 4, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:14"
-desc = "Switch to workspace 5"
-dsp = "luneo_workspace"
-args = { slot = 5 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:14"
-desc = "Move window to workspace 5"
-dsp = "luneo_workspace"
-args = { slot = 5, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:14"
-desc = "Move window silently to workspace 5"
-dsp = "luneo_workspace"
-args = { slot = 5, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:15"
-desc = "Switch to workspace 6"
-dsp = "luneo_workspace"
-args = { slot = 6 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:15"
-desc = "Move window to workspace 6"
-dsp = "luneo_workspace"
-args = { slot = 6, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:15"
-desc = "Move window silently to workspace 6"
-dsp = "luneo_workspace"
-args = { slot = 6, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:16"
-desc = "Switch to workspace 7"
-dsp = "luneo_workspace"
-args = { slot = 7 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:16"
-desc = "Move window to workspace 7"
-dsp = "luneo_workspace"
-args = { slot = 7, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:16"
-desc = "Move window silently to workspace 7"
-dsp = "luneo_workspace"
-args = { slot = 7, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:17"
-desc = "Switch to workspace 8"
-dsp = "luneo_workspace"
-args = { slot = 8 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:17"
-desc = "Move window to workspace 8"
-dsp = "luneo_workspace"
-args = { slot = 8, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:17"
-desc = "Move window silently to workspace 8"
-dsp = "luneo_workspace"
-args = { slot = 8, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:18"
-desc = "Switch to workspace 9"
-dsp = "luneo_workspace"
-args = { slot = 9 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:18"
-desc = "Move window to workspace 9"
-dsp = "luneo_workspace"
-args = { slot = 9, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:18"
-desc = "Move window silently to workspace 9"
-dsp = "luneo_workspace"
-args = { slot = 9, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + code:19"
-desc = "Switch to workspace 10"
-dsp = "luneo_workspace"
-args = { slot = 10 }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:19"
-desc = "Move window to workspace 10"
-dsp = "luneo_workspace"
-args = { slot = 10, move = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + ALT + code:19"
-desc = "Move window silently to workspace 10"
-dsp = "luneo_workspace"
-args = { slot = 10, move = true, follow = false }
-
-[[bind]]
-keys = "SUPER + TAB"
-desc = "Next workspace"
-dsp = "focus"
-args = { workspace = "m+1" }
-
-[[bind]]
-keys = "SUPER + SHIFT + TAB"
-desc = "Previous workspace"
-dsp = "focus"
-args = { workspace = "m-1" }
-
-[[bind]]
-keys = "SUPER + SHIFT + LEFT"
-desc = "Swap window to the left"
-dsp = "window.swap"
-args = { direction = "l" }
-
-[[bind]]
-keys = "SUPER + SHIFT + RIGHT"
-desc = "Swap window to the right"
-dsp = "window.swap"
-args = { direction = "r" }
-
-[[bind]]
-keys = "SUPER + SHIFT + UP"
-desc = "Swap window up"
-dsp = "window.swap"
-args = { direction = "u" }
-
-[[bind]]
-keys = "SUPER + SHIFT + DOWN"
-desc = "Swap window down"
-dsp = "window.swap"
-args = { direction = "d" }
-
-# Window cycling: two binds per key, run in this order (backwards lowers the window it leaves).
-[[bind]]
 keys = "ALT + TAB"
-desc = "Focus on next window"
+desc = "Next app by use"
 dsp = "window.cycle_next"
 
 [[bind]]
 keys = "ALT + SHIFT + TAB"
-desc = "Focus on previous window"
+desc = "Previous app by use"
 dsp = "window.cycle_next"
 args = { next = false }
 
 [[bind]]
-keys = "SUPER + mouse_down"
-desc = "Scroll active workspace forward"
-dsp = "focus"
-args = { workspace = "m+1" }
-
-[[bind]]
-keys = "SUPER + mouse_up"
-desc = "Scroll active workspace backward"
-dsp = "focus"
-args = { workspace = "m-1" }
-
-[[bind]]
 keys = "SUPER + mouse:272"
-desc = "Move window"
+desc = "Move a floating app; drag a tile onto the other half or monitor"
 dsp = "window.drag"
 mouse = true
 
 [[bind]]
 keys = "SUPER + mouse:273"
-desc = "Resize window"
+desc = "Resize a floating app"
 dsp = "window.resize"
 mouse = true
 
 # --- Binds: luneo surfaces, system, capture and apps ---
 [[bind]]
-keys = "SUPER + SPACE"
-desc = "Panel"
+keys = "Super_L"
+desc = "Super alone: the panel"
 luneo = "panel"
 
 [[bind]]
-keys = "SUPER + M"
-desc = "Minimize window"
-luneo = "minimize"
+keys = "Super_R"
+desc = "Super alone: the panel"
+luneo = "panel"
+
+[[bind]]
+keys = "SUPER + SPACE"
+desc = "Panel"
+luneo = "panel"
 
 [[bind]]
 keys = "SUPER + SHIFT + M"

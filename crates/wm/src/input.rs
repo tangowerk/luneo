@@ -205,8 +205,15 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
     // Read before the filter runs (it holds the keyboard).
     let on_layer = wm.keyboard_on_layer();
     let inhibit = crate::constraints::inhibit(wm);
+    let mut tapped = None;
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
         if state == KeyState::Released {
+            // Super went up alone, soon enough: its binding runs (the release still reaches clients).
+            if let Some((c, client, id, at)) = wm.super_tap.take() {
+                if c == code && at.elapsed() < TAP {
+                    tapped = Some(Action::Bind(client, id));
+                }
+            }
             // A hold-to-talk binding: its client hears the key go up (whatever came between).
             if let Some(i) = wm.held_binds.iter().position(|h| h.code == code) {
                 let h = wm.held_binds.remove(i);
@@ -224,6 +231,12 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             | (mods.logo as u32 * MOD_SUPER);
         let raw = sym.modified_sym().raw();
         let base = sym.raw_latin_sym_or_raw_current_sym().map_or(raw, |k| k.raw());
+        // A binding on Super itself waits for its release (`super_tap`); any other key drops it.
+        wm.super_tap = None;
+        if !locked && (raw == keysyms::KEY_Super_L || raw == keysyms::KEY_Super_R) && m & !MOD_SUPER == 0 && !held_back(inhibit, m) {
+            wm.super_tap = tap_bind(&binds, raw).map(|(c, id)| (code, c, id, std::time::Instant::now()));
+            return FilterResult::Forward;
+        }
         // Ctrl+Alt+Fn: another virtual terminal (DRM session only).
         if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&raw) {
             wm.suppressed.push(code);
@@ -263,7 +276,36 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
     let m = keyboard.modifier_state();
     let held = (m.shift as u32 * MOD_SHIFT) | (m.ctrl as u32 * MOD_CTRL) | (m.alt as u32 * MOD_ALT) | (m.logo as u32 * MOD_SUPER);
     crate::proto::mods_held(wm, held | wm.test_mods);
-    run(wm, action);
+    run(wm, action.or(tapped));
+}
+
+/// Super+wheel (B-199 T9): the next / previous app in the list, one notch (15) a step; the scroll
+/// goes to no client. Not while locked or while the focus inhibits Super combinations.
+fn super_wheel(wm: &mut Wm, frame: &AxisFrame) -> bool {
+    let inhibit = crate::constraints::inhibit(wm);
+    if wm.lock.locked || wm.mods_held != MOD_SUPER || held_back(inhibit, MOD_SUPER) {
+        wm.super_wheel = 0.0;
+        return false;
+    }
+    let v = frame.axis.1;
+    if v == 0.0 {
+        return true;
+    }
+    wm.super_wheel += v;
+    while wm.super_wheel.abs() >= 15.0 {
+        let down = wm.super_wheel > 0.0;
+        wm.super_wheel -= 15f64.copysign(wm.super_wheel);
+        wm.go(if down { "next" } else { "prev" });
+    }
+    true
+}
+
+/// How long Super may be held for a tap.
+const TAP: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// A client's binding on the Super key itself (with or without the Super modifier).
+fn tap_bind(binds: &[(usize, Bind)], raw: u32) -> Option<(usize, u32)> {
+    binds.iter().find(|(_, b)| b.keysym == raw && b.mods & !MOD_SUPER == 0).map(|(c, b)| (*c, b.id))
 }
 
 /// A pressed binding flagged release: its key, the client that bound it, the binding's id and the
@@ -609,6 +651,7 @@ pub fn pointer_to_held(wm: &mut Wm, global: Point<f64, Logical>, focus: Under, t
 }
 
 pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
+    wm.super_tap = None;
     if wm.lock.locked {
         let pointer = wm.seat.get_pointer().expect("seat pointer");
         let serial = SERIAL_COUNTER.next_serial();
@@ -662,6 +705,10 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
 }
 
 pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
+    wm.super_tap = None;
+    if super_wheel(wm, &frame) {
+        return;
+    }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     pointer.axis(wm, frame);
     pointer.frame(wm);
@@ -746,6 +793,14 @@ mod tests {
 
     fn bind(id: u32, mods: u32, keysym: u32, keycode: u32, locked: bool) -> (usize, Bind) {
         (0, Bind { id, mods, keysym, keycode, locked, always: false, lock: false, release: false })
+    }
+
+    #[test]
+    fn a_tap_binding_is_one_on_super_itself() {
+        let binds = [bind(1, MOD_SUPER, 0x64, 0, false), bind(2, 0, keysyms::KEY_Super_L, 0, false), bind(3, MOD_CTRL, keysyms::KEY_Super_R, 0, false)];
+        assert_eq!(tap_bind(&binds, keysyms::KEY_Super_L), Some((0, 2)));
+        // With another modifier it is no tap.
+        assert_eq!(tap_bind(&binds, keysyms::KEY_Super_R), None);
     }
 
     #[test]
