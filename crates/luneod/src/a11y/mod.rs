@@ -177,7 +177,11 @@ fn window(app: &App, addr: Option<&str>) -> Result<(Win, crate::wintypes::Client
     let clients = crate::capture::wmlayout::clients(app);
     let active = crate::capture::wmlayout::active_window(app);
     let c = match addr {
-        Some(a) => clients.into_iter().find(|c| c.address == a).ok_or_else(|| format!("no window {a}"))?,
+        Some(a) => clients
+            .into_iter()
+            .find(|c| c.address == a)
+            .or_else(|| crate::capture::wmlayout::test_client(app, a))
+            .ok_or_else(|| format!("no window {a}"))?,
         None => {
             let a = active.clone().ok_or("no focused window: give `window` (address from desktop_state)")?;
             clients.into_iter().find(|c| c.address == a).ok_or("the focused window is gone")?
@@ -466,9 +470,15 @@ fn ocr_fallback(app: &mut App, addr: &str, reply: Reply) {
         "{} {:?} ({}) has no accessibility tree (the app isn't on the accessibility bus); OCR text lines with boxes relative to the window (use them with `window` in the mouse tools):\n",
         c.class, c.title, c.address
     );
+    // A test monitor's window fills it (B-194): grab the monitor.
+    let src = if crate::capture::testmon::is_test(&c.output) {
+        crate::capture::wl::Source::Output(c.output.clone())
+    } else {
+        crate::capture::wl::Source::Window(c.stable_id.clone())
+    };
     crate::capture::wl::grab(
         app,
-        crate::capture::wl::Source::Window(c.stable_id.clone()),
+        src,
         false,
         Box::new(move |app: &mut App, r| match r {
             Ok(shot) => {

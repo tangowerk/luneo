@@ -848,6 +848,28 @@ impl Workspaces {
         }
     }
 
+    /// A tiled window's tile grows by `d` px (negative: shrinks) through the divider it has a
+    /// neighbour at: its right or bottom edge, else its left or top one (luneo_wm_v1 grow_window,
+    /// B-194). Each axis on its own; returns whether the window's rectangle changed.
+    pub fn grow_tile(&mut self, win: u32, d: (f64, f64), min: (f64, f64)) -> bool {
+        let Some(before) = self.rect(win) else { return false };
+        for (axis, by) in [(0, d.0), (1, d.1)] {
+            if by == 0.0 {
+                continue;
+            }
+            for sign in [1, -1] {
+                let Some(start) = self.resize_start(win) else { return false };
+                let r0 = self.rect(win);
+                let (edges, dd) = if axis == 0 { ((sign, 0), (sign as f64 * by, 0.0)) } else { ((0, sign), (0.0, sign as f64 * by)) };
+                self.resize_tile(win, &start, edges, dd, min);
+                if self.rect(win) != r0 {
+                    break;
+                }
+            }
+        }
+        self.rect(win) != Some(before)
+    }
+
     /// What a resize drag starts from (`resize_tile`).
     pub fn resize_start(&self, win: u32) -> Option<Resize> {
         let w = self.list.iter().find(|w| w.tiled(win))?;
@@ -1118,6 +1140,27 @@ mod tests {
         assert!((s.get(id).unwrap().master - 0.75).abs() < 1e-9);
         assert!(s.reset_split(id));
         assert!(!s.reset_split(id));
+    }
+
+    #[test]
+    fn grow_tile_uses_the_divider_with_a_neighbour() {
+        let (mut s, id) = ws(3);
+        // The master grows to the right, a stack window through its left edge (master shrinks).
+        let w0 = s.rect(1).unwrap().w;
+        assert!(s.grow_tile(1, (100.0, 0.0), (100.0, 100.0)));
+        assert!((s.rect(1).unwrap().w - w0 - 100.0).abs() < 1.0);
+        let m = s.get(id).unwrap().master;
+        assert!(s.grow_tile(2, (50.0, 0.0), (100.0, 100.0)));
+        assert!(s.get(id).unwrap().master < m);
+        // The last stack window grows in height through its top edge, the first through its bottom.
+        let h3 = s.rect(3).unwrap().h;
+        assert!(s.grow_tile(3, (0.0, 80.0), (100.0, 100.0)));
+        assert!((s.rect(3).unwrap().h - h3 - 80.0).abs() < 1.0);
+        let h2 = s.rect(2).unwrap().h;
+        assert!(s.grow_tile(2, (0.0, -40.0), (100.0, 100.0)));
+        assert!((s.rect(2).unwrap().h - h2 + 40.0).abs() < 1.0);
+        // The master has no neighbour above or below.
+        assert!(!s.grow_tile(1, (0.0, 50.0), (100.0, 100.0)));
     }
 
     #[test]

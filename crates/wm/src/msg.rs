@@ -43,6 +43,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
   layout WS master|grid|dwindle|columns|next   a workspace's layout (WS 0: the active monitor's)
   reset-layout WS       the workspace's dividers back to the default (WS 0: the active monitor's)
+  grow WIN DX DY        a tiled window's tile DX, DY px bigger (negative: smaller; WIN 0: the focused one)
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (px of the screen layout: outputs side by side)
@@ -382,6 +383,13 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::SuperHeld { held } => format!("{{\"event\":\"super_held\",\"held\":{held}}}"),
             E::ModsHeld { mods } => format!("{{\"event\":\"mods_held\",\"mods\":{mods}}}"),
             E::Latency { section, data } => format!("{{\"event\":\"latency\",\"section\":{section},\"data\":{data}}}"),
+            E::TestWindow { id, output, app_id, title, pid } => format!(
+                "{{\"event\":\"test_window\",\"id\":{id},\"output\":{},\"app_id\":{},\"title\":{},\"pid\":{pid}}}",
+                esc(output),
+                esc(app_id),
+                esc(title)
+            ),
+            E::TestWindowClosed { id } => format!("{{\"event\":\"test_window_closed\",\"id\":{id}}}"),
             E::Done => String::new(),
         };
         match event {
@@ -450,6 +458,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 st.cards.push((output, workspace, x, y, width, height, flags));
             }
             E::BindPressed { .. } | E::BindReleased { .. } => st.bind_events.push(line.clone()),
+            E::TestWindow { .. } | E::TestWindowClosed { .. } => {}
             E::Done => {
                 if st.watch {
                     for l in st.batch.drain(..) {
@@ -650,6 +659,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "move-to" => wm.move_window_to(num(a(1))?, num(a(2))?, a(3).is_some_and(|f| f == "follow") as u32),
         "show" => wm.show_workspace(num(a(1))?),
         "name" => wm.name_workspace(num(a(1))?, a(2).ok_or("missing name")?.clone()),
+        "grow" => wm.grow_window(num(a(1))?, num(a(2))?, num(a(3))?),
         "reset-layout" => wm.reset_layout(num(a(1))?),
         "go" => wm.go(a(1).ok_or("missing target")?.clone()),
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),

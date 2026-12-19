@@ -79,6 +79,9 @@ pub struct VOut {
     /// pidfd watches of session claims' leaders: pid, start time, event source.
     watches: Vec<(i32, u64, smithay::reexports::calloop::RegistrationToken)>,
     pub windows: Vec<Window>,
+    /// What its creator was told of each window (luneo_wm_v1 test_window, v27), in the order of
+    /// `windows`.
+    meta: Vec<Meta>,
     /// Its test seat (A-14, tseat.rs; None when seat names can't be read).
     pub seat: Option<smithay::input::Seat<Wm>>,
     /// Its test seat's id (0: none): clients are tagged with it, not with the output's name, so a
@@ -91,6 +94,47 @@ pub struct VOut {
     pub mapped_layers: Vec<WlSurface>,
     /// Its mapped top/overlay layer surfaces that want the keyboard (tseat::refocus).
     pub focusable_layers: Vec<WlSurface>,
+}
+
+/// A window of a virtual output as its creator knows it (test_window, B-194).
+#[derive(Clone, PartialEq)]
+struct Meta {
+    id: u32,
+    app_id: String,
+    title: String,
+    pid: i32,
+}
+
+/// A toplevel's app id and title.
+fn names(window: &Window) -> (String, String) {
+    let Some(t) = window.toplevel() else { return Default::default() };
+    with_states(t.wl_surface(), |s| {
+        s.data_map.get::<XdgToplevelSurfaceData>().map(|d| {
+            let d = d.lock().unwrap();
+            (d.app_id.clone().unwrap_or_default(), d.title.clone().unwrap_or_default())
+        })
+    })
+    .unwrap_or_default()
+}
+
+/// Tells the output's creator about a window there (test_window + done).
+fn send_meta(wm: &Wm, owner: &ObjectId, output: &str, m: &Meta) {
+    if let Some(c) = wm.proto.clients.iter().find(|c| c.res.id() == *owner && c.res.version() >= 27) {
+        c.res.test_window(m.id, output.to_string(), m.app_id.clone(), m.title.clone(), m.pid);
+        c.res.done();
+    }
+}
+
+fn send_closed(wm: &Wm, owner: &ObjectId, id: u32) {
+    if let Some(c) = wm.proto.clients.iter().find(|c| c.res.id() == *owner && c.res.version() >= 27) {
+        c.res.test_window_closed(id);
+        c.res.done();
+    }
+}
+
+/// The window of a virtual output with this id (close_window, B-194).
+pub fn window_by_id(wm: &Wm, id: u32) -> Option<Window> {
+    wm.vouts.outs.iter().find_map(|v| v.meta.iter().position(|m| m.id == id).map(|p| v.windows[p].clone()))
 }
 
 #[derive(Default)]
@@ -271,6 +315,7 @@ pub fn create(
         inherited: Vec::new(),
         watches: Vec::new(),
         windows: Vec::new(),
+        meta: Vec::new(),
         seat,
         seat_id: seat_id.unwrap_or(0),
         pointer: Point::default(),
@@ -433,6 +478,9 @@ pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
 fn drop_at(wm: &mut Wm, i: usize) {
     let mut v = wm.vouts.outs.remove(i);
     eprintln!("luneo-wm: virtual output {} removed ({} window(s) asked to close)", v.output.name(), v.windows.len());
+    for m in v.meta.drain(..) {
+        send_closed(wm, &v.owner, m.id);
+    }
     for w in v.windows.drain(..) {
         if let Some(t) = w.toplevel() {
             v.output.leave(t.wl_surface());
@@ -516,7 +564,11 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     });
     toplevel.send_configure();
     output.enter(toplevel.wl_surface());
+    let (app_id, title) = names(&win.window);
+    let m = Meta { id: win.id, app_id, title, pid: client_pid };
     wm.vouts.outs[i].windows.push(win.window);
+    wm.vouts.outs[i].meta.push(m.clone());
+    send_meta(wm, &wm.vouts.outs[i].owner, &output.name(), &m);
     wm.send_scale(toplevel.wl_surface());
     crate::tseat::refocus(wm, i);
     true
@@ -692,8 +744,21 @@ pub fn orphaned(wm: &Wm, root: &WlSurface) -> bool {
 /// tick soon (an orphan only `on_commit`).
 pub fn committed(wm: &mut Wm, root: &WlSurface) {
     let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
-    if let Some(w) = wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).find(|w| is(w)) {
-        w.on_commit();
+    let at = wm.vouts.outs.iter().enumerate().find_map(|(i, v)| v.windows.iter().position(is).map(|p| (i, p)));
+    if let Some((i, p)) = at {
+        let v = &mut wm.vouts.outs[i];
+        v.windows[p].on_commit();
+        // A new title or app id: its creator hears it.
+        let (app_id, title) = names(&v.windows[p]);
+        let changed = v.meta.get_mut(p).filter(|m| m.app_id != app_id || m.title != title).map(|m| {
+            m.app_id = app_id;
+            m.title = title;
+            m.clone()
+        });
+        if let Some(m) = changed {
+            let (owner, name) = (v.owner.clone(), v.output.name());
+            send_meta(wm, &owner, &name, &m);
+        }
         tick_soon(wm);
     } else if let Some(w) = wm.vouts.orphans.iter().find(|w| is(w)) {
         w.on_commit();
@@ -717,6 +782,10 @@ pub fn destroyed(wm: &mut Wm, surface: &smithay::wayland::shell::xdg::ToplevelSu
     for i in 0..wm.vouts.outs.len() {
         if let Some(p) = wm.vouts.outs[i].windows.iter().position(is) {
             wm.vouts.outs[i].windows.remove(p);
+            if p < wm.vouts.outs[i].meta.len() {
+                let m = wm.vouts.outs[i].meta.remove(p);
+                send_closed(wm, &wm.vouts.outs[i].owner, m.id);
+            }
             crate::tseat::refocus(wm, i);
             return true;
         }

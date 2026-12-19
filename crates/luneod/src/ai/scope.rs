@@ -129,7 +129,7 @@ impl Scope {
     pub fn sees(&self, app: &App, w: &Window) -> bool {
         match self {
             Scope::Read | Scope::Desktop => true,
-            // luneo-wm doesn't list a test monitor's windows to luneod (testwm::describe).
+            // Its test monitor's windows are in no window list (own_test_window, B-194).
             Scope::TestMonitor => false,
             Scope::App(a) => {
                 &w.app_id == a || app.core.wm.windows.iter().any(|o| &o.app_id == a && descends(w.pid, o.pid))
@@ -154,6 +154,12 @@ impl Scope {
     pub fn whole_view(&self) -> bool {
         matches!(self, Scope::Read | Scope::Desktop)
     }
+}
+
+/// Whether `addr` is a window on the agent's own test monitor (B-194).
+pub fn own_test_window(app: &App, client: u64, addr: &str) -> bool {
+    let Some(m) = crate::capture::testmon::of_client(app, client) else { return false };
+    app.core.wm.test_windows.iter().any(|t| t.output == m.name && crate::wmc::addr(t.id) == addr)
 }
 
 /// luneo-wm's window by address `0x…`.
@@ -236,19 +242,31 @@ pub fn check(app: &App, client: u64, scope: &Scope, tool: &str, args: &Json) -> 
         Scope::TestMonitor => {
             let own = crate::capture::testmon::of_client(app, client).map(|m| m.name.clone());
             let mine = |o: Option<&str>| o.is_some() && o == own.as_deref();
+            // A window on its test monitor (luneo_wm_v1 v27 test_window, B-194).
+            let mine_win = |w: Option<&str>| w.is_some_and(|w| own_test_window(app, client, w));
             if tool == crate::capture::testmon::TOOL || crate::capture::control::is_tool(tool) {
                 return Ok(());
             }
             if PLACE_TOOLS.contains(&tool) {
                 let target = args["target"].as_str().unwrap_or(if args["window"].is_string() { "window" } else { "monitor" });
-                if target == "monitor" && mine(args["output"].as_str()) {
+                if target == "monitor" && mine(args["output"].as_str()) || target == "window" && mine_win(args["window"].as_str()) {
                     return Ok(());
                 }
                 return refuse(app, scope, tool, "works on your test monitor only: pass output=<its name> (test_monitor status)");
             }
             if IMAGE_TOOLS.contains(&tool) {
-                return image_ok(app, args, |src| matches!(src, crate::capture::agent::Src::Output(n) if mine(Some(n))))
-                    .or_else(|e| refuse(app, scope, tool, &e));
+                return image_ok(app, args, |src| match src {
+                    crate::capture::agent::Src::Output(n) => mine(Some(n)),
+                    crate::capture::agent::Src::Window(w) => mine_win(Some(w)),
+                })
+                .or_else(|e| refuse(app, scope, tool, &e));
+            }
+            if matches!(tool, "window_tree" | "window_find" | "window_act" | "window_close") {
+                let w = args["window"].as_str().or_else(|| args["address"].as_str());
+                if mine_win(w) {
+                    return Ok(());
+                }
+                return refuse(app, scope, tool, "works on your test monitor's windows only: pass window=<address> (desktop_state lists them)");
             }
             if tool == "exec" {
                 let ws = match &args["workspace"] {

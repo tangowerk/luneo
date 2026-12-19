@@ -165,7 +165,27 @@ fn clip(at: (i64, i64), size: (i64, i64), o: &Out) -> Option<(i64, i64, i64, i64
 
 /// One window by address, in layout coordinates.
 pub fn client(app: &App, addr: &str) -> Option<Client> {
-    clients(app).into_iter().find(|c| c.address == addr)
+    clients(app).into_iter().find(|c| c.address == addr).or_else(|| test_client(app, addr))
+}
+
+/// A window on one of luneod's test monitors (luneo_wm_v1 v27, B-194) as a client: it fills its
+/// monitor, which lies outside the person's layout. Only lookups by address find it; window
+/// lists (overview, windows on screen) stay the person's.
+pub fn test_client(app: &App, addr: &str) -> Option<Client> {
+    let t = app.core.wm.test_windows.iter().find(|t| crate::wmc::addr(t.id) == addr)?;
+    let o = super::output_named(app, &t.output)?;
+    let (x, y, w, h) = (o.x as i64, o.y as i64, o.w as i64, o.h as i64);
+    let mut c = empty(t.id);
+    c.class = t.app_id.clone();
+    c.title = t.title.clone();
+    c.workspace = crate::wintypes::WsRef::none();
+    c.mapped = true;
+    c.pid = t.pid as i64;
+    c.at = (x, y);
+    c.size = (w, h);
+    c.hidden = false;
+    c.output = t.output.clone();
+    Some(c)
 }
 
 /// Whether a window is on screen now (a camera shows it).

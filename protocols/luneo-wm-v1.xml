@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="26">
+  <interface name="luneo_wm_v1" version="27">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -837,6 +837,37 @@
       </description>
       <arg name="section" type="uint"/>
       <arg name="data" type="string"/>
+    </event>
+
+    <request name="grow_window" since="27">
+      <description summary="a tiled window's tile bigger or smaller (B-194)">
+        The tile grows by dx, dy logical px (negative: shrinks) through the divider it shares
+        with a neighbour: its right or bottom edge, else its left or top one (the master's width,
+        a stack window's height, a grid's or dwindle's dividers, a column's width). An axis
+        without a neighbour does nothing; floating windows don't change. window 0: the focused one.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="dx" type="int"/>
+      <arg name="dy" type="int"/>
+    </request>
+
+    <event name="test_window" since="27">
+      <description summary="a window on a virtual output appeared or changed (B-194)">
+        Sent only to the client that created the virtual output (output: its name), for each
+        window there when it appears and when its app id or title changes, followed by done.
+        Such windows are in no window event; id is a window id like theirs (close_window takes
+        it). Every window there fills the output.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="output" type="string"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="pid" type="int"/>
+    </event>
+
+    <event name="test_window_closed" since="27">
+      <description summary="a window of a virtual output went away (its output removed too)"/>
+      <arg name="id" type="uint"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

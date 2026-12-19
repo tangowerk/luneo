@@ -384,10 +384,18 @@ pub type Reply = Box<dyn FnOnce(&mut App, Result<(String, Vec<String>), String>)
 
 /// Runs an image tool; `reply` gets the result (now or later).
 pub fn call(app: &mut App, tool: &str, args: Json, reply: Reply) {
-    let a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
+    let mut a: Args = match serde_json::from_value(if args.is_null() { json!({}) } else { args }) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
+    // A window on a test monitor (B-194) fills it: its picture is the monitor's.
+    if let Some(t) = a.window.as_deref().and_then(|w| app.core.wm.test_windows.iter().find(|t| crate::wmc::addr(t.id) == w)) {
+        a.output = Some(t.output.clone());
+        a.window = None;
+        if a.target.as_deref() == Some("window") {
+            a.target = Some("monitor".into());
+        }
+    }
     if let Some(why) = super::control::blocked(app, false) {
         return reply(app, Err(format!("not shown: {why}")));
     }
@@ -733,6 +741,10 @@ fn ocr(app: &mut App, a: Args, reply: Reply) {
 
 /// The capture source of a window by address.
 fn window_source(app: &App, addr: &str) -> Result<Source, String> {
+    // A test monitor's window fills it (B-194).
+    if let Some(t) = app.core.wm.test_windows.iter().find(|t| crate::wmc::addr(t.id) == addr) {
+        return Ok(Source::Output(t.output.clone()));
+    }
     let c = super::wmlayout::clients(app).into_iter().find(|c| c.address == addr).ok_or_else(|| format!("no window {addr}"))?;
     Ok(Source::Window(c.stable_id))
 }

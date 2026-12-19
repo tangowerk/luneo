@@ -425,10 +425,11 @@ pub fn call(app: &mut App, client: Option<u64>, tool: &str, args: Json, reply: R
         reply(app, r)
     });
     let raw = if args.is_null() { json!({}) } else { args };
-    let a: In = match serde_json::from_value(raw.clone()) {
+    let mut a: In = match serde_json::from_value(raw.clone()) {
         Ok(a) => a,
         Err(e) => return reply(app, Err(e.to_string())),
     };
+    test_window_keys(app, tool, &mut a);
     if tool == WAIT {
         return wait(app, a, reply);
     }
@@ -468,6 +469,20 @@ pub fn call(app: &mut App, client: Option<u64>, tool: &str, args: Json, reply: R
         });
     }
     go(app, tool, a, false, reply)
+}
+
+/// Keys for a window on a test monitor (B-194) go to that monitor's own seat, like keys with its
+/// name as output: they reach its window with the keyboard focus there (the newest, or the one
+/// clicked last).
+fn test_window_keys(app: &App, tool: &str, a: &mut In) {
+    if !matches!(tool, KEY | TYPE | KEY_DOWN) || a.output.is_some() {
+        return;
+    }
+    let Some(w) = a.window.as_deref() else { return };
+    if let Some(t) = app.core.wm.test_windows.iter().find(|t| crate::wmc::addr(t.id) == w) {
+        a.output = Some(t.output.clone());
+        a.window = None;
+    }
 }
 
 /// Whether a call's input lands on the virtual test monitor: keys for a window there, pointer
@@ -1304,7 +1319,8 @@ pub struct Landing {
 }
 
 pub fn landing(app: &App, client: u64, tool: &str, args: &Json) -> Result<Landing, String> {
-    let a: In = serde_json::from_value(if args.is_null() { json!({}) } else { args.clone() }).map_err(|e| e.to_string())?;
+    let mut a: In = serde_json::from_value(if args.is_null() { json!({}) } else { args.clone() }).map_err(|e| e.to_string())?;
+    test_window_keys(app, tool, &mut a);
     let release = matches!(tool, KEY_UP | MOUSE_UP | WAIT);
     let test = if release { None } else { vout::target(app, Some(client), tool, &a)? };
     let mut wins = Vec::new();

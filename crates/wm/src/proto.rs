@@ -74,8 +74,8 @@ pub struct Bound {
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
-/// v26 latency counters, B-197).
-pub const VERSION: u32 = 26;
+/// v26 latency counters, B-197; v27 grow_window and test windows, B-194).
+pub const VERSION: u32 = 27;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -455,7 +455,13 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::CloseWindow { window } => {
                 if let Some(w) = wm.win(window) {
                     crate::xwm::close(&w.window);
+                } else if let Some(t) = crate::vout::window_by_id(wm, window).and_then(|w| w.toplevel().cloned()) {
+                    t.send_close();
                 }
+            }
+            R::GrowWindow { window, dx, dy } => {
+                let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
+                wm.grow_window(id, dx, dy);
             }
             R::MoveWindow { window, workspace } => {
                 if wm.rule_keeps_ws(window) {

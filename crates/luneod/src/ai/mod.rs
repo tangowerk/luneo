@@ -431,7 +431,7 @@ pub enum View<'a> {
 /// desktop_state for an external agent's connection.
 pub fn desktop_state_view(app: &App, all_settings: bool, view: &View, client: u64) -> String {
     match view {
-        View::Full => desktop_state(app, all_settings),
+        View::Full => desktop_state(app, all_settings) + &test_windows_lines(app, client),
         View::Structure => {
             let mut s = format!("Time: {}\n", now_local());
             s.push_str(&wm_lines_with(app, true, &|_| true, Names::None));
@@ -444,6 +444,7 @@ pub fn desktop_state_view(app: &App, all_settings: bool, view: &View, client: u6
                 let t = crate::capture::testmon::of_client(app, client)
                     .map_or_else(|| "none yet (test_monitor create)".to_string(), crate::capture::testwm::describe);
                 s.push_str(&format!("Your test monitor: {t}\n"));
+                s.push_str(&test_windows_lines(app, client));
             }
             s
         }
@@ -518,7 +519,8 @@ fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> b
         .filter(|i| i.shown || used(i.id) || (names == Names::All && !i.name.is_empty()))
         .map(|i| format!("{} {}{} (id {}, {}{})", i.output, i.slot, ws_name(i), i.id, i.layout, if i.shown { ", shown" } else { "" }))
         .collect();
-    let mut s = format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", list.join(", "));
+    let mut s = monitors_line(app, names == Names::All);
+    s.push_str(&format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", list.join(", ")));
     let placed = crate::capture::wmlayout::wm_clients(app);
     match st.windows.iter().find(|w| w.id == st.focus.0) {
         Some(w) if see(w) => s.push_str(&format!("Focused window: {}{} (0x{:x})\n", w.app_id, name(&w.title), w.id)),
@@ -554,6 +556,59 @@ fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> b
         s.push('\n');
     }
     s
+}
+
+/// The windows on the agent's own test monitor (B-194): addresses for window tools, ui and
+/// screen:capture target window. Empty without one.
+fn test_windows_lines(app: &App, client: u64) -> String {
+    let Some(m) = crate::capture::testmon::of_client(app, client) else { return String::new() };
+    let v: Vec<String> = app
+        .core
+        .wm
+        .test_windows
+        .iter()
+        .filter(|t| t.output == m.name)
+        .map(|t| format!("- 0x{:x} {} \"{}\" (pid {}, fills the monitor)", t.id, t.app_id, t.title.chars().take(80).collect::<String>(), t.pid))
+        .collect();
+    if v.is_empty() {
+        return format!("Windows on your test monitor {}: none\n", m.name);
+    }
+    format!("Windows on your test monitor {} (newest last, on top):\n{}\n", m.name, v.join("\n"))
+}
+
+/// The user's monitors (B-194): name, logical size and position in the screen layout the pointer
+/// tools use, scale, refresh, which has the focus; turned-off ones at the end. `desc`: the EDID
+/// name too (not without a grant). Agents' test monitors are left out (test_monitor lists them).
+fn monitors_line(app: &App, desc: bool) -> String {
+    let placed = crate::capture::outputs(app);
+    let focused = crate::wmc::active_output(app);
+    let mut on = Vec::new();
+    let mut off = Vec::new();
+    for o in crate::wmout::outputs(app) {
+        if crate::capture::testmon::is_test(&o.name) {
+            continue;
+        }
+        let name = if desc && !o.desc.is_empty() { format!("{} \"{}\"", o.name, o.desc) } else { o.name.clone() };
+        if !o.enabled {
+            off.push(format!("{name} (off)"));
+            continue;
+        }
+        let mut s = name;
+        match placed.iter().find(|p| p.name == o.name) {
+            Some(p) => s.push_str(&format!(" {}x{} at {},{}, scale {}", p.w, p.h, p.x, p.y, p.scale)),
+            None => s.push_str(&format!(" {}x{} px", o.w, o.h)),
+        }
+        s.push_str(&format!(", {:.0} Hz", o.hz));
+        if focused.as_deref() == Some(o.name.as_str()) {
+            s.push_str(", focused");
+        }
+        on.push(s);
+    }
+    on.extend(off);
+    if on.is_empty() {
+        return String::new();
+    }
+    format!("Monitors (logical size and position in the screen layout): {}\n", on.join("; "))
 }
 
 /// The parts of `v` that differ from `base` (None: equal). Arrays and scalars compare whole.

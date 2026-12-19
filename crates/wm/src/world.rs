@@ -168,6 +168,14 @@ impl Wm {
     }
 
     /// A workspace's dividers back to the default (palette, `reset_layout`).
+    /// A tiled window's tile grows by dx, dy px through a divider it shares (grow_window, B-194).
+    pub fn grow_window(&mut self, id: u32, dx: i32, dy: i32) {
+        let min = self.tile_min();
+        if self.ws.grow_tile(id, (dx as f64, dy as f64), (min.0 as f64, min.1 as f64)) {
+            self.relayout();
+        }
+    }
+
     pub fn reset_split(&mut self, ws: u32) {
         if self.ws.reset_split(ws) {
             self.relayout();

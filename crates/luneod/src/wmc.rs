@@ -70,7 +70,7 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
-pub const VERSION: u32 = 26;
+pub const VERSION: u32 = 27;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -98,11 +98,24 @@ pub struct Window {
     pub pseudo: bool,
 }
 
+/// A window on one of luneod's test monitors (luneo_wm_v1 v27 test_window).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TestWindow {
+    pub id: u32,
+    /// The test monitor (LUNEO-TEST-n).
+    pub output: String,
+    pub app_id: String,
+    pub title: String,
+    pub pid: i32,
+}
+
 #[derive(Default)]
 pub struct State {
     pub wm: Option<Wm>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<Window>,
+    /// Windows on luneod's virtual test outputs (v27 test_window, B-194): in no other list.
+    pub test_windows: Vec<TestWindow>,
     /// Every connected output as luneo_wm_v1 v6 reports it (empty before v6).
     pub outputs: Vec<crate::wmout::Info>,
     /// An output event came in this batch.
@@ -550,6 +563,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::SuperHeld { .. }
                 | ev::Event::ModsHeld { .. }
                 | ev::Event::Latency { .. }
+                // Test monitors' windows: nothing the person's panel shows.
+                | ev::Event::TestWindow { .. }
+                | ev::Event::TestWindowClosed { .. }
                 // A key press changes nothing luneod shows: its done must not redraw the open panel
                 // before the bind's request goes out (2-5 ms per Super+F, 2026-12-18).
                 | ev::Event::BindPressed { .. }
@@ -685,6 +701,14 @@ impl Dispatch2<Wm, App> for GlobalData {
                 app.core.wm.camera = (output, x, y, width, height);
             }
             ev::Event::WindowUrgent { .. } => {}
+            ev::Event::TestWindow { id, output, app_id, title, pid } => {
+                let w = TestWindow { id, output, app_id, title, pid };
+                match st.test_windows.iter_mut().find(|t| t.id == id) {
+                    Some(t) => *t = w,
+                    None => st.test_windows.push(w),
+                }
+            }
+            ev::Event::TestWindowClosed { id } => st.test_windows.retain(|t| t.id != id),
             ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
             ev::Event::ModsHeld { mods } => app.core.wm.mods = mods,
             ev::Event::Latency { section, data } => {

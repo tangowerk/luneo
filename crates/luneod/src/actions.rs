@@ -2911,11 +2911,19 @@ fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
 
 fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
-    let id = match &p.address {
-        Some(a) => wm_id(app, a)?,
-        None => Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
+    // A window on a test monitor (B-194) closes like the others.
+    let test = p.address.as_deref().and_then(|a| app.core.wm.test_windows.iter().find(|t| crate::wmc::addr(t.id) == a));
+    let (id, label) = match (test, &p.address) {
+        (Some(t), _) => (t.id, format!("{} \"{}\" on {}", t.app_id, t.title, t.output)),
+        (None, Some(a)) => {
+            let id = wm_id(app, a)?;
+            (id, wm_label(app, id))
+        }
+        (None, None) => {
+            let id = Some(app.core.wm.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?;
+            (id, wm_label(app, id))
+        }
     };
-    let label = wm_label(app, id);
     if !dry && let Some(wm) = &app.core.wm.wm {
         wm.close_window(id);
     }

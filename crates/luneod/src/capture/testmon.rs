@@ -226,8 +226,7 @@ pub fn contains(app: &App, x: f64, y: f64) -> bool {
     })
 }
 
-/// Whether a window is on a test monitor. luneo-wm doesn't list a test output's windows to
-/// luneod (testwm::describe), so none is known to be.
+/// Whether a window is on a test monitor (its windows come as v27 test_window, B-194).
 pub fn has_window(app: &App, addr: &str) -> bool {
     any(app) && super::wmlayout::client(app, addr).is_some_and(|c| is_test(&c.output))
 }
