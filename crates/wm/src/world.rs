@@ -1215,6 +1215,17 @@ impl Wm {
         }
     }
 
+    /// View `vid`'s dual view ends with `keep` alone (the divider's ×, the divider pushed to an
+    /// edge); it gets the focus.
+    pub fn keep_alone(&mut self, vid: u32, keep: u32) {
+        if !self.stage.keep_alone(vid, keep) {
+            return;
+        }
+        self.ws_dirty = true;
+        self.relayout();
+        self.focus_id(keep);
+    }
+
     /// Dual view on (1), off (0) or toggled (2) on the active monitor (Super+D).
     pub fn set_dual(&mut self, state: u32) {
         let Some(v) = self.active_ws() else { return };

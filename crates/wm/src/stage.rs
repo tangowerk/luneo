@@ -564,6 +564,18 @@ impl Stage {
         true
     }
 
+    /// A dual view ends with `keep` alone (the divider's ×, the divider pushed to an edge): the
+    /// other half is hidden, it stays in the list. Returns whether the view changed.
+    pub fn keep_alone(&mut self, vid: u32, keep: u32) -> bool {
+        let Some(v) = self.view(vid).filter(|v| v.dual() && v.tiles.contains(&keep)) else { return false };
+        let Some(other) = v.tiles.iter().copied().find(|t| *t != keep) else { return false };
+        self.take_out(other, false);
+        if let Some(v) = self.view_mut(vid) {
+            v.last = Some(keep);
+        }
+        true
+    }
+
     /// A dual view's halves change sides.
     pub fn swap(&mut self, vid: u32) -> bool {
         let Some(v) = self.view_mut(vid).filter(|v| v.dual()) else { return false };
@@ -843,6 +855,24 @@ mod tests {
         s.touch(3);
         assert!(s.set_dual(a, 0));
         assert_eq!(s.view(a).unwrap().tiles, vec![3]);
+    }
+
+    #[test]
+    fn keep_alone_hides_the_other_half() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=2 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.show(2, a, true);
+        s.touch(2);
+        assert!(!s.keep_alone(a, 3));
+        assert!(s.keep_alone(a, 1));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
+        assert_eq!(s.view(a).unwrap().last, Some(1));
+        assert!(!s.shown(2) && s.app(2).is_some());
+        assert!(!s.keep_alone(a, 1));
     }
 
     #[test]

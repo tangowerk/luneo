@@ -1,7 +1,9 @@
 //! Dual view in luneod (B-199 step 3, mockup b199-views): the split's ratio shown at the divider
 //! while it changes (luneo-wm drags the divider, divider.rs there), and an app dragged from the
 //! frame's app list into the app area: the half it would take shows as a drop zone, letting go
-//! puts it there (beside the shown app, or in place of the half under the pointer).
+//! puts it there (beside the shown app, or in place of the half under the pointer). A shown half
+//! dragged back onto the list leaves the other alone; a double click on an app in the list shows
+//! it alone (KC 2026-12-19: ending the dual view with the mouse; the divider's × is luneo-wm's).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -24,6 +26,8 @@ const TAG_DY: f32 = 50.0;
 const DRAG_START: f32 = 8.0;
 /// A lone app: the outer 30 % on either side put the dragged app beside it, the middle replaces it.
 const EDGE: f32 = 0.3;
+/// Two clicks on the same app in the list within this time show it alone.
+const DOUBLE: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
 pub struct State {
@@ -35,6 +39,8 @@ pub struct State {
     /// A press on an app in the list (its output, app, where).
     press: Option<(String, u32, f32, f32)>,
     drag: Option<Drag>,
+    /// The last plain click on an app in the list (output, app, when).
+    click: Option<(String, u32, std::time::Instant)>,
 }
 
 struct Drag {
@@ -53,6 +59,8 @@ enum Target {
     Replace(u32),
     /// It is the other half already: the halves change sides.
     Swap,
+    /// A shown half back onto the list: this other half stays alone.
+    Alone(u32),
 }
 
 /// The app area of `out` in output pixels: left, top, width, height.
@@ -171,7 +179,12 @@ pub fn motion(app: &mut App, out: &str, x: f32, y: f32) -> bool {
     // The list lies under the status line: its y is the app area's.
     let (ax, ay) = (x - zw, y);
     let at = (ax >= 0.0 && ax < w && ay >= 0.0 && ay < h).then_some((ax, ay));
-    let target = at.and_then(|(ax, ay)| target(app, &out, id, ax, ay));
+    let target = match at {
+        Some((ax, ay)) => target(app, &out, id, ax, ay),
+        // Over the list: a half of a dual view leaves it.
+        None if ax < 0.0 => alone_target(app, &out, id),
+        None => None,
+    };
     let d = app.ui.dual.drag.as_mut().expect("drag");
     let changed = d.at != at || d.target != target;
     d.at = at;
@@ -198,6 +211,12 @@ pub fn motion(app: &mut App, out: &str, x: f32, y: f32) -> bool {
         redraw(app, &role);
     }
     true
+}
+
+/// App `id` dropped on the list: when it is a half of `out`'s dual view, the other stays alone.
+fn alone_target(app: &App, out: &str, id: u32) -> Option<Target> {
+    let t = crate::wmc::tiles(&app.core.wm, out);
+    (t.len() == 2 && t.contains(&id)).then(|| t.into_iter().find(|x| *x != id)).flatten().map(Target::Alone)
 }
 
 /// What letting go at app-area point ax, ay does with app `id`.
@@ -235,7 +254,18 @@ fn target(app: &App, out: &str, id: u32, ax: f32, ay: f32) -> Option<Target> {
 /// without one it was a plain click: the pressed app's output and id (the caller shows it).
 pub fn release(app: &mut App) -> Option<(String, u32)> {
     let press = app.ui.dual.press.take();
-    let Some(d) = app.ui.dual.drag.take() else { return press.map(|(o, id, ..)| (o, id)) };
+    let Some(d) = app.ui.dual.drag.take() else {
+        let (out, id, ..) = press?;
+        let now = std::time::Instant::now();
+        let double = app.ui.dual.click.take().is_some_and(|(o, i, t)| o == out && i == id && now - t < DOUBLE);
+        if !double {
+            app.ui.dual.click = Some((out.clone(), id, now));
+            return Some((out, id));
+        }
+        drop_at(app, &out, id, Target::Alone(id));
+        return None;
+    };
+    app.ui.dual.click = None;
     for r in app.roles() {
         if matches!(r, Role::DualDrop(_)) {
             app.destroy(&r);
@@ -270,6 +300,11 @@ fn drop_at(app: &mut App, out: &str, id: u32, t: Target) {
             wm.show_app(id, out.to_string(), 0);
             wm.swap("l".into());
         }
+        Target::Alone(keep) => {
+            // Shown (and focused, the view's last), it stays when the dual view ends.
+            wm.show_app(keep, out.to_string(), 0);
+            wm.set_dual(0);
+        }
     }
 }
 
@@ -302,6 +337,7 @@ pub fn redraw(app: &mut App, role: &Role) {
                 Some(Target::Replace(tid)) => format!("Drop {name} here: replaces {}", other(app, *tid)),
                 Some(Target::Beside(_)) => format!("Drop {name} here: beside {}", tiles.first().map(|t| other(app, t.0)).unwrap_or_default()),
                 Some(Target::Swap) => "Drop here: the halves change sides".to_string(),
+                Some(Target::Alone(keep)) => format!("Let go: {} stays alone", other(app, *keep)),
                 None => String::new(),
             };
             app.present(role, |app, c, w, h| {
@@ -315,6 +351,7 @@ pub fn redraw(app: &mut App, role: &Role) {
                     Some(Target::Replace(0)) => Some([0.0, 0.0, w, h]),
                     Some(Target::Replace(tid)) => tiles.iter().find(|x| x.0 == *tid).map(|x| x.1).or(Some([0.0, 0.0, w, h])),
                     Some(Target::Swap) => at.and_then(|(ax, _)| tiles.iter().find(|x| ax >= x.1[0] && ax < x.1[0] + x.1[2]).map(|x| x.1)),
+                    Some(Target::Alone(keep)) => tiles.iter().find(|x| x.0 == *keep).map(|x| x.1),
                     None => None,
                 };
                 if let Some([x, y, zw, zh]) = zone {
