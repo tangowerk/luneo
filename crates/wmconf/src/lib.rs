@@ -96,10 +96,10 @@ pub struct Focus {
 
 impl Default for Focus {
     /// KC's choice of 2026-12-05 (B-099): grey, not darker; since 2026-12-18 (KC) no flash but
-    /// a frame, a top line and a lifted shadow, switched at once (KC 2026-12-18: instant
-    /// reaction over soft transitions; `fade_ms` brings one back).
+    /// a lifted shadow, switched at once (KC 2026-12-18: instant reaction over soft transitions;
+    /// `fade_ms` brings one back); since 2026-12-19 (KC) no accent frame or top line.
     fn default() -> Self {
-        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: true, top_line: true, lift: true, fade_ms: 0 }
+        Focus { gray: 100, dark: 0, flash: false, flash_pct: 20, flash_ms: 100, border: false, top_line: false, lift: true, fade_ms: 0 }
     }
 }
 

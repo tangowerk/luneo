@@ -46,3 +46,9 @@ lifted shadow (crates/wm focusfx.rs, GPU only, all on by default, each in Setup 
   and checks the file's mtime at each focus change; without it a calm blue.
 - `lift`: the focused window's shadow at 1.3 × `shadow_strength` and 1.4 × the spread, the others
   at 0.7 ×.
+
+## No accent frame (2026-12-19)
+
+KC: the accent frame around the focused window goes. `border` and `top_line` are off by default
+(still in Setup → Effects); the focused window stands out by colour (the others grey) and its
+lifted shadow.
