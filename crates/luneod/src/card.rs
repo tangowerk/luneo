@@ -285,6 +285,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     keep_out_of_frame(app, Role::Card, o.as_deref());
     // Its monitor's still copy goes, another monitor left empty gets one.
     shadow::sync(app);
+    crate::browser::keys::sync(app);
     // Shared mode needs no catcher: clicks beside the on-demand card reach the windows; the
     // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
     if start {
@@ -415,6 +416,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     }
     ipc::broadcast(app, "panel", json!({ "open": false }));
     shadow::sync(app);
+    crate::browser::keys::sync(app);
 }
 
 /// The start page is open but quiet (another monitor is the active one): a toggle asks for it
@@ -441,6 +443,7 @@ fn wake(app: &mut App) {
     app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
     crate::wmc::set_start(app, &o, 1);
     frame(app);
+    crate::browser::keys::sync(app);
 }
 
 /// The start page goes: luneo-wm brings back the apps it hid (unless it ended it itself, by

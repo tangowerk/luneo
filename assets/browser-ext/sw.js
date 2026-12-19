@@ -14,6 +14,20 @@ const openers = new Map();
 const made = new Set();
 // The size a tab born from a tab wants over its opener.
 const sizes = new Map();
+// A new tab waits this long before it moves out: another extension that made it may put it in a
+// tab group first (Claude in Chrome groups the tabs it drives). Tab groups exist in tabbed windows
+// only, so a grouped tab and every tab of a window with a group stay where they are.
+const SETTLE_MS = 400;
+
+// A window with a tab group belongs to whoever groups there: luneo leaves it as it is.
+async function grouped(windowId) {
+  try {
+    const tabs = await chrome.tabs.query({ windowId });
+    return tabs.some((t) => t.groupId !== undefined && t.groupId !== -1);
+  } catch (_) {
+    return false;
+  }
+}
 
 function send(msg) {
   if (!port) return;
@@ -40,10 +54,17 @@ function info(t) {
 }
 
 // A tab in a tabbed window gets a window of its own. A tab born from another tab keeps its opener.
-async function popOut(t, focused) {
+async function popOut(t, focused, settle) {
   if (moving.has(t.id)) return;
   moving.add(t.id);
   try {
+    if (settle) {
+      await new Promise((r) => setTimeout(r, SETTLE_MS));
+      t = await chrome.tabs.get(t.id);
+      const w = await chrome.windows.get(t.windowId);
+      if (w.type !== "normal") return;
+    }
+    if ((t.groupId !== undefined && t.groupId !== -1) || (await grouped(t.windowId))) return;
     const w = await chrome.windows.create({ tabId: t.id, type: "popup", focused });
     made.add(w.id);
     send({ type: "window", window: w.id, tab: t.id, opener: openers.get(t.id) ?? null });
@@ -58,7 +79,8 @@ async function sweep() {
   const wins = await chrome.windows.getAll({ populate: true });
   for (const w of wins) {
     if (w.type !== "normal") continue;
-    for (const t of w.tabs || []) await popOut(t, true);
+    if ((w.tabs || []).some((t) => t.groupId !== undefined && t.groupId !== -1)) continue;
+    for (const t of w.tabs || []) await popOut(t, true, false);
   }
 }
 
@@ -70,7 +92,7 @@ async function snapshot() {
 chrome.tabs.onCreated.addListener(async (t) => {
   try {
     const w = await chrome.windows.get(t.windowId);
-    if (w.type === "normal") await popOut(t, true);
+    if (w.type === "normal") popOut(t, true, true);
   } catch (_) {}
   send({ type: "tab", ...info(t) });
 });
@@ -127,7 +149,7 @@ chrome.tabs.onAttached.addListener(async (id) => {
 // A tabbed window (Chrome's own Ctrl+N, a session restore): its tabs go out at once.
 chrome.windows.onCreated.addListener(async (w) => {
   if (w.type !== "normal") return;
-  for (const t of await chrome.tabs.query({ windowId: w.id })) await popOut(t, true);
+  for (const t of await chrome.tabs.query({ windowId: w.id })) popOut(t, true, true);
 });
 
 async function onCmd(m) {

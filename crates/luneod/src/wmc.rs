@@ -728,7 +728,9 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::MapCard { .. } => {}
             ev::Event::BindPressed { id } => {
-                binds::run_bind(app, id, true);
+                if !crate::browser::keys::pressed(app, id) {
+                    binds::run_bind(app, id, true);
+                }
                 // Out now, not after whatever else this batch of events makes luneod do.
                 app.flush_wayland();
             }

@@ -16,6 +16,8 @@ use serde_json::{Value as Json, json};
 
 use crate::app::App;
 
+pub mod keys;
+
 /// The Native Messaging host's name (the extension asks for it).
 pub const HOST: &str = "dev.luneo.browser";
 const MANIFEST: &str = include_str!("../../../assets/browser-ext/manifest.json");
@@ -38,6 +40,7 @@ pub struct State {
     wins: HashMap<i64, u32>,
     /// luneo-wm windows already laid over their opener's app.
     parented: Vec<u32>,
+    pub keys: keys::State,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -289,6 +292,12 @@ pub fn event(app: &mut App, msg: Json) {
     }
     match_windows(app);
     crate::frame::touch(app);
+    // The start page names browser apps by their site: again once a tab is known or changed.
+    if crate::card::is_open(app) {
+        crate::overview::refresh(app);
+        crate::card::refresh(app);
+    }
+    crate::card::shadow::touch(app);
 }
 
 /// Whether a luneo-wm window is one of the extension's (`chrome-<id>-<profile>`).
@@ -355,6 +364,7 @@ pub fn wm_changed(app: &mut App) {
     if !app.ui.browser.pending.is_empty() {
         match_windows(app);
     }
+    keys::sync(app);
 }
 
 /// The tab a luneo-wm window shows.
@@ -474,6 +484,7 @@ pub fn state(app: &App) -> Json {
         "tabs": st.tabs.iter().map(|(id, t)| json!({ "tab": id, "window": t.window, "url": t.url, "title": t.title, "opener": t.opener, "size": t.size,
             "app": st.wins.get(&t.window).map(|w| format!("0x{w:x}")) })).collect::<Vec<_>>(),
         "pending": st.pending,
+        "keys": st.keys.bound,
     })
 }
 
