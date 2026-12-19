@@ -515,11 +515,12 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         push("whatsapp-store", "Secrets", "WhatsApp store", "luneo's copy of your chats, encrypted with a key from the keyring", level, detail, None);
     }
 
-    // Programs that take a role luneod plays.
-    let procs = running();
+    // Programs that take a role luneod plays: only a conflict in the luneo session (in Plasma or
+    // GNOME they belong there; removing them from the autostart would break that desktop).
+    let procs = if matches!(session, Session::LuneoWm | Session::LuneoWmElsewhere) { running() } else { Vec::new() };
     for (bin, role) in RIVALS {
         if procs.iter().any(|p| p == bin) {
-            push("rival", "Conflicts", "Second daemon", "only one program can hold this role", Level::Warn, format!("{bin} runs and wants the {role}: remove it from your autostart"), None);
+            push("rival", "Conflicts", "Second daemon", "only one program can hold this role", Level::Warn, format!("{bin} runs and wants the {role}: remove it from the luneo session's autostart"), None);
         }
     }
     v
