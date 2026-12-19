@@ -406,6 +406,12 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Wm>> for Wm {
                     let w = *w;
                     return window_key(wm, &id, w, time, key, state);
                 }
+                // A test guest's typing counts as the person's (latency.rs tests; never luneod's
+                // typing in a real session).
+                if state == KeyState::Pressed && crate::privileged::latency_from_vkbd() {
+                    let to = wm.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| f.client()).map(|c| c.id());
+                    wm.lat.input(to);
+                }
                 for (kbd, _) in focused_kbds(wm, &id) {
                     kbd.key(SERIAL_COUNTER.next_serial().into(), time, key, state);
                 }

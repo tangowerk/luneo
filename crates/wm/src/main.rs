@@ -15,6 +15,7 @@ mod grab;
 mod headers;
 mod headless;
 mod rescue;
+mod latency;
 mod camera;
 mod ctm;
 mod edid;

@@ -21,7 +21,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="25">
+  <interface name="luneo_wm_v1" version="26">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -815,6 +815,28 @@
       <arg name="width" type="int"/>
       <arg name="height" type="int"/>
       <arg name="flags" type="uint"/>
+    </event>
+
+    <request name="get_latency" since="26">
+      <description summary="what the person waited for (B-197)">
+        Asks for one section of the latency counters; a latency event answers (no done).
+        section 0: the last 60 seconds, 1: the last 60 minutes, 2: the worst apps of the hour
+        and the last answered input.
+      </description>
+      <arg name="section" type="uint"/>
+    </request>
+
+    <event name="latency" since="26">
+      <description summary="a section of the latency counters (B-197)">
+        Compact JSON, times in 0.1 ms. Sections 0 and 1: {"unit": seconds per bucket, "b": 60
+        buckets oldest first, each [inputs answered, avg, median, max, frames, late frames, hold
+        timeouts, bind round trips, slowest bind round trip]}. An input is a key press, button
+        press or scroll; it is answered by its client's next commit and ends at the page flip of
+        the next frame (nested: its submit). Section 2: {"apps": up to 8 [app id, inputs, avg,
+        max, hold timeouts], worst first, "last": [time, app id] or null}.
+      </description>
+      <arg name="section" type="uint"/>
+      <arg name="data" type="string"/>
     </event>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

@@ -33,7 +33,7 @@ pub const READ_ONLY: &[&str] = &[
     "desktop_state", "notifications", "find_apps", "ai_wait", "window_wait", "screen_capture", "screen_zoom",
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
-    "desktop_agents", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
+    "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
     "whatsapp_status", "wait",
 ];
 
@@ -133,6 +133,7 @@ pub const GROUPS: &[Group] = &[
             ("keys", "keys_list"),
             ("undo", "desktop_undo"),
             ("agents", "desktop_agents"),
+            ("latency", "desktop_latency"),
             ("answer", "session_answer"),
             ("reply", "session_reply"),
             ("interrupt", "session_interrupt"),

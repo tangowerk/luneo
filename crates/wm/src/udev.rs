@@ -231,6 +231,8 @@ fn ident(dev: &impl smithay::reexports::drm::control::Device, c: connector::Hand
 
 /// One connected output.
 struct Head<S: Stack> {
+    /// The answered input the queued frame carries (latency.rs, B-197).
+    answer: Option<crate::latency::Answered>,
     output: Output,
     ident: crate::edid::Ident,
     want: Want,
@@ -1027,6 +1029,7 @@ fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle
         fs_bg: Id::new(),
         refresh,
         last_vblank: None,
+        answer: None,
         chained: false,
         stats: FrameStats::default(),
         stats_since: Instant::now(),
@@ -1255,12 +1258,19 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
     }
     let now = Instant::now();
     // Frames rendered back to back (one per vblank): how evenly they reach the screen.
+    let mut late = false;
     if let Some(l) = h.last_vblank.filter(|_| h.chained) {
         let gap = now - l;
         h.stats.max_gap = h.stats.max_gap.max(gap);
         if gap > h.refresh + h.refresh / 2 {
             h.stats.late += 1;
+            late = true;
         }
+    }
+    // B-197: always counted (latency.rs), the hardware's time of the flip.
+    wm.lat.frame(late);
+    if let Some(a) = h.answer.take() {
+        wm.lat.shown(a, time.into());
     }
     h.stats.frames += 1;
     h.last_vblank = Some(now);
@@ -1477,6 +1487,10 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         crate::audit::output_frame(queued);
     }
     h.queued = queued;
+    if queued && h.answer.is_none() {
+        // An answered input rides on this frame to its page flip (latency.rs).
+        h.answer = wm.lat.take_answered();
+    }
     let mirrored = queued && gpu.heads.iter().any(|m| m.mirrors.as_ref() == Some(output));
     let Some(h) = gpu.heads.iter_mut().find(|h| &h.output == output) else { return };
     if queued {

@@ -89,6 +89,8 @@ pub struct Wm {
     pub redraw_scheduled: bool,
     /// The way out without luneod (rescue.rs).
     pub rescue: crate::rescue::Rescue,
+    /// What the person waits for, always counted (latency.rs, B-197).
+    pub lat: crate::latency::Latency,
     /// Headers shown on demand and the grips (headers.rs).
     pub hdr: crate::headers::Headers,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
@@ -252,6 +254,7 @@ impl Wm {
             screens: Vec::new(),
             redraw_scheduled: false,
             rescue: Default::default(),
+            lat: Default::default(),
             hdr: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),
@@ -488,6 +491,9 @@ impl CompositorHandler for Wm {
         }
         self.toplevel_commit(surface);
         crate::games::surface_committed(self, surface);
+        // An input its client waited to answer (latency.rs, B-197).
+        let wins = &self.wins;
+        self.lat.committed(surface, || wins.iter().find(|w| w.surface().as_ref() == Some(&root)).map(|w| w.app_id.clone()).unwrap_or_default());
         if *surface == root {
             crate::games::committed(self, &root);
         }

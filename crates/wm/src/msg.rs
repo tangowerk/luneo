@@ -38,6 +38,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   go l|r|u|d|next|prev|cycle|cycle_prev|1-9
   swap l|r|u|d|master   move the focused window one place / make it the master
   map 0|1|2             close / open / toggle the map
+  latency               the latency counters (B-197) as JSON
   float ID 0|1|2        window back into the tiling / floating / toggle (ID 0: focused)
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
   layout WS master|grid|dwindle|columns|next   a workspace's layout (WS 0: the active monitor's)
@@ -128,6 +129,8 @@ struct Window {
 #[derive(Default)]
 struct State {
     wm: Option<LuneoWmV1>,
+    /// latency events (section, JSON).
+    latency: Vec<(u32, String)>,
     vptr_mgr: Option<ZwlrVirtualPointerManagerV1>,
     vkbd_mgr: Option<ZwpVirtualKeyboardManagerV1>,
     seat: Option<wl_seat::WlSeat>,
@@ -378,9 +381,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
             E::WindowHandle { id, handle } => format!("{{\"event\":\"window_handle\",\"id\":{id},\"handle\":{}}}", esc(handle)),
             E::SuperHeld { held } => format!("{{\"event\":\"super_held\",\"held\":{held}}}"),
             E::ModsHeld { mods } => format!("{{\"event\":\"mods_held\",\"mods\":{mods}}}"),
+            E::Latency { section, data } => format!("{{\"event\":\"latency\",\"section\":{section},\"data\":{data}}}"),
             E::Done => String::new(),
         };
         match event {
+            E::Latency { section, data } => st.latency.push((section, data)),
             E::Workspace { id, output, home, slot, name, layout, flags } => {
                 let w = Workspace { id, output, home, slot, name, layout, flags };
                 match st.workspaces.iter_mut().find(|w| w.id == id) {
@@ -672,6 +677,15 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
         "focus-quiet" => wm.focus_window_quiet(num(a(1))?),
         "zoom" => wm.set_zoom(a(1).ok_or("missing output name ('' for the pointer's)")?.clone(), num(a(2))?),
+        "latency" => {
+            // All three sections as one JSON object (B-197).
+            for s in 0..3 {
+                wm.get_latency(s);
+            }
+            queue.roundtrip(&mut st).map_err(|e| e.to_string())?;
+            let part = |s: u32| st.latency.iter().find(|l| l.0 == s).map_or("null", |l| l.1.as_str());
+            println!("{{\"secs\":{},\"mins\":{},\"apps\":{}}}", part(0), part(1), part(2));
+        }
         "where" => {
             wm.query_pointer();
             queue.roundtrip(&mut st).map_err(|e| e.to_string())?;

@@ -329,6 +329,12 @@ fn vkbd_any() -> bool {
     false
 }
 
+/// The virtual keyboard's presses count as input for latency.rs: with `LUNEO_WM_VKBD_ANY` (a debug
+/// test guest), so headless runs measure something.
+pub fn latency_from_vkbd() -> bool {
+    vkbd_any()
+}
+
 /// Global data of a global only luneod may see (`can_view`).
 pub struct Filter(Box<dyn Fn(&Client) -> bool + Send + Sync>);
 

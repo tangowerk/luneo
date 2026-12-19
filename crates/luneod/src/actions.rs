@@ -85,6 +85,13 @@ pub const ACTIONS: &[Def] = &[
         run: desktop_agents,
     },
     Def {
+        name: "desktop.latency",
+        class: Class::ReadOnly,
+        summary: "What the person waited for (B-197): luneo-wm's latency counters, input to screen per second (last 60 s) and per minute (last hour), late frames, hold timeouts, bind round trips, the worst apps of the hour. Each call also asks luneo-wm for fresh numbers: `age_ms` says how old these are (call again for fresh ones)",
+        schema: schema::<Empty>,
+        run: desktop_latency,
+    },
+    Def {
         name: "keys.list",
         class: Class::ReadOnly,
         summary: "The key binds (the same list as the panel's keys mode): group, what it does, keys, and the combo for keyboard:press; `query` filters by words",
@@ -970,6 +977,7 @@ const GUEST_SAFE: &[&str] = &[
     "clipboard.clear",
     "desktop.undo",
     "desktop.agents",
+    "desktop.latency",
     "agent.stop",
     crate::a11y::RESTORE,
     // The guest's private session bus (its notification server) and its AI.
@@ -1540,6 +1548,28 @@ struct KeysListParams {
 struct AgentsParams {
     /// How many recent agent actions and changes (default 15).
     limit: Option<usize>,
+}
+
+fn desktop_latency(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
+    let _: Empty = params(p)?;
+    let asked = crate::wmc::ask_latency(app);
+    let part = |i: usize| -> (Json, Option<u128>) {
+        match &app.core.wm.latency[i] {
+            Some((t, d)) => (serde_json::from_str(d).unwrap_or(Json::Null), Some(t.elapsed().as_millis())),
+            None => (Json::Null, None),
+        }
+    };
+    let (secs, age) = part(0);
+    let (mins, _) = part(1);
+    let (apps, _) = part(2);
+    let effect = match (asked, age) {
+        (false, _) => "luneo-wm has no latency counters (needs luneo_wm_v1 v26)".to_string(),
+        (true, None) => "asked luneo-wm: call again for the numbers".to_string(),
+        (true, Some(a)) => format!("latency counters, {a} ms old"),
+    };
+    let state = serde_json::json!({ "age_ms": age, "secs": secs, "mins": mins, "apps": apps,
+        "format": "bucket [answered inputs, avg, median, max, frames, late frames, hold timeouts, bind round trips, slowest bind]; app [id, inputs, avg, max, hold timeouts]; times in 0.1 ms" });
+    Ok(Outcome { effect, inverse: None, key: None, state })
 }
 
 fn desktop_agents(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {

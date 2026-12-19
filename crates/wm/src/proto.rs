@@ -73,8 +73,9 @@ pub struct Bound {
 }
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
-/// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch).
-pub const VERSION: u32 = 25;
+/// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
+/// v26 latency counters, B-197).
+pub const VERSION: u32 = 26;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -140,6 +141,7 @@ fn bind_round_trip(wm: &mut Wm, what: &str) {
     if ms > 1000.0 {
         return;
     }
+    wm.lat.bind(t.elapsed());
     if ms >= 8.0 || std::env::var_os("LUNEO_WM_STATS").is_some() {
         eprintln!("luneo-wm: bind round trip {what} {ms:.2} ms");
     }
@@ -629,6 +631,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::RemoveNetworkOutput { name } => crate::netout::remove(wm, &resource.id(), &name),
             R::NetworkTouch { name, kind, id, x, y } => crate::touch::network(wm, &resource.id(), &name, kind, id, x, y),
+            R::GetLatency { section } => resource.latency(section, wm.lat.report(section)),
             R::ShowTestSeats { on } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     c.show_seats = on != 0;

@@ -28,3 +28,4 @@ x11rb = { version = "0.13", default-features = false, features = ["res"] }
 
 [dev-dependencies]
 wayland-protocols = { workspace = true, features = ["unstable"] }
+serde_json.workspace = true

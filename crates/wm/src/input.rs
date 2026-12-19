@@ -114,6 +114,12 @@ pub fn handle<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     crate::activation::by_user(wm, |wm| handle_event(wm, event));
 }
 
+/// The client under the pointer (a click or scroll goes there; latency.rs).
+fn pointer_client(wm: &Wm) -> Option<smithay::reexports::wayland_server::backend::ClientId> {
+    let s = wm.seat.get_pointer()?.current_focus()?;
+    smithay::reexports::wayland_server::Resource::client(&s).map(|c| c.id())
+}
+
 fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     // Any event of a person at the desk (touch, gestures, tablets too) is activity; not a switch:
     // closing the lid must not wake the displays (logind tells luneod about the lid).
@@ -125,6 +131,10 @@ fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
     }
     match event {
         InputEvent::Keyboard { event } => {
+            if event.state() == smithay::backend::input::KeyState::Pressed {
+                let to = wm.seat.get_keyboard().and_then(|k| k.current_focus()).and_then(|f| smithay::reexports::wayland_server::Resource::client(&f)).map(|c| c.id());
+                wm.lat.input(to);
+            }
             let device = smithay::backend::input::Device::id(&event.device());
             key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event), Some(device));
         }
@@ -143,9 +153,13 @@ fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             crate::constraints::motion(wm, event.delta(), event.delta_unaccel(), event.time(), event.time_msec());
         }
         InputEvent::PointerButton { event } => {
+            if event.state() == ButtonState::Pressed {
+                wm.lat.input(pointer_client(wm));
+            }
             pointer_button(wm, event.button_code(), event.state(), event.time_msec());
         }
         InputEvent::PointerAxis { event } => {
+            wm.lat.input(pointer_client(wm));
             let source = event.source();
             // Touchpads and trackpoints scroll by `scroll_factor`; wheels keep whole notches.
             let factor = match source {

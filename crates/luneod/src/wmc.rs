@@ -70,7 +70,7 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
-pub const VERSION: u32 = 25;
+pub const VERSION: u32 = 26;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -111,6 +111,8 @@ pub struct State {
     pub focus: (u32, u32),
     /// The modifiers held on the person's keyboard as bind's mods (v23 mods_held).
     pub mods: u32,
+    /// The latency counters' sections (v26 latency, B-197): when each came and its JSON.
+    pub latency: [Option<(std::time::Instant, String)>; 3],
     /// Windows by when they last had the focus, most recent first (launch-or-focus picks the
     /// most recent of an app's windows).
     pub recent: Vec<u32>,
@@ -547,6 +549,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::KeyboardRouted { .. }
                 | ev::Event::SuperHeld { .. }
                 | ev::Event::ModsHeld { .. }
+                | ev::Event::Latency { .. }
                 // A key press changes nothing luneod shows: its done must not redraw the open panel
                 // before the bind's request goes out (2-5 ms per Super+F, 2026-12-18).
                 | ev::Event::BindPressed { .. }
@@ -684,6 +687,11 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::WindowUrgent { .. } => {}
             ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
             ev::Event::ModsHeld { mods } => app.core.wm.mods = mods,
+            ev::Event::Latency { section, data } => {
+                if let Some(s) = app.core.wm.latency.get_mut(section as usize) {
+                    *s = Some((std::time::Instant::now(), data));
+                }
+            }
             ev::Event::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
                     w.handles.push(handle);
@@ -811,4 +819,15 @@ mod tests {
         assert_eq!(recent_window(&st, |a| a == "firefox").map(|w| w.id), Some(5), "never focused still counts");
     }
 
+}
+
+/// Asks luneo-wm for its latency counters (v26, B-197); the answers arrive with the event loop
+/// into `latency`. False before v26.
+pub fn ask_latency(app: &App) -> bool {
+    let Some(wm) = app.core.wm.wm.as_ref().filter(|w| w.version() >= 26) else { return false };
+    for s in 0..3 {
+        wm.get_latency(s);
+    }
+    app.flush_wayland();
+    true
 }

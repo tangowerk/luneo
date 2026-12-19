@@ -345,6 +345,11 @@ pub fn render(wm: &mut Wm) {
     }
     if outcome == crate::lock::Frame::Queued {
         presented(wm, &states);
+        // No page flip here: the submit is when it shows (latency.rs, B-197).
+        wm.lat.frame(false);
+        if let Some(a) = wm.lat.take_answered() {
+            wm.lat.shown(a, crate::latency::now());
+        }
     }
     let Some(b) = wm.backend.as_mut() else { return };
     // After a failure the damage trackers think the failed frame is on screen: repaint all.

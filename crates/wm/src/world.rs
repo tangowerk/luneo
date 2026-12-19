@@ -338,6 +338,7 @@ impl Wm {
             let now = std::time::Instant::now();
             let mut ended = false;
             for w in wm.wins.iter_mut().filter(|w| w.held.is_some_and(|h| h.until <= now)) {
+                wm.lat.hold_timeout(&w.app_id);
                 if crate::audit::on() {
                     eprintln!("luneo-wm: audit hold of window {} ({}) timed out{}", w.id, w.app_id, if w.held.is_some_and(|h| h.wait) { " waiting" } else { "" });
                 }
