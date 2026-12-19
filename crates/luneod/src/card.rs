@@ -86,6 +86,11 @@ pub struct State {
     /// event without it is the one from before).
     pub start: bool,
     start_seen: bool,
+    /// A start page on a monitor that was left empty (an app was fetched from it, KC
+    /// 2026-12-19): it takes no keyboard and doesn't make its monitor the active one until it
+    /// is clicked. `quiet_next`: the next open is such a one.
+    pub quiet: bool,
+    quiet_next: bool,
 }
 
 /// Layout of the card inside its surface (logical px).
@@ -181,7 +186,7 @@ fn spec(app: &App, output: Option<String>) -> Spec {
             anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
             size: (0, 0),
             margin: [0; 4],
-            keyboard: KeyboardInteractivity::Exclusive,
+            keyboard: if app.ui.card.quiet { KeyboardInteractivity::None } else { KeyboardInteractivity::Exclusive },
             input: true,
             namespace: "luneo-start",
             output,
@@ -237,12 +242,14 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.card.fading = None;
     app.ui.card.aside = false;
     let start = wants_start(app, output.as_deref());
+    let quiet = start && std::mem::take(&mut app.ui.card.quiet_next);
     let here = app.is_mapped(&Role::Card) && app.ui.card.output == output && app.ui.card.start == start;
     if app.ui.card.start && !here {
         // The start page moves (another monitor) or becomes a picker card: its apps come back.
         leave_start(app);
     }
     app.ui.card.start = start;
+    app.ui.card.quiet = quiet;
     if !here {
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -274,7 +281,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
     if start {
         app.unmap(&Role::Catcher);
-        if !here {
+        if !here && !quiet {
             // A view that is already the start page (luneod restarted) sends no new event.
             let o = output.clone().unwrap_or_default();
             app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
@@ -401,9 +408,26 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     ipc::broadcast(app, "panel", json!({ "open": false }));
 }
 
+/// A quiet start page is clicked: it takes the keyboard, and luneo-wm makes its view the start
+/// view (its monitor becomes the active one).
+fn wake(app: &mut App) {
+    app.ui.card.quiet = false;
+    let sp = spec(app, app.ui.card.output.clone());
+    app.place(Role::Card, sp);
+    let o = app.ui.card.output.clone().unwrap_or_default();
+    keep_out_of_frame(app, Role::Card, Some(&o));
+    app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
+    crate::wmc::set_start(app, &o, 1);
+    frame(app);
+}
+
 /// The start page goes: luneo-wm brings back the apps it hid (unless it ended it itself, by
 /// showing an app there).
 fn leave_start(app: &mut App) {
+    // A quiet one never told luneo-wm (its view was empty anyway).
+    if std::mem::take(&mut app.ui.card.quiet) {
+        return;
+    }
     let Some(out) = app.ui.card.output.clone() else { return };
     if crate::wmc::view_on(&app.core.wm, &out).is_none_or(|v| v.layout == "start") || !app.ui.card.start_seen {
         crate::wmc::set_start(app, &out, 0);
@@ -414,11 +438,41 @@ fn leave_start(app: &mut App) {
 /// luneo-wm's views changed (B-199 step 2): the start page closes when luneo-wm ended it (an app
 /// was shown on its monitor); an active monitor left without apps shows the start page.
 pub fn stage_changed(app: &mut App) {
+    if is_open(app) && app.ui.card.start && app.ui.card.quiet {
+        // A quiet start page goes when its monitor shows an app again, and gives way to the
+        // active monitor when that one is left empty.
+        let Some(out) = app.ui.card.output.clone() else { return };
+        let st = &app.core.wm;
+        let has_app = |o: &str| {
+            st.workspaces.iter().filter(|w| w.shown && w.output == o).any(|v| {
+                st.windows.iter().any(|w| w.workspace == v.id && !w.hidden && crate::pages::is_app_window(w))
+            })
+        };
+        let active_empty = st.workspaces.iter().find(|w| w.shown && w.active && w.output != out).map(|v| v.output.clone()).filter(|o| !has_app(o));
+        if has_app(&out) {
+            close(app);
+            return stage_changed(app);
+        }
+        if let Some(o) = active_empty.filter(|o| app.frame_zone(Some(o)) != (0.0, 0.0)) {
+            palette::open(app, Some(o));
+        }
+        return;
+    }
     if is_open(app) {
         if !app.ui.card.start || app.ui.card.aside {
             return;
         }
         let Some(out) = app.ui.card.output.clone() else { return };
+        // Another monitor became the active one (a click there): the start page stays but goes
+        // quiet, the keyboard goes to that monitor's app.
+        let st = &app.core.wm;
+        if st.workspaces.iter().any(|w| w.shown && w.active && !w.output.is_empty() && w.output != out) {
+            app.ui.card.quiet = true;
+            let sp = spec(app, Some(out.clone()));
+            app.place(Role::Card, sp);
+            keep_out_of_frame(app, Role::Card, Some(&out));
+            return;
+        }
         let layout = crate::wmc::view_on(&app.core.wm, &out).map(|v| v.layout.clone());
         match layout.as_deref() {
             Some("start") => app.ui.card.start_seen = true,
@@ -440,6 +494,17 @@ pub fn stage_changed(app: &mut App) {
     let out = v.output.clone();
     if empty && !out.is_empty() && app.frame_zone(Some(&out)) != (0.0, 0.0) {
         palette::open(app, Some(out));
+        return;
+    }
+    // Another monitor left without apps (one was fetched from it): a quiet start page there.
+    let st = &app.core.wm;
+    let left = st.workspaces.iter().filter(|w| w.shown && !w.active && !w.output.is_empty()).find(|v| {
+        !st.windows.iter().any(|w| w.workspace == v.id && !w.hidden && crate::pages::is_app_window(w))
+    });
+    if let Some(out) = left.map(|v| v.output.clone()).filter(|o| app.frame_zone(Some(o)) != (0.0, 0.0)) {
+        app.ui.card.quiet_next = true;
+        palette::open(app, Some(out));
+        app.ui.card.quiet_next = false;
     }
 }
 
@@ -1366,6 +1431,10 @@ pub fn right_click(app: &mut App, x: f32, y: f32) {
 
 /// A click on the card.
 pub fn click(app: &mut App, x: f32, y: f32) {
+    // A quiet start page clicked: it takes the keyboard and its monitor becomes the active one.
+    if app.ui.card.quiet && app.ui.card.start {
+        return wake(app);
+    }
     let host = crate::pages::host(app);
     match app.hits(&host).and_then(|h| h.at(x, y)).cloned() {
         Some(Hit::Row(i)) => palette::click_row(app, i),
