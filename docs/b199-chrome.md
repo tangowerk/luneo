@@ -1,8 +1,9 @@
 # B-199 step 4: Chrome as luneo's page engine
 
 Every browser tab is an app of its own in luneo: no tab strip, no toolbar. Chrome draws the
-page, luneo is everything around it. Step 4a (this document) builds the bridge; the browser
-controls in the status line, the keys and the force-install policy follow in 4b.
+page, luneo is everything around it. Step 4a builds the bridge; step 4b adds the browser
+controls in the status line, the keys, bookmarks, history, downloads and site icons. The
+force-install policy is planned, not built (see the end).
 
 ## Parts
 - **Extension** (`assets/browser-ext`, Manifest V3): moves every tab of a tabbed window
@@ -55,3 +56,49 @@ controls in the status line, the keys and the force-install policy follow in 4b.
 - Branded Chrome 137+ ignores `--load-extension`. Chromium still loads it with
   `--disable-features=DisableLoadExtensionCommandLineSwitch`. Google Chrome will get the
   extension through policy in 4b.
+
+## Step 4b: around the page
+- **Status line** (`frame.rs` `paint_web`), shown while a browser app is in front on that monitor:
+  - back, forward and reload (reload in the accent while the page loads);
+  - the address: a lock (green for https, an open lock in warn for http), the host bright, the
+    rest muted. A click opens luneo's search with the address selected, with "open here" (same
+    app) and "open as new app";
+  - the star at the address's end: bookmarks the page in Chrome's "Other bookmarks", or takes
+    its bookmarks away.
+- **Keys** (`browser/keys.rs`), bound in luneo-wm only while a browser app has the keyboard and
+  luneo's search doesn't: Ctrl+L edits the address, Ctrl+T opens the search, Ctrl+W closes the
+  tab, Ctrl+Tab and Ctrl+Shift+Tab go to the next and the previous browser app. Pages don't get
+  these keys.
+- **Bookmarks and history** (`browser/pages.rs`, permissions `bookmarks`, `history`): the
+  extension sends all bookmarks and the last 90 days of history (at most 3000 pages) when it
+  connects, the bookmarks again on every change, and each visit. luneod keeps them in memory only.
+  The search shows them in the groups "Bookmarks" (at most 6 rows) and "History" (at most 5),
+  matched on title, host and path. Enter opens a page as a new app; while an address is being
+  edited (Ctrl+L, a click on the address) it opens in that app instead.
+- **Downloads** (permission `downloads`): a chip in the status line with the file name and the
+  progress (several running: their count). A finished download stays for a minute with a tick,
+  a failed one with a warning. A click opens the newest download's folder.
+- **Site icons** (permission `favicon`): once a tab has a favicon of its own, the extension
+  reads it from Chrome's cache (`_favicon/?pageUrl=…&size=64`) and sends it as a PNG. luneod
+  stores it as `~/.cache/luneo/site-icons/<host>@<hash>.png` and uses it as the app's icon in the
+  list and on the start page.
+- **Self-update:** when luneod wrote a newer extension than the one running, it tells the
+  extension once to reload itself (`reload-extension`). This needs Chrome's developer mode (an
+  unpacked extension without it is disabled as "unsupported developer extension").
+- **Message size:** luneod reads a request as one line of at most 64 KiB and drops a client that
+  sends a longer one. The extension sends long lists in parts under 48 KB (`reset` on the first,
+  `done` on the last), skips larger icons, and `luneo` drops a single message that is still too
+  long instead of losing the connection.
+- **Other extensions' tab groups:** tab groups exist only in tabbed windows. Claude in Chrome
+  opens a normal window and puts its tab into a group right away. The extension therefore lets a
+  new tab settle for 400 ms and leaves grouped tabs, and every window that holds a group, alone.
+
+## Planned: force-install by policy (root, not built)
+- Goal: Google Chrome installs luneo's extension without developer mode. Chrome then shows
+  "managed by your organization".
+- Way: pack the extension once as CRX3 with the user's key (`google-chrome --pack-extension=DIR
+  --pack-extension-key=key.pem`), write an update manifest, and add an `ExtensionSettings` entry
+  `{"<id>": {"installation_mode": "force_installed", "update_url": "<update manifest>"}}` to
+  `/etc/opt/chrome/policies/managed/luneo.json` (root).
+- Open: whether Chrome accepts a `file://` update URL (prüfen), or luneod has to serve the update
+  manifest and CRX over `http://127.0.0.1`. Developer mode works, so this waits for KC's decision.
