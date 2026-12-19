@@ -87,6 +87,8 @@ pub struct Wm {
     pub screens: Vec<crate::screens::Screen>,
     /// A repaint is scheduled (an idle callback renders once, then sends frame callbacks).
     pub redraw_scheduled: bool,
+    /// The way out without luneod (rescue.rs).
+    pub rescue: crate::rescue::Rescue,
     /// Headers shown on demand and the grips (headers.rs).
     pub hdr: crate::headers::Headers,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
@@ -249,6 +251,7 @@ impl Wm {
             output: None,
             screens: Vec::new(),
             redraw_scheduled: false,
+            rescue: Default::default(),
             hdr: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),

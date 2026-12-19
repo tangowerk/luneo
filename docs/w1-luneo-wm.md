@@ -21,7 +21,7 @@ backend, GLES) with one output, and luneod runs inside it as a client.
   active window gets it back when the layer goes away or stops wanting it.
 - Rendering only on damage (`OutputDamageTracker`); frame callbacks paced at 60 Hz (Smithay's
   winit backend swaps without vsync).
-- Ctrl+Alt+Enter opens a terminal (`$LUNEO_WM_TERMINAL`, default kitty).
+- Ctrl+Alt+Enter opens a terminal (`$LUNEO_WM_TERMINAL`, else the first installed: xdg-terminal-exec, foot, kitty, alacritty, …).
 - luneod: with `LUNEO_WM` set it runs without a Hyprland session and leaves its Hyprland
   features off.
 

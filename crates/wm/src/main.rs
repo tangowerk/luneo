@@ -14,6 +14,7 @@ mod cursor;
 mod grab;
 mod headers;
 mod headless;
+mod rescue;
 mod camera;
 mod ctm;
 mod edid;
@@ -89,7 +90,9 @@ const USAGE: &str = "usage: luneo-wm [--socket NAME] [--exec CMD]… [--backend 
   --session       run as the luneo session: export the display to systemd/D-Bus and report
                   ready to systemd (luneo-wm.service, contrib/session); implies --backend drm
 
-Inside: Ctrl+Alt+Enter opens a terminal ($LUNEO_WM_TERMINAL, default kitty).";
+Inside: Ctrl+Alt+Enter opens a terminal ($LUNEO_WM_TERMINAL, else the first installed one:
+xdg-terminal-exec, foot, kitty, alacritty, …). As the session (drm), that terminal also opens by
+itself with a note when no luneod is there 20 s after the start or after it left.";
 
 fn main() {
     // Started as `Xwayland` (xwayland.rs): runs the real one.
@@ -192,6 +195,8 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, headless: boo
     config::watch(&mut wm);
     clipctl::init(&mut wm);
     if drm {
+        wm.rescue.session = true;
+        rescue::arm(&mut wm);
         udev::init(&mut wm, &mut event_loop)?;
     } else {
         backend::init(&mut wm, &mut event_loop, headless)?;

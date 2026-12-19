@@ -392,8 +392,10 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
 fn run(wm: &mut Wm, action: Option<Action>) {
     match action {
         Some(Action::Terminal) => {
-            let term = std::env::var("LUNEO_WM_TERMINAL").unwrap_or_else(|_| "kitty".into());
-            crate::state::spawn(&wm.socket, &term);
+            match crate::rescue::terminal() {
+                Some(term) => crate::state::spawn(&wm.socket, &term),
+                None => eprintln!("luneo-wm: no terminal installed (set LUNEO_WM_TERMINAL)"),
+            }
         }
         Some(Action::Quit) => wm.signal.stop(),
         Some(Action::Go(t)) => wm.go(t),

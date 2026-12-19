@@ -32,7 +32,7 @@ and with a kill switch.
 |---|---|
 | ![Theme picker](docs/screenshots/themes.png) | ![Setup → Desktop](docs/screenshots/setup.png) |
 
-**Status: early (0.4).** luneo runs daily on one AMD laptop with external monitors; other
+**Status: early (0.5).** luneo runs daily on one AMD laptop with external monitors; other
 hardware is untested (NVIDIA: [see the guide](docs/guide.md#nvidia)). Please report what breaks
 in an issue, with the output of `luneo doctor`.
 
@@ -50,7 +50,9 @@ luneo doctor        # what is still missing
 ```
 
 Log out and pick the **luneo** session. If something goes wrong, **Ctrl+Alt+Return** opens a
-terminal and **Super+Shift+Escape** ends the session. To build the package from source, use
+terminal (the first one installed, or `$LUNEO_WM_TERMINAL`) and **Super+Shift+Escape** ends the
+session. When luneod doesn't come up, that terminal opens by itself after 20 seconds with
+`luneo doctor`'s report. To build the package from source, use
 `packaging/arch/luneo` (latest release) or `packaging/arch/luneo-git` (`main`) with `makepkg -si`.
 Before removing it, run `luneo uninstall`.
 

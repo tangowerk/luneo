@@ -114,6 +114,11 @@ pub fn restorer_bound(wm: &Wm) -> bool {
 /// luneod is bound: it may set and end a desktop zoom (v9, A-12; a test client's zoom stays
 /// while it does).
 fn zoomer_bound(wm: &Wm) -> bool {
+    luneod_bound(wm)
+}
+
+/// luneod is bound.
+pub fn luneod_bound(wm: &Wm) -> bool {
     wm.proto.clients.iter().any(|c| c.luneod)
 }
 
@@ -681,6 +686,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         // Nobody left who could take a zoom back (luneod restarts, crashed): it ends (A-12).
         if had_zoomer && !zoomer_bound(wm) {
             crate::zoom::reset(wm);
+            // No luneod: the rescue terminal opens unless it comes back.
+            crate::rescue::arm(wm);
         }
         // The last client that could restore minimized windows is gone (luneod restarts, crashed):
         // they all come back, none stays out of reach (A-10).
