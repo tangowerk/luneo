@@ -84,6 +84,117 @@ async function sweep() {
   }
 }
 
+// Bookmarks and history for luneo's search (SPEC C6): luneod keeps a copy and searches it itself.
+const HISTORY_DAYS = 90;
+const HISTORY_MAX = 3000;
+
+// luneod reads a message as one line of at most 64 KiB: long lists go in parts (the first one
+// says `reset`, the last one `done`).
+const PART_BYTES = 48 * 1024;
+function sendList(type, items) {
+  let part = [];
+  let size = 0;
+  let first = true;
+  const flush = (done) => {
+    send({ type, items: part, reset: first, done });
+    first = false;
+    part = [];
+    size = 0;
+  };
+  for (const it of items) {
+    const n = JSON.stringify(it).length;
+    if (n > PART_BYTES / 2) continue;
+    if (size + n > PART_BYTES) flush(false);
+    part.push(it);
+    size += n + 1;
+  }
+  flush(true);
+}
+
+async function sendBookmarks() {
+  const out = [];
+  const walk = (n, folder) => {
+    if (n.url) out.push({ id: n.id, url: n.url, title: n.title || "", folder });
+    for (const k of n.children || []) walk(k, n.url ? folder : n.title || folder);
+  };
+  try {
+    for (const root of await chrome.bookmarks.getTree()) walk(root, "");
+  } catch (_) {}
+  sendList("bookmarks", out);
+}
+
+let bookmarksDue = null;
+function bookmarksChanged() {
+  clearTimeout(bookmarksDue);
+  bookmarksDue = setTimeout(sendBookmarks, 300);
+}
+for (const ev of ["onCreated", "onRemoved", "onChanged", "onMoved", "onImportEnded"]) {
+  chrome.bookmarks[ev]?.addListener(bookmarksChanged);
+}
+
+async function sendHistory() {
+  try {
+    const items = await chrome.history.search({ text: "", startTime: Date.now() - HISTORY_DAYS * 864e5, maxResults: HISTORY_MAX });
+    sendList("history", items.map((h) => ({ url: h.url, title: h.title || "", visits: h.visitCount || 0, last: Math.round(h.lastVisitTime || 0) })));
+  } catch (_) {}
+}
+
+chrome.history.onVisited.addListener((h) => {
+  if ((h.url || "").length > PART_BYTES / 2) return;
+  send({ type: "visit", url: h.url, title: h.title || "", visits: h.visitCount || 0, last: Math.round(h.lastVisitTime || Date.now()) });
+});
+chrome.history.onVisitRemoved.addListener(() => sendHistory());
+
+// Downloads for luneo's status line.
+function download(d) {
+  return {
+    type: "download",
+    id: d.id,
+    file: d.filename || "",
+    url: d.finalUrl || d.url || "",
+    state: d.state || "in_progress",
+    received: d.bytesReceived || 0,
+    total: d.totalBytes || 0,
+    paused: !!d.paused,
+    error: d.error || "",
+  };
+}
+chrome.downloads.onCreated.addListener((d) => send(download(d)));
+chrome.downloads.onChanged.addListener(async (c) => {
+  try {
+    const [d] = await chrome.downloads.search({ id: c.id });
+    if (d) send(download(d));
+  } catch (_) {}
+});
+chrome.downloads.onErased.addListener((id) => send({ type: "download-gone", id }));
+
+// A site's icon (Chrome's favicon cache) as a PNG in base64: once the tab has a favicon of its
+// own (none: Chrome's globe), again when it changes.
+const iconsSent = new Map();
+async function sendIcon(pageUrl, favicon) {
+  if (!favicon) return;
+  let host;
+  try {
+    const u = new URL(pageUrl);
+    if (!/^https?:$/.test(u.protocol)) return;
+    host = u.hostname;
+  } catch (_) {
+    return;
+  }
+  if (iconsSent.get(host) === favicon) return;
+  iconsSent.set(host, favicon);
+  try {
+    const r = await fetch(chrome.runtime.getURL("_favicon/?pageUrl=" + encodeURIComponent(pageUrl) + "&size=64"));
+    const b = new Uint8Array(await r.arrayBuffer());
+    let s = "";
+    for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    const png = btoa(s);
+    if (png.length < PART_BYTES) send({ type: "icon", host, png });
+  } catch (e) {
+    iconsSent.delete(host);
+  }
+}
+
 async function snapshot() {
   const tabs = await chrome.tabs.query({});
   send({ type: "tabs", tabs: tabs.map(info) });
@@ -98,6 +209,7 @@ chrome.tabs.onCreated.addListener(async (t) => {
 });
 
 chrome.tabs.onUpdated.addListener((_id, change, t) => {
+  if ("favIconUrl" in change || change.status === "complete") sendIcon(t.url || "", t.favIconUrl);
   if ("url" in change || "title" in change || "favIconUrl" in change || "status" in change || "audible" in change) {
     send({ type: "tab", ...info(t) });
   }
@@ -179,6 +291,22 @@ async function onCmd(m) {
         await sweep();
         await snapshot();
         break;
+      case "bookmark": {
+        // The star: a page not bookmarked yet goes into "Other bookmarks", a bookmarked one leaves.
+        const found = await chrome.bookmarks.search({ url: m.url });
+        if (found.length) {
+          for (const b of found) await chrome.bookmarks.remove(b.id);
+        } else {
+          await chrome.bookmarks.create({ url: m.url, title: m.title || m.url });
+        }
+        break;
+      }
+      case "show-download":
+        chrome.downloads.show(m.download);
+        break;
+      case "cancel-download":
+        await chrome.downloads.cancel(m.download);
+        break;
       case "reload-extension":
         // luneod wrote a newer version of this extension: load it (the tabs stay).
         chrome.runtime.reload();
@@ -200,7 +328,15 @@ function connect() {
   });
   send({ type: "hello", id: chrome.runtime.id, version: chrome.runtime.getManifest().version });
   retry = 1000;
-  sweep().then(snapshot);
+  sweep()
+    .then(snapshot)
+    .then(sendBookmarks)
+    .then(sendHistory)
+    .then(async () => {
+      for (const t of await chrome.tabs.query({})) sendIcon(t.url || "", t.favIconUrl);
+      const ds = await chrome.downloads.search({ orderBy: ["-startTime"], limit: 10 });
+      for (const d of ds) send(download(d));
+    });
 }
 
 chrome.runtime.onStartup.addListener(() => {});

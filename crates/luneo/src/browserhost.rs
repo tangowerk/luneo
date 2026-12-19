@@ -68,7 +68,13 @@ pub fn run(origin: &str) -> ExitCode {
         if let Some(o) = msg.as_object_mut() {
             o.insert("origin".into(), json!(origin));
         }
-        if sock.write_all(&line(id, luneo_proto::method::BROWSER_EVENT, msg)).is_err() {
+        let l = line(id, luneo_proto::method::BROWSER_EVENT, msg);
+        // luneod drops a connection whose line is too long: one oversized message is lost instead.
+        if l.len() > luneo_proto::MAX_LINE {
+            eprintln!("luneo browser host: a message of {} bytes is too long for luneod, dropped", l.len());
+            continue;
+        }
+        if sock.write_all(&l).is_err() {
             break;
         }
         id += 1;

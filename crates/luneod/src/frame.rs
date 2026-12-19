@@ -96,6 +96,7 @@ pub enum FHit {
     WebForward(u32),
     WebReload(u32),
     WebAddress(u32),
+    WebStar(u32),
 }
 
 /// Whether an app shows, and where.
@@ -172,6 +173,8 @@ struct WebView {
     /// https (Some(true)), http (Some(false)), else no lock.
     secure: Option<bool>,
     loading: bool,
+    /// The page is bookmarked (the star is filled).
+    marked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -380,6 +383,23 @@ fn top_view(app: &App, output: &str) -> TopView {
         let low = !b.plugged && b.percent <= 15;
         chips.push(chip("battery", &panel::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
     }
+    // Browser downloads: running ones with their progress, a finished one for a minute.
+    let ds = crate::browser::pages::shown_downloads(app);
+    if !ds.is_empty() {
+        let running: Vec<_> = ds.iter().filter(|d| d.running()).collect();
+        let bad = ds.iter().any(|d| d.state == "interrupted");
+        let ch = if running.is_empty() {
+            let last = ds.iter().max_by_key(|d| d.id).expect("one");
+            let g = if bad { "\u{f071}" } else { "\u{f00c}" };
+            chip("download", g, panel_short(last.name(), 22), false, bad)
+        } else {
+            let (got, all): (u64, u64) = running.iter().fold((0, 0), |a, d| (a.0 + d.received, a.1 + d.total));
+            let pct = if all > 0 { format!(" {} %", got * 100 / all) } else { String::new() };
+            let what = if running.len() == 1 { panel_short(running[0].name(), 22) } else { format!("{} downloads", running.len()) };
+            chip("download", "\u{f019}", format!("{what}{pct}"), false, false)
+        };
+        chips.push(ch);
+    }
     let n = crate::ui::feed(app).len();
     if n > 0 {
         chips.push(chip("notify", I_BELL, n.to_string(), false, false));
@@ -393,6 +413,16 @@ fn top_view(app: &App, output: &str) -> TopView {
         .map(|l| LaneView { name: l.name(), state: l.phase.label().to_string(), needs: l.phase == crate::lanes::Phase::NeedsYou })
         .collect();
     TopView { time, date, web: web_view(app, output), chips, music, lanes, small }
+}
+
+/// `s` cut to `n` characters with an ellipsis.
+fn panel_short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(n - 1).collect();
+    out.push('…');
+    out
 }
 
 /// The app a monitor shows in front: the focused one when it is there, else its first tile.
@@ -422,7 +452,8 @@ fn web_view(app: &App, output: &str) -> Option<WebView> {
     };
     let host = if scheme == "file" { "file".to_string() } else { host.strip_prefix("www.").unwrap_or(host).to_string() };
     let rest = if path == "/" { String::new() } else { path.to_string() };
-    Some(WebView { win: id, host, rest, secure, loading: t.loading })
+    let marked = crate::browser::pages::marked(app, &t.url);
+    Some(WebView { win: id, host, rest, secure, loading: t.loading, marked })
 }
 
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
@@ -750,13 +781,21 @@ fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, cy: f32, h: f32, m
         let lf = panel::icon(11.0);
         tx += c.text(tx, cy, g, lf, col) + 7.0;
     }
+    // The star at the field's end: bookmark the page or take its bookmark away.
+    let star = 26.0;
+    let (sg, scol) = if v.marked { ("\u{f005}", t.accent) } else { ("\u{f006}", t.muted) };
+    let sf = panel::icon(12.0);
+    let sx = x + aw - star;
+    let sw = c.measure(sg, sf);
+    c.text(sx + (star - sw) / 2.0, cy, sg, sf, scol);
     let hf = panel::ui(t, 12.0, false);
-    let room = x + aw - 9.0 - tx;
+    let room = sx - 4.0 - tx;
     let hw = fitted(c, tx, cy, &v.host, hf, room, t.text);
     if !v.rest.is_empty() && room - hw > 30.0 {
         fitted(c, tx + hw, cy, &v.rest, hf, room - hw, t.muted);
     }
-    hits.push(x, 0.0, aw, h, Hit::Frame(FHit::WebAddress(v.win)));
+    hits.push(x, 0.0, aw - star, h, Hit::Frame(FHit::WebAddress(v.win)));
+    hits.push(sx, 0.0, star, h, Hit::Frame(FHit::WebStar(v.win)));
     x + aw
 }
 
@@ -937,6 +976,19 @@ fn act(app: &mut App, out: &str, h: FHit) {
         FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),
         FHit::WebForward(id) => crate::browser::tab_cmd(app, id, "forward"),
         FHit::WebReload(id) => crate::browser::tab_cmd(app, id, "reload"),
+        FHit::WebStar(id) => {
+            if let Some((_, t)) = crate::browser::tab_of(app, id) {
+                let (url, title) = (t.url.clone(), t.title.clone());
+                crate::browser::pages::toggle_mark(app, &url, &title);
+            }
+        }
+        FHit::Chip("download") => {
+            // The newest download's folder in the file manager.
+            let file = crate::browser::pages::shown_downloads(app).into_iter().max_by_key(|d| d.id).map(|d| d.file);
+            if let Some(f) = file.filter(|f| !f.is_empty()) {
+                let _ = crate::actions::run(app, luneo_proto::Call { name: "file.open".into(), params: serde_json::json!({ "path": f, "folder": true }) }, false, false, false);
+            }
+        }
         FHit::WebAddress(id) => {
             let url = crate::browser::tab_of(app, id).map(|(_, t)| t.url.clone()).unwrap_or_default();
             crate::palette::edit_address(app, Some(out.to_string()), id, &url);

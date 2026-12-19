@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 
 pub mod keys;
+pub mod pages;
 
 /// The Native Messaging host's name (the extension asks for it).
 pub const HOST: &str = "dev.luneo.browser";
@@ -41,6 +42,7 @@ pub struct State {
     /// luneo-wm windows already laid over their opener's app.
     parented: Vec<u32>,
     pub keys: keys::State,
+    pub pages: pages::State,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -119,7 +121,7 @@ fn key(dir: &Path) -> Result<(String, String), String> {
 }
 
 /// FNV-1a: a stable name for a file's content.
-fn fnv(b: &[u8]) -> u64 {
+pub(crate) fn fnv(b: &[u8]) -> u64 {
     b.iter().fold(0xcbf29ce484222325, |h, c| (h ^ *c as u64).wrapping_mul(0x100000001b3))
 }
 
@@ -186,6 +188,7 @@ fn install_files() -> Result<(String, String), String> {
 
 /// At start: the extension's files are in place (made once, then kept in step with luneod).
 pub fn setup(app: &mut App) {
+    pages::setup(app);
     match install_files() {
         Ok((id, version)) => {
             app.ui.browser.ext = Some(id);
@@ -202,6 +205,9 @@ pub fn cmd(app: &mut App, c: Json) {
 
 /// A message from the extension (relayed by `luneo`).
 pub fn event(app: &mut App, msg: Json) {
+    if pages::event(app, &msg) {
+        return;
+    }
     let st = &mut app.ui.browser;
     let tab_of = |v: &Json| Tab {
         window: v["window"].as_i64().unwrap_or(-1),
@@ -403,7 +409,9 @@ pub fn site(app: &App, w: &crate::wmc::Window) -> Option<String> {
 /// An app's identity in the list: the site, its page title below.
 pub fn identity(app: &App, w: &crate::wmc::Window) -> Option<(String, String, Option<String>)> {
     let (_, t) = tab_of(app, w.id).filter(|_| is_browser(app, w))?;
-    Some((site_of(&t.url), t.title.clone(), None))
+    // The site's icon from Chrome (B-199 step 4b), else the site's letter.
+    let icon = pages::icon_path(app, &t.url).map(|p| p.to_string_lossy().into_owned());
+    Some((site_of(&t.url), t.title.clone(), icon))
 }
 
 /// The place key of a browser app: its site.
@@ -485,6 +493,9 @@ pub fn state(app: &App) -> Json {
             "app": st.wins.get(&t.window).map(|w| format!("0x{w:x}")) })).collect::<Vec<_>>(),
         "pending": st.pending,
         "keys": st.keys.bound,
+        "bookmarks": st.pages.bookmarks.len(),
+        "history": st.pages.history.len(),
+        "downloads": st.pages.downloads.len(),
     })
 }
 

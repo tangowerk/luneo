@@ -75,6 +75,11 @@ pub enum Kind {
     Chat,
     /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
     File,
+    /// A browser bookmark (B-199 step 4b): Enter opens it (in the browser app whose address is
+    /// being edited, else as an app of its own).
+    Bookmark,
+    /// A page from the browser's history.
+    History,
 }
 
 impl Kind {
@@ -93,6 +98,8 @@ impl Kind {
             Kind::Key => "keys",
             Kind::Chat => "chat",
             Kind::File => "file",
+            Kind::Bookmark => "bookmark",
+            Kind::History => "history",
             Kind::Device => "bluetooth",
             Kind::Sound => "audio",
             Kind::Net => "network",
@@ -116,6 +123,8 @@ impl Kind {
             Kind::Undo => "Undo",
             Kind::Chat => "Chats",
             Kind::File => "Files",
+            Kind::Bookmark => "Bookmarks",
+            Kind::History => "History",
             _ => "",
         }
     }
@@ -127,6 +136,9 @@ impl Kind {
             Kind::Window => 10.0,
             Kind::Key => 8.0,
             Kind::Setting => 4.0,
+            Kind::Bookmark => 2.0,
+            // Thousands of pages: a page beats an app only by fitting clearly better.
+            Kind::History => -8.0,
             _ => 0.0,
         }
     }
@@ -542,9 +554,11 @@ fn windows(app: &App) -> Vec<Entry> {
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
             let ident = app.ui.ov.ident(&addr).map(str::to_string);
+            // A browser app by its site, not by Chrome's app id for luneo's extension.
+            let class = crate::browser::site(app, w).unwrap_or_else(|| w.app_id.clone());
             let detail = match &ident {
-                Some(i) => format!("{} · {place} · {i}", w.app_id),
-                None => format!("{} · {place}", w.app_id),
+                Some(i) => format!("{class} · {place} · {i}"),
+                None => format!("{class} · {place}"),
             };
             let name = if w.hidden { "app.show" } else { "window.focus" };
             let run = Run::Call(Call { name: name.into(), params: json!({ "address": addr }) });
@@ -926,6 +940,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         );
     }
     v.extend(chat_entries(app));
+    v.extend(page_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
@@ -1449,6 +1464,27 @@ fn mode_changed(app: &mut App) {
         p.sel = i;
         skip_idle(p);
     }
+}
+
+/// The browser's bookmarks or history arrived (B-199 step 4b): an open search has them too,
+/// keeping the selected row.
+pub fn pages_changed(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    if p.mode != Mode::All || p.sub.is_some() || p.secret.is_some() {
+        return;
+    }
+    let sel_key = selected(p).map(|e| e.key.clone());
+    let base = build_base(app);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.base = base;
+    }
+    search(app);
+    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+        && let Some(i) = p.results.iter().position(|e| e.key == k)
+    {
+        p.sel = i;
+    }
+    draw(app);
 }
 
 /// Bluetooth state changed: refresh an open Bluetooth mode (keeping the selection) or the
@@ -2131,7 +2167,20 @@ fn search(app: &mut App) {
     let fuzzy = !prefixed && !q.trim().is_empty();
     let pat = Pattern::parse(q.trim(), CaseMatching::Ignore, Normalization::Smart);
     let mut buf = Vec::new();
-    for (_, i) in scored.into_iter().take(MAX_RESULTS) {
+    // Browser pages are many: a few of each, the best ones, so they don't push the rest out (B-199).
+    let (mut nb, mut nh) = (0, 0);
+    let capped = scored.into_iter().filter(|(_, i)| match p.base[*i].kind {
+        Kind::Bookmark => {
+            nb += 1;
+            nb <= BOOKMARK_ROWS
+        }
+        Kind::History => {
+            nh += 1;
+            nh <= HISTORY_ROWS
+        }
+        _ => true,
+    });
+    for (_, i) in capped.take(MAX_RESULTS) {
         let mut e = p.base[i].clone();
         // A German search shows the German name (B-011).
         if let Some(x) = &e.emoji
@@ -2172,6 +2221,28 @@ fn search(app: &mut App) {
     p.sel = 0;
     p.scroll = 0;
     skip_idle(p);
+}
+
+/// Rows of bookmarks and of history pages a search shows at most.
+const BOOKMARK_ROWS: usize = 6;
+const HISTORY_ROWS: usize = 5;
+
+/// Browser bookmarks and history (B-199 step 4b): searched by title, host and path.
+fn page_entries(app: &App) -> Vec<Entry> {
+    use crate::browser::pages::short_url;
+    let (bm, hist) = crate::browser::pages::rows(app);
+    let row = |kind: Kind, p: &crate::browser::pages::Page| {
+        let short = short_url(&p.url);
+        let title = if p.title.trim().is_empty() { short.clone() } else { p.title.clone() };
+        let detail = if p.folder.is_empty() { short.clone() } else { format!("{short} · {}", p.folder) };
+        let key = format!("{}:{}", kind.tag(), p.url);
+        let mut e = Entry::new(kind, key, title.clone(), detail, Run::Url(p.url.clone())).hay(format!("{title} {short}"));
+        e.order = 0;
+        e
+    };
+    let mut v: Vec<Entry> = bm.into_iter().map(|p| row(Kind::Bookmark, p)).collect();
+    v.extend(hist.into_iter().map(|p| row(Kind::History, p)));
+    v
 }
 
 /// Files come last unless they fit well: a query that looks like a file name (a dot or a slash)
@@ -2908,7 +2979,15 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             let url = app.core.config.palette.web_search.replace("{q}", &url_encode(&q));
             crate::browser::open(app, &url).map(|_| true)
         }
-        Run::Url(url) => crate::browser::open(app, &url).map(|_| true),
+        // A bookmark or history page opens in the browser app whose address is being edited
+        // (Ctrl+Enter: as an app of its own).
+        Run::Url(url) => match app.ui.pal.open.as_ref().and_then(|p| p.nav) {
+            Some(win) if !alt && matches!(e.kind, Kind::Bookmark | Kind::History) && crate::browser::navigate(app, win, &url) => {
+                crate::wmc::focus_window(app, win);
+                Ok(true)
+            }
+            _ => crate::browser::open(app, &url).map(|_| true),
+        },
         Run::Navigate(win, url) => {
             if crate::browser::navigate(app, win, &url) {
                 crate::wmc::focus_window(app, win);
@@ -4447,6 +4526,8 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Key => Some("\u{f030c}"),
             Kind::Chat => Some("\u{f05a3}"),
             Kind::File => Some(e.glyph.unwrap_or("\u{f0214}")),
+            Kind::Bookmark => Some("\u{f00c0}"),
+            Kind::History => Some("\u{f02da}"),
         };
         match glyph {
             Some(g) => {

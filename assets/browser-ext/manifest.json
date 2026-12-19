@@ -4,6 +4,6 @@
   "description": "Lets luneo show every tab as an app of its own and drive it (luneo desktop, B-199).",
   "version": "0.1",
   "background": { "service_worker": "sw.js" },
-  "permissions": ["tabs", "webNavigation", "nativeMessaging"],
+  "permissions": ["tabs", "webNavigation", "nativeMessaging", "bookmarks", "history", "downloads", "favicon"],
   "minimum_chrome_version": "120"
 }
