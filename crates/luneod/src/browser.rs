@@ -27,6 +27,10 @@ pub struct State {
     pub ext: Option<String>,
     /// The extension is connected (its last hello).
     connected: bool,
+    /// The version luneod wrote (`install_files`): an older one running is told to reload.
+    built: Option<String>,
+    /// A reload was asked for this version already (no loop if Chrome keeps an old copy).
+    reload_asked: Option<String>,
     pub tabs: BTreeMap<i64, Tab>,
     /// Chrome windows made for tabs, not yet matched with a luneo-wm window (oldest first).
     pending: Vec<i64>,
@@ -127,8 +131,8 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
 }
 
 /// The extension in its folder (manifest with this user's key) and the Native Messaging host
-/// manifests for Google Chrome and Chromium. Returns the extension's id.
-fn install_files() -> Result<String, String> {
+/// manifests for Google Chrome and Chromium. Returns the extension's id and version.
+fn install_files() -> Result<(String, String), String> {
     let dir = ext_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (public, id) = key(&dir)?;
@@ -149,7 +153,8 @@ fn install_files() -> Result<String, String> {
         .unwrap_or((0, 0));
     let n = if old == hash { n } else { n + 1 };
     write_if_changed(&stamp, &format!("{hash:016x} {n}\n"))?;
-    m["version"] = json!(format!("{}.{n}", m["version"].as_str().unwrap_or("0.1")));
+    let version = format!("{}.{n}", m["version"].as_str().unwrap_or("0.1"));
+    m["version"] = json!(version);
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         if n.starts_with("sw") && n.ends_with(".js") && n != worker {
@@ -173,13 +178,16 @@ fn install_files() -> Result<String, String> {
     for browser in ["google-chrome", "chromium"] {
         write_if_changed(&base.join(browser).join("NativeMessagingHosts").join(format!("{HOST}.json")), &text)?;
     }
-    Ok(id)
+    Ok((id, version))
 }
 
 /// At start: the extension's files are in place (made once, then kept in step with luneod).
 pub fn setup(app: &mut App) {
     match install_files() {
-        Ok(id) => app.ui.browser.ext = Some(id),
+        Ok((id, version)) => {
+            app.ui.browser.ext = Some(id);
+            app.ui.browser.built = Some(version);
+        }
         Err(e) => eprintln!("luneod: browser extension: {e}"),
     }
 }
@@ -206,6 +214,16 @@ pub fn event(app: &mut App, msg: Json) {
             st.connected = true;
             if let Some(id) = msg["id"].as_str() {
                 st.ext = Some(id.to_string());
+            }
+            // Chrome keeps an unpacked extension as it loaded it: an older one reloads itself from
+            // the files luneod wrote (once per version; a copy that doesn't know "reload" ignores it).
+            let running = msg["version"].as_str().unwrap_or("").to_string();
+            if let Some(built) = st.built.clone()
+                && running != built
+                && st.reload_asked.as_deref() != Some(built.as_str())
+            {
+                st.reload_asked = Some(built);
+                crate::ipc::broadcast(app, "browser.cmd", json!({ "cmd": "reload-extension" }));
             }
         }
         "tabs" => {
@@ -431,6 +449,13 @@ pub fn open(app: &mut App, url: &str) -> Result<(), String> {
     };
     argv.push(url.to_string());
     crate::spawn::spawn_launch(app, &crate::spawn::session_argv(&argv), None).map(|_| ())
+}
+
+/// A command for the tab browser app `id` shows (back, forward, reload, stop, close).
+pub fn tab_cmd(app: &mut App, id: u32, what: &str) {
+    if let Some((tab, _)) = tab_of(app, id) {
+        cmd(app, json!({ "cmd": what, "tab": tab }));
+    }
 }
 
 /// The focused app's tab goes to `url` (Enter in the address).

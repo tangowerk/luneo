@@ -157,6 +157,10 @@ async function onCmd(m) {
         await sweep();
         await snapshot();
         break;
+      case "reload-extension":
+        // luneod wrote a newer version of this extension: load it (the tabs stay).
+        chrome.runtime.reload();
+        return;
     }
     if (m.id != null) send({ type: "done", id: m.id });
   } catch (e) {

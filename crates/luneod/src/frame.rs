@@ -91,6 +91,11 @@ pub enum FHit {
     App(u32),
     /// A note under the focused app (window id, note id; None: a new one).
     Note(u32, Option<u64>),
+    /// The browser controls in the status line (B-199 step 4b) for this browser app.
+    WebBack(u32),
+    WebForward(u32),
+    WebReload(u32),
+    WebAddress(u32),
 }
 
 /// Whether an app shows, and where.
@@ -157,10 +162,23 @@ struct LaneView {
     needs: bool,
 }
 
+/// The browser app a monitor shows in front: its controls and address in the status line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct WebView {
+    win: u32,
+    host: String,
+    /// The rest of the address after the host (path, query).
+    rest: String,
+    /// https (Some(true)), http (Some(false)), else no lock.
+    secure: Option<bool>,
+    loading: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TopView {
     time: String,
     date: String,
+    web: Option<WebView>,
     chips: Vec<ChipView>,
     music: Option<MusicView>,
     lanes: Vec<LaneView>,
@@ -374,7 +392,37 @@ fn top_view(app: &App, output: &str) -> TopView {
         .iter()
         .map(|l| LaneView { name: l.name(), state: l.phase.label().to_string(), needs: l.phase == crate::lanes::Phase::NeedsYou })
         .collect();
-    TopView { time, date, chips, music, lanes, small }
+    TopView { time, date, web: web_view(app, output), chips, music, lanes, small }
+}
+
+/// The app a monitor shows in front: the focused one when it is there, else its first tile.
+fn front_app(app: &App, output: &str) -> Option<u32> {
+    let st = &app.core.wm;
+    let tiles = crate::wmc::tiles(st, output);
+    let f = st.focus.0;
+    if tiles.contains(&f) {
+        return Some(f);
+    }
+    tiles.first().copied()
+}
+
+fn web_view(app: &App, output: &str) -> Option<WebView> {
+    let id = front_app(app, output)?;
+    let w = crate::wmc::window(&app.core.wm, id)?;
+    if !crate::browser::is_browser(app, w) {
+        return None;
+    }
+    let (_, t) = crate::browser::tab_of(app, id)?;
+    let (scheme, rest) = t.url.split_once("://").unwrap_or(("", t.url.as_str()));
+    let (host, path) = rest.find(['/', '?', '#']).map_or((rest, ""), |i| rest.split_at(i));
+    let secure = match scheme {
+        "https" => Some(true),
+        "http" => Some(false),
+        _ => None,
+    };
+    let host = if scheme == "file" { "file".to_string() } else { host.strip_prefix("www.").unwrap_or(host).to_string() };
+    let rest = if path == "/" { String::new() } else { path.to_string() };
+    Some(WebView { win: id, host, rest, secure, loading: t.loading })
 }
 
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
@@ -674,6 +722,44 @@ fn separator(c: &mut Canvas, t: &Theme, x: f32, cy: f32) {
     c.rect(x, cy - 12.0, t.border.max(1.0), 24.0, t.line);
 }
 
+/// The browser controls after the date: back, forward, reload (stop while loading), the lock
+/// and the address (host bright, the rest muted). Returns where they end.
+#[allow(clippy::too_many_arguments)]
+fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, cy: f32, h: f32, max_w: f32, hits: &mut Hits) -> f32 {
+    let mut x = x0 + 12.0;
+    separator(c, t, x, cy);
+    x += 10.0;
+    let f = panel::icon(14.0);
+    let btn = 28.0;
+    for (g, hit) in [("\u{f060}", FHit::WebBack(v.win)), ("\u{f061}", FHit::WebForward(v.win)), ("\u{f021}", FHit::WebReload(v.win))] {
+        let gw = c.measure(g, f);
+        // Reload in the accent while the page loads.
+        let col = if v.loading && matches!(hit, FHit::WebReload(_)) { t.accent } else { t.muted };
+        c.text(x + (btn - gw) / 2.0, cy, g, f, col);
+        hits.push(x, 0.0, btn, h, Hit::Frame(hit));
+        x += btn;
+    }
+    x += 6.0;
+    // The address: a field like the search, the host bright, the rest muted.
+    let aw = (max_w - (x - x0)).max(120.0);
+    let ah = CHIP_H;
+    c.rrect(x, cy - ah / 2.0, aw, ah, 7.0, t.surface_hi);
+    let mut tx = x + 9.0;
+    if let Some(sec) = v.secure {
+        let (g, col) = if sec { ("\u{f023}", t.ok) } else { ("\u{f09c}", t.warn) };
+        let lf = panel::icon(11.0);
+        tx += c.text(tx, cy, g, lf, col) + 7.0;
+    }
+    let hf = panel::ui(t, 12.0, false);
+    let room = x + aw - 9.0 - tx;
+    let hw = fitted(c, tx, cy, &v.host, hf, room, t.text);
+    if !v.rest.is_empty() && room - hw > 30.0 {
+        fitted(c, tx + hw, cy, &v.rest, hf, room - hw, t.muted);
+    }
+    hits.push(x, 0.0, aw, h, Hit::Frame(FHit::WebAddress(v.win)));
+    x + aw
+}
+
 fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
     let mut hits = Hits::default();
     c.rect(0.0, 0.0, w, h, t.surface);
@@ -682,8 +768,11 @@ fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
     let x0 = 14.0;
     let cw = c.text(x0, cy, &v.time, panel::num(t, 17.0, true), if t.accent_figures { t.accent } else { t.text });
     let dw = c.text(x0 + cw + 10.0, cy, &v.date, panel::ui(t, 11.0, false), t.muted);
-    let left_end = x0 + cw + 10.0 + dw;
+    let mut left_end = x0 + cw + 10.0 + dw;
     hits.push(0.0, 0.0, left_end + 8.0, h, Hit::Frame(FHit::Clock));
+    if let Some(wv) = &v.web {
+        left_end = paint_web(c, t, wv, left_end, cy, h, (w * 0.42).min(640.0), &mut hits);
+    }
     let limit = left_end + 24.0;
     // Right to left: status chips, music, agent lanes.
     let mut right = w - 14.0;
@@ -845,6 +934,13 @@ fn act(app: &mut App, out: &str, h: FHit) {
             crate::wmc::show_app(app, id, out, false);
         }
         FHit::Note(id, note) => open_note(app, out, id, note),
+        FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),
+        FHit::WebForward(id) => crate::browser::tab_cmd(app, id, "forward"),
+        FHit::WebReload(id) => crate::browser::tab_cmd(app, id, "reload"),
+        FHit::WebAddress(id) => {
+            let url = crate::browser::tab_of(app, id).map(|(_, t)| t.url.clone()).unwrap_or_default();
+            crate::palette::edit_address(app, Some(out.to_string()), id, &url);
+        }
         FHit::MusicPlay => {
             if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
                 eprintln!("luneod: frame: {e}");

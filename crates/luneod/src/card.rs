@@ -92,6 +92,8 @@ pub struct State {
     /// takes no keyboard until it is clicked or Super+Space asks for it there. Empty monitors
     /// show still copies of it (`shadow`).
     pub quiet: bool,
+    /// The still copies repaint at the next idle moment (`shadow::touch`).
+    shadow_due: bool,
 }
 
 /// Layout of the card inside its surface (logical px).

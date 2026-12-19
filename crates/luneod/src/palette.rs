@@ -147,6 +147,8 @@ pub enum Run {
     Web(String),
     /// Opens an address as a browser app (browser.rs).
     Url(String),
+    /// Opens an address in this browser app's tab (the address in the status line, Ctrl+L).
+    Navigate(u32, String),
     /// Shows a dry run's effect in the footer.
     DryRun(Call),
     /// Sends the text to the AI.
@@ -402,7 +404,10 @@ pub struct Palette {
     /// AI view at the last paint: each line's text and, for a fold line, the output it opens.
     ai_text: std::cell::RefCell<Vec<(String, Option<(usize, usize)>)>>,
     /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
-    all: bool,
+    pub(crate) all: bool,
+    /// The browser app whose address is being edited (Ctrl+L, a click on the address): an
+    /// address opens there first.
+    pub nav: Option<u32>,
     /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
 }
@@ -446,6 +451,7 @@ impl Palette {
             ai_unfold: std::collections::HashSet::new(),
             ai_text: std::cell::RefCell::new(Vec::new()),
             all: false,
+            nav: None,
             dir_hint: String::new(),
         }
     }
@@ -1939,9 +1945,15 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         let run = if s.is_empty() { Run::None } else { Run::Web(s.clone()) };
         return vec![Entry::new(Kind::Web, "web", if s.is_empty() { "Search the web".into() } else { s.clone() }, "web search", run)];
     }
-    // An address opens as an app of its own (B-199 step 4).
+    // An address opens as an app of its own (B-199 step 4); editing a browser app's address, it
+    // opens in that app first.
     if let Some(u) = crate::browser::address(qt) {
-        let mut e = Entry::new(Kind::Web, "web", u.clone(), "open", Run::Url(u));
+        if let Some(win) = app.ui.pal.open.as_ref().and_then(|p| p.nav) {
+            let mut e = Entry::new(Kind::Web, "web:here", u.clone(), "open here", Run::Navigate(win, u.clone()));
+            e.order = 0;
+            out.push(e);
+        }
+        let mut e = Entry::new(Kind::Web, "web", u.clone(), "open as new app", Run::Url(u));
         e.order = 0;
         out.push(e);
     }
@@ -2625,6 +2637,20 @@ pub fn hide(app: &mut App) {
     crate::card::closed(app, p);
 }
 
+/// The search with a browser app's address, all of it selected (Ctrl+L, a click on the address):
+/// typing replaces it, an address opens in that app first.
+pub fn edit_address(app: &mut App, output: Option<String>, win: u32, url: &str) {
+    open_mode(app, output, Mode::All);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.nav = Some(win);
+    }
+    set_query(app, url);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.all = true;
+    }
+    draw(app);
+}
+
 /// Replaces the query (MCP `panel_show` with `query`).
 pub fn set_query(app: &mut App, q: &str) {
     crate::capture::portal::palette_closed(app);
@@ -2883,6 +2909,14 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             crate::browser::open(app, &url).map(|_| true)
         }
         Run::Url(url) => crate::browser::open(app, &url).map(|_| true),
+        Run::Navigate(win, url) => {
+            if crate::browser::navigate(app, win, &url) {
+                crate::wmc::focus_window(app, win);
+                Ok(true)
+            } else {
+                crate::browser::open(app, &url).map(|_| true)
+            }
+        }
         Run::Call(c) => {
             let class = actions::find(&c.name).map(|d| d.class);
             let ckey = format!("{}:{}", e.key, c.params);

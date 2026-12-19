@@ -204,6 +204,7 @@ pub fn redraw(app: &mut App, role: &Role) {
 /// Items changed; `new` is an item to toast (new or escalated).
 pub fn items_changed(app: &mut App, new: Option<&str>) {
     crate::frame::touch(app);
+    card::shadow::touch(app);
     crate::notify::sync(app);
     app.gc_raw_images();
     let items = &app.core.items;
@@ -466,6 +467,7 @@ pub fn media_changed(app: &mut App) {
 
 pub fn status_changed(app: &mut App) {
     crate::frame::touch(app);
+    card::shadow::touch(app);
     card::refresh(app);
 }
 

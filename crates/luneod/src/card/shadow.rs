@@ -62,6 +62,23 @@ pub fn sync(app: &mut App) {
     }
 }
 
+/// What a start page shows changed (notifications, the system box): the still copies repaint
+/// once at the next idle moment.
+pub fn touch(app: &mut App) {
+    if app.ui.card.shadow_due || !app.roles().iter().any(|r| matches!(r, Role::StartShadow(_))) {
+        return;
+    }
+    app.ui.card.shadow_due = true;
+    let _ = app.handle().insert_idle(|app| {
+        app.ui.card.shadow_due = false;
+        for r in app.roles() {
+            if matches!(r, Role::StartShadow(_)) {
+                redraw(app, &r);
+            }
+        }
+    });
+}
+
 /// Paints a still start page: the card's start page with an empty search.
 pub fn redraw(app: &mut App, role: &Role) {
     let Role::StartShadow(out) = role else { return };
