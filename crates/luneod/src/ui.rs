@@ -59,6 +59,8 @@ pub struct Ui {
     pub files: crate::files::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
+    /// The frame: status line and app list (B-199).
+    pub frame: crate::frame::State,
     /// "While you were away" digest (B-060).
     pub digest: crate::notify::digest::State,
     /// Quiet notifications shown one by one instead of folded into one line (B-060).
@@ -174,6 +176,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Card | Role::Catcher => card::redraw(app),
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
+        Role::FrameTop(_) | Role::FrameList(_) => crate::frame::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -202,6 +205,7 @@ pub fn redraw(app: &mut App, role: &Role) {
 
 /// Items changed; `new` is an item to toast (new or escalated).
 pub fn items_changed(app: &mut App, new: Option<&str>) {
+    crate::frame::touch(app);
     crate::notify::sync(app);
     app.gc_raw_images();
     let items = &app.core.items;
@@ -457,11 +461,13 @@ fn remove_toast(app: &mut App, id: &str) {
 
 /// The active media player or its track changed: the card's media row follows.
 pub fn media_changed(app: &mut App) {
+    crate::frame::touch(app);
     crate::viz::sync(app);
     card::refresh(app);
 }
 
 pub fn status_changed(app: &mut App) {
+    crate::frame::touch(app);
     card::refresh(app);
 }
 
@@ -489,6 +495,7 @@ pub fn theme_changed(app: &mut App) {
         sync_toasts(app);
     }
     crate::background::sync(app);
+    crate::frame::theme_changed(app);
 }
 
 /// The compositor closed one of our surfaces.
@@ -631,7 +638,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Lane(_) | Hit::LaneBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
+        Hit::Frame(_) | Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Lane(_) | Hit::LaneBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::Header(..) | Hit::HeaderBar(_) | Hit::HeaderNote(..) | Hit::HeaderSession(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
@@ -853,6 +860,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::header::note::input(app, &ev) || crate::header::input(app, &ev) {
+        return;
+    }
+    if crate::frame::input(app, &ev) {
         return;
     }
     match ev {

@@ -693,6 +693,7 @@ fn changed(app: &mut App, old: Vec<Device>) {
 /// UI refresh without toasts.
 fn changed_quiet(app: &mut App) {
     crate::palette::bluetooth_changed(app);
+    crate::frame::touch(app);
 }
 
 fn toast(app: &mut App, summary: &str, body: &str, critical: bool) {

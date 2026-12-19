@@ -112,6 +112,10 @@ pub enum Role {
     NoteEdit(String),
     /// The map's plates and labels on an output (R4, crate::mapview).
     MapView(String),
+    /// The frame's status line on top of an output (B-199, crate::frame).
+    FrameTop(String),
+    /// The frame's app list on the left of an output (B-199, crate::frame).
+    FrameList(String),
 }
 
 /// The shell role object of a surface.
@@ -192,6 +196,8 @@ struct Surf {
     last_fp: u64,
     /// A frame callback waits for the next commit (`request_frame`): that commit must happen.
     frame_wanted: bool,
+    /// Exclusive zone of a layer surface (-1: ignores the others' zones, the default).
+    exclusive: i32,
 }
 
 impl Surf {
@@ -698,29 +704,67 @@ impl App {
         self.idx(role).map(|i| self.surfs[i].logical)
     }
 
-    /// Output-local origin of a surface (logical). Exact because every surface ignores other
-    /// layers' exclusive zones (`set_exclusive_zone(-1)`).
+    /// Output-local origin of a surface (logical). Surfaces ignore other layers' exclusive zones
+    /// (`set_exclusive_zone(-1)`) except the frame's (B-199): one with a zone of its own lies in
+    /// what the earlier ones left (the compositor arranges them in creation order).
     fn surface_origin(&self, s: &Surf) -> Option<(f64, f64)> {
         let (ow, oh) = self.output_size(s.spec.output.as_deref())?;
-        let (ow, oh) = (ow as f64, oh as f64);
+        let (mut zx, mut zy, mut zw, mut zh) = (0.0, 0.0, ow as f64, oh as f64);
+        if s.exclusive >= 0 {
+            for e in self.surfs.iter().take_while(|e| !std::ptr::eq(*e, s)) {
+                if e.exclusive <= 0 || e.spec.output != s.spec.output || !e.mapped {
+                    continue;
+                }
+                let (n, a) = (e.exclusive as f64, e.spec.anchor);
+                // Anchored to one edge only along an axis: the zone comes off that edge.
+                let (h, v) = (a.contains(Anchor::LEFT) != a.contains(Anchor::RIGHT), a.contains(Anchor::TOP) != a.contains(Anchor::BOTTOM));
+                if v && !h {
+                    if a.contains(Anchor::TOP) {
+                        zy += n;
+                    }
+                    zh -= n;
+                } else if h {
+                    if a.contains(Anchor::LEFT) {
+                        zx += n;
+                    }
+                    zw -= n;
+                }
+            }
+        }
         let (w, h) = (s.logical.0 as f64, s.logical.1 as f64);
         let [t, r, b, l] = s.spec.margin.map(f64::from);
         let a = s.spec.anchor;
         let x = if a.contains(Anchor::LEFT) {
-            l
+            zx + l
         } else if a.contains(Anchor::RIGHT) {
-            ow - w - r
+            zx + zw - w - r
         } else {
-            (ow - w) / 2.0
+            zx + (zw - w) / 2.0
         };
         let y = if a.contains(Anchor::TOP) {
-            t
+            zy + t
         } else if a.contains(Anchor::BOTTOM) {
-            oh - h - b
+            zy + zh - h - b
         } else {
-            (oh - h) / 2.0
+            zy + (zh - h) / 2.0
         };
         Some((x, y))
+    }
+
+    /// Gives a layer surface an exclusive zone (B-199 frame: the windows keep out of it).
+    pub fn set_exclusive_zone(&mut self, role: &Role, zone: i32) {
+        let Some(i) = self.idx(role) else { return };
+        let s = &mut self.surfs[i];
+        if s.exclusive == zone {
+            return;
+        }
+        s.exclusive = zone;
+        if let Some(l) = s.shell.layer() {
+            l.set_exclusive_zone(zone);
+            if s.mapped {
+                s.shell.commit();
+            }
+        }
     }
 
     /// Re-targets a pointer position that lies outside its surface. Hyprland keeps pointer
@@ -974,6 +1018,7 @@ impl App {
             res: 1.0,
             last_fp: 0,
             frame_wanted: false,
+            exclusive: -1,
         });
         if let Some(s) = self.surfs.last_mut().filter(|s| matches!(s.shell, Shell::World(_))) {
             // A world surface has no configure: its size is the client's.
@@ -1187,6 +1232,7 @@ impl App {
                     }
                 }
                 crate::filechooser::image_done(app);
+                crate::frame::images_loaded(app);
                 TimeoutAction::Drop
             });
             if t.is_err() {
@@ -1908,6 +1954,7 @@ impl OutputHandler for App {
     fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         crate::background::sync(self);
         crate::corners::sync(self);
+        crate::frame::sync(self);
         crate::system::outputs_changed(self);
         if crate::wmc::bound(self) {
             crate::monitors::changed(self);
@@ -1917,6 +1964,7 @@ impl OutputHandler for App {
         // luneo-wm moves outputs on a config reload ([[output]] position): corners follow.
         if crate::wmc::bound(self) {
             crate::corners::sync(self);
+            crate::frame::sync(self);
             crate::monitors::changed(self);
         }
     }
@@ -1931,6 +1979,7 @@ impl OutputHandler for App {
         }
         crate::background::sync(self);
         crate::corners::sync(self);
+        crate::frame::sync(self);
         if crate::wmc::bound(self) {
             crate::monitors::changed(self);
         }

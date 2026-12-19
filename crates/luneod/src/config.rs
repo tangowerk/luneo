@@ -226,6 +226,9 @@ pub struct DesktopCfg {
     /// A slim bar above each window: the folder it works in, git, its notes and its agent; the
     /// pointer on it opens notes, folder and move (R3). Needs luneo-wm v19.
     pub window_header: bool,
+    /// luneo's frame on every monitor (B-199): a status line on top and the app list on the left;
+    /// windows keep out of both.
+    pub frame: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -557,6 +560,7 @@ impl Default for DesktopCfg {
             app_scopes: true,
             terminal: String::new(),
             window_header: true,
+            frame: true,
         }
     }
 }

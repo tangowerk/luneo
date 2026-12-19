@@ -33,6 +33,8 @@ enum Row {
     AppScopes,
     /// `[desktop] window_header`: the bar above each window (R3).
     Header,
+    /// `[desktop] frame`: status line and app list on every monitor (B-199).
+    Frame,
     /// Claude Code's status line feeds the subscription gauges (agents.claude_limits).
     ClaudeLimits,
     /// `[corners]` action of a corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
@@ -242,6 +244,7 @@ fn rows(app: &App) -> Vec<Row> {
 fn rows_of(app: &App, page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
+            Row::Frame,
             Row::Header,
             Row::Corner(0),
             Row::Corner(1),
@@ -293,6 +296,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
         Row::Header => app.core.config.desktop.window_header != crate::config::DesktopCfg::default().window_header,
+        Row::Frame => app.core.config.desktop.frame != crate::config::DesktopCfg::default().frame,
         Row::ClaudeLimits => crate::agents::statusline_on(),
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
@@ -337,6 +341,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::Header => s("Bar above each window", "folder, git, notes and agent; the pointer on it opens notes, folder and move"),
+        Row::Frame => s("luneo frame", "status line on top and the app list on the left of every monitor"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelPreviews => s("Window pictures in the workspaces", "the panel shows each window as a small picture instead of icon and title"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
@@ -480,6 +485,10 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.desktop.app_scopes;
             set(app, "desktop.app_scopes", (v != crate::config::DesktopCfg::default().app_scopes).then_some(json!(v)));
         }
+        Row::Frame => {
+            let v = !app.core.config.desktop.frame;
+            set(app, "desktop.frame", (v != crate::config::DesktopCfg::default().frame).then_some(json!(v)));
+        }
         Row::Header => {
             let v = !app.core.config.desktop.window_header;
             set(app, "desktop.window_header", (v != crate::config::DesktopCfg::default().window_header).then_some(json!(v)));
@@ -613,6 +622,11 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::Frame => {
+            set(app, "desktop.frame", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::Header => {
             set(app, "desktop.window_header", None);
             note(app, "back to luneo's default", false);
@@ -682,7 +696,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::Frame | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -718,7 +732,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::Frame | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
@@ -774,7 +788,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Crash => Some("Crashes"),
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
-        Row::Header => Some("Windows"),
+        Row::Frame => Some("Windows"),
         Row::Grant(0) => Some("Remembered access · agents that don't ask again"),
         _ => None,
     };
@@ -999,6 +1013,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
                 toggle(c, t, vx, ly, app.core.config.drives.automount);
             }
+            Row::Frame => {
+                c.text(lx + 36.0, ly, "luneo frame", label_f, t.text);
+                what(c, "status line on top and the app list on the left of every monitor");
+                toggle(c, t, vx, ly, app.core.config.desktop.frame);
+            }
             Row::Header => {
                 c.text(lx + 36.0, ly, "Bar above each window", label_f, t.text);
                 what(c, "folder, git, notes and agent; the pointer on it opens notes, folder and move");
@@ -1091,6 +1110,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::Automount) => (
             "Only removable drives and disk images you set up; internal disks are never touched.",
             "space on/off · del: luneo's default",
+        ),
+        Some(Row::Frame) => (
+            "Clock, agents, music and status on top; every open app on the left, a click brings it up. Windows keep out of both.",
+            "space on/off · del: luneo's default (on)",
         ),
         Some(Row::Header) => (
             "The folder comes from the window's agent, terminal, title or open files; Folder › picks it by hand. Hold Super for the buttons.",

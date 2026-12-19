@@ -471,6 +471,7 @@ fn save(app: &App) {
 /// Something shown changed: save, repaint the panel, tell state subscribers.
 fn changed(app: &mut App) {
     save(app);
+    crate::frame::touch(app);
     if crate::card::is_open(app) {
         crate::card::refresh(app);
     }

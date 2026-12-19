@@ -709,6 +709,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::agents::scan(app, false);
                 }
                 crate::corners::wm_changed(app);
+                crate::frame::wm_changed(app);
                 crate::games::sync(app);
                 crate::stream::games_sync(app);
                 crate::header::changed(app);

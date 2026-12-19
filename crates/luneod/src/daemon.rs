@@ -152,6 +152,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     crate::background::sync(app);
     crate::corners::sync(app);
+    crate::frame::sync(app);
     if app.core.ipc.is_some() {
         crate::apptheme::sync(app);
     }
@@ -352,6 +353,7 @@ pub fn introspect(app: &App) -> Json {
     v["notes"] = crate::wsnotes::state(app);
     v["header"] = crate::header::state(app);
     v["map"] = crate::mapview::state(app);
+    v["frame"] = crate::frame::state(app);
     v["file_chooser"] = crate::filechooser::state(app);
     v["wm"] = crate::wmc::state(app);
     v["lid"] = crate::lid::state(app);

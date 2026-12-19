@@ -1,0 +1,684 @@
+//! luneo's frame (B-199 step 1a, mockups/b199-frame D): on every monitor a status line on top
+//! (clock and date, agent lanes, music, status chips) and the app list on the left (search, every
+//! open app with its identity). Both are layer surfaces with an exclusive zone, so windows keep
+//! out of them; the status line is created first and spans the whole width (the compositor
+//! arranges zones in creation order), the list starts below it.
+//!
+//! Drawn only when what they show changes: the modules that own the data call [`touch`], which
+//! compares each surface's view with the one drawn last at the next idle moment. The clock ticks
+//! once a minute. Step 1a lies over today's tiling: a click on an app focuses its window.
+
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::time::Duration;
+
+use calloop::RegistrationToken;
+use calloop::timer::{TimeoutAction, Timer};
+use luneo_render::{Canvas, Rgba};
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
+
+use crate::app::{App, Input, Role, Spec};
+use crate::palette::Mode;
+use crate::theme::Theme;
+use crate::panel::{self, Hit, Hits};
+
+/// Height of the status line (logical px).
+pub const TOP_H: u32 = 40;
+/// Width of the app list; on monitors narrower than [`SMALL_BELOW`] the small one.
+const LIST_W: u32 = 244;
+const LIST_W_SMALL: u32 = 170;
+const SMALL_BELOW: f32 = 1600.0;
+/// App list geometry.
+const PAD: f32 = 10.0;
+const SEARCH_H: f32 = 34.0;
+const ROW_H: f32 = 42.0;
+const ROW_GAP: f32 = 2.0;
+const TILE: f32 = 30.0;
+/// Status line chips.
+const CHIP_H: f32 = 26.0;
+const MUSIC_W: f32 = 260.0;
+const LANE_W: f32 = 200.0;
+
+const I_SEARCH: &str = "\u{f002}";
+const I_LANE: &str = "\u{f085}";
+const I_PLAY: &str = "\u{f04b}";
+const I_PAUSE: &str = "\u{f04c}";
+const I_BELL: &str = "\u{f009a}";
+
+/// Monogram colours for apps without an icon (picked by the name's hash).
+const MONO: [u32; 8] = [0xe68e0d, 0x7fb069, 0x6fa8dc, 0xc678dd, 0xe06c75, 0x56b6c2, 0xd19a66, 0x98c379];
+
+#[derive(Default)]
+pub struct State {
+    /// Fingerprint of the view each surface showed last.
+    drawn: HashMap<Role, u64>,
+    /// A comparison waits for the next idle moment.
+    due: bool,
+    clock: Option<RegistrationToken>,
+    /// App list scroll per output (logical px).
+    scroll: HashMap<String, f32>,
+}
+
+/// What a click on the frame means.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FHit {
+    Clock,
+    /// A status chip: audio, network, bluetooth, battery, notify.
+    Chip(&'static str),
+    Music,
+    MusicPlay,
+    Lanes,
+    Search,
+    /// An app (window id).
+    App(u32),
+}
+
+/// Whether an app shows, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Seen {
+    Hidden,
+    /// On a shown workspace of another monitor.
+    Elsewhere,
+    Here,
+    /// Here, with the keyboard.
+    Focused,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct AppView {
+    id: u32,
+    name: String,
+    sub: String,
+    icon: Option<String>,
+    seen: Seen,
+    /// Its agent asks something.
+    needs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ChipView {
+    key: &'static str,
+    glyph: String,
+    text: String,
+    off: bool,
+    bad: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MusicView {
+    title: String,
+    artist: String,
+    playing: bool,
+    cover: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct LaneView {
+    name: String,
+    state: String,
+    needs: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TopView {
+    time: String,
+    date: String,
+    chips: Vec<ChipView>,
+    music: Option<MusicView>,
+    lanes: Vec<LaneView>,
+    small: bool,
+}
+
+/// Outputs that get a frame: KC's monitors (no agent test monitors) without a fullscreen window
+/// (a real fullscreen app gets the whole monitor, Q7).
+fn outputs(app: &App) -> Vec<String> {
+    if !app.core.config.desktop.frame {
+        return Vec::new();
+    }
+    app.user_output_names().into_iter().filter(|o| !crate::wmc::fullscreen_on(&app.core.wm, o)).collect()
+}
+
+fn small(app: &App, output: &str) -> bool {
+    app.output_size(Some(output)).is_some_and(|(w, _)| w < SMALL_BELOW)
+}
+
+/// Creates / removes the frame's surfaces to match monitors, config and fullscreen windows.
+pub fn sync(app: &mut App) {
+    let outs = outputs(app);
+    for r in app.roles() {
+        if let Role::FrameTop(o) | Role::FrameList(o) = &r
+            && !outs.contains(o)
+        {
+            app.destroy(&r);
+            app.ui.frame.drawn.remove(&r);
+        }
+    }
+    for o in &outs {
+        let (top, list) = (Role::FrameTop(o.clone()), Role::FrameList(o.clone()));
+        // The status line must be created before the list to span the whole width.
+        if !app.has_surface(&top) && app.has_surface(&list) {
+            app.destroy(&list);
+        }
+        let lw = if small(app, o) { LIST_W_SMALL } else { LIST_W };
+        let spec = |anchor, size| Spec {
+            layer: Layer::Top,
+            anchor,
+            size,
+            margin: [0; 4],
+            keyboard: KeyboardInteractivity::None,
+            input: true,
+            namespace: "luneo-frame",
+            output: Some(o.clone()),
+            tiny: false,
+        };
+        app.place(top.clone(), spec(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, TOP_H)));
+        app.set_exclusive_zone(&top, TOP_H as i32);
+        app.place(list.clone(), spec(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT, (lw, 0)));
+        app.set_exclusive_zone(&list, lw as i32);
+    }
+    clock_timer(app, !outs.is_empty());
+    touch(app);
+}
+
+/// The window model changed: fullscreen windows take the frame away, and the list follows.
+pub fn wm_changed(app: &mut App) {
+    let want = outputs(app);
+    let have: Vec<String> = app.roles().into_iter().filter_map(|r| if let Role::FrameTop(o) = r { Some(o) } else { None }).collect();
+    if want.len() != have.len() || want.iter().any(|o| !have.contains(o)) {
+        sync(app);
+    } else {
+        touch(app);
+    }
+}
+
+/// Something the frame shows may have changed: compared and drawn at the next idle moment.
+pub fn touch(app: &mut App) {
+    if app.ui.frame.due || !app.roles().iter().any(|r| matches!(r, Role::FrameTop(_) | Role::FrameList(_))) {
+        return;
+    }
+    app.ui.frame.due = true;
+    app.handle().insert_idle(|app| {
+        app.ui.frame.due = false;
+        refresh(app);
+    });
+}
+
+/// Images arrived (app glyphs drawn as monograms meanwhile): everything again.
+pub fn images_loaded(app: &mut App) {
+    theme_changed(app);
+}
+
+/// Theme switched: everything again.
+pub fn theme_changed(app: &mut App) {
+    app.ui.frame.drawn.clear();
+    touch(app);
+}
+
+/// Repaint after configure / scale change.
+pub fn redraw(app: &mut App, role: &Role) {
+    app.ui.frame.drawn.remove(role);
+    draw(app, role);
+}
+
+fn refresh(app: &mut App) {
+    for r in app.roles() {
+        if matches!(r, Role::FrameTop(_) | Role::FrameList(_)) {
+            draw(app, &r);
+        }
+    }
+}
+
+fn clock_timer(app: &mut App, on: bool) {
+    if !on {
+        if let Some(t) = app.ui.frame.clock.take() {
+            app.handle().remove(t);
+        }
+        return;
+    }
+    if app.ui.frame.clock.is_some() {
+        return;
+    }
+    let next = || Duration::from_secs((60 - crate::status::clock().1.min(59)) as u64) + Duration::from_millis(50);
+    app.ui.frame.clock = app
+        .handle()
+        .insert_source(Timer::from_duration(next()), move |_, _, app: &mut App| {
+            touch(app);
+            TimeoutAction::ToDuration(next())
+        })
+        .ok();
+}
+
+fn fingerprint(v: &impl Hash, t: &Theme, size: Option<(u32, u32)>, extra: u32) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    format!("{:?}", t.name).hash(&mut h);
+    size.hash(&mut h);
+    extra.hash(&mut h);
+    h.finish()
+}
+
+fn draw(app: &mut App, role: &Role) {
+    if !app.is_mapped(role) && app.surface_size(role).is_none_or(|s| s.0 == 0) {
+        return;
+    }
+    let t = app.theme;
+    match role {
+        Role::FrameTop(o) => {
+            let v = top_view(app, o);
+            let fp = fingerprint(&v, &t, app.surface_size(role), 0);
+            if app.ui.frame.drawn.get(role) == Some(&fp) {
+                return;
+            }
+            if app.present(role, move |_, c, w, h| paint_top(c, &t, &v, w, h)) {
+                app.ui.frame.drawn.insert(role.clone(), fp);
+            }
+        }
+        Role::FrameList(o) => {
+            let v = list_view(app, o);
+            let scroll = app.ui.frame.scroll.get(o).copied().unwrap_or(0.0);
+            let fp = fingerprint(&v, &t, app.surface_size(role), scroll.to_bits());
+            if app.ui.frame.drawn.get(role) == Some(&fp) {
+                return;
+            }
+            let compact = small(app, o);
+            if app.present(role, move |app, c, w, h| paint_list(app, c, &t, &v, compact, scroll, w, h)) {
+                app.ui.frame.drawn.insert(role.clone(), fp);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Views
+
+fn top_view(app: &App, output: &str) -> TopView {
+    let (s, _) = crate::status::clock();
+    let (date, time) = s.rsplit_once("  ").map_or((String::new(), s.clone()), |(d, t)| (d.to_string(), t.to_string()));
+    let small = small(app, output);
+    let mut chips = Vec::new();
+    let chip = |key, glyph: &str, text: String, off, bad| ChipView { key, glyph: glyph.to_string(), text, off, bad };
+    if let Some(l) = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output)) {
+        chips.push(if l.muted { chip("audio", "\u{f0581}", "muted".into(), true, false) } else { chip("audio", "\u{f057e}", format!("{} %", l.percent), false, false) });
+    }
+    if !small {
+        let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
+        let (g, text, bad, _vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
+        chips.push(chip("network", g, text, false, bad));
+        if let Some(b) = app.core.bluetooth.as_ref() {
+            let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
+            match (powered, b.devices.iter().find(|d| d.connected)) {
+                (true, Some(d)) => chips.push(chip("bluetooth", "\u{f00b1}", d.name.clone(), false, false)),
+                (true, None) => chips.push(chip("bluetooth", "\u{f00af}", "on".into(), false, false)),
+                (false, _) => chips.push(chip("bluetooth", "\u{f00b2}", "off".into(), true, false)),
+            }
+        }
+    }
+    if let Some(b) = app.core.sysbus.as_ref().and_then(|s| s.state.battery.as_ref()) {
+        let low = !b.plugged && b.percent <= 15;
+        chips.push(chip("battery", &panel::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
+    }
+    let n = crate::ui::feed(app).len();
+    if n > 0 {
+        chips.push(chip("notify", I_BELL, n.to_string(), false, false));
+    }
+    let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover });
+    let lanes = app
+        .core
+        .lanes
+        .list
+        .iter()
+        .map(|l| LaneView { name: l.name(), state: l.phase.label().to_string(), needs: l.phase == crate::lanes::Phase::NeedsYou })
+        .collect();
+    TopView { time, date, chips, music, lanes, small }
+}
+
+/// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
+/// the app's own name; the title goes small below.
+fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<String>) {
+    let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
+    let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
+    let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
+    let terminal = ["kitty", "foot", "alacritty", "ghostty", "wezterm", "org.wezfurlong.wezterm", "com.mitchellh.ghostty"].contains(&w.app_id.to_lowercase().as_str());
+    if terminal && let (Some(dir), _) = crate::header::folder::of(app, w) {
+        let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&dir).to_string();
+        return (name, w.title.clone(), icon);
+    }
+    let sub = if w.title == program { String::new() } else { w.title.clone() };
+    (program, sub, icon)
+}
+
+fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
+    let own = std::process::id() as i32;
+    let mut wins: Vec<crate::wmc::Window> = app.core.wm.windows.iter().filter(|w| w.pid != own).cloned().collect();
+    wins.sort_by_key(|w| w.id);
+    let focused = app.core.wm.focus.0;
+    let mut out = Vec::new();
+    for w in &wins {
+        let ws = app.core.wm.workspaces.iter().find(|s| s.id == w.workspace);
+        let shown = ws.is_some_and(|s| s.shown) && !w.minimized;
+        let seen = match ws {
+            Some(s) if shown && s.output == output => {
+                if w.id == focused { Seen::Focused } else { Seen::Here }
+            }
+            Some(_) if shown => Seen::Elsewhere,
+            _ => Seen::Hidden,
+        };
+        let addr = crate::wmc::addr(w.id);
+        let needs = app.core.agents.list.iter().any(|s| s.window.as_deref() == Some(addr.as_str()) && s.phase == crate::agents::Phase::NeedsYou);
+        let (name, sub, icon) = identity(app, w);
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs });
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------
+// Painting
+
+/// Text cut to `max` with an ellipsis; returns its width.
+fn fitted(c: &mut Canvas, x: f32, cy: f32, s: &str, f: luneo_render::Font, max: f32, col: Rgba) -> f32 {
+    let s = panel::fit(c, s, f, max);
+    c.text(x, cy, &s, f, col)
+}
+
+fn mix(c: Rgba, k: f32) -> Rgba {
+    Rgba((c.0 as f32 * k) as u8, (c.1 as f32 * k) as u8, (c.2 as f32 * k) as u8, 255)
+}
+
+fn mono_colour(name: &str) -> Rgba {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    name.hash(&mut h);
+    Rgba::hex(MONO[(h.finish() % MONO.len() as u64) as usize])
+}
+
+/// An app's tile: its glyph image, or a monogram in the same style while it is missing.
+#[allow(clippy::too_many_arguments)]
+fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
+    let r = (size * 0.27).round();
+    if let Some(i) = icon
+        && c.image(x, y, size, size, r, app.images.glyph(i))
+    {
+        return;
+    }
+    let col = mono_colour(name);
+    c.rrect(x, y, size, size, r, mix(col, 0.16));
+    let letter: String = name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().collect()).unwrap_or_else(|| "?".into());
+    let f = panel::ui(t, (size * 0.47).round(), true);
+    let w = c.measure(&letter, f);
+    c.text(x + (size - w) / 2.0, y + size / 2.0, &letter, f, col);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool, scroll: f32, w: f32, h: f32) -> Hits {
+    let mut hits = Hits::default();
+    c.rect(0.0, 0.0, w, h, t.surface);
+    // Search: opens the palette.
+    let (sx, sy, sw) = (PAD, 6.0, w - 2.0 * PAD);
+    c.rrect(sx, sy, sw, SEARCH_H, 9.0, t.surface_2);
+    c.border(sx, sy, sw, SEARCH_H, 9.0, t.border.max(1.0), t.line);
+    let scy = sy + SEARCH_H / 2.0;
+    let gw = c.text(sx + 11.0, scy, I_SEARCH, panel::icon(13.0), t.muted);
+    let sf = panel::ui(t, 13.0, false);
+    c.text(sx + 11.0 + gw + 8.0, scy, "Search", sf, t.muted);
+    let kf = panel::ui(t, 11.0, false);
+    let kw = c.measure("␣", kf);
+    c.text(sx + sw - 10.0 - kw, scy, "␣", kf, t.faint);
+    hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
+    // Section line.
+    let ly = sy + SEARCH_H + 20.0;
+    let lf = panel::ui(t, 11.0, false);
+    c.text(PAD + 8.0, ly, "Apps", lf, t.muted);
+    let count = v.len().to_string();
+    let cw = c.measure(&count, lf);
+    c.text(w - PAD - 8.0 - cw, ly, &count, lf, t.faint);
+    // Entries, scrolled, clipped below the section line.
+    let top = ly + 12.0;
+    c.clip(0.0, top, w, h - top);
+    let mut y = top - scroll;
+    let nf = panel::ui(t, 13.0, false);
+    let subf = panel::ui(t, 11.0, false);
+    for a in v {
+        if y + ROW_H >= top && y < h {
+            let (x0, rw) = (PAD, w - 2.0 * PAD);
+            if matches!(a.seen, Seen::Here | Seen::Focused) {
+                c.rrect(x0, y, rw, ROW_H, 8.0, t.surface_hi);
+                let bar = if a.seen == Seen::Focused { t.accent } else { t.line_strong };
+                c.rrect(x0 - 6.0, y + 9.0, 3.0, ROW_H - 18.0, 1.5, bar);
+            }
+            let tx = x0 + 8.0;
+            tile(app, c, t, tx, y + (ROW_H - TILE) / 2.0, TILE, a.icon.as_deref(), &a.name);
+            let nx = tx + TILE + 10.0;
+            let maxw = x0 + rw - 8.0 - nx;
+            let cy = y + ROW_H / 2.0;
+            let sub = if a.needs { "needs you".to_string() } else { a.sub.clone() };
+            let name_col = if a.seen == Seen::Hidden { t.muted } else { t.text };
+            // The small list shows names only, unless two apps share one.
+            let twin = compact && v.iter().filter(|b| b.name == a.name).count() > 1;
+            if compact && !twin && !a.needs || sub.is_empty() {
+                fitted(c, nx, cy, &a.name, nf, maxw, name_col);
+            } else {
+                fitted(c, nx, cy - 8.0, &a.name, nf, maxw, name_col);
+                fitted(c, nx, cy + 9.0, &sub, subf, maxw, if a.needs { t.warn } else { t.muted });
+            }
+            hits.push(x0, y.max(top), rw, (y + ROW_H).min(h) - y.max(top), Hit::Frame(FHit::App(a.id)));
+        }
+        y += ROW_H + ROW_GAP;
+    }
+    c.unclip();
+    hits
+}
+
+/// Width of a status chip.
+fn chip_w(c: &mut Canvas, t: &Theme, ch: &ChipView) -> f32 {
+    let tf = panel::ui(t, t.fs_small, false);
+    let text = panel::fit(c, &ch.text, tf, 130.0);
+    9.0 + c.measure(&ch.glyph, panel::icon(14.0)) + 6.0 + c.measure(&text, tf) + 10.0
+}
+
+fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32) {
+    let y = cy - CHIP_H / 2.0;
+    let r = 7.0;
+    c.border(x, y, w, CHIP_H, r, t.border.max(1.0), if ch.bad { t.warn } else { t.line_strong });
+    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else { (t.accent, t.text) };
+    let gx = x + 9.0;
+    let gw = c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
+    let tf = panel::ui(t, t.fs_small, false);
+    fitted(c, gx + gw + 6.0, cy, &ch.text, tf, 130.0, tcol);
+}
+
+fn separator(c: &mut Canvas, t: &Theme, x: f32, cy: f32) {
+    c.rect(x, cy - 12.0, t.border.max(1.0), 24.0, t.line);
+}
+
+fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
+    let mut hits = Hits::default();
+    c.rect(0.0, 0.0, w, h, t.surface);
+    let cy = h / 2.0;
+    // Left: the clock and the date.
+    let x0 = 14.0;
+    let cw = c.text(x0, cy, &v.time, panel::num(t, 17.0, true), if t.accent_figures { t.accent } else { t.text });
+    let dw = c.text(x0 + cw + 10.0, cy, &v.date, panel::ui(t, 11.0, false), t.muted);
+    let left_end = x0 + cw + 10.0 + dw;
+    hits.push(0.0, 0.0, left_end + 8.0, h, Hit::Frame(FHit::Clock));
+    let limit = left_end + 24.0;
+    // Right to left: status chips, music, agent lanes.
+    let mut right = w - 14.0;
+    for ch in v.chips.iter().rev() {
+        let cw = chip_w(c, t, ch);
+        if right - cw < limit {
+            return hits;
+        }
+        paint_chip(c, t, ch, right - cw, cy, cw);
+        hits.push(right - cw, 0.0, cw, h, Hit::Frame(FHit::Chip(ch.key)));
+        right -= cw + 6.0;
+    }
+    if !v.small
+        && let Some(m) = &v.music
+        && right - MUSIC_W - 20.0 > limit
+    {
+        right -= 6.0;
+        separator(c, t, right, cy);
+        right -= 12.0;
+        let x = right - MUSIC_W;
+        let art = 26.0;
+        let has_cover = m.cover.is_some_and(|k| c.image(x, cy - art / 2.0, art, art, 6.0, k));
+        if !has_cover {
+            c.rrect(x, cy - art / 2.0, art, art, 6.0, t.surface_hi);
+            let g = "\u{f075a}";
+            let gw = c.measure(g, panel::icon(14.0));
+            c.text(x + (art - gw) / 2.0, cy, g, panel::icon(14.0), t.accent);
+        }
+        let pg = if m.playing { I_PAUSE } else { I_PLAY };
+        let pf = panel::icon(14.0);
+        let pw = c.measure(pg, pf);
+        let px = right - pw;
+        c.text(px, cy, pg, pf, t.accent);
+        hits.push(px - 8.0, 0.0, pw + 16.0, h, Hit::Frame(FHit::MusicPlay));
+        let tx = x + art + 9.0;
+        let tw = px - 10.0 - tx;
+        let tf = panel::ui(t, 12.0, false);
+        let af = panel::ui(t, 11.0, false);
+        fitted(c, tx, cy - 7.0, &m.title, tf, tw, t.text);
+        fitted(c, tx, cy + 8.0, &m.artist, af, tw, t.muted);
+        hits.push(x, 0.0, px - 8.0 - x, h, Hit::Frame(FHit::Music));
+        right = x - 6.0;
+    }
+    if v.lanes.is_empty() {
+        return hits;
+    }
+    right -= 6.0;
+    separator(c, t, right, cy);
+    right -= 12.0;
+    let needs = v.lanes.iter().any(|l| l.needs);
+    if v.small {
+        let s = 24.0;
+        if right - s > limit {
+            let col = if needs { t.warn } else { t.muted };
+            c.rrect(right - s, cy - s / 2.0, s, s, 7.0, mix(col, 0.16));
+            let gw = c.measure(I_LANE, panel::icon(13.0));
+            c.text(right - s + (s - gw) / 2.0, cy, I_LANE, panel::icon(13.0), col);
+            hits.push(right - s, 0.0, s, h, Hit::Frame(FHit::Lanes));
+        }
+        return hits;
+    }
+    let nf = panel::ui(t, 12.0, false);
+    let sf = panel::ui(t, 10.5, false);
+    for l in v.lanes.iter().rev() {
+        let tw = c.measure(&l.name, nf).max(c.measure(&l.state, sf)).min(LANE_W - 40.0);
+        let lw = 4.0 + 24.0 + 8.0 + tw + 10.0;
+        if right - lw < limit {
+            break;
+        }
+        let x = right - lw;
+        let col = if l.needs { t.warn } else { t.muted };
+        c.rrect(x + 4.0, cy - 12.0, 24.0, 24.0, 7.0, mix(col, 0.16));
+        let gw = c.measure(I_LANE, panel::icon(13.0));
+        c.text(x + 4.0 + (24.0 - gw) / 2.0, cy, I_LANE, panel::icon(13.0), col);
+        let tx = x + 36.0;
+        fitted(c, tx, cy - 7.0, &l.name, nf, tw, t.text);
+        fitted(c, tx, cy + 8.0, &l.state, sf, tw, if l.needs { t.warn } else { t.muted });
+        hits.push(x, 0.0, lw, h, Hit::Frame(FHit::Lanes));
+        right = x - 4.0;
+    }
+    hits
+}
+
+// ---------------------------------------------------------------------------------------------
+// Input
+
+fn output_of(r: &Role) -> Option<&str> {
+    match r {
+        Role::FrameTop(o) | Role::FrameList(o) => Some(o),
+        _ => None,
+    }
+}
+
+fn hit_at(app: &App, r: &Role, x: f32, y: f32) -> Option<FHit> {
+    match app.hits(r)?.at(x, y)? {
+        Hit::Frame(h) => Some(h.clone()),
+        _ => None,
+    }
+}
+
+/// Pointer events on the frame. True: they were the frame's.
+pub fn input(app: &mut App, ev: &Input) -> bool {
+    match ev {
+        Input::Click(r, x, y) if output_of(r).is_some() => {
+            let out = output_of(r).unwrap_or_default().to_string();
+            if let Some(h) = hit_at(app, r, *x, *y) {
+                act(app, &out, h);
+            }
+            true
+        }
+        Input::Scroll(r @ Role::FrameList(o), dy) => {
+            let o = o.clone();
+            let n = list_len(app);
+            let avail = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - (6.0 + SEARCH_H + 32.0);
+            let max = (n as f32 * (ROW_H + ROW_GAP) - avail).max(0.0);
+            let s = app.ui.frame.scroll.entry(o).or_insert(0.0);
+            *s = (*s + dy).clamp(0.0, max);
+            let r = r.clone();
+            draw(app, &r);
+            true
+        }
+        Input::Enter(r) | Input::Leave(r) | Input::Motion(r, ..) | Input::Release(r, ..) | Input::RightClick(r, ..) | Input::Scroll(r, _)
+            if output_of(r).is_some() =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn list_len(app: &App) -> usize {
+    let own = std::process::id() as i32;
+    app.core.wm.windows.iter().filter(|w| w.pid != own).count()
+}
+
+fn act(app: &mut App, out: &str, h: FHit) {
+    let mode = |m: &str| Mode::parse(m).unwrap_or(Mode::All);
+    match h {
+        FHit::App(id) => {
+            if crate::palette::is_open(app) {
+                crate::card::close(app);
+            }
+            crate::wmc::focus_window(app, id);
+        }
+        FHit::MusicPlay => {
+            if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
+                eprintln!("luneod: frame: {e}");
+            }
+        }
+        FHit::Clock | FHit::Lanes | FHit::Search | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
+        FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
+        FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),
+    }
+}
+
+/// State for `introspect`.
+pub fn state(app: &App) -> serde_json::Value {
+    let surfaces: Vec<String> = app
+        .roles()
+        .iter()
+        .filter_map(|r| match r {
+            Role::FrameTop(o) => Some(format!("{o}:top")),
+            Role::FrameList(o) => Some(format!("{o}:list")),
+            _ => None,
+        })
+        .collect();
+    let mut apps = Vec::new();
+    for r in app.roles() {
+        if let Role::FrameList(o) = &r
+            && let Some(hits) = app.hits(&r)
+            && let Some((gx, gy)) = app.surface_global(&r)
+        {
+            for (rect, h) in hits.regions() {
+                if let Hit::Frame(FHit::App(id)) = h {
+                    let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
+                    apps.push(serde_json::json!({ "output": o, "id": id, "rect": g }));
+                }
+            }
+        }
+    }
+    serde_json::json!({ "enabled": app.core.config.desktop.frame, "surfaces": surfaces, "apps": apps })
+}

@@ -50,6 +50,9 @@ pub enum Fit {
     Contain,
     /// Fills the box, centre cropped.
     Cover,
+    /// An app tile of the frame (B-199 Q22b): the icon reduced to a one-colour glyph in its
+    /// accent colour, on a dark tile of that colour (square; the painter rounds the corners).
+    Glyph,
 }
 
 struct Job {
@@ -103,6 +106,18 @@ impl Images {
         };
         let k = hash_key("icon", name, Fit::Contain);
         self.reg.borrow_mut().entry(k).or_insert((src, Fit::Contain));
+        k
+    }
+
+    /// Key of an app's frame tile (B-199): its themed icon (name or path) as a one-colour glyph.
+    pub fn glyph(&self, name: &str) -> u64 {
+        let src = match name.strip_prefix("file://") {
+            Some(p) => Src::File(PathBuf::from(p)),
+            None if name.starts_with('/') => Src::File(PathBuf::from(name)),
+            None => Src::Icon(name.to_string()),
+        };
+        let k = hash_key("icon", name, Fit::Glyph);
+        self.reg.borrow_mut().entry(k).or_insert((src, Fit::Glyph));
         k
     }
 
@@ -278,6 +293,12 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
 }
 
 fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, String> {
+    if job.fit == Fit::Glyph {
+        let side = ((w.min(h) as f32) * GLYPH_SIZE).round().max(1.0) as u32;
+        let inner = Job { key: job.key, src: job.src.clone(), fit: Fit::Contain, theme: job.theme.clone(), symbolic: SYMBOLIC_LIGHT };
+        let px = load(themes, &inner, side, side)?;
+        return Ok(glyph_tile(&px, side, w, h));
+    }
     let path = match &job.src {
         Src::Raw(r) => return Ok(fit_pixmap(to_pixmap(r)?, w, h, job.fit).take()),
         Src::File(p) => p.clone(),
@@ -398,7 +419,7 @@ fn decode_jpeg_rgb(data: &[u8], w: u32, h: u32, fit: Fit) -> Option<Result<Pixma
             return Err("jpeg: short pixel data".into());
         }
         let scale = match fit {
-            Fit::Contain => (w as f32 / sw as f32).min(h as f32 / sh as f32),
+            Fit::Contain | Fit::Glyph => (w as f32 / sw as f32).min(h as f32 / sh as f32),
             Fit::Cover => (w as f32 / sw as f32).max(h as f32 / sh as f32),
         };
         let half = scale < 0.5 && sw > 1 && sh > 1;
@@ -488,7 +509,7 @@ fn halve(src: &Pixmap) -> Pixmap {
 /// step frees the bigger one, B-070).
 fn fit_pixmap(src: Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
     let scale = |sw: f32, sh: f32| match fit {
-        Fit::Contain => (w as f32 / sw).min(h as f32 / sh),
+        Fit::Contain | Fit::Glyph => (w as f32 / sw).min(h as f32 / sh),
         Fit::Cover => (w as f32 / sw).max(h as f32 / sh),
     };
     let mut s;
@@ -506,6 +527,77 @@ fn fit_pixmap(src: Pixmap, w: u32, h: u32, fit: Fit) -> Pixmap {
     let exact = (s - 1.0).abs() < 1e-3 && dx.fract() == 0.0 && dy.fract() == 0.0;
     let paint = PixmapPaint { quality: if exact { FilterQuality::Nearest } else { FilterQuality::Bicubic }, ..Default::default() };
     out.draw_pixmap(0, 0, cur.as_ref(), &paint, Transform::from_row(s, 0.0, 0.0, s, dx, dy), None);
+    out
+}
+
+/// Glyph side against its tile.
+const GLYPH_SIZE: f32 = 0.6;
+/// The tile is the glyph colour at this strength over black (the mockup's 16 %).
+const GLYPH_TILE: f32 = 0.16;
+
+/// The accent colour of an icon (premultiplied RGBA): the mean of its colourful pixels weighted
+/// by alpha and saturation, brightened to a readable level; light grey for a grey icon.
+fn icon_accent(px: &[u8]) -> [f32; 3] {
+    let (mut sum, mut wsum) = ([0.0f32; 3], 0.0f32);
+    for p in px.as_chunks::<4>().0 {
+        let a = p[3] as f32 / 255.0;
+        if a < 0.5 {
+            continue;
+        }
+        let c = [p[0] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[2] as f32 / 255.0 / a];
+        let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        let sat = if mx > 0.0 { (mx - mn) / mx } else { 0.0 };
+        let wt = a * sat * sat * mx;
+        for i in 0..3 {
+            sum[i] += c[i] * wt;
+        }
+        wsum += wt;
+    }
+    if wsum < 1.0 {
+        return [0.78, 0.78, 0.78];
+    }
+    let c = sum.map(|v| v / wsum);
+    let mx = c[0].max(c[1]).max(c[2]).max(1e-3);
+    // Brighten so the strongest channel sits near 90 %: dark brand colours stay readable on black.
+    c.map(|v| (v / mx * 0.9).min(1.0))
+}
+
+/// A frame tile `w`×`h` with the icon `px` (`side`² premultiplied) as a one-colour glyph in its
+/// centre: shape from the icon's alpha, inner detail from its brightness (darker parts fainter).
+fn glyph_tile(px: &[u8], side: u32, w: u32, h: u32) -> Vec<u8> {
+    let acc = icon_accent(px);
+    let bg = acc.map(|v| v * GLYPH_TILE);
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for _ in 0..w * h {
+        out.extend_from_slice(&[(bg[0] * 255.0) as u8, (bg[1] * 255.0) as u8, (bg[2] * 255.0) as u8, 255]);
+    }
+    // Brightness range of the opaque part.
+    let lum = |p: &[u8]| {
+        let a = p[3] as f32 / 255.0;
+        (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0 / a.max(1e-3)
+    };
+    let (mut lo, mut hi) = (1.0f32, 0.0f32);
+    for p in px.as_chunks::<4>().0.iter().filter(|p| p[3] >= 128) {
+        let l = lum(p);
+        lo = lo.min(l);
+        hi = hi.max(l);
+    }
+    let span = if hi - lo > 0.15 { hi - lo } else { 0.0 };
+    let (ox, oy) = ((w.saturating_sub(side)) / 2, (h.saturating_sub(side)) / 2);
+    for y in 0..side.min(h) {
+        for x in 0..side.min(w) {
+            let p = &px[((y * side + x) * 4) as usize..][..4];
+            if p[3] == 0 {
+                continue;
+            }
+            let shade = if span > 0.0 { 0.45 + 0.55 * ((lum(p) - lo) / span).clamp(0.0, 1.0) } else { 1.0 };
+            let a = p[3] as f32 / 255.0 * shade;
+            let o = &mut out[(((oy + y) * w + ox + x) * 4) as usize..][..3];
+            for i in 0..3 {
+                o[i] = ((acc[i] * a + bg[i] * (1.0 - a)) * 255.0).round() as u8;
+            }
+        }
+    }
     out
 }
 
@@ -530,7 +622,7 @@ fn svg(data: &[u8], w: u32, h: u32, fit: Fit) -> Result<Pixmap, String> {
     let size = tree.size();
     let (sw, sh) = (size.width(), size.height());
     let s = match fit {
-        Fit::Contain => (w as f32 / sw).min(h as f32 / sh),
+        Fit::Contain | Fit::Glyph => (w as f32 / sw).min(h as f32 / sh),
         Fit::Cover => (w as f32 / sw).max(h as f32 / sh),
     };
     let (dx, dy) = ((w as f32 - sw * s) / 2.0, (h as f32 - sh * s) / 2.0);
@@ -865,5 +957,40 @@ mod tests {
         let d = |size| Dir { path: String::new(), size, min: size, max: size, threshold: 2, kind: DirType::Fixed };
         assert!(d(48).distance(43) < d(32).distance(43));
         assert_eq!(Dir { kind: DirType::Scalable, min: 8, max: 512, ..d(48) }.distance(43), 0);
+    }
+
+    /// A premultiplied `side`² icon: an opaque disc of `rgb` with a darker centre, transparent around.
+    fn disc(side: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let mut px = vec![0u8; (side * side * 4) as usize];
+        let c = side as f32 / 2.0;
+        for y in 0..side {
+            for x in 0..side {
+                let d = ((x as f32 + 0.5 - c).powi(2) + (y as f32 + 0.5 - c).powi(2)).sqrt();
+                if d < c * 0.9 {
+                    let k = if d < c * 0.3 { 0.4 } else { 1.0 };
+                    let i = ((y * side + x) * 4) as usize;
+                    px[i..i + 4].copy_from_slice(&[(rgb[0] as f32 * k) as u8, (rgb[1] as f32 * k) as u8, (rgb[2] as f32 * k) as u8, 255]);
+                }
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn glyph_tiles_take_the_icon_colour() {
+        let acc = icon_accent(&disc(20, [200, 40, 40]));
+        assert!(acc[0] > 0.85 && acc[1] < 0.3 && acc[2] < 0.3, "{acc:?}");
+        // A grey icon gets light grey, not a random hue.
+        assert_eq!(icon_accent(&disc(20, [90, 90, 90])), [0.78, 0.78, 0.78]);
+        let (side, w) = (18, 30);
+        let t = glyph_tile(&disc(side, [200, 40, 40]), side, w, w);
+        assert_eq!(t.len(), (w * w * 4) as usize);
+        assert!(t.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "the tile is opaque");
+        let px = |x: u32, y: u32| t[((y * w + x) * 4) as usize];
+        // Corner: the dark tile; ring: full glyph colour; centre: the darker part, fainter.
+        assert!(px(0, 0) < 40);
+        assert!(px(w / 2 + 6, w / 2) > 180);
+        let centre = px(w / 2, w / 2);
+        assert!(centre > px(0, 0) && centre < px(w / 2 + 6, w / 2), "{centre}");
     }
 }
