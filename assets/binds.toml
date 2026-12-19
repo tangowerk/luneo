@@ -195,30 +195,30 @@ keys = "SUPER + H"
 desc = "Window headers: show or hide the bars of all windows"
 dsp = "window.headers"
 
-# Tile sizes (B-194): the key right of 0 (minus) and the one next to it (plus / equals).
+# Tile sizes (B-194): by key name, so they follow the layout (German: the - and + keys right of the letters).
 [[bind]]
-keys = "SUPER + code:20"
+keys = "SUPER + minus"
 desc = "Window narrower"
 dsp = "window.resize"
 args = { x = -80, y = 0, relative = true }
 repeating = true
 
 [[bind]]
-keys = "SUPER + code:21"
+keys = "SUPER + plus"
 desc = "Window wider"
 dsp = "window.resize"
 args = { x = 80, y = 0, relative = true }
 repeating = true
 
 [[bind]]
-keys = "SUPER + SHIFT + code:20"
+keys = "SUPER + SHIFT + minus"
 desc = "Window lower"
 dsp = "window.resize"
 args = { x = 0, y = -60, relative = true }
 repeating = true
 
 [[bind]]
-keys = "SUPER + SHIFT + code:21"
+keys = "SUPER + SHIFT + plus"
 desc = "Window taller"
 dsp = "window.resize"
 args = { x = 0, y = 60, relative = true }
