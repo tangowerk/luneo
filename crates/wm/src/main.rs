@@ -13,6 +13,7 @@ mod backend;
 mod cursor;
 mod grab;
 mod headers;
+mod divider;
 mod headless;
 mod rescue;
 mod latency;

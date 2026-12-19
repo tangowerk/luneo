@@ -117,7 +117,7 @@ fn grip_at(wm: &Wm, pos: Point<f64, Logical>) -> Option<u32> {
 }
 
 /// The pointer is on a top or overlay layer surface (luneod's drop-down, a menu).
-fn on_top_layer(wm: &Wm, pos: Point<f64, Logical>) -> bool {
+pub(crate) fn on_top_layer(wm: &Wm, pos: Point<f64, Logical>) -> bool {
     let Some(output) = wm.output.as_ref() else { return false };
     let Some(out) = wm.space.output_geometry(output) else { return false };
     let map = smithay::desktop::layer_map_for_output(output);

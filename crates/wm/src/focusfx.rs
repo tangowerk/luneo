@@ -154,6 +154,11 @@ fn refresh_accent(wm: &mut Wm) {
     wm.look.focus.accent = Some((color, mtime));
 }
 
+/// The theme's accent as luneo-wm knows it (the divider's grip; read at the last focus change).
+pub fn accent(wm: &Wm) -> [f32; 4] {
+    wm.look.focus.accent.map_or(DEFAULT_ACCENT, |(c, _)| c)
+}
+
 /// Without luneod's file: a calm blue.
 const DEFAULT_ACCENT: [f32; 4] = [0.36, 0.55, 0.93, 1.0];
 

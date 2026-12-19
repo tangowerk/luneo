@@ -93,6 +93,7 @@ pub struct Wm {
     pub lat: crate::latency::Latency,
     /// Headers shown on demand and the grips (headers.rs).
     pub hdr: crate::headers::Headers,
+    pub div: crate::divider::Divider,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
     /// Every output's non-exclusive zone at the last arrange (see `zones`).
     pub last_area: Vec<Rectangle<i32, Logical>>,
@@ -263,6 +264,7 @@ impl Wm {
             rescue: Default::default(),
             lat: Default::default(),
             hdr: Default::default(),
+            div: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),
             mapped_layers: Vec::new(),

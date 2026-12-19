@@ -169,14 +169,31 @@ impl Wm {
         if self.stage.grow(id, dx as f64) {
             self.ws_dirty = true;
             self.relayout();
+            self.save_ratios();
         }
     }
 
-    /// A view's divider back to 50:50 (`reset_layout`).
+    /// A view's divider back to 50:50 (`reset_layout`, a double click on the divider).
     pub fn reset_split(&mut self, ws: u32) {
         if self.stage.set_ratio(ws, crate::stage::RATIO) {
             self.ws_dirty = true;
             self.relayout();
+            self.save_ratios();
+        }
+    }
+
+    /// The monitors' splits changed: they are kept for the next start (`key<TAB>ratio` lines,
+    /// `$XDG_STATE_HOME/luneo/view-ratios`).
+    pub fn save_ratios(&mut self) {
+        if !std::mem::take(&mut self.stage.ratios_dirty) {
+            return;
+        }
+        let Some(path) = state_path("view-ratios") else { return };
+        let mut lines: Vec<String> =
+            self.stage.ratios.iter().map(|(k, r)| format!("{}\t{r:.4}\n", k.replace(['\n', '\t'], " "))).collect();
+        lines.sort();
+        if let Err(e) = std::fs::write(&path, lines.concat()) {
+            eprintln!("luneo-wm: {}: {e}", path.display());
         }
     }
 
@@ -242,11 +259,14 @@ impl Wm {
         }
     }
 
-    /// The places kept by `save_places`.
+    /// The places kept by `save_places` and the splits kept by `save_ratios`.
     pub fn load_places(&mut self) {
         let Some(path) = places_path() else { return };
         if let Ok(text) = std::fs::read_to_string(path) {
             self.stage.places = text.lines().filter(|l| !l.is_empty()).map(String::from).collect();
+        }
+        if let Some(text) = state_path("view-ratios").and_then(|p| std::fs::read_to_string(p).ok()) {
+            self.stage.ratios = parse_ratios(&text);
         }
     }
 
@@ -405,6 +425,7 @@ impl Wm {
             self.apps_dirty = true;
             self.ws_dirty = true;
         }
+        crate::divider::check(self);
         crate::proto::changed(self);
         self.schedule_redraw();
     }
@@ -1359,10 +1380,28 @@ impl Wm {
 
 /// Where the stage's places are kept.
 fn places_path() -> Option<std::path::PathBuf> {
+    state_path("app-places")
+}
+
+/// `$XDG_STATE_HOME/luneo/<name>` (its folder made).
+fn state_path(name: &str) -> Option<std::path::PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("luneo/app-places"))
+    let dir = base.join("luneo");
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.join(name))
+}
+
+/// `key<TAB>ratio` lines (`save_ratios`); others are skipped.
+fn parse_ratios(text: &str) -> std::collections::HashMap<String, f64> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, r) = l.rsplit_once('\t')?;
+            let r: f64 = r.trim().parse().ok().filter(|r: &f64| r.is_finite())?;
+            Some((k.to_string(), r))
+        })
+        .collect()
 }
 
 /// Directions as luneo_wm_v1 names them.

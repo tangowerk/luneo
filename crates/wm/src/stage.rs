@@ -205,6 +205,11 @@ pub struct Stage {
     pub places: Vec<String>,
     /// The places changed (world.rs saves them).
     pub places_dirty: bool,
+    /// Each monitor's dual view split (`Strip::key` → left share), kept across restarts by
+    /// world.rs: a monitor's view starts with it.
+    pub ratios: std::collections::HashMap<String, f64>,
+    /// A split changed (world.rs saves them).
+    pub ratios_dirty: bool,
     next_id: u32,
     seq: u64,
     pub gaps: Gaps,
@@ -566,6 +571,9 @@ impl Stage {
             return false;
         }
         v.ratio = r;
+        let home = v.home.clone();
+        self.ratios.insert(home, r);
+        self.ratios_dirty = true;
         true
     }
 
@@ -660,7 +668,11 @@ impl Stage {
         for k in &keys {
             if self.view_on(k).is_none() {
                 self.next_id += 1;
-                self.views.push(View::new(self.next_id, k));
+                let mut v = View::new(self.next_id, k);
+                if let Some(r) = self.ratios.get(k) {
+                    v.ratio = r.clamp(RATIO_MIN, 1.0 - RATIO_MIN);
+                }
+                self.views.push(v);
                 new.push(self.next_id);
             }
         }

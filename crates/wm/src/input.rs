@@ -551,7 +551,9 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     } else {
         crate::headers::pointer(wm, pos);
     }
-    let under = wm.surface_under(pos);
+    // On a dual view's divider (or dragging it) no client has the pointer.
+    let on_divider = wm.drag.is_none() && crate::divider::pointer(wm, pos);
+    let under = if on_divider { None } else { wm.surface_under(pos) };
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
     pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
@@ -573,6 +575,7 @@ pub fn hover_focus(wm: &mut Wm) {
     if !wm.conf.cur.input.focus_follows_mouse
         || wm.lock.locked
         || wm.drag.is_some()
+        || crate::divider::holds(wm)
         || wm.keycap.is_some()
         || wm.keyboard_on_layer()
         || wm.exclusive_layer()
@@ -661,6 +664,13 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
     }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
+    if wm.drag.is_none() && !pointer.is_grabbed() && crate::divider::button(wm, button, state, pointer.current_location()) {
+        // A dual view's divider: dragged, or back to 50:50 on a double click; the apps hear nothing.
+        if state == ButtonState::Pressed {
+            crate::screens::clicked(wm);
+        }
+        return;
+    }
     if wm.drag.is_none() && !pointer.is_grabbed() && crate::headers::button(wm, button, state, pointer.current_location()) {
         // A window's grip: it gets the keyboard and shows its header; the app hears nothing.
         if state == ButtonState::Pressed {

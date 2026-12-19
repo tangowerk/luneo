@@ -526,6 +526,8 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
     out.extend(R::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(|(e, mid, k)| {
         if k < 1.0 { MapElement::ScaledGhost(RescaleRenderElement::from_element(e, mid, k)) } else { MapElement::Ghost(e) }
     }));
+    // The dual views' divider grips (divider.rs), in front of the windows.
+    out.extend(crate::divider::elements(wm, out_geo, os).into_iter().map(MapElement::from));
     let windows: Vec<smithay::desktop::Window> = wm.space.elements().rev().cloned().collect();
     for window in &windows {
         let Some(loc) = wm.space.element_location(window) else { continue };
