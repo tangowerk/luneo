@@ -174,7 +174,12 @@ pub struct State {
     next: u64,
     seq: u64,
     loaded: bool,
+    /// Close was clicked once on a lane with a result: a second click within [`ARM`] removes it.
+    armed: Option<(u64, std::time::Instant)>,
 }
+
+/// How long a first Close click waits for the second.
+const ARM: std::time::Duration = std::time::Duration::from_secs(4);
 
 /// What a lane's Claude Code is told besides the user's own setup.
 const PROMPT: &str = "You run in an agent lane of luneo, the user's Linux desktop, started from its command palette. \
@@ -426,6 +431,7 @@ pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<Place
         clients: Vec::new(),
         run: None,
     });
+    eprintln!("luneod: lane {id}: {effect}");
     pump(app);
     changed(app);
     match app.core.lanes.list.iter().find(|l| l.id == id) {
@@ -680,6 +686,7 @@ fn message(app: &mut App, id: u64, seq: u64, v: Json) {
                 l.error = if errs.is_empty() { if text.is_empty() { "Claude Code failed".into() } else { text.clone() } } else { errs.join("; ") };
             }
             l.phase = if failed { Phase::Failed } else { Phase::Done };
+            eprintln!("luneod: lane {id}: {}", if failed { "failed" } else { "done" });
             l.since = now_ms();
             l.activity = None;
             l.ask = None;
@@ -946,6 +953,40 @@ pub fn buttons(l: &Lane) -> Vec<Btn> {
     }
 }
 
+/// Close from the card: a lane with a result (or one that can be resumed) asks for a second click,
+/// so a click meant for Allow or Stop never throws its result away; a queued lane goes at once.
+fn close_click(app: &mut App, id: u64) -> Result<String, String> {
+    let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
+    let keeps = l.phase != Phase::Queued && (!l.last.is_empty() || !l.session_id.is_empty());
+    let armed = app.core.lanes.armed.is_some_and(|(a, t)| a == id && t.elapsed() < ARM);
+    if keeps && !armed {
+        let name = l.name();
+        app.core.lanes.armed = Some((id, std::time::Instant::now()));
+        if crate::card::is_open(app) {
+            crate::card::refresh(app);
+        }
+        // Back to "Close" when the time is up.
+        let t = calloop::timer::Timer::from_duration(ARM);
+        let _ = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            if app.core.lanes.armed.is_some_and(|(a, t)| a == id && t.elapsed() >= ARM) {
+                app.core.lanes.armed = None;
+                if crate::card::is_open(app) {
+                    crate::card::refresh(app);
+                }
+            }
+            calloop::timer::TimeoutAction::Drop
+        });
+        return Ok(format!("click Close? again to remove lane {name} and its result"));
+    }
+    app.core.lanes.armed = None;
+    close(app, id, false)
+}
+
+/// Whether lane `id`'s Close waits for its second click.
+fn close_armed(app: &App, id: u64) -> bool {
+    app.core.lanes.armed.is_some_and(|(a, t)| a == id && t.elapsed() < ARM)
+}
+
 /// A card button (click).
 pub fn press(app: &mut App, id: u64, b: Btn) {
     let r = match b {
@@ -955,8 +996,9 @@ pub fn press(app: &mut App, id: u64, b: Btn) {
         Btn::Deny => answer(app, id, false, false),
         Btn::Stop => stop(app, id, false),
         Btn::Resume => resume(app, id, None, false),
-        Btn::Close => close(app, id, false),
+        Btn::Close => close_click(app, id),
     };
+    eprintln!("luneod: lane {id}: {} clicked: {}", b.label(), match &r { Ok(e) => e.as_str(), Err(e) => e.as_str() });
     match r {
         Ok(e) => crate::palette::set_note(app, &e, false),
         Err(e) => crate::palette::set_note(app, &e, true),
@@ -1076,7 +1118,8 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
         c.text(tx + cw + 10.0, l3, &info, mf, t.faint);
         let bf = panel::ui(t, t.fs_small, false);
         let btns = buttons(l);
-        let widths: Vec<f32> = btns.iter().map(|b| c.measure(b.label(), bf) + 16.0).collect();
+        let label = |b: &Btn| if *b == Btn::Close && close_armed(app, l.id) { "Close?" } else { b.label() };
+        let widths: Vec<f32> = btns.iter().map(|b| c.measure(label(b), bf) + 16.0).collect();
         let mut bx3 = right_x - widths.iter().sum::<f32>() - 5.0 * (btns.len() as f32 - 1.0);
         let byy = l3 - BTN_H / 2.0;
         for (k, b) in btns.iter().enumerate() {
@@ -1084,7 +1127,11 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
             let primary = *b == Btn::Allow;
             c.rrect(bx3, byy, lw, BTN_H, t.radius.min(4.0), t.surface);
             c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, if primary { t.accent } else { t.line_strong });
-            c.text(bx3 + 8.0, l3, b.label(), bf, if primary { t.accent } else { t.text });
+            let warn = *b == Btn::Close && close_armed(app, l.id);
+            if warn {
+                c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, t.warn);
+            }
+            c.text(bx3 + 8.0, l3, label(b), bf, if primary { t.accent } else if warn { t.warn } else { t.text });
             hits.push(bx3, byy, lw, BTN_H, Hit::LaneBtn(l.id, *b));
             bx3 += lw + 5.0;
         }
