@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – B-196 Agenten-Spuren</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 20; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 10px; }
+.stage { padding: 18px; display: flex; flex-direction: column; gap: 36px; }
+.v h2 { font: 600 16px var(--ui); color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 12px; color: #aaa; max-width: 1200px; line-height: 1.55; }
+.v p b { color: #e8e8e8; }
+
+/* desktop backdrop */
+.desk { position: relative; width: 1240px; background: linear-gradient(160deg, #3a2a1c 0%, #1b1714 45%, #0f0d0c 100%); border: 1px solid #333; border-radius: 6px; padding: 26px; overflow: hidden; }
+
+/* panel */
+.panel { background: var(--bg); border: 1px solid var(--line2); border-radius: 18px; overflow: hidden; color: var(--text); }
+.search { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); font-size: 21px; }
+.search .q { color: var(--text); }
+.search .q .ph { color: var(--muted); }
+.search .caret { width: 2px; height: 24px; background: var(--accent); }
+.search .k { margin-left: auto; font-size: 12px; color: var(--muted); }
+.body { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px; min-height: 540px; }
+.box { background: var(--s2); border: 1px solid var(--line); border-radius: 14px; padding: 12px 12px; }
+.box .ttl { font-size: 11.5px; color: var(--muted); margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+.box .ttl .r { margin-left: auto; }
+.foot { border-top: 1px solid var(--line); padding: 8px 20px; color: var(--muted); font-size: 12px; }
+.dim { opacity: .35; }
+
+/* lane card (variant A) */
+.lane { display: grid; grid-template-columns: 168px 1fr; gap: 12px; background: var(--s3); border: 1px solid var(--line); border-radius: 10px; padding: 10px; margin-bottom: 8px; }
+.lane.sel { border-color: var(--accent); }
+.lane.needs { border-color: var(--warn); }
+.thumb { position: relative; width: 168px; height: 95px; border-radius: 6px; overflow: hidden; background: #0b0b0b; border: 1px solid var(--line2); cursor: pointer; }
+.thumb .tw { position: absolute; background: #1b1e24; border: 1px solid #2f343c; }
+.thumb .tw::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 6px; background: #2a2f37; }
+.thumb .ptr { position: absolute; width: 0; height: 0; border-left: 5px solid transparent; border-right: 5px solid transparent; border-bottom: 9px solid var(--accent); transform: rotate(-30deg); }
+.thumb .tag { position: absolute; left: 4px; bottom: 4px; font: 10px var(--mono); color: var(--muted); background: rgba(0,0,0,.7); padding: 1px 4px; border-radius: 3px; }
+.thumb .live { position: absolute; right: 4px; top: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--bad); box-shadow: 0 0 6px var(--bad); }
+.thumb.none { display: flex; align-items: center; justify-content: center; color: var(--faint); font: 11px var(--mono); cursor: default; }
+.l1 { display: flex; align-items: baseline; gap: 8px; }
+.proj { font-weight: 700; font-size: 15px; color: var(--accent); }
+.task { color: var(--text); font-size: 12.5px; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.st { font: 11px var(--mono); color: var(--muted); white-space: nowrap; }
+.st.w { color: var(--accent); } .st.n { color: var(--warn); } .st.d { color: var(--ok); }
+.l2 { margin-top: 5px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.l2 b { color: var(--accent); font-weight: 600; }
+.l3 { margin-top: 7px; display: flex; gap: 10px; align-items: center; font: 11px var(--mono); color: var(--faint); }
+.chip { border: 1px solid var(--line2); border-radius: 4px; padding: 1px 6px; color: var(--muted); }
+.chip.acc { border-color: var(--accent); color: var(--accent); }
+.chip.warn { border-color: var(--warn); color: var(--warn); }
+.btns { margin-left: auto; display: flex; gap: 5px; }
+.btn { font: 12px var(--ui); border: 1px solid var(--line2); background: var(--bg); color: var(--text); border-radius: 4px; padding: 3px 9px; cursor: pointer; }
+.btn.p { border-color: var(--accent); color: var(--accent); }
+.btn.f { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+.queue { font: 11px var(--mono); color: var(--faint); padding: 4px 2px 0; }
+
+/* variant B: compact rows + strip */
+.strip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
+.strip .thumb { width: 100%; height: 76px; }
+.strip .cap { font: 11px var(--mono); color: var(--muted); margin-top: 3px; display: flex; justify-content: space-between; }
+.strip .cap b { color: var(--accent); font-weight: 600; }
+.row { display: flex; gap: 10px; align-items: center; padding: 7px 8px; border-radius: 8px; }
+.row.sel { background: var(--hi); box-shadow: inset 3px 0 0 var(--accent); }
+.row .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+
+/* cards (queue) */
+.card { background: var(--s3); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.card.top { border-color: var(--warn); }
+.card .hd { display: flex; gap: 8px; align-items: baseline; font-size: 12px; color: var(--muted); }
+.card .hd .who { color: var(--accent); font-weight: 700; font-size: 13px; }
+.card .hd .kind { font: 11px var(--mono); }
+.card .hd .n { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.card .what { margin: 6px 0 8px; font-size: 13px; color: var(--text); }
+.card pre { margin: 6px 0 8px; font: 12px var(--mono); color: var(--text); background: #0a0a0a; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
+.card .acts { display: flex; gap: 6px; align-items: center; }
+.card .acts .hint { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.card input { flex: 1; background: #0a0a0a; border: 1px solid var(--line2); border-radius: 4px; color: var(--text); font: 12px var(--ui); padding: 4px 8px; }
+.diff { font: 11.5px var(--mono); line-height: 1.55; background: #0a0a0a; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; margin: 6px 0 8px; }
+.diff .f { display: flex; gap: 8px; } .diff .f span:first-child { flex: 1; color: var(--text); }
+.diff .add { color: var(--ok); } .diff .del { color: var(--bad); }
+.diff .c { color: var(--muted); }
+
+/* mirror window */
+.ws { position: relative; height: 560px; }
+.ws .term { position: absolute; left: 0; top: 0; width: 560px; bottom: 0; background: #101215; border: 1px solid #2b2f36; border-radius: 8px; padding: 10px; font: 12px var(--mono); color: #8d8a82; }
+.mirror { position: absolute; left: 572px; top: 0; right: 0; bottom: 0; background: #0b0b0b; border: 2px solid var(--accent); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+.mirror.watch { border-color: var(--line2); }
+.mbar { display: flex; gap: 10px; align-items: center; padding: 7px 10px; background: #000; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.mbar .who { color: var(--accent); font-weight: 700; font-size: 13px; }
+.mbar .bn { border-radius: 4px; padding: 2px 8px; font: 11px var(--mono); white-space: nowrap; }
+.mbar .bn.you { background: var(--accent); color: #000; }
+.mbar .bn.ag { border: 1px solid var(--line2); color: var(--muted); }
+.mbar .r { margin-left: auto; display: flex; gap: 6px; }
+.mscreen { position: relative; flex: 1; background: #161a20; }
+.mscreen .app { position: absolute; left: 6%; top: 8%; right: 6%; bottom: 8%; background: #f2f0eb; border-radius: 6px; box-shadow: 0 6px 24px rgba(0,0,0,.5); color: #222; font: 13px var(--ui); padding: 14px; }
+.mscreen .app h4 { margin: 0 0 10px; font-size: 15px; }
+.mscreen .app .fld { border: 1px solid #bbb; border-radius: 4px; padding: 6px 8px; margin-bottom: 8px; background: #fff; }
+.mscreen .app .fld.f { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(230,142,13,.3); }
+.mscreen .app .b2 { display: inline-block; background: #333; color: #fff; padding: 6px 12px; border-radius: 4px; }
+.uptr { position: absolute; width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 13px solid #fff; transform: rotate(-30deg); filter: drop-shadow(0 0 2px #000); }
+.aptr { position: absolute; }
+.aptr i { display: block; width: 0; height: 0; border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 13px solid var(--accent); transform: rotate(-30deg); }
+.aptr span { position: absolute; left: 14px; top: 10px; font: 10px var(--mono); background: var(--accent); color: #000; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.mnote { padding: 6px 10px; font: 11px var(--mono); color: var(--muted); background: #000; border-top: 1px solid var(--line); }
+
+/* palette */
+.pal .sugg { padding: 10px 12px; }
+.pal .item { display: flex; gap: 12px; align-items: center; padding: 9px 12px; border-radius: 8px; }
+.pal .item.sel { background: var(--hi); box-shadow: inset 3px 0 0 var(--accent); }
+.pal .item .ic { width: 28px; height: 28px; border-radius: 6px; background: var(--s3); border: 1px solid var(--line2); display: flex; align-items: center; justify-content: center; color: var(--accent); font: 14px var(--mono); }
+.pal .item .t { font-size: 14px; }
+.pal .item .s { font-size: 12px; color: var(--muted); }
+.pal .item .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.pal .where { margin: 6px 12px 0; padding: 10px 12px; background: var(--s3); border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; color: var(--muted); line-height: 1.7; }
+.pal .where b { color: var(--text); font-weight: 600; }
+.pal .where .opt { display: inline-block; border: 1px solid var(--line2); border-radius: 4px; padding: 0 7px; margin-right: 4px; font: 11.5px var(--mono); color: var(--muted); }
+.pal .where .opt.on { border-color: var(--accent); color: var(--accent); }
+
+.toast { position: absolute; right: 22px; top: 22px; width: 330px; background: #000; border: 1px solid var(--line2); border-radius: 12px; padding: 10px 12px; font-size: 12.5px; color: var(--text); }
+.toast .hd { color: var(--muted); font-size: 11.5px; margin-bottom: 3px; }
+.toast b { color: var(--accent); }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Agentenspalte:</span>
+  <button class="vbtn on" data-v="A">A · Karten mit Miniatur</button>
+  <button class="vbtn" data-v="B">B · Streifen + Zeilen</button>
+  <span class="lbl">Spiegelfenster:</span>
+  <button class="mbtn on" data-m="you">du hast übernommen</button>
+  <button class="mbtn" data-m="watch">nur zuschauen</button>
+</header>
+
+<div class="stage">
+
+<!-- 1. Palette -->
+<section class="v">
+  <h2>1 · Start: Palette „Agent: …“</h2>
+  <p>Du tippst <b>agent</b> und den Auftrag. Darunter steht, <b>wo</b> der Agent arbeiten wird: ein Projekt aus <b>~/projects</b> (Name im Auftrag erkannt, sonst der Ordner des fokussierten Workspaces), ein neues Projekt oder eine Aufgabe in <b>~/tasks</b>. Tab wechselt den Ort. Enter startet Claude Code mit Stufe <b>testmonitor</b>; einen Testmonitor bekommt die Spur erst, wenn der Agent eine GUI braucht. Ist das Projekt schon belegt, steht da „wartet hinter luneo-beam“.</p>
+  <div class="desk">
+    <div class="panel pal">
+      <div class="search"><span>⌕</span><span class="q">agent: Fehlermeldungen im Druckdialog von luneo auf Deutsch prüfen</span><span class="caret"></span><span class="k">F1 keys</span></div>
+      <div class="sugg">
+        <div class="item sel"><div class="ic">◆</div><div><div class="t">Agent starten: „Fehlermeldungen im Druckdialog … prüfen“</div><div class="s">Claude Code · Stufe testmonitor · neue Spur 3 von 4</div></div><span class="k">enter</span></div>
+        <div class="where">
+          Ort &nbsp;<span class="opt on">luneo  (~/projects/luneo, im Auftrag erkannt)</span><span class="opt">luneo-beam</span><span class="opt">neues Projekt …</span><span class="opt">Aufgabe ~/tasks/2026-12-19-druckdialog</span><br>
+          <b>luneo</b> ist frei · Spuren laufen: <b>luneo-beam</b> (arbeitet), <b>tasks/wetter</b> (fertig) · <span style="color:var(--faint)">tab: Ort wechseln</span>
+        </div>
+        <div class="item"><div class="ic">?</div><div><div class="t">Panel-KI fragen</div><div class="s">ohne eigene Spur, im Panel</div></div><span class="k">ctrl+enter</span></div>
+      </div>
+      <div class="foot">enter start · tab Ort · esc schließen</div>
+    </div>
+  </div>
+</section>
+
+<!-- 2. Agent column -->
+<section class="v">
+  <h2>2 · Panel: Agentenspalte mit Spuren und Karten</h2>
+  <p>Rechts die Spuren. Live-Miniatur des Testmonitors (~2 Bilder/s, nur bei Änderung), Projekt, Auftrag, was gerade passiert, Tokens/Kosten, Stufe. Spuren ohne GUI (z. B. deine Terminal-Sitzungen) haben keine Miniatur. <b>Klick auf die Miniatur</b> öffnet das Spiegelfenster (3). Oben in der Spalte die <b>Kartenwarteschlange</b>: luneo-Freigaben, Claude-Code-Berechtigungen und Rückfragen, beantwortet direkt in der Karte; die älteste zuerst, Toast + Ton wie heute, kein Fokuswechsel.</p>
+  <div class="desk">
+    <div class="panel">
+      <div class="search"><span>⌕</span><span class="q"><span class="ph">Search apps, windows, actions, settings …</span></span><span class="k">F1 keys</span></div>
+      <div class="body">
+        <div class="dim">
+          <div class="box" style="height:150px"><div class="ttl">Workspaces</div></div>
+          <div class="box" style="height:370px;margin-top:12px"><div class="ttl">Notifications 0</div></div>
+        </div>
+        <div class="box">
+          <div class="ttl">Agents 4 · 2 warten auf dich <span class="r">Σ heute 1,9 M Tokens · 4,10 €</span></div>
+
+          <!-- card queue -->
+          <div class="card top">
+            <div class="hd"><span class="who">luneo</span><span class="kind">Claude Code fragt</span><span class="n">1 / 2</span></div>
+            <pre>Bash  cargo test --release -p luneod printers</pre>
+            <div class="acts"><button class="btn f">Allow</button><button class="btn">Always</button><button class="btn">Deny</button><span class="hint">a / y / d</span></div>
+          </div>
+          <div class="card">
+            <div class="hd"><span class="who">luneo-beam</span><span class="kind">Rückfrage</span><span class="n">2 / 2</span></div>
+            <div class="what">Soll der Empfänger bei Bildverlust das letzte Bild halten oder schwarz zeigen?</div>
+            <div class="acts"><input placeholder="Antwort … (enter sendet)"><button class="btn">letztes Bild</button><button class="btn">schwarz</button></div>
+          </div>
+
+          <!-- Variant A -->
+          <div id="colA">
+            <div class="lane sel">
+              <div class="thumb" title="Spiegelfenster öffnen"><div class="tw" style="left:8%;top:10%;width:84%;height:80%"></div><div class="ptr" style="left:62%;top:55%"></div><span class="tag">TEST-1</span><span class="live"></span></div>
+              <div>
+                <div class="l1"><span class="proj">luneo</span><span class="task">Fehlermeldungen im Druckdialog auf Deutsch prüfen</span><span class="st n">wartet auf dich · 2 m</span></div>
+                <div class="l2"><b>Bash</b> cargo test --release -p luneod printers</div>
+                <div class="l3"><span class="chip acc">test monitor</span><span>312 k · 0,94 €</span><span>14 m</span><div class="btns"><button class="btn">Review</button><button class="btn">Stop</button></div></div>
+              </div>
+            </div>
+            <div class="lane">
+              <div class="thumb none">kein Monitor</div>
+              <div>
+                <div class="l1"><span class="proj">luneo-beam</span><span class="task">GENET-Treiber: Empfangsring</span><span class="st n">fragt · 40 s</span></div>
+                <div class="l2">Soll der Empfänger bei Bildverlust das letzte Bild halten …</div>
+                <div class="l3"><span class="chip">nur Terminal</span><span>1,1 M · 2,70 €</span><span>52 m</span><div class="btns"><button class="btn">Review</button><button class="btn">Stop</button></div></div>
+              </div>
+            </div>
+            <div class="lane">
+              <div class="thumb"><div class="tw" style="left:4%;top:6%;width:44%;height:88%"></div><div class="tw" style="left:52%;top:6%;width:44%;height:88%"></div><span class="tag">TEST-2</span></div>
+              <div>
+                <div class="l1"><span class="proj">tasks/wetter</span><span class="task">Wetter-Widget für den Desktop bauen</span><span class="st d">fertig · 6 m</span></div>
+                <div class="l2">Widget läuft, Screenshot im Review. 3 Dateien neu.</div>
+                <div class="l3"><span class="chip acc">test monitor</span><span>420 k · 0,41 €</span><span>31 m</span><div class="btns"><button class="btn p">Review</button><button class="btn">Stop</button></div></div>
+              </div>
+            </div>
+            <div class="lane">
+              <div class="thumb none">kein Monitor</div>
+              <div>
+                <div class="l1"><span class="proj">spark-gateway</span><span class="task">deine Sitzung im Terminal</span><span class="st w">arbeitet · jetzt</span></div>
+                <div class="l2"><b>Edit</b> src/jobs.rs</div>
+                <div class="l3"><span class="chip">keine luneo-Freigabe</span><span>88 k</span><span>5 m</span></div>
+              </div>
+            </div>
+            <div class="queue">Warteschlange: „luneo: Setup-Seite Drucker aufräumen“ startet, wenn die luneo-Spur fertig ist</div>
+          </div>
+
+          <!-- Variant B -->
+          <div id="colB" class="hidden">
+            <div class="strip">
+              <div><div class="thumb"><div class="tw" style="left:8%;top:10%;width:84%;height:80%"></div><div class="ptr" style="left:62%;top:55%"></div><span class="live"></span></div><div class="cap"><b>luneo</b><span>TEST-1</span></div></div>
+              <div><div class="thumb"><div class="tw" style="left:4%;top:6%;width:44%;height:88%"></div><div class="tw" style="left:52%;top:6%;width:44%;height:88%"></div></div><div class="cap"><b>tasks/wetter</b><span>TEST-2</span></div></div>
+              <div><div class="thumb none">frei</div></div>
+              <div><div class="thumb none">frei</div></div>
+            </div>
+            <div class="row sel"><span class="dot" style="background:var(--warn)"></span><span class="proj">luneo</span><span class="task">Fehlermeldungen im Druckdialog prüfen</span><span class="st n">wartet auf dich</span></div>
+            <div class="row"><span class="dot" style="background:var(--warn)"></span><span class="proj">luneo-beam</span><span class="task">GENET-Treiber: Empfangsring</span><span class="st n">fragt</span></div>
+            <div class="row"><span class="dot" style="background:var(--ok)"></span><span class="proj">tasks/wetter</span><span class="task">Wetter-Widget</span><span class="st d">fertig</span></div>
+            <div class="row"><span class="dot" style="background:var(--accent)"></span><span class="proj">spark-gateway</span><span class="task">Terminal-Sitzung</span><span class="st w">arbeitet</span></div>
+            <div class="l3" style="padding:6px 8px">ausgewählt: luneo · 312 k · 0,94 € · 14 m · test monitor<div class="btns"><button class="btn">Review</button><button class="btn">Stop</button></div></div>
+            <div class="queue">Warteschlange: „luneo: Setup-Seite Drucker aufräumen“</div>
+          </div>
+        </div>
+      </div>
+      <div class="foot">↑↓ Spur · enter Spiegelfenster · r Review · a/y/d auf Karten · esc schließen</div>
+    </div>
+  </div>
+</section>
+
+<!-- 3. Mirror -->
+<section class="v">
+  <h2>3 · Spiegelfenster: zuschauen und übernehmen</h2>
+  <p>Das Spiegelfenster ist ein normales Fenster auf deinem aktuellen Workspace, skaliert; die Fenster des Agenten bleiben auf seinem Testmonitor. Sobald du hineinklickst oder tippst, <b>hast du übernommen</b>: deine Eingaben gehen auf den Testmonitor, Eingaben des Agenten auf dieser Spur werden abgelehnt („user has control“), lesen darf er weiter. <b>Zurückgeben</b> (oder Fenster schließen) gibt ihm die Kontrolle zurück; er bekommt ein Ereignis darüber. Oben umschalten zwischen den beiden Zuständen.</p>
+  <div class="desk">
+    <div class="ws">
+      <div class="term">~/projects/luneo $ git log --oneline -3<br>17a8a48 Agents: pill only for grants …<br>33a8243 Binds: drop Super+Shift+Ctrl …<br>0ce4ccd Binds: tile sizes on the minus …<br>~/projects/luneo $ <span style="color:var(--accent)">▍</span></div>
+      <div class="mirror" id="mirror">
+        <div class="mbar"><span class="who">luneo</span><span>TEST-1 · 1920×1080 · 52 %</span><span class="bn you" id="mstate">du hast übernommen · Agent liest nur</span><div class="r"><button class="btn f" id="mback">Zurückgeben</button><button class="btn">Review</button></div></div>
+        <div class="mscreen">
+          <div class="app">
+            <h4>Drucken – luneo Setup</h4>
+            <div class="fld">Drucker: Büro-Laser (online)</div>
+            <div class="fld f">Kopien: 1</div>
+            <div class="fld">Fehler: „Papierfach leer“ ✓ Deutsch</div>
+            <span class="b2">Testseite drucken</span>
+          </div>
+          <div class="uptr" id="uptr" style="left:44%;top:46%"></div>
+          <div class="aptr" id="aptr" style="left:70%;top:72%"><i></i><span>luneo · wartet</span></div>
+        </div>
+        <div class="mnote" id="mnote">deine Maus und Tastatur gehen auf TEST-1 · Esc geht an die App · zurückgeben per Knopf oder Fenster schließen</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4. Review -->
+<section class="v">
+  <h2>4 · Review-Karte: fertig oder zurückgeben</h2>
+  <p>Wenn eine Spur fertig ist (oder du auf Review klickst): Änderungen seit Auftragsbeginn. Mit git die Commits und der Diff je Datei, sonst die geänderten Dateien. Dazu das letzte Bild des Testmonitors. <b>Fertig</b> schließt die Spur (Testmonitor weg, Sitzung bleibt in Claude Code fortsetzbar). <b>Zurückgeben mit Kommentar</b> schickt deinen Text als nächste Nachricht an den Agenten.</p>
+  <div class="desk">
+    <div class="panel" style="width:640px">
+      <div class="body" style="grid-template-columns:1fr;min-height:0">
+        <div class="box">
+          <div class="ttl">Review · tasks/wetter <span class="r">31 m · 420 k · 0,41 €</span></div>
+          <div class="card" style="border-color:var(--ok)">
+            <div class="hd"><span class="who">tasks/wetter</span><span class="kind">fertig · „Wetter-Widget für den Desktop bauen“</span></div>
+            <div class="what">Widget zeigt Temperatur und Regen für die nächsten 6 Stunden, Daten von Open-Meteo, Aktualisierung alle 15 Minuten.</div>
+            <div class="diff">
+              <div class="c">kein git · 3 neue Dateien, 0 geändert</div>
+              <div class="f"><span>widget.py</span><span class="add">+182</span></div>
+              <div class="f"><span>style.css</span><span class="add">+46</span></div>
+              <div class="f"><span>README.md</span><span class="add">+12</span></div>
+            </div>
+            <div class="thumb" style="width:240px;height:135px;margin-bottom:8px"><div class="tw" style="left:4%;top:6%;width:44%;height:88%"></div><div class="tw" style="left:52%;top:6%;width:44%;height:88%"></div><span class="tag">TEST-2 · letztes Bild</span></div>
+            <div class="acts"><input placeholder="Kommentar zum Zurückgeben …"><button class="btn">Zurückgeben</button><button class="btn f">Fertig</button></div>
+          </div>
+          <div class="card">
+            <div class="hd"><span class="who">luneo</span><span class="kind">Zwischenstand (Review während der Arbeit)</span></div>
+            <div class="diff">
+              <div class="c">git · 1 Commit seit Start, 2 Dateien ungestaged</div>
+              <div class="f"><span>a1b2c3d Printers: German error texts</span><span></span></div>
+              <div class="f"><span>crates/luneod/src/printers.rs</span><span><span class="add">+24</span> <span class="del">−9</span></span></div>
+              <div class="f"><span>assets/i18n/de.toml</span><span><span class="add">+11</span></span></div>
+            </div>
+            <div class="acts"><button class="btn">Diff öffnen</button><span class="hint">läuft weiter</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="toast"><div class="hd">luneo · Agenten</div><b>tasks/wetter</b> ist fertig · Review im Panel</div>
+  </div>
+</section>
+
+</div>
+<script>
+document.querySelectorAll('.vbtn').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.vbtn').forEach(x => x.classList.toggle('on', x === b));
+  document.getElementById('colA').classList.toggle('hidden', b.dataset.v !== 'A');
+  document.getElementById('colB').classList.toggle('hidden', b.dataset.v !== 'B');
+});
+function mirror(m) {
+  document.querySelectorAll('.mbtn').forEach(x => x.classList.toggle('on', x.dataset.m === m));
+  const you = m === 'you';
+  document.getElementById('mirror').classList.toggle('watch', !you);
+  const s = document.getElementById('mstate');
+  s.className = 'bn ' + (you ? 'you' : 'ag');
+  s.textContent = you ? 'du hast übernommen · Agent liest nur' : 'Agent arbeitet · du schaust zu';
+  document.getElementById('mback').textContent = you ? 'Zurückgeben' : 'Übernehmen';
+  document.getElementById('uptr').style.display = you ? '' : 'none';
+  document.querySelector('#aptr span').textContent = you ? 'luneo · wartet' : 'luneo · klickt';
+  document.getElementById('mnote').textContent = you
+    ? 'deine Maus und Tastatur gehen auf TEST-1 · Esc geht an die App · zurückgeben per Knopf oder Fenster schließen'
+    : 'klicken oder tippen übernimmt · Fenster schließen lässt den Agenten weiterarbeiten';
+}
+document.querySelectorAll('.mbtn').forEach(b => b.onclick = () => mirror(b.dataset.m));
+</script>
+</body>
+</html>
