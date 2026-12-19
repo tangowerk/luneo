@@ -28,9 +28,9 @@ const TERMINALS: &[(&str, &str)] = &[
 ];
 
 /// No quotes, `$` or backticks: it goes into a single-quoted shell line.
-const NOTE: &str = "luneod (the luneo panel and keys) is not running. \
+const NOTE: &str = "luneod (the luneo panel and keys) is not running: luneo doctor above says what it found. \
 Ctrl+Alt+Return opens this terminal again, Super+Shift+Escape ends the session, \
-systemctl --user restart luneod starts it again. luneo doctor says:";
+systemctl --user restart luneod starts it again.";
 
 fn in_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
@@ -59,7 +59,8 @@ fn open(wm: &Wm) {
         return;
     };
     // Double quotes only: the script goes in single quotes.
-    let script = format!("printf \"%s\\n\\n\" \"{NOTE}\"; luneo doctor; exec \"${{SHELL:-sh}}\"");
+    // The note last and held until Enter: a shell greeting (fastfetch on CachyOS) scrolled it away.
+    let script = format!("luneo doctor; printf \"\\n%s\\n\\nEnter opens a shell. \" \"{NOTE}\"; read -r _; exec \"${{SHELL:-sh}}\"");
     let line = format!("{term} {exec} sh -c '{script}'").replace("  ", " ");
     eprintln!("luneo-wm: no luneod for {} s: opening {term}", GRACE.as_secs());
     crate::state::spawn(&wm.socket, &line);
