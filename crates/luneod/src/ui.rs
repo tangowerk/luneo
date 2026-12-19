@@ -183,6 +183,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::HeaderDrop(..) => crate::header::drop::configured(app),
         Role::MapView(o) => crate::mapview::configured(app, &o.clone()),
         Role::Osd
+        | Role::Hud
         | Role::Background(_)
         | Role::Capture(_)
         | Role::CapturePill

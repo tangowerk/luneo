@@ -691,6 +691,10 @@ impl Dispatch2<Wm, App> for GlobalData {
                 if let Some(s) = app.core.wm.latency.get_mut(section as usize) {
                     *s = Some((std::time::Instant::now(), data));
                 }
+                // The last section of an answer: the HUD shows the new numbers.
+                if section == 2 {
+                    crate::hud::update(app);
+                }
             }
             ev::Event::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {

@@ -600,6 +600,11 @@ luneo = "run desktop.key what=all"
 
 # Zoom on the keys right of 0 (German layout: ´ in, ß out, 0 reset).
 [[bind]]
+keys = "SUPER + SHIFT + L"
+desc = "Latency HUD on/off"
+luneo = "run desktop.hud"
+
+[[bind]]
 keys = "SUPER + CTRL + code:21"
 desc = "Zoom in"
 luneo = "run desktop.zoom step=in"
