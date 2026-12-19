@@ -1835,6 +1835,7 @@ fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Ent
     }
     let open = app.core.lanes.list.len();
     let max = crate::lanes::max(app);
+    let waits = crate::lanes::holder(app, &pl.dir).is_some();
     let state = match crate::lanes::holder(app, &pl.dir) {
         Some(h) => format!("waits behind lane {}", h.name()),
         None => format!("lane {} of {max}", open + 1),
@@ -1842,8 +1843,8 @@ fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Ent
     let mut e = Entry::new(
         Kind::Ai,
         "lane:start",
-        format!("Agent in {}: {task}", pl.name()),
-        format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why),
+        format!("Agent in {}: {}", pl.name(), crate::lanes::strip_project(task, &pl.dir)),
+        if waits { format!("{state} · {where_} ({}) · tab: other place", pl.why) } else { format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why) },
         call("lane.start", params),
     );
     if open >= max {
@@ -2911,6 +2912,19 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 }
                 bump(app, &e.key);
                 crate::card::close_then(app, c);
+                return false;
+            }
+            // An agent lane: the panel stays open with an empty search, so the new lane's card shows
+            // and the next task can be typed right away.
+            if c.name == "lane.start" {
+                match actions::run(app, c, false, true, true) {
+                    Ok(r) => {
+                        bump(app, &e.key);
+                        set_query(app, "");
+                        set_note(app, r.effect, false);
+                    }
+                    Err(err) => set_note(app, err.message, true),
+                }
                 return false;
             }
             // A capture from the panel must not show the panel: close it first.

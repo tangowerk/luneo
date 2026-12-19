@@ -319,6 +319,20 @@ pub fn places_for(app: &App, task: &str) -> Vec<Place> {
     places(task, &root, &tasks, &projects(&root), focused_folder(app).as_deref(), &today())
 }
 
+/// "lanetest: do x" names the project only to place the lane in `dir`: the task is "do x".
+pub fn strip_project<'a>(task: &'a str, dir: &Path) -> &'a str {
+    match task.split_once(':') {
+        Some((head, rest))
+            if !rest.trim().is_empty()
+                && !head.contains(char::is_whitespace)
+                && dir.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(head.trim())) =>
+        {
+            rest.trim()
+        }
+        _ => task,
+    }
+}
+
 /// Lanes counted against `[agents] max_test_monitors`.
 pub fn max(app: &App) -> usize {
     app.core.config.agents.max_test_monitors.clamp(1, 16) as usize
@@ -387,6 +401,10 @@ pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<Place
     if task.is_empty() {
         return Err("the task is empty".into());
     }
+    let task = match &dir {
+        Some(d) => strip_project(task, d),
+        None => task,
+    };
     let place = match dir {
         Some(d) => {
             let d = if d.is_absolute() { d } else { crate::wsdir::expand(&d.to_string_lossy()) };
@@ -1189,5 +1207,7 @@ mod tests {
         assert_eq!(slug("a b c d e", 3), "a-b-c");
         let p = Place { dir: PathBuf::from("/home/user/tasks/2026-12-19-weather-widget"), kind: PlaceKind::Task, why: "" };
         assert_eq!(p.name(), "tasks/weather-widget");
+        assert_eq!(strip_project("lanetest: do x", Path::new("/p/lanetest")), "do x");
+        assert_eq!(strip_project("note: do x", Path::new("/p/lanetest")), "note: do x");
     }
 }
