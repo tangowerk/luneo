@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="29">
+  <interface name="luneo_wm_v1" version="30">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -921,6 +921,17 @@
       <description summary="an app moves to place n (1-based) in the list"/>
       <arg name="window" type="uint"/>
       <arg name="place" type="uint"/>
+    </request>
+
+    <request name="set_parent" since="30">
+      <description summary="a window belongs to another one (B-199 step 4: a tab born from a tab)">
+        The window becomes a dialog of parent: no app of its own, centred over its parent, shown
+        and hidden with it, at width x height (0: the size it has). parent 0: nothing happens.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="parent" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </request>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">

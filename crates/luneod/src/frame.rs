@@ -383,6 +383,9 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     if let Some(id) = crate::pages::identity(w) {
         return id;
     }
+    if let Some(id) = crate::browser::identity(app, w) {
+        return id;
+    }
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
@@ -417,6 +420,9 @@ pub fn name_of(app: &mut App, w: &crate::wmc::Window) -> String {
 /// An app's identity for its place (B-199 S3): a terminal by its project folder, else the
 /// program (its app id).
 fn key_of(app: &mut App, w: &crate::wmc::Window) -> String {
+    if let Some(k) = crate::browser::place_key(app, w) {
+        return k;
+    }
     let id = w.app_id.to_lowercase();
     if TERMINALS.contains(&id.as_str())
         && let (Some(dir), _) = crate::appinfo::folder::of(app, w)

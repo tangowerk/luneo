@@ -145,6 +145,8 @@ pub enum Run {
     /// Shell command in a terminal.
     Terminal(String),
     Web(String),
+    /// Opens an address as a browser app (browser.rs).
+    Url(String),
     /// Shows a dry run's effect in the footer.
     DryRun(Call),
     /// Sends the text to the AI.
@@ -1934,6 +1936,12 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         let run = if s.is_empty() { Run::None } else { Run::Web(s.clone()) };
         return vec![Entry::new(Kind::Web, "web", if s.is_empty() { "Search the web".into() } else { s.clone() }, "web search", run)];
     }
+    // An address opens as an app of its own (B-199 step 4).
+    if let Some(u) = crate::browser::address(qt) {
+        let mut e = Entry::new(Kind::Web, "web", u.clone(), "open", Run::Url(u));
+        e.order = 0;
+        out.push(e);
+    }
 
     // `agent <task>` / `agent: <task>`: an agent lane (B-196).
     if let Some(task) = lane_task(qt) {
@@ -2868,8 +2876,9 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::Terminal(cmd) => shell(app, &cmd, true).map(|_| true),
         Run::Web(q) => {
             let url = app.core.config.palette.web_search.replace("{q}", &url_encode(&q));
-            spawn::spawn_launch(app, &spawn::session_argv(&["xdg-open".into(), url]), None).map(|_| true)
+            crate::browser::open(app, &url).map(|_| true)
         }
+        Run::Url(url) => crate::browser::open(app, &url).map(|_| true),
         Run::Call(c) => {
             let class = actions::find(&c.name).map(|d| d.class);
             let ckey = format!("{}:{}", e.key, c.params);

@@ -309,6 +309,8 @@ fn refresh_wm(app: &mut App) {
         let name = app.ui.pal.apps.for_class(class).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
         Some(app.images.icon(name.as_deref().unwrap_or(&class.to_lowercase())))
     };
+    // A browser app by its site (browser.rs), else by its app id.
+    let class = |w: &crate::wmc::Window| crate::browser::site(app, w).unwrap_or_else(|| w.app_id.clone());
     let output = app.output.clone().unwrap_or_default();
     // Every monitor has its workspaces 1–9 (SPEC 2026-12-16): one group per monitor, in the
     // order their strips lie (top to bottom).
@@ -357,7 +359,7 @@ fn refresh_wm(app: &mut App) {
                         ident: ov.idents.get(&addr).cloned().flatten(),
                         snap: ov.snaps.get(&addr).copied(),
                         address: addr,
-                        class: w.app_id.clone(),
+                        class: class(w),
                         title: w.title.clone(),
                         icon: icon(&w.app_id),
                         rect,
@@ -386,7 +388,7 @@ fn refresh_wm(app: &mut App) {
                 ident: ov.idents.get(&address).cloned().flatten(),
                 snap: ov.snaps.get(&address).copied(),
                 address,
-                class: w.app_id.clone(),
+                class: class(w),
                 title: w.title.clone(),
                 icon: icon(&w.app_id),
                 rect: [0.0, 0.0, 1.0, 1.0],

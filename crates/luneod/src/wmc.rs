@@ -71,7 +71,7 @@ const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
 /// the stage: B-199).
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -258,6 +258,13 @@ pub fn tiles(st: &State, output: &str) -> Vec<u32> {
 pub fn set_app_key(app: &App, id: u32, key: &str) {
     if let Some(wm) = &app.core.wm.wm {
         wm.set_app_key(id, key.to_string());
+    }
+}
+
+/// A window belongs to another one (v30 set_parent): it lies over it, shown with it.
+pub fn set_parent(app: &App, id: u32, parent: u32, size: (u32, u32)) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_parent(id, parent, size.0, size.1);
     }
 }
 
@@ -744,6 +751,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::agents::scan(app, false);
                 }
                 crate::corners::wm_changed(app);
+                crate::browser::wm_changed(app);
                 crate::frame::wm_changed(app);
                 crate::dualview::wm_changed(app);
                 crate::card::stage_changed(app);

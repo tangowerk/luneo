@@ -281,6 +281,41 @@ impl Wm {
         }
     }
 
+    /// A window becomes a dialog of `parent` (luneod, v30: a tab born from a tab lies over its
+    /// app): it leaves the app list, its parent takes its place in the view, and it floats
+    /// centred over the parent, shown and hidden with it, at `size` (0: the size it has).
+    pub fn set_parent(&mut self, id: u32, parent: u32, size: (i32, i32)) {
+        if id == parent || parent == 0 || self.win(parent).is_none() || self.win(id).is_none_or(|w| w.parent.is_some()) {
+            return;
+        }
+        // Its parent's chain must not lead back to it.
+        let mut p = Some(parent);
+        while let Some(q) = p {
+            if q == id {
+                return;
+            }
+            p = self.win(q).and_then(|w| w.parent);
+        }
+        if let Some(v) = self.stage.app(id).and_then(|a| a.view) {
+            self.stage.show(self.app_of(parent).unwrap_or(parent), v, false);
+        }
+        self.stage.remove(id);
+        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+            w.parent = Some(parent);
+            w.centred = true;
+            w.parent_at = None;
+            // Dialogs float (target(): at float_at, its own size).
+            w.floating = true;
+            w.float_size = (size.0 > 0 && size.1 > 0).then_some(size);
+            w.maximized = false;
+        }
+        self.ws_dirty = true;
+        self.apps_dirty = true;
+        self.windows_dirty.insert(id);
+        self.relayout();
+        self.focus_id(id);
+    }
+
     /// An app moves to place n (1-based).
     pub fn move_place(&mut self, id: u32, n: u32) {
         self.stage.move_place(id, n as usize);
@@ -331,7 +366,8 @@ impl Wm {
             .collect();
         for (id, pr) in parents {
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
-                let own = w.window.geometry().size;
+                // The size it was given, before the client answered.
+                let own = w.float_size.map_or_else(|| w.window.geometry().size, Into::into);
                 if w.centred && own.w > 0 && own.h > 0 {
                     w.float_at = Point::from((pr.loc.x + (pr.size.w - own.w) / 2, pr.loc.y + (pr.size.h - own.h) / 2));
                 } else if let Some(old) = w.parent_at.filter(|o| *o != pr.loc) {

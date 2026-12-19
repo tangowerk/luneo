@@ -486,6 +486,10 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             Ok(Json::Null)
         }
         method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
+        method::BROWSER_EVENT => {
+            crate::browser::event(app, req.params);
+            Ok(Json::Null)
+        }
         method::RELOAD => match daemon::reload_config(app) {
             Ok(changed) => Ok(json!({ "changed": changed })),
             Err(e) => Err(Error::new(code::INVALID_PARAMS, e)),

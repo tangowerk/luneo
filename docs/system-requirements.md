@@ -17,6 +17,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `mpv` | music mode: playback (B-100) | `mpv --version` | present | `optdepends` |
 | `mpv-mpris` | music in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |
+| `openssl` (CLI) + Google Chrome or Chromium | browser tabs as luneo apps (B-199 step 4, docs/b199-chrome.md): luneod makes the extension's key once with `openssl` and writes the extension to `~/.local/share/luneo/browser-ext` and the Native Messaging host manifests to `~/.config/{google-chrome,chromium}/NativeMessagingHosts` (user level, no root). Getting the extension into Google Chrome needs a managed policy in `/etc/opt/chrome/policies/managed` (root, step 4b) | `introspect .ui.browser.extension`, `.connected` | openssl present; extension not yet installed in Chrome | `depends` (openssl), `optdepends` (google-chrome / chromium) |
 | `systemd-coredump` | crash toasts (B-051) | `/var/lib/systemd/coredump` readable | present (systemd) | — |
 | `fprintd` | fingerprint in lock screen and polkit dialog; enrolling in Setup (B-025, runs `fprintd-list/-enroll/-delete`) | `net.reactivated.Fprint` | installed 2026-12-06 | `optdepends` |
 | `/usr/local/lib/luneo/net-reset` + polkit action `org.luneo.net-reset` | reset a hung USB network adapter | `introspect .wired.helper` | `sudo scripts/install-net-helper.sh` | `/usr/lib/luneo/net-reset` + `/usr/share/polkit-1/actions/` |

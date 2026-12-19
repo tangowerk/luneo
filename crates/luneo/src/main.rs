@@ -87,6 +87,7 @@ usage: luneo [--json] <command>   (luneo --version)
   ping
   raw <method> [json]    send any request";
 
+mod browserhost;
 mod mcp;
 mod restore;
 mod statusline;
@@ -411,6 +412,10 @@ fn main() -> ExitCode {
     // Before the global flags are taken out: --exec's command keeps all of its arguments.
     if args.first().is_some_and(|a| a == "test-output") {
         return testout::run(&args[1..]);
+    }
+    // Chrome starts the Native Messaging host with the extension's origin (browserhost.rs).
+    if let Some(origin) = args.first().filter(|a| a.starts_with("chrome-extension://")) {
+        return browserhost::run(&origin.clone());
     }
     let mut flag = |f: &str| {
         let had = args.iter().any(|a| a == f);

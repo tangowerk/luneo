@@ -37,6 +37,9 @@ pub mod method {
     pub const SUBSCRIBE: &str = "subscribe";
     /// → `{"version"}`
     pub const PING: &str = "ping";
+    /// A message of luneo's browser extension, relayed by `luneo` as its Native Messaging host
+    /// (B-199 step 4); luneod answers with `browser.cmd` events.
+    pub const BROWSER_EVENT: &str = "browser.event";
     /// Re-reads the config file now (it is also watched).
     pub const RELOAD: &str = "config.reload";
     /// → MCP tool list `[{"name","description","inputSchema"}]` (for `luneo mcp`)

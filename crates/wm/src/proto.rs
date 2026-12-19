@@ -75,7 +75,7 @@ pub struct Bound {
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199).
-pub const VERSION: u32 = 29;
+pub const VERSION: u32 = 30;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -472,6 +472,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::SetDual { state } => wm.set_dual(state),
             R::SetStart { output, state } => wm.set_start(Some(&output), state),
             R::SetAppKey { window, key } => wm.set_app_key(window, &key),
+            R::SetParent { window, parent, width, height } => wm.set_parent(window, parent, (width as i32, height as i32)),
             R::MovePlace { window, place } => wm.move_place(window, place),
             R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {

@@ -75,6 +75,7 @@ pub struct Ui {
     /// luneo apps (B-199 2b): pages as toplevels of their own.
     pub pages: crate::pages::State,
     pub dual: crate::dualview::State,
+    pub browser: crate::browser::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
     pub setup: crate::setup::State,
@@ -1019,6 +1020,7 @@ pub fn state(app: &App) -> serde_json::Value {
         "panel": card::state(app),
         "pages": crate::pages::state(app),
         "dual": crate::dualview::state(app),
+        "browser": crate::browser::state(app),
         "search": palette::state(app),
         "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
