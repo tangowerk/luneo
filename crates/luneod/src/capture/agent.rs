@@ -67,6 +67,16 @@ pub struct Grant {
     pub agent: String,
     /// What it covers (B-187).
     pub scope: crate::ai::scope::Scope,
+    /// The agent's process (Claude Code's pid), for the agents column.
+    pub pid: Option<i32>,
+}
+
+impl Grant {
+    /// Whether the agent sees or acts on the user's monitors: the pill names it. A test monitor
+    /// agent shows only in the panel's agents column (B-187).
+    pub fn on_user_screens(&self) -> bool {
+        self.scope != crate::ai::scope::Scope::TestMonitor
+    }
 }
 
 #[derive(Default)]
@@ -119,8 +129,21 @@ impl Agent {
         }
     }
 
-    pub fn grant(&mut self, client: u64, agent: String, scope: crate::ai::scope::Scope) {
-        self.grants.insert(client, Grant { last: Instant::now(), agent, scope });
+    pub fn grant(&mut self, client: u64, agent: String, scope: crate::ai::scope::Scope, pid: Option<i32>) {
+        self.grants.insert(client, Grant { last: Instant::now(), agent, scope, pid });
+    }
+
+    /// Names of the agents the pill shows (sorted, once each).
+    pub fn visible_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.grants.values().filter(|g| g.on_user_screens()).map(|g| g.agent.as_str()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The live grant of the agent process `pid` (a session in the agents column).
+    pub fn of_pid(&self, pid: i64) -> Option<&Grant> {
+        self.grants.values().find(|g| g.pid.is_some_and(|p| p as i64 == pid) && g.last.elapsed() < GRANT_IDLE)
     }
 
     /// The scope of a live grant (refreshes its idle time like [`Agent::granted`]).

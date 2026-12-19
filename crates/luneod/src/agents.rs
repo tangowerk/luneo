@@ -946,6 +946,13 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
             c.text(right_x - rw - qw, cy, &lbl, mf, t.accent);
             rw += qw;
         }
+        // Its luneo grant (B-187): a test monitor agent shows only here, not as a pill.
+        if let Some(g) = app.cap.agent.of_pid(s.pid) {
+            let lbl = format!("{} · ", g.scope.short());
+            let gw = c.measure(&lbl, mf);
+            c.text(right_x - rw - gw, cy, &lbl, mf, if g.on_user_screens() { t.warn } else { t.accent });
+            rw += gw;
+        }
         // The project folder first and loudest (KC 2026-12-12: the most important thing here),
         // then the session's title and the branch.
         let room = right_x - rw - 12.0 - tx;

@@ -48,6 +48,11 @@ Agents lists them with their last use; Del revokes one (running connections keep
 the kill switch ends them). One unused for 30 days is forgotten. Stored in
 `$XDG_STATE_HOME/luneo/agent-grants.json`.
 
+Visibility: the pill on the user's monitors names only agents whose grant sees or acts there
+(`read`, `app`, `window`, `desktop`). An agent with only `testmonitor` gets no pill; the panel's
+agents column shows each session's grant ("luneo: test monitor", "luneo: reads screen" …, matched by
+the agent's process), and Super+Ctrl+Esc ends its grant too.
+
 Protocol details (MCP 2025-11-25, older versions negotiated):
 - Every action is offered or named in `NOT_OFFERED` (crates/luneod/src/ai/surface.rs) with its
   reason; a test fails on a new action left out. The tool list has a byte budget test (full and
@@ -90,7 +95,8 @@ to a window by address, which gets the focus first) and `keyboard:wait`;
 each can return a screenshot afterwards. An external agent's first call that needs a grant asks
 in the panel ("… wants to control the desktop", or the scope it asked for, see Limited access);
 a `desktop` grant covers everything (also closing windows, notification actions and reading the
-clipboard). A grant ends with the connection or after 30 minutes unused. While a grant exists, a pill on every monitor names
+clipboard). A grant ends with the connection or after 30 minutes unused. While a grant on the user's monitors exists (not
+`testmonitor`, see Limited access), a pill on every monitor names
 the agent and shows each action for ~2 s on the monitor it touches (click: stop), agent clicks
 show a short ring, and real mouse/keyboard input pauses the agent until 3 s after the user's last
 input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant (those connections can't ask again)

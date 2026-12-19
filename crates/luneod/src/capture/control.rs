@@ -201,6 +201,8 @@ pub struct Control {
     /// The agents' last action with a place was on the virtual test monitor: the pill says so
     /// instead of "paused while you work" (input there isn't paused).
     on_test: bool,
+    /// Grants as the agents column last showed them (agent pid, scope).
+    column_marks: Vec<(Option<i32>, String)>,
     /// The test monitor a pointer tool runs on right now (vout::run): [`move_to`] moves only its
     /// pointer, never the person's.
     pin: Option<String>,
@@ -2023,9 +2025,7 @@ fn show_tag(app: &mut App, (gx, gy): (f64, f64)) {
     if super::testmon::is_test(&o.name) {
         return;
     }
-    let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
-    names.sort();
-    names.dedup();
+    let names = app.cap.agent.visible_names();
     let name = if names.is_empty() { "agent".to_string() } else { names.join(", ") };
     let t = app.theme;
     let tw = app.measure(1.0, |_, c| c.measure(&name, pill_font(&t)));
@@ -2155,6 +2155,15 @@ pub fn sync(app: &mut App) {
     let next = app.cap.agent.expire();
     // Test monitors live as long as their agent's grant (closed connections: see testmon).
     super::testmon::prune(app);
+    // The agents column names each session's grant.
+    let mut marks: Vec<(Option<i32>, String)> = app.cap.agent.grants.values().map(|g| (g.pid, g.scope.name())).collect();
+    marks.sort();
+    if marks != app.cap.ctl.column_marks {
+        app.cap.ctl.column_marks = marks;
+        if crate::card::is_open(app) {
+            crate::card::refresh(app);
+        }
+    }
     if let Some(t) = app.cap.ctl.expiry_timer.take() {
         app.handle().remove(t);
     }
@@ -2228,6 +2237,16 @@ const ACT_SHOW: Duration = Duration::from_secs(2);
 pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     let who = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     let (what, out) = act_text(app, tool, args);
+    // A test monitor agent's actions stay off the user's monitors (no pill): only the activity log.
+    if app.cap.agent.grants.get(&client).is_some_and(|g| !g.on_user_screens()) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        app.cap.ctl.activity.push_back((now, who.clone(), what));
+        if app.cap.ctl.activity.len() > 60 {
+            app.cap.ctl.activity.pop_front();
+        }
+        app.cap.ctl.inject_by = Some(who);
+        return;
+    }
     if tool == super::testmon::TOOL {
         app.cap.ctl.on_test = true;
     } else if let Some(o) = &out {
@@ -2383,9 +2402,7 @@ struct Pill {
 }
 
 fn pill_view(app: &App, out: &str) -> Pill {
-    let mut names: Vec<&str> = app.cap.agent.grants.values().map(|g| g.agent.as_str()).collect();
-    names.sort();
-    names.dedup();
+    let names = app.cap.agent.visible_names();
     let fresh = app.cap.ctl.act.as_ref().is_some_and(|(_, o, _)| o.as_deref() == Some(out));
     let test = app.cap.ctl.on_test;
     Pill { who: names.join(", "), paused: paused(app) && !test, test, cmd: app.cap.ctl.last_cmd.get(out).cloned(), fresh }
@@ -2458,6 +2475,10 @@ pub(crate) fn recording_changed(app: &mut App) {
 fn refresh_pill(app: &mut App) {
     if app.cap.agent.grants.is_empty() || !app.ready() {
         return;
+    }
+    // Agents only on their test monitor show in the panel's agents column, not as a pill (B-187).
+    if app.cap.agent.visible_names().is_empty() {
+        return hide_pills(app);
     }
     let t = app.theme;
     let mut outs = app.user_output_names();

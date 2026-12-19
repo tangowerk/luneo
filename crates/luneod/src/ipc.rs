@@ -92,6 +92,13 @@ pub fn peer_pid(app: &App, client: u64) -> Option<i32> {
     cred_pid(c.stream.as_raw_fd())
 }
 
+/// The agent's own process behind a client (the `luneo mcp` proxy and shells skipped), e.g. Claude
+/// Code's pid: the agents column matches its sessions by it.
+pub fn peer_agent_pid(app: &App, client: u64) -> Option<i32> {
+    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    agent_proc(cred_pid(c.stream.as_raw_fd())?).map(|(pid, _)| pid)
+}
+
 /// The process that connected as this client, while that very process still runs (not a later
 /// one with the same pid).
 pub fn peer(app: &App, client: u64) -> Option<crate::procid::Proc> {

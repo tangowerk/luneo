@@ -323,7 +323,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // LUNEO_GUEST_ASK=<agent name>: the guest asks that agent like a real desktop (tests of the
     // grant dialog; another agent drives the dialog).
     if crate::guest() && std::env::var("LUNEO_GUEST_ASK").ok().is_none_or(|v| v != agent) {
-        app.cap.agent.grant(client, agent, scope);
+        let pid = crate::ipc::peer_agent_pid(app, client);
+        app.cap.agent.grant(client, agent, scope, pid);
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
@@ -361,7 +362,8 @@ fn use_remembered(app: &mut App, client: u64, agent: Option<&str>) {
     let Some(s) = super::remember::lookup(app, client) else { return };
     let agent = agent.filter(|a| !a.trim().is_empty()).unwrap_or("agent").to_string();
     eprintln!("luneod: agent {agent}: remembered grant {}", s.name());
-    app.cap.agent.grant(client, agent, s);
+    let pid = crate::ipc::peer_agent_pid(app, client);
+    app.cap.agent.grant(client, agent, s, pid);
     crate::capture::control::sync(app);
 }
 
@@ -752,7 +754,7 @@ fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Jso
         return text("not done: the user stopped the AI's control of mouse and keyboard", true);
     }
     if !app.cap.agent.granted(client) {
-        app.cap.agent.grant(client, super::INPUT_NAME.into(), Scope::Desktop);
+        app.cap.agent.grant(client, super::INPUT_NAME.into(), Scope::Desktop, None);
         crate::capture::control::sync(app);
     }
     if let Some(s) = app.core.ai.session.as_mut() {

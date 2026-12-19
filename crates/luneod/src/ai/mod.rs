@@ -1414,7 +1414,8 @@ pub fn confirm(app: &mut App) {
             if keep {
                 remember::remember(app, client, &scope);
             }
-            app.cap.agent.grant(client, agent, scope);
+            let pid = crate::ipc::peer_agent_pid(app, client);
+            app.cap.agent.grant(client, agent, scope, pid);
             app.cap.agent.just_granted.insert(client);
             crate::capture::control::sync(app);
             // The question goes first (its panel closes when nothing else waits): the granted

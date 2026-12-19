@@ -94,6 +94,17 @@ impl Scope {
         }
     }
 
+    /// A few words for the panel's agents column ("luneo: test monitor").
+    pub fn short(&self) -> String {
+        match self {
+            Scope::Read => "luneo: reads screen".into(),
+            Scope::TestMonitor => "luneo: test monitor".into(),
+            Scope::App(a) => format!("luneo: {a}"),
+            Scope::Window(_) => "luneo: one window".into(),
+            Scope::Desktop => "luneo: desktop".into(),
+        }
+    }
+
     /// The dialog's details: what the scope covers.
     pub fn detail(&self) -> &'static str {
         match self {
