@@ -395,17 +395,25 @@ impl Stage {
             v.last = v.tiles.first().copied();
         }
         if refill && was == 1 && v.tiles.is_empty() {
-            self.fill(vid, Some(win));
+            self.fill(vid, Some(win), false);
         }
     }
 
-    /// An empty view shows the most recently used hidden app (not `but`); one with the start
-    /// page stays empty.
-    fn fill(&mut self, vid: u32, but: Option<u32>) {
-        if self.view(vid).is_none_or(|v| !v.tiles.is_empty() || v.start.is_some()) {
-            return;
-        }
-        if let Some(next) = self.recent_hidden(but, true) {
+    /// An empty view shows the most recently used hidden app that was shown on its monitor last
+    /// (not `but`); with none such, any hidden app unless `own_only` (an app fetched to another
+    /// monitor: KC 2026-12-19, nothing rotates through the monitors, the view stays empty and
+    /// shows the start page). One with the start page stays empty.
+    fn fill(&mut self, vid: u32, but: Option<u32>, own_only: bool) {
+        let Some(v) = self.view(vid).filter(|v| v.tiles.is_empty() && v.start.is_none()) else { return };
+        let home = v.home.clone();
+        let own = self
+            .apps
+            .iter()
+            .filter(|a| a.view.is_none() && Some(a.win) != but && a.float.is_none() && a.home == home)
+            .max_by_key(|a| a.used)
+            .map(|a| a.win);
+        let next = if own_only { own } else { own.or_else(|| self.recent_hidden(but, true)) };
+        if let Some(next) = next {
             self.put(next, vid, false);
         }
     }
@@ -466,7 +474,7 @@ impl Stage {
         self.take_out(win, false);
         self.put(win, vid, beside);
         if let Some(f) = from.filter(|f| *f != vid) {
-            self.fill(f, Some(win));
+            self.fill(f, Some(win), true);
         }
     }
 
@@ -511,7 +519,7 @@ impl Stage {
                 v.last = last;
             }
         }
-        self.fill(vid, None);
+        self.fill(vid, None, false);
         true
     }
 
@@ -596,7 +604,7 @@ impl Stage {
             let was = v.tiles.len();
             v.tiles.retain(|t| *t != win);
             if was == 1 {
-                self.fill(vid, Some(win));
+                self.fill(vid, Some(win), false);
             }
         }
         if let Some(v) = self.view_mut(vid) {
@@ -702,7 +710,7 @@ impl Stage {
                 .map(|a| a.win);
             match own {
                 Some(w) => self.put(w, vid, false),
-                None => self.fill(vid, None),
+                None => self.fill(vid, None, false),
             }
         }
     }
@@ -849,9 +857,33 @@ mod tests {
         s.touch(2);
         s.show(1, b, false);
         assert_eq!(s.view(b).unwrap().tiles, vec![1]);
-        // A took the most recent hidden app: 2, just replaced on B.
-        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        // Nothing rotates: 2, just replaced on B, does not go to A; A had no other app.
+        assert!(s.view(a).unwrap().tiles.is_empty());
+        assert!(!s.shown(2));
         assert_eq!(s.app(1).unwrap().home, "B");
+    }
+
+    #[test]
+    fn fetching_an_app_leaves_its_monitor_with_its_own_last_app() {
+        let mut s = stage(&[("A", 1000, 600), ("B", 800, 600)]);
+        let (a, b) = (vid(&s, "A"), vid(&s, "B"));
+        for w in 1..=4 {
+            s.add(w, "", "A");
+        }
+        // A showed 3, then 1; B shows 2, 4 was there before.
+        s.show(3, a, false);
+        s.touch(3);
+        s.show(1, a, false);
+        s.touch(1);
+        s.show(4, b, false);
+        s.touch(4);
+        s.show(2, b, false);
+        s.touch(2);
+        // 1 comes to B: A shows 3 (its own last app), not 2 (just hidden on B) nor 4.
+        s.show(1, b, false);
+        assert_eq!(s.view(b).unwrap().tiles, vec![1]);
+        assert_eq!(s.view(a).unwrap().tiles, vec![3]);
+        assert!(!s.shown(2) && !s.shown(4));
     }
 
     #[test]

@@ -18,7 +18,10 @@ list shared by every monitor (`crates/wm/src/stage.rs`).
   move along with it and hide with it. A dialog whose app closes becomes a floating app.
 - **Floating** apps (Super+T, rules, fixed-size windows) stay floating over their view.
 - A new app shows on the active monitor (in place of the app there; beside it in dual view). When an
-  app closes, the view shows the app used before.
+  app closes, the view shows the app used before (one shown on that monitor last first).
+- Nothing rotates through the monitors (KC 2026-12-19): an app fetched from another monitor leaves
+  that monitor showing its own last app (one shown there last), else nothing (the luneo surface);
+  the app it replaced here stays hidden, it never moves over.
 
 ## Keys (built-ins)
 Super+1–9 app in place n (fetched to this monitor) · Super+Shift+1–9 beside the focused app ·
