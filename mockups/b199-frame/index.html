@@ -1,0 +1,274 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – B-199 Rahmen-Varianten</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+/* app area */
+.app { position: absolute; overflow: hidden; border-radius: 10px; }
+.app.focus { box-shadow: 0 0 0 1px var(--accent); }
+.app.flat { border-radius: 0; }
+.divider { position: absolute; width: 8px; display: flex; align-items: center; justify-content: center; }
+.divider::after { content: ""; width: 3px; height: 44px; border-radius: 2px; background: var(--line2); }
+
+/* fake apps */
+.term { background: #0b0b0b; font: 13px/1.5 var(--mono); color: #cfc8ba; padding: 14px 16px; }
+.term .p { color: var(--accent); } .term .g { color: #7fb069; } .term .d { color: #6d685f; }
+.mail { background: #f6f8fc; color: #202124; font: 14px "Adwaita Sans", sans-serif; }
+.mail .top { height: 56px; display: flex; align-items: center; padding: 0 20px; gap: 16px; border-bottom: 1px solid #e3e6eb; }
+.mail .sbox { flex: 0 1 620px; height: 40px; border-radius: 20px; background: #e9eef6; display: flex; align-items: center; padding: 0 16px; color: #5f6368; }
+.mail .row { display: grid; grid-template-columns: 200px 1fr 70px; gap: 14px; padding: 11px 20px; border-bottom: 1px solid #eceff3; background: #fff; }
+.mail .row.u { font-weight: 700; } .mail .row span:last-child { text-align: right; color: #5f6368; font-size: 12px; }
+.sheet { background: #fff; color: #222; font: 12px sans-serif; }
+.sheet .bar { height: 44px; border-bottom: 1px solid #ddd; display: flex; align-items: center; padding: 0 14px; color: #555; gap: 14px; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet td { border: 1px solid #e2e2e2; padding: 4px 6px; white-space: nowrap; overflow: hidden; max-width: 340px; }
+.sheet tr:first-child td { background: #f3f3f3; font-weight: 600; }
+
+/* glyph tiles: one style for web and local apps */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.mono { font: 700 14px var(--ui); }
+.tile.sm.mono { font-size: 12px; }
+
+/* frame pieces */
+.fr { position: absolute; color: var(--text); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent.vis.other::before { background: var(--line2); }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.needs .s { color: var(--warn); }
+.clock { font: 600 22px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.music { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .a { font-size: 11px; color: var(--muted); }
+.music .pp { font: 14px var(--mono); color: var(--accent); margin-left: 2px; }
+.sec { font-size: 11px; color: var(--muted); margin: 12px 8px 6px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.chipx { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 4px; border-radius: 9px; position: relative; max-width: 220px; }
+.chipx .n { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .tx { min-width: 0; line-height: 1.2; }
+.chipx.vis { background: var(--s3); }
+.chipx.vis::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chipx.vis.other::after { background: var(--line2); }
+.chipx.needs .s { color: var(--warn); }
+.sep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.ann { position: absolute; z-index: 30; font: 11px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl" style="margin-left:0">Variante</span>
+  <button data-v="A" class="on">A Leiste links</button>
+  <button data-v="B">B Leiste unten</button>
+  <button data-v="C">C Leiste oben</button>
+  <button data-v="D">D Umlaufend</button>
+  <span class="lbl">Monitor</span>
+  <button data-m="wide" class="on">Breitbild 3440×1440</button>
+  <button data-m="int">Intern 1280×800 (1920×1200 @1,5)</button>
+  <span class="lbl">Ansicht</span>
+  <button data-d="1" class="on">Eine App</button>
+  <button data-d="2">Doppelansicht</button>
+  <span class="lbl">Größe</span>
+  <button data-z="fit" class="on">einpassen</button>
+  <button data-z="1">1:1</button>
+  <button data-n="1" class="on" style="margin-left:12px">Notizen</button>
+</header>
+<div class="intro">
+  <b>B-199 Rahmen-Varianten.</b> luneo ist der Desktop: Kein Wallpaper und keine Fenster; der Rahmen ist immer sichtbar.
+  Er enthält die <b>flache App-Liste mit Suche</b> auf festen Plätzen (Super+1–9), Uhr und Status, den Benachrichtigungs-Hinweis, die Agenten-Spuren und die Musik.
+  Alle Icons sind <b>einfarbige Glyphen in derselben Kachel</b>, egal ob Website oder lokales Programm. Gmail, YouTube und Sheets sind Chrome-Tabs, sehen aber aus wie Apps.
+  Gezeichnet in logischen Pixeln; „1:1“ zeigt die echte Größe.
+</div>
+<div class="wrap">
+  <p class="note" id="note"></p>
+  <div class="vp" id="vp"><div class="screen" id="screen"></div></div>
+</div>
+<script>
+// Font Awesome glyphs in JetBrainsMono Nerd Font.
+const APPS = [
+  { n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e68e0d", mono: "L" },
+  { n: "Gmail", s: "Posteingang (3)", g: "\uf0e0", c: "#ea4335", badge: 3 },
+  { n: "Backlog", s: "Google Sheets · B-199", g: "\uf0ce", c: "#34a853" },
+  { n: "spark-gateway", s: "kitty · nvim gateway.rs", g: "\uf121", c: "#8ab4f8" },
+  { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
+  { n: "GitHub", s: "tangowerk/luneo · Actions", g: "\uf09b", c: "#d0d0d0" },
+  { n: "Dateien", s: "~/Downloads", g: "\uf07b", c: "#e0b84f" },
+  { n: "Kalender", s: "heute 2 Termine", g: "\uf073", c: "#4f8ff7" },
+  { n: "wetterstation", s: "kitty · cargo run", mono: "W", c: "#b48ead" },
+];
+const LANES = [
+  { n: "lanetest", s: "braucht dich · Allow Edit", needs: true },
+  { n: "tasks/primzahlen", s: "arbeitet · 2 min" },
+];
+let V = "A", M = "wide", D = 1, Z = "fit", NOTES = true;
+
+const tile = (a, sm) => a.g
+  ? `<div class="tile${sm ? " sm" : ""}" style="--c:${a.c}">${a.g}</div>`
+  : `<div class="tile mono${sm ? " sm" : ""}" style="--c:${a.c}">${a.mono}</div>`;
+const vis = (i) => (i === 0 ? "vis" : (D === 2 && i === 1 ? "vis other" : ""));
+const clock = () => `<div style="display:flex;align-items:center;gap:10px"><div class="clock">12:41</div><div class="date">Samstag<br>19. Dezember</div></div>`;
+const pills = (few) => `<div class="pills">
+  <span class="pill"><i>\uf028</i>80 %</span>
+  ${few ? "" : `<span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf293</i>on</span>`}
+  <span class="pill"><i>\uf240</i>72 %</span>
+  <span class="pill"><i>\uf0f3</i>3</span>
+</div>`;
+const music = (w) => `<div class="music" style="max-width:${w}px"><div class="art"></div><div style="min-width:0"><div class="t">1994 Hacked successfully</div><div class="a">Synthwave Mix</div></div><span class="pp">\uf04b</span></div>`;
+const laneRows = () => LANES.map(l => `<div class="ent${l.needs ? " needs" : ""}"><div class="tile sm" style="--c:${l.needs ? "#e0a030" : "#8a8477"}">\uf085</div><div class="tx"><div class="n">${l.n}</div><div class="s">${l.s}</div></div></div>`).join("");
+const entries = (sm) => APPS.map((a, i) => `<div class="ent ${vis(i)}"><span class="no">${i + 1}</span>${tile(a, sm)}<div class="tx"><div class="n">${a.n}</div>${sm === "nos" ? "" : `<div class="s">${a.s}</div>`}</div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>`).join("");
+const chips = (count, compact) => APPS.slice(0, count).map((a, i) => `<div class="chipx ${vis(i)}">${tile(a, true)}${compact ? `<div class="tx"><div class="n">${a.n}</div></div>` : `<div class="tx"><div class="n">${a.n}</div><div class="s">${a.s}</div></div>`}</div>`).join("");
+const laneChips = () => LANES.map(l => `<div class="chipx${l.needs ? " needs" : ""}"><div class="tile sm" style="--c:${l.needs ? "#e0a030" : "#8a8477"}">\uf085</div><div class="tx"><div class="n">${l.n}</div><div class="s">${l.s}</div></div></div>`).join("");
+
+function term(t) {
+  return `<div class="app term ${t.cls || ""}" style="${t.st}">
+<div><span class="p">~/projects/luneo</span> <span class="d">main</span> ❯ claude</div>
+<div class="d">╭──────────────────────────────────────────────╮</div>
+<div class="d">│ ✻ Claude Code · Opus 5.5 · ~/projects/luneo  │</div>
+<div class="d">╰──────────────────────────────────────────────╯</div>
+<div>&gt; Rahmen-Mockups bauen</div>
+<div class="g">● Write(mockups/b199-frame/index.html)</div>
+<div class="d">  ⎿ Wrote 412 lines</div>
+<div class="g">● Bash(systemd-run --user --unit=luneo-mockups …)</div>
+<div class="d">  ⎿ Running as unit: luneo-mockups.service</div>
+<div>Die Rahmen-Varianten sind fertig. Vier Varianten, je Breitbild und intern.</div>
+<div style="margin-top:8px"><span class="p">❯</span> <span style="background:#cfc8ba;color:#000"> </span></div></div>`;
+}
+function mail(t) {
+  const rows = [["Tailscale", "Neues Gerät in deinem Netz", "12:31", 1], ["GitHub", "[tangowerk/luneo] CI: all jobs passed", "12:20", 1], ["DHL", "Ihre Sendung kommt heute", "11:02", 1], ["Spark Gateway", "Wöchentlicher Bericht", "09:40"], ["Arch Linux News", "mesa 26.3 erfordert Eingriff", "gestern"], ["Bandcamp", "Neue Veröffentlichung von Kavinsky", "gestern"], ["Hetzner", "Rechnung Dezember", "17. Dez."], ["Lenovo", "BIOS-Update für ThinkPad X13", "16. Dez."], ["Steam", "Wunschliste: im Angebot", "15. Dez."], ["Kickstarter", "Projekt-Update #12", "14. Dez."], ["Google", "Sicherheitswarnung", "13. Dez."], ["Pi Foundation", "Pi 4 Bestellung versandt", "12. Dez."]];
+  return `<div class="app mail ${t.cls || ""}" style="${t.st}"><div class="top"><b style="font-size:20px;color:#5f6368">Posteingang</b><div class="sbox">In E-Mails suchen</div></div>
+${rows.map(r => `<div class="row${r[3] ? " u" : ""}"><span>${r[0]}</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${r[1]}</span><span>${r[2]}</span></div>`).join("")}</div>`;
+}
+
+// Annotations in logical pixels: [text, x, y] (W/H: screen size, fw: frame size).
+const ANNS = {
+  A: (W, H, f) => [["← App-Liste: flach, feste Plätze 1–9, Suche oben", f + 20, 60], ["← Agenten-Spuren", f + 20, M === "wide" ? 520 : 470], ["← Musik, Status, Uhr", f + 20, H - 90]],
+  B: (W, H, f) => [["↓ Suche + App-Liste als Reihe", 40, H - f - 34], ["↓ Agenten, Musik, Status, Uhr", W - (M === "wide" ? 1150 : 330), H - f - 34]],
+  C: (W, H, f) => [["↑ Suche + App-Liste als Kopfzeile", 40, f + 16], ["↑ Agenten, Musik, Status, Uhr", W - (M === "wide" ? 1150 : 330), f + 16]],
+  D: (W, H, f) => [["↑ Statuszeile: Uhr, Agenten, Musik, Status", W / 2 - 200, 52], ["← App-Liste", f + 30, 140], ["App als Karte in der luneo-Fläche", W / 2, H / 2]],
+};
+const NOTES_TXT = {
+  A: "<b>A Leiste links.</b> Senkrechte Leiste: oben Suche, darunter die App-Liste mit Name und Untertitel, dann die Agenten-Spuren, unten Status, Musik und Uhr. Auf dem Breitbild nimmt sie ~260 px von 3440; das kostet am wenigsten. Intern wird sie schmal (nur Kachel + Name) und kostet ~190 von 1280 px. Die App bekommt die volle Höhe.",
+  B: "<b>B Leiste unten.</b> Waagrechte Leiste wie ein Dock, aber flach: Suche links, Apps als Chips mit Name, rechts Agenten, Musik und Uhr. Breitbild: Alles passt in eine Reihe. Intern: Nur 5 Apps passen; der Rest steckt hinter der Suche (»+4«). Kostet 52 px Höhe.",
+  C: "<b>C Leiste oben.</b> Gleicher Inhalt wie B, oben als Kopfzeile, Uhr in der Mitte. Wirkt wie eine Menüleiste; die App hängt darunter. Kostet 52 px Höhe.",
+  D: "<b>D Umlaufend.</b> Oben eine schmale Statuszeile (Uhr, Status, Agenten, Musik), links die App-Liste; die App liegt als abgerundete Karte mit Abstand in der luneo-Fläche. Sieht am meisten nach »die App läuft in luneo« aus, kostet aber Höhe (40 px) und Breite.",
+};
+
+function layout() {
+  const W = M === "wide" ? 3440 : 1280, H = M === "wide" ? 1440 : 800;
+  const small = M !== "wide";
+  let html = "", area;
+  const gap = 8;
+  if (V === "A") {
+    const fw = small ? 190 : 264;
+    html += `<div class="fr" style="left:0;top:0;width:${fw}px;height:${H}px;background:var(--s1);border-right:1px solid var(--line);padding:12px 10px;display:flex;flex-direction:column;gap:2px">
+      <div class="srch">\uf002 Suche<span class="k">␣</span></div>
+      <div class="sec">Apps<span class="r">${APPS.length}</span></div>
+      ${entries(small ? "nos" : false)}
+      <div class="sec">Agenten<span class="r">2</span></div>
+      ${laneRows()}
+      <div style="margin-top:auto;display:flex;flex-direction:column;gap:10px;padding:8px 6px 2px;border-top:1px solid var(--line)">
+        ${music(fw - 20)}${pills(small)}${clock()}
+      </div></div>`;
+    area = { x: fw + gap, y: gap, w: W - fw - 2 * gap, h: H - 2 * gap };
+  } else if (V === "B" || V === "C") {
+    const fh = 52, top = V === "C";
+    const n = small ? 5 : APPS.length;
+    const y = top ? 0 : H - fh;
+    html += `<div class="fr" style="left:0;top:${y}px;width:${W}px;height:${fh}px;background:var(--s1);border-${top ? "bottom" : "top"}:1px solid var(--line);display:flex;align-items:center;gap:6px;padding:0 10px">
+      <div class="srch" style="width:${small ? 120 : 220}px">\uf002 Suche${small ? "" : `<span class="k">Super ␣</span>`}</div>
+      ${chips(n, small)}${small ? `<div class="chipx" style="color:var(--muted)">+${APPS.length - n}</div>` : ""}
+      <div style="margin-left:auto"></div>
+      ${top && !small ? `<div style="position:absolute;left:50%;transform:translateX(-50%)"></div>` : ""}
+      ${small ? `<div class="tile sm" style="--c:#e0a030">\uf085</div>` : laneChips() + `<div class="sep"></div>` + music(260) + `<div class="sep"></div>`}
+      ${pills(small)}<div class="sep"></div>${clock()}</div>`;
+    area = top ? { x: gap, y: fh + gap, w: W - 2 * gap, h: H - fh - 2 * gap } : { x: gap, y: gap, w: W - 2 * gap, h: H - fh - 2 * gap };
+  } else {
+    const th = 40, lw = small ? 170 : 244;
+    html += `<div class="fr" style="left:0;top:0;width:${W}px;height:${th}px;display:flex;align-items:center;gap:10px;padding:0 14px">
+      <div class="clock" style="font-size:17px">12:41</div><div class="date">Sa 19. Dez</div>
+      <div style="margin-left:auto"></div>
+      ${small ? `<div class="tile sm" style="--c:#e0a030">\uf085</div>` : laneChips() + `<div class="sep"></div>` + music(260) + `<div class="sep"></div>`}
+      ${pills(small)}</div>
+      <div class="fr" style="left:0;top:${th}px;width:${lw}px;height:${H - th}px;padding:6px 10px;display:flex;flex-direction:column;gap:2px">
+      <div class="srch">\uf002 Suche<span class="k">␣</span></div><div class="sec">Apps</div>${entries(small ? "nos" : false)}</div>`;
+    area = { x: lw + 6, y: th + 6, w: W - lw - 20, h: H - th - 20 };
+  }
+  // the app(s)
+  if (D === 1) {
+    html += term({ cls: "focus", st: `left:${area.x}px;top:${area.y}px;width:${area.w}px;height:${area.h}px` });
+  } else {
+    const w2 = Math.floor((area.w - gap) / 2);
+    html += term({ cls: "focus", st: `left:${area.x}px;top:${area.y}px;width:${w2}px;height:${area.h}px` });
+    html += `<div class="divider" style="left:${area.x + w2}px;top:${area.y}px;height:${area.h}px"></div>`;
+    html += mail({ st: `left:${area.x + w2 + gap}px;top:${area.y}px;width:${area.w - w2 - gap}px;height:${area.h}px` });
+  }
+  const f = V === "A" ? (small ? 190 : 264) : V === "D" ? (small ? 170 : 244) : 52;
+  return { html, W, H, f };
+}
+
+function render() {
+  const { html, W, H, f } = layout();
+  const sc = document.getElementById("screen"), vp = document.getElementById("vp");
+  sc.style.width = W + "px"; sc.style.height = H + "px";
+  const avail = document.body.clientWidth - 40;
+  const s = Z === "1" ? 1 : Math.min(1, avail / W);
+  sc.style.transform = `scale(${s})`;
+  vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+  let anns = "";
+  if (NOTES) for (const [t, x, y] of ANNS[V](W, H, f)) {
+    anns += `<div class="ann" style="left:${x * s}px;top:${y * s}px">${t}</div>`;
+  }
+  sc.innerHTML = html;
+  vp.querySelectorAll(".ann").forEach(e => e.remove());
+  vp.insertAdjacentHTML("beforeend", anns);
+  document.getElementById("note").innerHTML = NOTES_TXT[V];
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  const d = b.dataset;
+  const grp = Object.keys(d)[0];
+  if (grp === "n") { NOTES = !NOTES; b.classList.toggle("on", NOTES); return render(); }
+  document.querySelectorAll(`header button[data-${grp}]`).forEach(x => x.classList.toggle("on", x === b));
+  if (grp === "v") V = d.v; if (grp === "m") M = d.m; if (grp === "d") D = +d.d; if (grp === "z") Z = d.z;
+  render();
+});
+addEventListener("resize", render);
+render();
+</script>
+</body>
+</html>
