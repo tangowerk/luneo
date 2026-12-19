@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – B-189 agents: accompany, don't operate</title>
+<style>
+:root {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", "JetBrainsMono NFM", monospace;
+  --bg: #000; --s1: #070707; --s2: #0d0d0d; --s3: #141414; --s4: #1b1b1b; --line: #232323; --line2: #343434;
+  --text: #e6e0d4; --text2: #bdb7ab; --muted: #8a8477; --faint: #57534c;
+  --accent: #e8a33d; --on-accent: #120b02; --warn: #e8a33d; --bad: #d96a5f; --ok: #86b46f; --info: #8ab4f8;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #17181b; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #0f0f10; border-bottom: 1px solid #2c2c2c; flex-wrap: wrap; }
+header.ctl button { background: #1f1f21; color: #ccc; border: 1px solid #3a3a3d; border-radius: 5px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin: 0 4px 0 14px; }
+header.ctl .lbl:first-child { margin-left: 0; }
+.cap { padding: 14px 18px 0; max-width: 1500px; color: #b9b9b9; line-height: 1.55; }
+.cap h2 { margin: 0 0 6px; font: 600 18px var(--ui); color: #f1ece2; }
+.cap p { margin: 0; }
+.wrap { padding: 14px 18px 40px; }
+.vp { position: relative; overflow: hidden; border: 1px solid #2d2d2d; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; width: 1920px; height: 1080px; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+.g { font-family: var(--mono); font-style: normal; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; display: inline-block; }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 25%, transparent); }
+.dot.idle { background: var(--faint); }
+.dot.done { background: var(--info); }
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--line2); color: var(--text); font-size: 13px; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.key { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px; font: 10.5px var(--mono); color: var(--muted); }
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ag { white-space: nowrap; font: 10.5px var(--mono); padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line2); color: var(--text2); }
+
+/* frame: status line + app list (as built in B-199) */
+.sl { position: absolute; left: 0; top: 0; right: 0; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 14px 0 18px; font-size: 13px; color: var(--text2); }
+.sl .clk { font: 600 17px var(--ui); color: var(--accent); }
+.sl .dt { font-size: 12px; color: var(--muted); }
+.sl .sp { flex: 1; }
+.sl .sep { width: 1px; height: 18px; background: var(--line); }
+.sl .ac { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line); }
+.sl .ac.hot { border-color: color-mix(in srgb, var(--warn) 65%, #000); color: var(--text); }
+.sl .ac b { font-weight: 500; color: var(--warn); }
+.sl .ac .g { color: var(--accent); }
+.sl .ac.dots { gap: 5px; }
+.al { position: absolute; left: 0; top: 40px; bottom: 0; width: 244px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.al .srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); }
+.al .sec { font-size: 11px; color: var(--muted); margin: 10px 8px 4px; }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
+.ent.on { background: var(--s3); }
+.ent .t { width: 26px; height: 26px; border-radius: 7px; display: flex; align-items: center; justify-content: center; font: 13px var(--mono); background: #151515; color: var(--accent); flex: none; position: relative; }
+.ent .t .b { position: absolute; right: -3px; top: -3px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); border: 2px solid #000; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; }
+.ent .s { font-size: 11px; color: var(--muted); }
+.ent .no { font: 10px var(--mono); color: var(--faint); }
+.area { position: absolute; left: 244px; top: 40px; right: 0; bottom: 0; border-radius: 12px 0 0 0; background: var(--s1); border: 1px solid #121212; overflow: hidden; }
+
+/* fake terminal picture */
+.term { background: #0b0b0b; border: 1px solid var(--line2); border-radius: 8px; font: 12px/1.5 var(--mono); color: #b8b2a5; padding: 12px 14px; overflow: hidden; }
+.term .p { color: var(--ok); } .term .y { color: var(--accent); } .term .m { color: var(--faint); } .term .r { color: var(--bad); }
+.term .box { border: 1px solid color-mix(in srgb, var(--warn) 60%, #000); border-radius: 6px; padding: 8px 10px; margin-top: 8px; }
+.tm { border-radius: 8px; border: 1px solid var(--line2); background: linear-gradient(#202124 0 26px, #fafafa 26px); position: relative; overflow: hidden; }
+.tm::after { content: "TEST-1"; position: absolute; left: 8px; bottom: 6px; font: 10px var(--mono); color: #000; background: var(--accent); border-radius: 4px; padding: 0 5px; }
+.tm i { position: absolute; left: 10%; right: 10%; top: 36%; height: 8%; background: #d9d9d9; border-radius: 4px; }
+.tm i + i { top: 52%; right: 40%; background: #1a73e8; }
+
+/* A: start page with an agent lead */
+.fp { position: absolute; inset: 0; padding: 36px 48px 26px 52px; display: grid; grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto minmax(0, 1.2fr) minmax(0, 1fr) auto; gap: 26px 48px; }
+.mast { grid-column: 1 / 3; display: flex; align-items: baseline; gap: 18px; border-bottom: 1px solid var(--line); padding-bottom: 10px; font: 12px var(--mono); letter-spacing: .16em; color: var(--muted); text-transform: uppercase; }
+.mast b { color: var(--accent); font-weight: 400; }
+.mast .r { margin-left: auto; }
+.lead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 48px; min-height: 0; }
+.lead .tx { display: flex; flex-direction: column; gap: 16px; }
+.kick { font: 12px var(--mono); letter-spacing: .18em; color: var(--accent); text-transform: uppercase; display: flex; align-items: center; gap: 10px; }
+h1 { font: 250 58px/1.06 var(--ui); margin: 0; letter-spacing: -1.5px; color: var(--text); }
+h1 em { font-style: normal; color: var(--accent); }
+.lead .ctx { font-size: 15px; color: var(--text2); line-height: 1.55; }
+.lead .ctx code { font: 13px var(--mono); background: var(--s3); padding: 1px 6px; border-radius: 5px; color: var(--text); }
+.lead .bb { display: flex; gap: 10px; align-items: center; margin-top: 6px; }
+.lead .bb .h { font-size: 12px; color: var(--faint); }
+.lead .pic { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.lead .pic .term { flex: 1; }
+.lead .pic .c { font-size: 12.5px; color: var(--muted); }
+.stage { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.stage .row { flex: 1; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; min-height: 0; }
+.ap { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.ap .pv { flex: 1; border-radius: 8px; border: 1px solid var(--line); background: var(--s3); position: relative; }
+.ap .pv .no { position: absolute; left: 10px; bottom: 6px; font: 300 30px var(--ui); color: var(--faint); }
+.ap .n { font-size: 13px; color: var(--text2); }
+.side { grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.side h3 { margin: 0; font: 12px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); display: flex; }
+.side h3 span { margin-left: auto; color: var(--faint); letter-spacing: 0; }
+.it { display: grid; grid-template-columns: 14px 1fr auto; gap: 10px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid #161616; }
+.it .n { font-size: 15px; display: flex; gap: 8px; align-items: baseline; } .it small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 3px; grid-column: 2 / 4; }
+.it .w { font-size: 11.5px; color: var(--faint); }
+.it.hot .n { color: var(--text); } .it.hot .w { color: var(--warn); }
+.foot { grid-column: 1 / 3; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding-top: 14px; font: 300 17px var(--ui); color: var(--muted); }
+.foot .caret { width: 2px; height: 20px; background: var(--accent); }
+.foot .r { margin-left: auto; font-size: 12px; color: var(--faint); display: flex; gap: 6px; align-items: center; }
+
+/* B: frame counter + dropdown */
+.drop { position: absolute; top: 44px; width: 560px; background: #0c0c0c; border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 16px 50px #000c; padding: 8px; }
+.drop .hd { display: flex; align-items: center; gap: 8px; padding: 6px 10px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+.drop .hd .r { margin-left: auto; display: flex; gap: 6px; }
+.dr { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 9px 10px; border-radius: 8px; }
+.dr.sel { background: var(--s3); }
+.dr .n { font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.dr .s { grid-column: 2 / 4; font-size: 12px; color: var(--muted); }
+.dr .w { font-size: 11.5px; color: var(--faint); }
+.dr.hot .w { color: var(--warn); }
+.dr .tmi { width: 128px; height: 72px; margin-top: 4px; }
+.drop .ft { display: flex; gap: 14px; padding: 8px 10px 4px; border-top: 1px solid var(--line); margin-top: 6px; font-size: 12px; color: var(--muted); }
+.bg-app { position: absolute; inset: 24px; border-radius: 10px; background: #0b0b0b; border: 1px solid var(--line); padding: 20px; font: 13px/1.7 var(--mono); color: #6f6a60; }
+
+/* C: Agents app */
+.app { position: absolute; inset: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
+.app .top { display: flex; align-items: center; gap: 14px; padding: 22px 32px 16px; border-bottom: 1px solid var(--line); }
+.app .top h2 { margin: 0; font: 300 30px var(--ui); color: var(--text); }
+.app .top .sum { color: var(--muted); font-size: 14px; }
+.app .top .r { margin-left: auto; display: flex; gap: 10px; align-items: center; }
+.app .body { display: grid; grid-template-columns: minmax(0, 1fr) 520px; min-height: 0; }
+.list { overflow: hidden; padding: 10px 20px 20px 24px; }
+.grp { font: 11px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin: 16px 10px 6px; display: flex; }
+.grp span { margin-left: auto; letter-spacing: 0; color: var(--faint); }
+.ss { display: grid; grid-template-columns: 14px 240px minmax(0, 1fr) 130px 90px; gap: 4px 16px; align-items: center; padding: 12px 12px; border-radius: 10px; border: 1px solid transparent; }
+.ss.sel { background: var(--s3); border-color: var(--line2); }
+.ss .p { font-size: 15px; color: var(--text); display: flex; gap: 8px; align-items: center; }
+.ss .st { font-size: 13px; color: var(--text2); }
+.ss .st .g { color: var(--accent); margin-right: 6px; }
+.ss .w { font-size: 12px; color: var(--faint); text-align: right; }
+.ss .c { font: 12px var(--mono); color: var(--muted); text-align: right; }
+.ss.hot .st { color: var(--text); } .ss.hot .w { color: var(--warn); }
+.ss.old { opacity: .62; }
+.det { border-left: 1px solid var(--line); padding: 22px 26px; display: flex; flex-direction: column; gap: 16px; min-height: 0; }
+.det h3 { margin: 0; font: 300 24px var(--ui); color: var(--text); display: flex; gap: 10px; align-items: baseline; }
+.det .meta { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; font-size: 13px; }
+.det .meta span:nth-child(odd) { color: var(--muted); }
+.det .meta code { font: 12px var(--mono); color: var(--text); }
+.det .lbl2 { font: 11px var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--muted); margin-bottom: -6px; }
+.det .steps { font-size: 13px; color: var(--text2); display: flex; flex-direction: column; gap: 5px; }
+.det .steps div { display: flex; gap: 10px; } .det .steps .g { color: var(--faint); width: 44px; flex: none; font-size: 11px; padding-top: 2px; }
+.det .bb { display: flex; gap: 10px; margin-top: auto; }
+
+/* new session popup */
+.pop { position: absolute; left: 50%; top: 160px; transform: translateX(-50%); width: 640px; background: #0c0c0c; border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 20px 60px #000d; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.pop .q { height: 40px; border-radius: 10px; background: var(--s3); border: 1px solid var(--line2); display: flex; align-items: center; padding: 0 12px; gap: 10px; font-size: 15px; }
+.pop .q .caret { width: 2px; height: 20px; background: var(--accent); }
+.pop .rw { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--muted); }
+.pop .ch { height: 30px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line2); display: inline-flex; align-items: center; color: var(--text2); }
+.pop .ch.on { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, #000); }
+.pop .hint { font-size: 12px; color: var(--faint); }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Ansicht</span>
+  <button data-v="a" class="on">A Startseite</button>
+  <button data-v="b">B Rahmen-Zähler</button>
+  <button data-v="c">C Agenten-App</button>
+  <button data-v="d">D Neue Sitzung</button>
+  <span class="lbl">Zähler</span>
+  <button data-k="text" class="on">Text</button>
+  <button data-k="dots">Punkte</button>
+</header>
+<div class="cap" id="cap"></div>
+<div class="wrap"><div class="vp" id="vp"><div class="screen" id="scr"></div></div></div>
+<script>
+const S = {
+  sessions: [
+    { st: "warn", proj: "luneo", ag: "Claude Code", step: "wartet auf Freigabe: Bash git push origin main", w: "wartet seit 4 min", c: "$1.82", tm: false },
+    { st: "ok", proj: "luneo-beam", ag: "opencode", step: "bearbeitet src/net/udp.rs", w: "arbeitet seit 12 min", c: "—", tm: false },
+    { st: "ok", proj: "weather-widget", ag: "Claude Code", step: "testet im Testmonitor: Chrome localhost:5173", w: "arbeitet seit 3 min", c: "$0.41", tm: true },
+    { st: "done", proj: "spark-gateway", ag: "agy", step: "fertig: „Tests grün, 3 Dateien geändert“", w: "fertig vor 18 min", c: "—", tm: false },
+  ],
+  old: [
+    { proj: "solidcraft", ag: "Claude Code", step: "beendet · 41 min", w: "11:20", c: "$2.10" },
+    { proj: "luneo", ag: "codex", step: "beendet · 7 min", w: "09:05", c: "—" },
+  ],
+};
+let view = "a", kind = "text";
+
+function counter() {
+  if (kind === "dots") return `<span class="ac dots hot"><span class="dot warn"></span><span class="dot"></span><span class="dot"></span><span class="dot done"></span></span>`;
+  return `<span class="ac hot"><i class="g">󰚩</i>2 arbeiten · <b>1 wartet</b> · 1 fertig</span>`;
+}
+function frame(inner, opts = {}) {
+  const apps = [["", "kitty", "luneo · claude", true], ["", "Chrome", "localhost:5173"], ["", "kitty", "luneo-beam · opencode"], ["", "Zed", "spark-gateway"], ["󰚩", "Agenten", "4 Sitzungen"]];
+  return `<div class="sl"><span class="clk">14:32</span><span class="dt">So 20. Dez</span><span class="sp"></span>${counter()}<span class="sep"></span><i class="g">󰕾</i><i class="g">󰖩</i><i class="g">󰁹</i> 82 %</div>
+  <div class="al"><div class="srch"><i class="g"></i>Suchen<span style="margin-left:auto;font:11px var(--mono);color:var(--faint)">Super</span></div>
+  <div class="sec">Apps</div>
+  ${apps.map((a, i) => `<div class="ent ${opts.on === i ? "on" : ""}"><span class="t">${a[0]}${a[3] ? '<span class="b"></span>' : ""}</span><span class="tx"><div class="n">${a[1]}</div><div class="s ell">${a[2]}</div></span><span class="no">${i + 1}</span></div>`).join("")}
+  </div><div class="area">${inner}</div>`;
+}
+function termPic() {
+  return `<span class="m">~/projects/luneo</span><br>
+  <span class="p">●</span> Alle 439 Tests grün. Ich pushe jetzt die drei Commits.<br><br>
+  <span class="y">●</span> Bash(git push origin main)<br>
+  <div class="box"><span class="y">Bash command</span><br>&nbsp;&nbsp;git push origin main<br><br>Do you want to proceed?<br><span class="y">❯ 1. Yes</span><br>&nbsp;&nbsp;2. Yes, and don't ask again for git push<br>&nbsp;&nbsp;3. No, and tell Claude what to do differently</div>`;
+}
+function register() {
+  return `<h3>Agenten <span>4 laufen</span></h3>` + S.sessions.map(s => `<div class="it ${s.st === "warn" ? "hot" : ""}"><span class="dot ${s.st}"></span><span class="n">${s.proj} <span class="ag">${s.ag}</span></span><span class="w">${s.w.replace(/ seit| vor/, "")}</span><small class="ell">${s.step}</small></div>`).join("")
+    + `<h3 style="margin-top:18px">Heute <span>8 Termine · 3 Nachrichten</span></h3><div class="it"><span class="dot idle"></span><span class="n">15:00 Zahnarzt</span><span class="w">in 28 min</span></div>`;
+}
+function A() {
+  return frame(`<div class="fp">
+  <div class="mast"><b>luneo</b> Sonntag, 20. Dezember · 14:32 <span class="r">1 wartet · 2 arbeiten · 1 fertig</span></div>
+  <div class="lead"><div class="tx">
+    <div class="kick"><span class="dot warn"></span>Claude Code · luneo · wartet seit 4 min</div>
+    <h1>luneo möchte <em>git push origin main</em> ausführen.</h1>
+    <div class="ctx">Letzter Satz der Sitzung: „Alle 439 Tests grün. Ich pushe jetzt die drei Commits.“<br>Ordner <code>~/projects/luneo</code> · Terminal kitty (Platz 1)</div>
+    <div class="bb"><span class="btn pri"><i class="g">󰌑</i>Hineinspringen</span><span class="btn">Später</span><span class="h">Enter springt ins Terminal · geantwortet wird dort</span></div>
+  </div><div class="pic"><div class="term" style="flex:1">${termPic()}</div><div class="c">Live-Bild des Terminals · Klick springt hinein</div></div></div>
+  <div class="stage"><div style="font-size:12px;color:var(--muted)">Apps</div><div class="row">
+    ${["kitty · luneo", "Chrome", "kitty · luneo-beam", "Zed", "Agenten"].map((n, i) => `<div class="ap"><div class="pv"><span class="no">${i + 1}</span></div><div class="n">${n}</div></div>`).join("")}
+  </div></div>
+  <div class="side">${register()}</div>
+  <div class="foot"><span class="caret"></span>Suchen oder fragen …<span class="r"><span class="key">Tab</span> nächste wartende Sitzung</span></div>
+  </div>`);
+}
+function B() {
+  const rows = S.sessions.map((s, i) => `<div class="dr ${i === 0 ? "sel" : ""} ${s.st === "warn" ? "hot" : ""}"><span class="dot ${s.st}"></span><span class="n">${s.proj} <span class="ag">${s.ag}</span></span><span class="w">${s.w}</span><span class="s ell">${s.step}</span>${s.tm ? '<div class="tm tmi" style="grid-column:2;grid-row:3"></div>' : ""}</div>`).join("");
+  return frame(`<div class="bg-app">~/projects/zed-notes $ cargo build --release<br>&nbsp;&nbsp;Compiling luneod v0.5.1<br>&nbsp;&nbsp;&nbsp;Finished release [optimized] in 41.2s<br>~/projects/zed-notes $ <span style="color:var(--accent)">▍</span></div>
+  <div class="drop" style="right:${kind === "dots" ? 150 : 150}px;position:fixed;top:44px">
+    <div class="hd">Agenten-Sitzungen<span class="r"><span class="key">↑↓</span><span class="key">Enter</span> hineinspringen</span></div>${rows}
+    <div class="ft"><span><i class="g">󰐕</i> Neue Sitzung</span><span><i class="g">󰚩</i> Agenten-App öffnen</span><span style="margin-left:auto;color:var(--faint)">Klick auf den Zähler schließt</span></div>
+  </div>`, { on: 3 });
+}
+function C() {
+  const row = (s, i, old) => `<div class="ss ${i === 0 && !old ? "sel" : ""} ${s.st === "warn" ? "hot" : ""} ${old ? "old" : ""}"><span class="dot ${old ? "idle" : s.st}"></span><span class="p">${s.proj} <span class="ag">${s.ag}</span></span><span class="st ell">${s.tm ? '<i class="g">󰍹</i>' : ""}${s.step}</span><span class="w">${s.w}</span><span class="c">${s.c}</span></div>`;
+  return frame(`<div class="app"><div class="top"><h2>Agenten</h2><span class="sum">2 arbeiten · 1 wartet · 1 fertig</span><span class="r"><span class="btn"><i class="g">󰐕</i>Neue Sitzung</span></span></div>
+  <div class="body"><div class="list"><div class="grp">Laufend <span>4</span></div>${S.sessions.map((s, i) => row(s, i)).join("")}
+  <div class="grp">Heute beendet <span>2</span></div>${S.old.map((s, i) => row(s, i, true)).join("")}</div>
+  <div class="det"><h3><span class="dot warn"></span>luneo <span class="ag">Claude Code</span></h3>
+    <div class="meta"><span>Zustand</span><span style="color:var(--warn)">wartet auf dich seit 4 min</span><span>Ordner</span><code>~/projects/luneo</code><span>Terminal</span><span>kitty · Platz 1</span><span>Läuft seit</span><span>13:48 (44 min)</span><span>Kosten</span><span>$1.82 · 612k Tokens</span></div>
+    <div class="lbl2">Letzte Schritte</div>
+    <div class="steps"><div><span class="g">14:28</span>Bash cargo test --release -p luneod</div><div><span class="g">14:31</span>„Alle 439 Tests grün. Ich pushe jetzt die drei Commits.“</div><div><span class="g">14:31</span><span style="color:var(--warn)">fragt: Bash git push origin main</span></div></div>
+    <div class="lbl2">Testmonitor</div><div style="font-size:13px;color:var(--faint)">keiner</div>
+    <div class="bb"><span class="btn pri"><i class="g">󰌑</i>Hineinspringen</span><span class="btn">Ordner öffnen</span></div>
+  </div></div></div>`, { on: 4 });
+}
+function D() {
+  return C().replace(/<\/div>$/, "") + `<div class="pop" style="position:absolute;left:calc(50% + 122px)">
+    <div class="q"><i class="g" style="color:var(--accent)">󰐕</i>Neue Agenten-Sitzung in <b>luneo-beam</b><span class="caret"></span></div>
+    <div class="rw">Agent <span class="ch on">Claude Code</span><span class="ch">opencode</span><span class="ch">agy</span><span class="ch">codex</span></div>
+    <div class="rw">Ordner <span class="ch on">luneo-beam</span><span class="ch">luneo</span><span class="ch">spark-gateway</span><span class="ch">neues Projekt …</span></div>
+    <div class="hint">Enter öffnet kitty in ~/projects/luneo-beam mit <code style="font:12px var(--mono)">claude</code>. Danach ist es eine normale Terminal-Sitzung; luneo schaut nur zu. Auch aus der Suche: „claude luneo-beam“, „opencode spark-gateway“.</div>
+  </div></div>`;
+}
+const CAP = {
+  a: ["A · Startseite: wartende Sitzung als Aufmacher", "Wartet eine Sitzung, ist sie der Aufmacher: was sie will, ihr letzter Satz, Live-Bild ihres Terminals. <b>Hineinspringen</b> (Enter) holt das Terminal nach vorne; geantwortet wird dort. Rechts im Register alle Sitzungen mit Zustand. Ohne wartende Sitzung bleibt die ruhige Startseite."],
+  b: ["B · Rahmen: Zähler in der Statuszeile", "Immer sichtbar, solange Agenten laufen (sonst unsichtbar). Gelb, sobald eine wartet. Klick öffnet die Liste: Enter springt in die Sitzung, Testmonitor-Bild als kleine Vorschau. Umschalter oben: Text oder Punkte."],
+  c: ["C · Agenten-App", "Laufende Sitzungen und die von heute beendeten. Rechts die gewählte: Zustand seit wann, Ordner, Terminal, Kosten (nur wo der Agent sie verrät), letzte Schritte, Testmonitor (Klick = Spiegel). Hineinspringen ist die Hauptaktion; keine Antwortknöpfe."],
+  d: ["D · Neue Sitzung", "Startet nur: dein Terminal im Ordner mit dem Agenten. Agent und Ordner vorausgewählt (zuletzt benutzt / Ordner der aktiven App)."],
+};
+function render() {
+  document.getElementById("scr").innerHTML = { a: A, b: B, c: C, d: D }[view]();
+  const c = CAP[view];
+  document.getElementById("cap").innerHTML = `<h2>${c[0]}</h2><p>${c[1]}</p>`;
+  fit();
+}
+function fit() {
+  const vp = document.getElementById("vp"), w = vp.parentElement.clientWidth - 2, s = w / 1920;
+  vp.style.height = 1080 * s + "px";
+  document.getElementById("scr").style.transform = `scale(${s})`;
+}
+document.querySelectorAll("button[data-v]").forEach(b => b.onclick = () => { view = b.dataset.v; document.querySelectorAll("button[data-v]").forEach(x => x.classList.toggle("on", x === b)); render(); });
+document.querySelectorAll("button[data-k]").forEach(b => b.onclick = () => { kind = b.dataset.k; document.querySelectorAll("button[data-k]").forEach(x => x.classList.toggle("on", x === b)); render(); });
+addEventListener("resize", fit);
+if (/^#[abcd]$/.test(location.hash)) { view = location.hash[1]; document.querySelectorAll("button[data-v]").forEach(x => x.classList.toggle("on", x.dataset.v === view)); }
+render();
+</script>
+</body>
+</html>
