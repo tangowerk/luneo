@@ -1132,7 +1132,7 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "env.LD_PRELOAD", "value": "/x.so" }))));
         assert!(sensitive(&c("session.answer", json!({ "pid": 1, "allow": true }))));
         assert!(!sensitive(&c("session.answer", json!({ "pid": 1, "allow": false }))));
-        assert!(!sensitive(&c("config.set", json!({ "key": "panel.shared", "value": true }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "panel.visualizer", "value": true }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "aim", "value": 1 }))));
         // Parents of a sensitive key hold it: setting or removing them changes it too.
         let autostart = json!({ "autostart": [{ "cmd": "x" }] });

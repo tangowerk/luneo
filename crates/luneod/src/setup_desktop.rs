@@ -42,14 +42,10 @@ enum Row {
     CornerFull,
     /// `theme.overrides.motion_ms`: luneo's own fade (None = the theme's).
     Fade,
-    /// `[panel] dim_pct`: darkening behind the open panel.
-    Dim,
     /// `[focus]` (B-152, luneo-wm draws it): 0 gray, 1 dark (percent), 2 flash.
     Focus(usize),
     /// luneo-wm's GPU effects (`[look]`, B-141): see [`FX_KEYS`].
     Fx(usize),
-    /// `[panel] shared`: other windows stay usable while the panel is open.
-    PanelShared,
     /// `[panel] visualizer`: spectrum in the player line.
     PanelViz,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
@@ -75,7 +71,6 @@ fn notif_label(v: &str) -> &'static str {
     }
 }
 
-const DIMS: [u8; 6] = [0, 20, 30, 40, 50, 60];
 /// `[focus] gray` and `dark` choices (percent).
 const FOCUS_GRAY: [u8; 5] = [0, 25, 50, 75, 100];
 const FOCUS_DARK: [u8; 6] = [0, 10, 20, 30, 40, 50];
@@ -246,14 +241,13 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::Corner(3),
             Row::CornerDelay,
             Row::CornerFull,
-            Row::PanelShared,
             Row::PanelViz,
             Row::Notif(0),
             Row::Notif(1),
             Row::Notif(2),
             Row::ZoomStep,
         ],
-        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
+        "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => {
             let mut v = vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits];
@@ -281,7 +275,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Game(2) => app.core.config.games.power_profile != crate::config::GamesCfg::default().power_profile,
         Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
-        Row::PanelShared => app.core.config.panel.shared != crate::config::PanelCfg::default().shared,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
         Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
@@ -292,7 +285,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
         Row::Fade => fade_val(app).is_some(),
-        Row::Dim => app.core.config.panel.dim_pct != crate::config::PanelCfg::default().dim_pct,
         Row::Focus(i @ 2..=5) => focus_bool(&app.core.config.focus, i) != focus_bool(&Default::default(), i),
         Row::Focus(6) => app.core.config.focus.fade_ms != crate::config::FocusCfg::default().fade_ms,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
@@ -316,7 +308,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
         Row::Fade => s("Fade in and out", "toasts and the OSD"),
-        Row::Dim => s("Darken behind the panel", "the desktop around the open panel"),
         Row::Focus(0) => s("Grey windows without the focus", "only the focused window keeps its colours; fullscreen ones too"),
         Row::Focus(1) => s("Darken windows without the focus", "on top of the grey"),
         Row::Focus(i @ 2..=5) => s(focus_bool_texts(i).0, focus_bool_texts(i).1),
@@ -330,7 +321,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
         Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
-        Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
         Row::PanelViz => s("Music visualizer in the player", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
         Row::Notif(1) => s("Right click on a notification", "in the panel"),
@@ -437,10 +427,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !game_on(&app.core.config.games, i);
             set(app, &format!("games.{}", GAME_KEYS[i]), (v != game_on(&Default::default(), i)).then_some(json!(v)));
         }
-        Row::PanelShared => {
-            let v = !app.core.config.panel.shared;
-            set(app, "panel.shared", (v != crate::config::PanelCfg::default().shared).then_some(json!(v)));
-        }
         Row::PanelViz => {
             let v = !app.core.config.panel.visualizer;
             set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
@@ -491,12 +477,6 @@ fn change(app: &mut App, r: Row, d: i64) {
             set(app, "theme.overrides.motion_ms", v.map(|n| json!(n)));
         }
 
-        Row::Dim => {
-            let cur = app.core.config.panel.dim_pct;
-            let near = *DIMS.iter().min_by_key(|x| x.abs_diff(cur)).unwrap_or(&40);
-            let v = cycle(&DIMS, near, d);
-            set(app, "panel.dim_pct", (v != crate::config::PanelCfg::default().dim_pct).then_some(json!(v)));
-        }
         Row::Focus(i @ 2..=5) => {
             let v = !focus_bool(&app.core.config.focus, i);
             set(app, FOCUS_KEYS[i], (v != focus_bool(&Default::default(), i)).then_some(json!(v)));
@@ -562,11 +542,6 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
-        Row::PanelShared => {
-            set(app, "panel.shared", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::PanelViz => {
             set(app, "panel.visualizer", None);
             note(app, "back to luneo's default", false);
@@ -598,11 +573,6 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::Corner(i) => {
             set(app, &format!("corners.{}", CORNER_KEYS[i]), None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::Dim => {
-            set(app, "panel.dim_pct", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -656,7 +626,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -692,7 +662,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
@@ -738,7 +708,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
-        Row::PanelShared => Some("Panel"),
+        Row::PanelViz => Some("Panel"),
         Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
@@ -951,22 +921,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "slow, easy to follow",
                 });
             }
-            Row::Dim => {
-                let v = app.core.config.panel.dim_pct;
-                c.text(lx + 36.0, ly, "Darken behind the panel", label_f, t.text);
-                what(c, "the desktop around the open panel");
-                chooser(c, &if v == 0 { "off".to_string() } else { format!("{v} %") });
-                meaning(
-                    c,
-                    if app.core.config.panel.shared {
-                        "not while other windows stay usable (Panel above)"
-                    } else if v == 0 {
-                        "the desktop stays as it is"
-                    } else {
-                        "it fades in and out"
-                    },
-                );
-            }
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
                 what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
@@ -976,11 +930,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, "Each app in its own scope", label_f, t.text);
                 what(c, "memory per app is visible; when memory runs out, only that app is stopped");
                 toggle(c, t, vx, ly, app.core.config.desktop.app_scopes);
-            }
-            Row::PanelShared => {
-                c.text(lx + 36.0, ly, "Keep other windows usable", label_f, t.text);
-                what(c, "a click beside the open panel focuses that window, the panel stays; its hotkey brings it back");
-                toggle(c, t, vx, ly, app.core.config.panel.shared);
             }
             Row::Notif(2) => {
                 let (l, w) = texts(*r);
@@ -1080,10 +1029,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "Notifications leave the panel only by ×, a right click (if set), Clear all, or when their app takes them back.",
             "←→ choose · space on/off · del: luneo's default",
         ),
-        Some(Row::PanelShared) => (
-            "On: no darkening, the panel lets go of the keyboard when you click a window. Off: the panel holds the keyboard and a click beside it closes it.",
-            "space on/off · del: luneo's default (on)",
-        ),
         Some(Row::Focus(2)) => (
             "Lights the window up for a moment when the keyboard goes to it (`[focus] flash_pct`, `flash_ms` in luneo.toml).",
             "space on/off · del: luneo's default (off)",
@@ -1104,8 +1049,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "GPU only (`luneo doctor`). luneo.toml `[look]`: shadow, shadow_strength, fade_zoom, slide_ms, blur; window rule `blur = true`.",
             "←→ choose · del: luneo's default",
         ),
-        Some(Row::Fade | Row::Dim) => (
-            "The panel itself appears at once; only the darkening behind it fades.",
+        Some(Row::Fade) => (
+            "luneo's surfaces appear at once; this is how long fades take where there are any.",
             "←→ choose · del: luneo's default",
         ),
 

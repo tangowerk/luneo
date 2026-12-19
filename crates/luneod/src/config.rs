@@ -128,6 +128,10 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
     ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes (B-199)"),
     ("panel.window_previews", "the start page's running tiles always show the apps' pictures (B-199 2b)"),
+    ("background.path", "no wallpaper any more: luneo's surface is the desktop (B-199)"),
+    ("background.enabled", "luneo's surface is always there, no other wallpaper program (B-199)"),
+    ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app (B-199 2c)"),
+    ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it (B-199 2c)"),
     ("desktop.frame", "luneo's frame is always there: the start page and the app list are luneo's desktop (B-199 2b)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
@@ -269,7 +273,7 @@ impl Default for FocusCfg {
 #[serde(default, deny_unknown_fields)]
 pub struct CornersCfg {
     /// What each screen corner opens: "off", "panel" or a panel mode (clipboard, emoji, menu,
-    /// network, audio, bluetooth, setup, keys, themes, backgrounds). Only real screen corners
+    /// network, audio, bluetooth, setup, keys, themes). Only real screen corners
     /// count: a corner on an edge shared with another monitor stays off (crossing over would fire it).
     pub top_left: String,
     pub top_right: String,
@@ -786,18 +790,13 @@ impl Default for ThemeCfg {
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct BackgroundCfg {
-    /// luneo draws the desktop background (off: another wallpaper program does).
-    pub enabled: bool,
-    /// Image file (PNG, JPEG, SVG; `~/` allowed) for every theme; empty: the theme's background
-    /// (last one picked, else its default).
-    pub path: String,
-    /// Crossfade on a change, in milliseconds (0: switch at once).
+    /// Crossfade of the luneo surface on a theme switch, in milliseconds (0: switch at once).
     pub fade_ms: u32,
 }
 
 impl Default for BackgroundCfg {
     fn default() -> Self {
-        BackgroundCfg { enabled: true, path: String::new(), fade_ms: 400 }
+        BackgroundCfg { fade_ms: 400 }
     }
 }
 
@@ -837,11 +836,6 @@ pub struct PanelCfg {
     pub toast_ms: u32,
     /// Toasts shown at once.
     pub toast_max: u8,
-    /// How much the desktop darkens behind the open panel, percent (0 = not at all).
-    pub dim_pct: u8,
-    /// Other windows stay usable while the panel is open (clicking one focuses it, the panel
-    /// stays; no darkening). false: the panel holds the keyboard and a click outside closes it.
-    pub shared: bool,
     /// The player line becomes a synthwave horizon that moves with the music (only while the
     /// panel is open and music plays).
     pub visualizer: bool,
@@ -855,8 +849,6 @@ impl Default for PanelCfg {
             psi_cpu_pct: 80,
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
-            dim_pct: 40,
-            shared: true,
             visualizer: true,
             toast_ms: 4000,
             toast_max: 3,
@@ -2006,7 +1998,7 @@ mod tests {
     /// STARTS_PROGRAMS when a value of it can start a program or run a command).
     const SECTIONS: &[(&str, &str)] = &[
         ("theme", "names and colours"),
-        ("background", "an image path"),
+        ("background", "the luneo surface's crossfade"),
         ("osd", "look and timing"),
         ("panel", "look and behaviour"),
         ("palette", "look and behaviour"),
@@ -2122,7 +2114,6 @@ mod tests {
         ("ai.providers.*.model", true, "under ai.providers (covered as a whole)"),
         ("ai.providers.*.type", true, "under ai.providers: claude-code runs a CLI"),
         ("ai.providers.*.url", true, "under ai.providers (covered as a whole)"),
-        ("background.path", false, "an image file, only read"),
         ("capture.dir", false, "a folder screenshots are written to"),
         ("capture.ocr_languages", false, "tesseract language codes"),
         ("capture.video_codec", false, "h264 | h265"),

@@ -161,7 +161,7 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Audio, _) => ("Sound", AUDIO),
         (Mode::Network, _) => ("Network", NETWORK),
         (Mode::Bluetooth, _) => ("Bluetooth", BLUETOOTH),
-        (Mode::Themes | Mode::Backgrounds, _) => ("Themes and backgrounds", PICKER),
+        (Mode::Themes, _) => ("Themes", PICKER),
         (Mode::Menu, _) => ("Menu", MENU),
         (Mode::Folder, _) => ("Folder", FOLDER),
         (Mode::Setup, _) => ("Setup", SETUP),

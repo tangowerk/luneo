@@ -9,7 +9,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 - [AI providers](#ai-providers)
 - [luneo-wm: monitors, input, look, window rules](#luneo-wm-monitors-input-look-window-rules)
 - [Key binds](#key-binds)
-- [Backgrounds and themes](#backgrounds-and-themes)
+- [Themes](#themes)
 - [Notifications](#notifications)
 - [Clipboard and emoji](#clipboard-and-emoji)
 - [System menu and media keys](#system-menu-and-media-keys)
@@ -36,7 +36,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   a click on a note edits it, "+ note" adds one ([b199-stage.md](b199-stage.md)).
 - **Super alone** opens the panel; the app list and the status line stay visible.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
-  goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
+  goes back to luneo's default. Themes have an app of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;
   `luneo doctor` shows it any time, Setup → System check installs it.
 - Shift+Enter always means a new line (chat, AI follow-ups).
@@ -46,8 +46,8 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N|max|min]
 luneo theme <name>                              luneo set osd.timeout_ms 900
 luneo panel [toggle|show|hide] [MODE] [QUERY…]  luneo item "Title" body=… kind=needs urgency=urgent
-luneo panel themes|backgrounds                  pickers with preview
-luneo panel clipboard|emoji                     clipboard history, emoji picker
+luneo panel themes                              theme app with preview
+luneo panel clipboard|emoji                     clipboard history, emoji picker (popups)
 luneo panel menu                                system menu (power, toggles, audio, displays)
 luneo panel keys                                key bind lookup (F1 in the panel: the view's keys first)
 luneo ask [--dry-run] [--new] "mach leiser"
@@ -138,26 +138,19 @@ in Setup → Keys or under `[[bind]]` in luneo.toml (an entry on the same keys r
 `unbind = true` removes it). Binds from before 0.2 under `[[hypr.bind]]` are moved to `[[bind]]`
 once (backup `luneo.toml.pre-w9`).
 
-## Backgrounds and themes
-Backgrounds and themes: luneod draws the desktop background itself (one background layer
-surface per output, decoded at the output's size, crossfade on a change, no commits otherwise).
-Ember ships four generated backgrounds (`assets/themes/ember/backgrounds`, city by default);
-Lunar and Glass, and any image that fails to load, get a procedural backdrop from the theme
-colours. Pickers: `luneo panel themes` / `luneo panel backgrounds` (Super+Ctrl+T,
-Super+Ctrl+Space in the runtime binds) with a large preview; ↑↓ previews live, Enter applies,
-Esc reverts. The background picked per theme is kept in `~/.local/state/luneo/backgrounds.json`.
+## Themes
+There is no wallpaper (B-199): luneod draws one calm luneo surface per output from the theme
+colours (background layer, crossfade on a theme switch, no commits otherwise). The start page
+and empty app areas show it. `luneo panel themes` (Super+Ctrl+T) opens the Themes app: ↑↓
+previews live, Enter applies, Esc reverts.
 ```toml
 [background]
-enabled = true            # false: leave the background to another program
-path = ""                 # an image for every theme (overrides the picker)
-fade_ms = 400
+fade_ms = 400             # crossfade on a theme switch (0: at once)
 ```
-Own themes live in `~/.config/luneo/themes/<name>/` (a directory named like a built-in theme
-only adds backgrounds to it):
+Own themes live in `~/.config/luneo/themes/<name>/`:
 ```toml
 # ~/.config/luneo/themes/dusk/theme.toml
 base = "lunar"            # ember, lunar or glass
-background = "hills.jpg"  # default from backgrounds/, or "procedural"
 accent = "#ff8800"        # any [theme.overrides] token
 ```
 

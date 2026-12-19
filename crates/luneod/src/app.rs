@@ -1232,7 +1232,6 @@ impl App {
         if big {
             self.trim_later();
         }
-        crate::background::image_done(self, key); // pins its textures before trimming
         crate::ui::toast_image_done(self);
         if !ok {
             return;

@@ -34,13 +34,9 @@ use crate::{actions, ipc, ui};
 const LOAD_TICK: Duration = Duration::from_secs(1);
 /// After closing, a replayed bind waits this long (the keyboard focus must be back).
 const BIND_DELAY: Duration = Duration::from_millis(120);
-/// Desktop dimming behind the card.
-const DIM: Rgba = Rgba(0, 0, 0, 102);
-/// Card size on every output (logical px): what fits KC's internal display (eDP-1, 1280×800 logical at
-/// scale 1.5, minus 8 px on each side; KC 2026-12-11: use the notebook screen). Larger outputs get
-/// the same card, smaller ones a clipped one.
-const CARD_W: f32 = 1264.0;
-const CARD_H: f32 = 784.0;
+/// Popup size (B-199 2c: emoji, clipboard, folder over the focused app); smaller app areas clip it.
+const CARD_W: f32 = 760.0;
+const CARD_H: f32 = 540.0;
 /// Space kept free around the card on each side of a small output.
 const CARD_MARGIN: f32 = 8.0;
 /// Quick setting icon button in the status line.
@@ -201,7 +197,7 @@ fn spec(app: &App, output: Option<String>) -> Spec {
         margin: [0; 4],
         // Shared mode: on-demand, so a click on (or with follow_mouse the pointer over) a window
         // hands it the keyboard; a fresh map takes it back (`take_keyboard`).
-        keyboard: if app.core.config.panel.shared { KeyboardInteractivity::OnDemand } else { KeyboardInteractivity::Exclusive },
+        keyboard: KeyboardInteractivity::Exclusive,
         input: true,
         namespace: "luneo-panel",
         output,
@@ -284,8 +280,6 @@ pub fn open(app: &mut App, output: Option<String>) {
             app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
             crate::wmc::set_start(app, &o, 1);
         }
-    } else if app.core.config.panel.shared {
-        app.unmap(&Role::Catcher);
     } else {
         app.place(Role::Catcher, catcher_spec(output.clone()));
         keep_out_of_frame(app, Role::Catcher, output.as_deref());
@@ -305,7 +299,7 @@ pub fn open(app: &mut App, output: Option<String>) {
 /// The panel is open but a window has the keyboard (shared mode), or the card stepped aside
 /// for the AI: the hotkey takes it back.
 pub fn wants_keyboard(app: &App) -> bool {
-    is_open(app) && (app.ui.card.aside || (app.core.config.panel.shared && app.kb_role != Some(Role::Card)))
+    is_open(app) && app.ui.card.aside
 }
 
 /// Shared mode, a window has the keyboard: a fresh map of the on-demand card gets it back
@@ -314,7 +308,7 @@ pub fn take_keyboard(app: &mut App) {
     if app.ui.card.aside {
         return come_back(app);
     }
-    if !app.core.config.panel.shared || app.kb_role == Some(Role::Card) {
+    if app.kb_role == Some(Role::Card) {
         return;
     }
     app.unmap(&Role::Card);
@@ -346,7 +340,7 @@ pub fn come_back(app: &mut App) {
     let out = app.ui.card.output.clone();
     app.place(Role::Card, spec(app, out.clone()));
     keep_out_of_frame(app, Role::Card, out.as_deref());
-    if !app.core.config.panel.shared && !app.ui.card.start {
+    if !app.ui.card.start {
         app.place(Role::Catcher, catcher_spec(out.clone()));
         keep_out_of_frame(app, Role::Catcher, out.as_deref());
         app.ui.card.catcher_dirty = true;
@@ -387,7 +381,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     if start {
         leave_start(app);
     }
-    if start || matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) || app.core.config.panel.shared {
+    if start || matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) {
         app.ui.card.phase = Phase::Hidden;
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -650,14 +644,10 @@ fn paint_now(app: &mut App, v: f32) -> bool {
     drew
 }
 
-/// The darkening behind the card, painted once at full strength (`[panel] dim_pct`); Hyprland
-/// fades the layer in and out. At 0 % the catcher stays mapped, transparent, for clicks outside.
+/// The catcher under a popup: transparent, it only takes clicks beside the popup (they close it).
 fn paint_dim(app: &mut App) -> bool {
-    let pct = app.core.config.panel.dim_pct.min(90);
-    let a = 255.0 * pct as f32 / 100.0;
-    let dim = Rgba(DIM.0, DIM.1, DIM.2, a.round() as u8);
     app.present(&Role::Catcher, |_, c, w, h| {
-        c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), dim);
+        c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), Rgba(0, 0, 0, 0));
         Hits::default()
     })
 }
@@ -963,7 +953,7 @@ fn paint_start(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &
     hits
 }
 
-/// A luneo app with a list (Audio, Network, Bluetooth, Music, Themes, Backgrounds, Keys): the
+/// A luneo app with a list (Audio, Network, Bluetooth, Music, Themes, Keys): the
 /// search on top, the list below, the footer.
 fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
     let mut hits = Hits::default();
@@ -1905,7 +1895,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     let mut shots: Vec<(String, palette::Mode, String, (f32, f32))> = vec![
         ("dash".into(), palette::Mode::All, String::new(), (ow, oh)),
         ("themes".into(), palette::Mode::Themes, String::new(), (ow, oh)),
-        ("backgrounds".into(), palette::Mode::Backgrounds, String::new(), (ow, oh)),
         ("clipboard".into(), palette::Mode::Clipboard, String::new(), (ow, oh)),
         ("emoji".into(), palette::Mode::Emoji, String::new(), (ow, oh)),
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
@@ -1990,7 +1979,6 @@ pub fn state(app: &App) -> Json {
         "quick": p.filter(|p| p.area == Area::Left).map(|p| p.left_sel),
         "feed": app.ui.sel,
         "first_frame_ms": app.ui.card.first_frame_ms,
-        "shared": app.core.config.panel.shared,
         "keyboard": app.kb_role.as_ref().map(|r| format!("{r:?}")),
         "binds": crate::lookup::count(&app.ui.card.lookup),
     })

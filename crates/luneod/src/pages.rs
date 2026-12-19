@@ -1,5 +1,5 @@
 //! luneo apps (B-199 step 2b): every panel page (Setup, Audio, Network, Bluetooth, Music, Chats,
-//! Themes, Backgrounds, Keys) is its own xdg toplevel. luneo-wm treats it like any app (a place in
+//! Themes, Keys) is its own xdg toplevel. luneo-wm treats it like any app (a place in
 //! the app list, shown in the app area, Super+W closes it); it is in the list only while open.
 //!
 //! Each page keeps its own [`Palette`]. The palette and card code works on `app.ui.pal.open`, so a
@@ -34,7 +34,7 @@ pub struct State {
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Chats | Mode::Themes | Mode::Backgrounds | Mode::Keys
+        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Chats | Mode::Themes | Mode::Keys
     )
 }
 
@@ -47,7 +47,6 @@ pub fn name(mode: Mode) -> &'static str {
         Mode::Music => "music",
         Mode::Chats => "chats",
         Mode::Themes => "themes",
-        Mode::Backgrounds => "backgrounds",
         Mode::Keys => "keys",
         _ => "page",
     }
@@ -66,7 +65,6 @@ pub fn title(mode: Mode) -> &'static str {
         Mode::Music => "Music",
         Mode::Chats => "Chats",
         Mode::Themes => "Themes",
-        Mode::Backgrounds => "Backgrounds",
         Mode::Keys => "Keys",
         _ => "luneo",
     }
@@ -82,7 +80,6 @@ fn icon(mode: Mode) -> &'static str {
         Mode::Music => "multimedia-player",
         Mode::Chats => "internet-chat",
         Mode::Themes => "preferences-desktop-theme",
-        Mode::Backgrounds => "preferences-desktop-wallpaper",
         _ => "preferences-desktop-keyboard-shortcuts",
     }
 }
@@ -190,7 +187,6 @@ fn app_id(mode: Mode) -> &'static str {
         Mode::Music => "luneo-page-music",
         Mode::Chats => "luneo-page-chats",
         Mode::Themes => "luneo-page-themes",
-        Mode::Backgrounds => "luneo-page-backgrounds",
         _ => "luneo-page-keys",
     }
 }

@@ -1,7 +1,7 @@
 # B-199 step 2b: luneo apps
 
 Every page of the old panel is a **luneo app**: Setup, Audio, Network, Bluetooth, Music, Chats,
-Themes, Backgrounds and Keys each open as an xdg toplevel of luneod (app id `luneo-page-<name>`).
+Themes and Keys each open as an xdg toplevel of luneod (app id `luneo-page-<name>`).
 luneo-wm treats them like any app: a place in the app list (glyph and name, e.g. "Setup"), shown
 in the app area, Super+W closes them, Super+1–9 and the app list fetch them. A luneo app is in the
 list only while it is open.
@@ -35,7 +35,7 @@ list only while it is open.
 ## Removed with 2b
 - The old dashboard card (search + status line + workspaces + agents + notifications over the
   windows). The pickers (emoji, clipboard, folder) are a plain card over the focused app: search,
-  list, footer (2c makes them popups).
+  list, footer (popups since 2c: docs/b199-popups.md).
 - `[desktop] frame` (the frame is always there) and `[panel] window_previews` (the start page's
   tiles always show pictures); both are retired keys.
 - The Claude usage gauges lived in the old card's status line: not shown anywhere now (open: the

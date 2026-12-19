@@ -453,7 +453,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.show",
         class: Class::ReadOnly,
-        summary: "Open the panel; mode: all (default), themes, backgrounds, clipboard, emoji, menu, keys, setup or folder (pick the folder of a workspace, workspace = id, or the folder a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        summary: "Open the panel; mode: all (default), themes, clipboard, emoji, menu, keys, setup or folder (pick the folder of a workspace, workspace = id, or the folder a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
     },
@@ -1412,11 +1412,12 @@ struct EditParams {
 struct PanelParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
-    /// What the main area shows: all (default: search + dashboard), themes (theme picker),
-    /// backgrounds (background picker), clipboard (history), emoji, menu (system menu), keys
-    /// (key binds), setup, bluetooth, audio (outputs, inputs, apps with volume), network
-    /// (Wi-Fi, wired, VPN), music (YouTube search and player; the query searches) or folder
-    /// (a workspace's folder, or the folder a window moves to: workspace, window).
+    /// What opens: all (default: the start page with search, running apps and the day cockpit),
+    /// menu (the start page's System box), the pickers clipboard (history), emoji or folder (a
+    /// window's folder: window) as a small card over the focused app, or a luneo app (its own
+    /// window in the app list): themes, keys (key binds), setup, bluetooth, audio (outputs,
+    /// inputs, apps with volume), network (Wi-Fi, wired, VPN), music (YouTube search and player;
+    /// the query searches) or chats.
     mode: Option<String>,
     /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
     /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
@@ -3061,7 +3062,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
     }
 }
 

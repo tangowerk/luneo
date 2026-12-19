@@ -258,11 +258,6 @@ desc = "Lock"
 luneo = "lock"
 
 [[bind]]
-keys = "SUPER + CTRL + W"
-desc = "Background picker"
-luneo = "panel backgrounds"
-
-[[bind]]
 keys = "SUPER + CTRL + T"
 desc = "Theme picker"
 luneo = "panel themes"

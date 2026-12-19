@@ -20,10 +20,9 @@ apps that monitor showed are hidden until it closes.
 - Right, the day cockpit: **System** (switches and chips: do not disturb, stay awake, night light,
   audio, network, Bluetooth, battery; power buttons Lock, Log out, Restart, Shut down), the music
   line, the notifications.
-- No dimming, no card: a light veil over the luneo surface (the background picture shows through).
+- No dimming, no card: a light veil over the luneo surface (no wallpaper since 2c).
 - Setup, Chats and the other pages are luneo apps since 2b (docs/b199-pages.md).
-- The pickers (emoji, clipboard, folder) stay the old centred card over the focused app; it isn't
-  hidden (2c makes them popups).
+- The pickers (emoji, clipboard, folder) are popups since 2c (docs/b199-popups.md).
 
 ## Mechanics
 - luneo_wm_v1 v29 `set_start(output, state)` (0 off, 1 on, 2 toggle): luneo-wm hides the view's

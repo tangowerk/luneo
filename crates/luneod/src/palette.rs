@@ -53,8 +53,6 @@ pub enum Kind {
     Ai,
     /// Sub-action in the Tab menu.
     Sub,
-    /// A background in the background picker.
-    Background,
     /// A theme in the theme picker.
     Theme,
     /// A clipboard history entry.
@@ -98,7 +96,7 @@ impl Kind {
             Kind::Device => "bluetooth",
             Kind::Sound => "audio",
             Kind::Net => "network",
-            Kind::Sub | Kind::Background | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
+            Kind::Sub | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
         }
     }
 
@@ -156,7 +154,6 @@ pub enum Run {
     /// Masked input of the password for a Wi-Fi network in range (SSID).
     WifiPassword(String),
     /// Picks a background for the shown theme.
-    Background(crate::themes::Pick),
     /// Pastes a clipboard history entry (Ctrl+Enter or Ctrl+C: copies it only).
     Clip(u64),
     /// Inserts an emoji (Ctrl+Enter or Ctrl+C: copies it only).
@@ -179,8 +176,6 @@ pub enum Mode {
     All,
     /// Theme picker with a preview.
     Themes,
-    /// Background picker for the current theme with a preview.
-    Backgrounds,
     /// Clipboard history.
     Clipboard,
     Emoji,
@@ -216,7 +211,6 @@ impl Mode {
             "all" => Some(Mode::All),
             "keys" | "shortcuts" => Some(Mode::Keys),
             "themes" | "theme" => Some(Mode::Themes),
-            "backgrounds" | "background" => Some(Mode::Backgrounds),
             "clipboard" | "clip" => Some(Mode::Clipboard),
             "emoji" | "emojis" => Some(Mode::Emoji),
             "menu" | "system" => Some(Mode::Menu),
@@ -261,7 +255,7 @@ pub struct Entry {
     pub warn: bool,
     /// Ordering for an empty query among unused entries (windows: focus history).
     order: i64,
-    /// App icon (image key) of apps and windows; thumbnail of backgrounds.
+    /// App icon (image key) of apps and windows; thumbnail of pictures.
     pub icon: Option<u64>,
     /// Picker preview: background plus theme colour swatches.
     pub preview: Option<(Preview, Vec<luneo_render::Rgba>)>,
@@ -377,8 +371,6 @@ pub struct Palette {
     note: Option<(String, bool)>,
     /// Theme (and its name) shown before a theme preview started.
     preview_from: Option<(Theme, String)>,
-    /// The background picker shows a selection live (Esc puts the configured one back).
-    bg_preview: bool,
     pub mode: Mode,
     matcher: Matcher,
     pub output: Option<String>,
@@ -434,7 +426,6 @@ impl Palette {
             confirm: None,
             note: None,
             preview_from: None,
-            bg_preview: false,
             mode: Mode::All,
             matcher: Matcher::new(nucleo_matcher::Config::DEFAULT),
             output,
@@ -863,7 +854,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
     match app.ui.pal.open.as_ref().map_or(Mode::All, |p| p.mode) {
         Mode::All => {}
         Mode::Themes => return theme_picker_entries(app),
-        Mode::Backgrounds => return background_entries(app),
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
@@ -910,7 +900,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
         ("keys", "Key binds", "every shortcut, Enter runs it", "keys shortcuts binds tasten kürzel"),
-        ("backgrounds", "Backgrounds", "wallpapers of the current theme", "backgrounds background wallpaper hintergrund"),
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
@@ -1654,13 +1643,6 @@ fn swatches(t: &Theme) -> Vec<luneo_render::Rgba> {
     vec![o(t.surface), o(t.surface_hi), t.text, t.muted, t.accent, t.active, t.warn, t.ok]
 }
 
-fn pick_preview(app: &App, pick: &crate::themes::Pick, t: &Theme) -> Preview {
-    match pick {
-        crate::themes::Pick::File(f) => Preview::Image(app.images.file(f)),
-        crate::themes::Pick::Procedural => Preview::Procedural(crate::background::procedural(t)),
-    }
-}
-
 /// Theme picker: every theme with its background and colours.
 fn theme_picker_entries(app: &App) -> Vec<Entry> {
     let mut v = setting_entries(app);
@@ -1671,8 +1653,8 @@ fn theme_picker_entries(app: &App) -> Vec<Entry> {
         let mut cfg = app.core.config.clone();
         cfg.theme.name = name.clone();
         let Ok(t) = cfg.theme() else { continue };
-        let pick = crate::themes::background_for(&def);
-        e.preview = Some((pick_preview(app, &pick, &t), swatches(&t)));
+        // No wallpapers any more (B-199): a theme shows as the luneo surface in its colours.
+        e.preview = Some((Preview::Procedural(crate::background::procedural(&t)), swatches(&t)));
         e.kind = Kind::Theme;
         e.title = e.title.trim_start_matches("Theme: ").trim_end_matches(" (current)").to_string();
         e.detail = if name == app.core.config.theme.name {
@@ -1684,36 +1666,6 @@ fn theme_picker_entries(app: &App) -> Vec<Entry> {
         };
     }
     v
-}
-
-/// Background picker: the shown theme's images plus the procedural backdrop.
-fn background_entries(app: &App) -> Vec<Entry> {
-    use crate::themes::Pick;
-    let theme = app.theme_id.clone();
-    let cur = crate::themes::load(&theme).map(|d| crate::themes::background_for(&d)).ok();
-    let path_set = !app.core.config.background.path.is_empty();
-    let mut picks: Vec<Pick> = crate::themes::backgrounds(&theme).into_iter().map(Pick::File).collect();
-    picks.push(Pick::Procedural);
-    picks
-        .into_iter()
-        .map(|pick| {
-            let (title, icon) = match &pick {
-                Pick::File(f) => {
-                    let stem = f.file_stem().map(|s| s.to_string_lossy().replace(['-', '_'], " ")).unwrap_or_default();
-                    (stem, Some(app.images.file(f)))
-                }
-                Pick::Procedural => ("Procedural".to_string(), None),
-            };
-            let mut detail = String::new();
-            if cur.as_ref() == Some(&pick) && !path_set {
-                detail = "current".into();
-            }
-            let mut e = Entry::new(Kind::Background, format!("bg:{}", pick.as_string()), title, detail, Run::Background(pick.clone()));
-            e.icon = icon;
-            e.preview = Some((pick_preview(app, &pick, &app.theme), Vec::new()));
-            e
-        })
-        .collect()
 }
 
 /// Short age: "now", "5m", "3h", "2d".
@@ -2464,7 +2416,6 @@ fn select_current(app: &mut App) {
     let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
     let cur = match mode {
         Mode::Themes => Some(format!("theme:{}", app.theme_id)),
-        Mode::Backgrounds => app.bg.current_pick().map(|p| format!("bg:{}", p.as_string())),
         _ => None,
     };
     if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
@@ -2620,17 +2571,13 @@ pub fn close(app: &mut App) {
     hide(app);
 }
 
-/// Puts back what the open palette previewed (theme, background).
+/// Puts back the theme the open palette previewed.
 fn restore_previews(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let from = p.preview_from.take();
-    let bg = std::mem::take(&mut p.bg_preview);
     if let Some((t, id)) = from {
         app.theme_id = id;
         app.set_theme(t);
-    }
-    if bg {
-        crate::background::sync(app);
     }
 }
 
@@ -2843,22 +2790,6 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             }
             Ok(false)
         }
-        Run::Background(pick) => {
-            let theme = app.theme_id.clone();
-            let res = crate::themes::save_pick(&theme, &pick).map(|_| true);
-            if res.is_ok() && !app.core.config.background.path.is_empty() {
-                // A fixed path would hide the pick.
-                let c = Call { name: "config.unset".into(), params: json!({ "key": "background.path" }) };
-                if let Err(e) = actions::run(app, c, false, true, true) {
-                    return { set_note(app, e.message, true); false };
-                }
-            }
-            if let Some(p) = app.ui.pal.open.as_mut() {
-                p.bg_preview = false;
-            }
-            crate::background::sync(app);
-            res
-        }
         Run::Clip(id) => crate::clipboard::use_entry(app, id, !alt).map(|_| true),
         Run::Menu(_) => {
             let items = sub_actions(e, app);
@@ -3031,23 +2962,6 @@ fn selected(p: &Palette) -> Option<&Entry> {
 /// Theme preview follows the selection.
 fn sync_preview(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
-    if p.mode == Mode::Backgrounds {
-        let pick = selected(p).and_then(|e| match &e.run {
-            Run::Background(pick) => Some(pick.clone()),
-            _ => None,
-        });
-        if let Some(pick) = pick {
-            let src = match pick {
-                crate::themes::Pick::File(f) => crate::background::Source::Image(f),
-                crate::themes::Pick::Procedural => crate::background::Source::Procedural(crate::background::procedural(&app.theme)),
-            };
-            if let Some(p) = app.ui.pal.open.as_mut() {
-                p.bg_preview = true;
-            }
-            crate::background::show(app, src);
-        }
-        return;
-    }
     let want: Option<String> = selected(p).and_then(|e| match &e.run {
         Run::Call(c) if c.name == "config.set" && c.params["key"] == "theme.name" && matches!(e.kind, Kind::Setting | Kind::Theme) => {
             c.params["value"].as_str().map(str::to_string)
@@ -4005,7 +3919,7 @@ pub fn click_row(app: &mut App, i: usize) {
     } else {
         // Pickers: a click on another row only selects it (the preview follows, like ↑↓);
         // a click on the selected row or Enter applies it.
-        let picker = matches!(p.mode, Mode::Themes | Mode::Backgrounds) && p.sub.is_none();
+        let picker = p.mode == Mode::Themes && p.sub.is_none();
         if picker && p.sel != i {
             p.sel = i;
             sync_preview(app);
@@ -4468,8 +4382,6 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
     if e.kind != Kind::Sub {
         let glyph = match e.kind {
             Kind::App | Kind::Window => None,
-            Kind::Background if e.icon.is_none() => Some("\u{f03e}"),
-            Kind::Background => None,
             Kind::Theme => Some("\u{f1fc}"),
             Kind::Clip if e.icon.is_none() => Some("\u{f0ea}"),
             Kind::Clip | Kind::Emoji => None,
@@ -4532,7 +4444,6 @@ fn mode_label(m: Mode) -> &'static str {
     match m {
         Mode::All => "",
         Mode::Themes => "Themes",
-        Mode::Backgrounds => "Backgrounds",
         Mode::Clipboard => "Clipboard",
         Mode::Chats => "Chats",
         Mode::Emoji => "Emoji",
@@ -4588,7 +4499,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
     let glyph = match p.mode {
         Mode::Clipboard => "\u{f0ea}",
         Mode::Emoji => "\u{f118}",
-        Mode::Themes | Mode::Backgrounds => "\u{f1fc}",
+        Mode::Themes => "\u{f1fc}",
         Mode::Menu => "\u{f011}",
         Mode::Keys => "\u{f030c}",
         Mode::Setup => "\u{f013}",
@@ -4633,7 +4544,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
             let hint = match p.mode {
                 Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
-                Mode::Backgrounds => "Pick a background",
                 Mode::Clipboard => "Search the clipboard history",
                 Mode::Emoji => "Search emoji (english or german)",
                 Mode::Menu => "Power, toggles, audio, displays",
@@ -4844,7 +4754,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Music => format!("type to search YouTube · enter plays from there on · media keys pause / skip · {back}"),
                     Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
-                    Mode::Themes | Mode::Backgrounds => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
+                    Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),
                     Mode::All => "enter run · tab actions · ←→ cursor · esc clear".to_string(),
