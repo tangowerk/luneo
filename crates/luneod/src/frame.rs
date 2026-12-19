@@ -155,10 +155,6 @@ pub fn sync(app: &mut App) {
     }
     for o in &outs {
         let (top, list) = (Role::FrameTop(o.clone()), Role::FrameList(o.clone()));
-        // The status line must be created before the list to span the whole width.
-        if !app.has_surface(&top) && app.has_surface(&list) {
-            app.destroy(&list);
-        }
         let lw = if small(app, o) { LIST_W_SMALL } else { LIST_W };
         let spec = |anchor, size| Spec {
             layer: Layer::Top,
@@ -173,6 +169,16 @@ pub fn sync(app: &mut App) {
         };
         app.place(top.clone(), spec(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, TOP_H)));
         app.set_exclusive_zone(&top, TOP_H as i32);
+        // The status line must be older than the list to span the whole width: a list made
+        // before it (or before it was made again, e.g. once its output got known) is made anew.
+        let roles = app.roles();
+        let at = |r: &Role| roles.iter().position(|x| x == r);
+        if let (Some(t), Some(l)) = (at(&top), at(&list))
+            && l < t
+        {
+            app.destroy(&list);
+            app.ui.frame.drawn.remove(&list);
+        }
         app.place(list.clone(), spec(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT, (lw, 0)));
         app.set_exclusive_zone(&list, lw as i32);
     }
@@ -657,13 +663,19 @@ fn act(app: &mut App, out: &str, h: FHit) {
 
 /// State for `introspect`.
 pub fn state(app: &App) -> serde_json::Value {
-    let surfaces: Vec<String> = app
+    // Each surface with its global logical rectangle (where luneod thinks the compositor put it).
+    let surfaces: Vec<serde_json::Value> = app
         .roles()
         .iter()
-        .filter_map(|r| match r {
-            Role::FrameTop(o) => Some(format!("{o}:top")),
-            Role::FrameList(o) => Some(format!("{o}:list")),
-            _ => None,
+        .filter_map(|r| {
+            let name = match r {
+                Role::FrameTop(o) => format!("{o}:top"),
+                Role::FrameList(o) => format!("{o}:list"),
+                _ => return None,
+            };
+            let (x, y) = app.surface_global(r).unwrap_or_default();
+            let (w, h) = app.surface_size(r).unwrap_or_default();
+            Some(serde_json::json!({ "name": name, "rect": [x, y, w, h] }))
         })
         .collect();
     let mut apps = Vec::new();
