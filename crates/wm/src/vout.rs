@@ -772,6 +772,11 @@ fn tick_soon(wm: &mut Wm) {
     }
 }
 
+/// The root surfaces of the virtual outputs' windows.
+pub fn window_surfaces(wm: &Wm) -> Vec<WlSurface> {
+    wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).filter_map(smithay::wayland::seat::WaylandFocus::wl_surface).map(|s| s.into_owned()).collect()
+}
+
 /// The virtual output of that name.
 pub fn by_name(wm: &Wm, name: &str) -> Option<Output> {
     wm.vouts.outs.iter().find(|v| v.output.name() == name).map(|v| v.output.clone())

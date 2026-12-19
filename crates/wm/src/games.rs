@@ -4,7 +4,12 @@
 //!   and its due commit timers when it sends the surface's frame callbacks: after the vblank of
 //!   the output that shows it, else (no output shows it) about once a second. When nothing draws
 //!   at all (an idle desktop sends no frame callbacks), a timer armed by a commit that set a
-//!   barrier releases them after a second, so a hidden game never waits for ever.
+//!   barrier releases them after a second, so a hidden game never waits for ever. A commit that
+//!   waits (on a barrier or a commit timer) applies only once released, so nothing draws for it
+//!   until then: when a client asks for such a commit, a check two refreshes later releases what
+//!   a shown surface waits on if no frame pass reached it meanwhile (`soon_pass`; surfaces that
+//!   draw all the time keep their frame pass pacing). Without it Guppy (wgpu, Mesa FIFO: every
+//!   present sets a commit timer) froze on the first key after an idle second (2026-12-19).
 //! - wp-content-type: a window says it shows a game (luneod's game mode, window_flags FLAG_GAME).
 //! - xdg-toplevel-icon: Wine and Proton set the game's icon (kept with the surface; nothing reads
 //!   it yet).
@@ -30,6 +35,9 @@ use crate::state::Wm;
 
 /// Surfaces no output shows get their barriers released this often (as their frame callbacks).
 const HIDDEN: Duration = Duration::from_millis(995);
+/// After a waiting commit request, a shown surface no frame pass reached for this long is
+/// released (two 60 Hz refreshes: a pass usually comes first).
+const SOON: Duration = Duration::from_micros(33_334);
 
 pub struct Games {
     _fifo: FifoManagerState,
@@ -40,6 +48,8 @@ pub struct Games {
     last_pass: Instant,
     /// The idle timer is armed.
     armed: bool,
+    /// The soon timer is armed.
+    soon_armed: bool,
 }
 
 impl Games {
@@ -52,12 +62,16 @@ impl Games {
             _icons: XdgToplevelIconManager::new::<Wm>(dh),
             last_pass: Instant::now(),
             armed: false,
+            soon_armed: false,
         }
     }
 }
 
 /// When a surface's barriers were released last while no output showed it.
 struct LastHidden(Cell<Duration>);
+
+/// When a frame pass last reached a root surface (shown).
+struct LastPass(Cell<Duration>);
 
 /// What one round of frame callbacks released: their clients hear `blocker_cleared` in `flush`.
 #[derive(Default)]
@@ -83,6 +97,12 @@ impl Released {
     /// output shows it this refresh; else only once per `HIDDEN`. `now`: luneo-wm's clock (as for
     /// frame callbacks).
     pub fn tree(&mut self, root: &WlSurface, now: Duration, seen: bool) {
+        if seen {
+            with_states(root, |s| {
+                s.data_map.insert_if_missing(|| LastPass(Cell::new(Duration::ZERO)));
+                s.data_map.get::<LastPass>().expect("just inserted").0.set(now);
+            });
+        }
         let next = self.next.unwrap_or_else(|| Clock::<Monotonic>::new().now());
         let mut any = false;
         with_surface_tree_downward(
@@ -120,6 +140,11 @@ impl Released {
     /// The clients whose commits waited on what was released go on.
     pub fn flush(self, wm: &mut Wm) {
         wm.games.last_pass = Instant::now();
+        self.flush_quiet(wm);
+    }
+
+    /// As `flush`, but no frame pass (the idle timer still counts from the last real one).
+    fn flush_quiet(self, wm: &mut Wm) {
         let dh = wm.dh.clone();
         for c in self.clients {
             wm.client_compositor_state(&c).blocker_cleared(wm, &dh);
@@ -127,10 +152,70 @@ impl Released {
     }
 }
 
+/// A new surface: its commit requests are watched (`pre_commit`).
+pub fn new_surface(surface: &WlSurface) {
+    smithay::wayland::compositor::add_pre_commit_hook::<Wm, _>(surface, |wm, _dh, surface| pre_commit(wm, surface));
+}
+
+/// A client asks for a commit. If the surface waits on a barrier or uses commit timers, this commit
+/// may be held back until released: make sure a pass comes soon and, for hidden surfaces, the
+/// idle one.
+fn pre_commit(wm: &mut Wm, surface: &WlSurface) {
+    if !waits(surface) {
+        return;
+    }
+    arm_idle(wm);
+    if wm.games.soon_armed {
+        return;
+    }
+    wm.games.soon_armed = true;
+    let r = wm.handle.insert_source(Timer::from_duration(SOON), |_, _, wm| {
+        wm.games.soon_armed = false;
+        // Not skipped after a frame pass: that may have been another output's.
+        soon_pass(wm);
+        TimeoutAction::Drop
+    });
+    if r.is_err() {
+        wm.games.soon_armed = false;
+    }
+}
+
+/// No frame pass for a refresh after a waiting commit request: what shown surfaces wait on is
+/// released as a frame pass would (hidden ones once per `HIDDEN`).
+fn soon_pass(wm: &mut Wm) {
+    let now = wm.start.elapsed();
+    let mut released = Released::new(SOON);
+    let mut roots: Vec<(WlSurface, bool)> = Vec::new();
+    for w in &wm.wins {
+        let Some(s) = w.surface() else { continue };
+        let seen = wm.space.element_bbox(&w.window).is_some_and(|b| {
+            wm.screens.iter().filter_map(|o| wm.space.output_geometry(&o.output)).any(|g| g.overlaps(b))
+        });
+        roots.push((s, seen));
+    }
+    roots.extend(crate::worldsurf::surfaces(wm).into_iter().map(|s| (s, false)));
+    roots.extend(crate::vout::window_surfaces(wm).into_iter().map(|s| (s, true)));
+    for (r, seen) in &roots {
+        // A frame pass reached it lately: its output paces it.
+        let last = with_states(r, |s| s.data_map.get::<LastPass>().map(|l| l.0.get()));
+        if *seen && last.is_some_and(|l| now.saturating_sub(l) < SOON) {
+            continue;
+        }
+        released.tree(r, now, *seen);
+    }
+    released.flush_quiet(wm);
+}
+
 /// A surface committed: if it set a fifo barrier or holds a commit timer, the idle timer makes
 /// sure it is released even when nothing draws.
 pub fn surface_committed(wm: &mut Wm, surface: &WlSurface) {
-    if wm.games.armed || !waits(surface) {
+    if waits(surface) {
+        arm_idle(wm);
+    }
+}
+
+fn arm_idle(wm: &mut Wm) {
+    if wm.games.armed {
         return;
     }
     wm.games.armed = true;

@@ -458,6 +458,7 @@ impl CompositorHandler for Wm {
 
     fn new_surface(&mut self, surface: &WlSurface) {
         crate::syncobj::new_surface(surface);
+        crate::games::new_surface(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
