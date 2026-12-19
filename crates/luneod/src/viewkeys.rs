@@ -167,6 +167,6 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Setup, _) => ("Setup", SETUP),
         (Mode::Chats, _) if app.ui.chats.focus == crate::chats::Focus::Chat => ("Chat", CHAT),
         (Mode::Chats, _) => ("Chats", CHAT_LIST),
-        (Mode::Keys | Mode::Smoothness, _) => return None,
+        (Mode::Keys, _) => return None,
     })
 }

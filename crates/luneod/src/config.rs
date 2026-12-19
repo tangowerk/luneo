@@ -57,8 +57,6 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Moonlight host (B-183): devices show the desktop as network displays.
     pub stream: StreamCfg,
-    /// Latency HUD (B-197): how it looks when shown (Super+Shift+L).
-    pub hud: HudCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
@@ -450,20 +448,6 @@ pub struct UpdatesCfg {
 impl Default for UpdatesCfg {
     fn default() -> Self {
         UpdatesCfg { interval_hours: 6, notify: true }
-    }
-}
-
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct HudCfg {
-    /// a: one line · b: block with the last minute as a curve · c: a dot and the milliseconds,
-    /// with a note when something goes wrong.
-    pub style: String,
-}
-
-impl Default for HudCfg {
-    fn default() -> Self {
-        HudCfg { style: "b".into() }
     }
 }
 
@@ -2049,7 +2033,6 @@ mod tests {
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),
-        ("hud", "latency HUD style"),
         ("template", "reload: a shell command"),
         ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),
@@ -2153,7 +2136,6 @@ mod tests {
         ("corners.top_left", false, "off | panel | a panel mode"),
         ("corners.top_right", false, "off | panel | a panel mode"),
         ("desktop.lid_docked", false, "a lid policy name"),
-        ("hud.style", false, "a | b | c"),
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
         ("dictation.endpoint", false, "where audio goes (sensitive in ai::mcp)"),
         ("dictation.language", false, "a language code"),

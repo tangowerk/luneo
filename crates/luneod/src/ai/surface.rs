@@ -134,7 +134,6 @@ pub const GROUPS: &[Group] = &[
             ("undo", "desktop_undo"),
             ("agents", "desktop_agents"),
             ("latency", "desktop_latency"),
-            ("hud", "desktop_hud"),
             ("answer", "session_answer"),
             ("reply", "session_reply"),
             ("interrupt", "session_interrupt"),

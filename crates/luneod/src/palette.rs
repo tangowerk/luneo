@@ -203,8 +203,6 @@ pub enum Mode {
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
-    /// The last hour of what you waited for (B-197, crate::smooth).
-    Smoothness,
 }
 
 impl Mode {
@@ -229,7 +227,6 @@ impl Mode {
             "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
             "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
-            "smoothness" | "smooth" | "latency" => Some(Mode::Smoothness),
             _ => None,
         }
     }
@@ -902,8 +899,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Music => return music_entries(app),
         // Painted by crate::chats.
         Mode::Chats => return Vec::new(),
-        // Painted by crate::smooth.
-        Mode::Smoothness => return Vec::new(),
         Mode::Folder => return dirs::entries(app),
     }
     let mut v = windows(app);
@@ -919,7 +914,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
         ("keys", "Key binds", "every shortcut, Enter runs it", "keys shortcuts binds tasten kürzel"),
-        ("smoothness", "Smoothness", "the last hour of input→frame, late and stale frames, who made you wait", "smoothness latency lag ruckeln stutter fps frames latenz"),
         ("backgrounds", "Backgrounds", "wallpapers of the current theme", "backgrounds background wallpaper hintergrund"),
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
@@ -2412,8 +2406,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         crate::bluetooth::discover(app, true, true);
     }
     crate::network::mode(app, mode == Mode::Network);
-    // The dashboard line and the Smoothness mode want the latency counters.
-    crate::smooth::enter(app);
     let base = build_base(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.base = base;
@@ -2445,16 +2437,6 @@ pub fn show_keys(app: &mut App) {
         p.base = base;
     }
     search(app);
-    draw(app);
-}
-
-/// The dashboard's Smoothness line: the mode in place, Esc comes back (B-197).
-pub fn show_smoothness(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_none_or(|p| p.mode == Mode::Smoothness) {
-        return;
-    }
-    switch_mode(app, Mode::Smoothness, true);
-    crate::smooth::enter(app);
     draw(app);
 }
 
@@ -4387,7 +4369,6 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Network => "Network",
         Mode::Music => "Music",
         Mode::Folder => "Folder",
-        Mode::Smoothness => "Smoothness",
     }
 }
 
@@ -4442,7 +4423,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Music => "\u{f075a}",
         Mode::Chats => "\u{f05a3}",
         Mode::Folder => "\u{f024b}",
-        Mode::Smoothness => "\u{f04c5}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -4489,7 +4469,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Network => "Wi-Fi, wired, VPN",
                 Mode::Music => "Search YouTube",
                 Mode::Chats => "Search chats",
-                Mode::Smoothness => "Smoothness · the last hour",
                 Mode::Folder => p.dir_hint.as_str(),
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
@@ -4694,7 +4673,6 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
-                    Mode::Smoothness => crate::smooth::hint().to_string(),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
                     Mode::Setup | Mode::Chats => String::new(),

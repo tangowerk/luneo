@@ -75,8 +75,6 @@ pub struct Ui {
     toast_waited: bool,
     pub pal: palette::State,
     pub card: card::State,
-    /// The latency counters' poll while the panel is open (smooth.rs, B-197).
-    pub smooth: crate::smooth::Smooth,
     /// Setup mode of the panel (M12b).
     pub setup: crate::setup::State,
     menu: Option<Menu>,
@@ -185,7 +183,6 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::HeaderDrop(..) => crate::header::drop::configured(app),
         Role::MapView(o) => crate::mapview::configured(app, &o.clone()),
         Role::Osd
-        | Role::Hud
         | Role::Background(_)
         | Role::Capture(_)
         | Role::CapturePill
@@ -613,7 +610,6 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
         }
         Hit::QuietFold => toggle_quiet(app),
-        Hit::Smoothness => palette::show_smoothness(app),
         Hit::Summarize => {
             if let Err(e) = crate::notify::digest::summarize(app) {
                 eprintln!("luneod: {e}");

@@ -56,23 +56,6 @@ enum Row {
     PanelViz,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
     Notif(usize),
-    /// `[hud] style`: how the latency HUD looks (B-197).
-    HudStyle,
-}
-
-const HUD_STYLES: [&str; 3] = ["a", "b", "c"];
-
-fn hud_style(app: &App) -> &str {
-    let s = app.core.config.hud.style.as_str();
-    HUD_STYLES.iter().copied().find(|x| *x == s).unwrap_or("b")
-}
-
-fn hud_label(v: &str) -> &'static str {
-    match v {
-        "a" => "One line",
-        "c" => "Dot and milliseconds",
-        _ => "Block with curve",
-    }
 }
 
 const NOTIF_CLICKS: [&str; 2] = ["open", "open_remove"];
@@ -271,7 +254,6 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
             Row::Notif(1),
             Row::Notif(2),
             Row::ZoomStep,
-            Row::HudStyle,
         ],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
@@ -315,7 +297,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Focus(6) => app.core.config.focus.fade_ms != crate::config::FocusCfg::default().fade_ms,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
         Row::Fx(i) => fx_val(&app.core.config.look, i) != fx_val(&Default::default(), i),
-        Row::HudStyle => hud_style(app) != crate::config::HudCfg::default().style,
     }
 }
 
@@ -357,7 +338,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Crash => s("Tell me when a program crashes", "a toast with the program's name"),
         Row::Power(i) => s(if i == 0 { "Power profile on AC" } else { "Power profile on battery" }, "set when the power source changes"),
         Row::Game(i) => s(GAME_TEXTS[i].0, GAME_TEXTS[i].1),
-        Row::HudStyle => s("Latency HUD", "how the corner display looks (Super+Shift+L shows it)"),
     }
 }
 
@@ -471,10 +451,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::Notif(2) => {
             let v = !app.core.config.notify.keep_expired;
             set(app, "notify.keep_expired", (v != crate::config::NotifyCfg::default().keep_expired).then_some(json!(v)));
-        }
-        Row::HudStyle => {
-            let v = cycle(&HUD_STYLES, hud_style(app), d);
-            set(app, "hud.style", (v != crate::config::HudCfg::default().style).then_some(json!(v)));
         }
         Row::Notif(i) => {
             let list: &[&str] = if i == 0 { &NOTIF_CLICKS } else { &NOTIF_RIGHT };
@@ -604,11 +580,6 @@ fn reset(app: &mut App, r: Row) {
         }
         Row::PanelViz => {
             set(app, "panel.visualizer", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::HudStyle => {
-            set(app, "hud.style", None);
             note(app, "back to luneo's default", false);
             return;
         }
@@ -770,7 +741,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let head_of = |r: &Row| match r {
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
-        Row::HudStyle => Some("Latency · how long you wait for the screen"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::PanelShared => Some("Panel"),
         Row::Notif(0) => Some("Notifications in the panel"),
@@ -1032,18 +1002,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "it stays, dimmed; × or Clear all remove it",
                 });
             }
-            Row::HudStyle => {
-                let v = hud_style(app);
-                let (l, w) = texts(*r);
-                c.text(lx + 36.0, ly, &l, label_f, t.text);
-                what(c, w);
-                chooser(c, hud_label(v));
-                meaning(c, match v {
-                    "a" => "input to frame, late and stale frames, bind time in one line",
-                    "c" => "small; a note appears when something goes wrong",
-                    _ => "the last minute as a curve, with the details below",
-                });
-            }
             Row::PanelViz => {
                 c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
                 what(c, "a synthwave horizon that moves with the music; only while the panel is open");
@@ -1093,10 +1051,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let (l1, l2) = match list.get(sel) {
         Some(Row::LidDocked) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
-        Some(Row::HudStyle) => (
-            "Input to screen: from a key, click or scroll to the frame with the app's answer on the monitor.",
-            "←→ choose · del: luneo's default (block with curve)",
-        ),
         Some(Row::Automount) => (
             "Only removable drives and disk images you set up; internal disks are never touched.",
             "space on/off · del: luneo's default",

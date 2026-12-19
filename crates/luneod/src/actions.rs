@@ -87,16 +87,9 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "desktop.latency",
         class: Class::ReadOnly,
-        summary: "Latency counters: input to screen per second (60 s) and minute (1 h), late frames, hold timeouts, bind round trips, worst apps. `age_ms`: call again for fresh numbers",
+        summary: "What the person waited for (B-197): luneo-wm's latency counters, input to screen per second (last 60 s) and per minute (last hour), late frames, hold timeouts, bind round trips, the worst apps of the hour. Each call also asks luneo-wm for fresh numbers: `age_ms` says how old these are (call again for fresh ones)",
         schema: schema::<Empty>,
         run: desktop_latency,
-    },
-    Def {
-        name: "desktop.hud",
-        class: Class::Reversible,
-        summary: "Latency HUD on the focused monitor (style: hud.style a|b|c)",
-        schema: schema::<HudParams>,
-        run: desktop_hud,
     },
     Def {
         name: "keys.list",
@@ -985,7 +978,6 @@ const GUEST_SAFE: &[&str] = &[
     "desktop.undo",
     "desktop.agents",
     "desktop.latency",
-    "desktop.hud",
     "agent.stop",
     crate::a11y::RESTORE,
     // The guest's private session bus (its notification server) and its AI.
@@ -1556,29 +1548,6 @@ struct KeysListParams {
 struct AgentsParams {
     /// How many recent agent actions and changes (default 15).
     limit: Option<usize>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct HudParams {
-    /// Show or hide (omitted: toggle).
-    on: Option<bool>,
-}
-
-fn desktop_hud(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: HudParams = params(p)?;
-    let was = app.hud.on;
-    let want = p.on.unwrap_or(!was);
-    if dry {
-        return Ok(Outcome { effect: format!("latency HUD {}", if want { "on" } else { "off" }), inverse: None, key: None, state: json!({ "on": want }) });
-    }
-    let on = crate::hud::set(app, Some(want)).map_err(failed)?;
-    Ok(Outcome {
-        effect: format!("latency HUD {}", if on { "on" } else { "off" }),
-        inverse: (on != was).then(|| Call { name: "desktop.hud".into(), params: json!({ "on": was }) }),
-        key: Some("desktop.hud".into()),
-        state: json!({ "on": on }),
-    })
 }
 
 fn desktop_latency(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
@@ -3391,7 +3360,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats, folder or smoothness, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
     }
 }
 

@@ -71,8 +71,6 @@ type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     Osd,
-    /// Latency HUD in a corner of the focused monitor (B-197, hud.rs).
-    Hud,
     /// Full-output surface under the card: dims the desktop, a click on it closes the card.
     Catcher,
     Toast,
@@ -339,8 +337,6 @@ pub struct App {
     osd_phase: Phase,
     /// Text of a text OSD (audio output name).
     pub osd_text: String,
-    /// The latency HUD (B-197).
-    pub hud: crate::hud::Hud,
     osd_requested: Option<Instant>,
     linger_timer: Option<RegistrationToken>,
     anim: Option<RegistrationToken>,
@@ -416,7 +412,6 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         osd_state: None,
         osd_phase: Phase::Hidden,
         osd_text: String::new(),
-        hud: Default::default(),
         osd_requested: None,
         linger_timer: None,
         anim: None,
@@ -1342,7 +1337,6 @@ impl App {
     fn redraw(&mut self, role: &Role) {
         match role {
             Role::Osd => self.draw_osd(),
-            Role::Hud => crate::hud::draw(self),
             Role::Background(_) => crate::background::redraw(self, role),
             Role::Capture(_) | Role::CapturePill | Role::RecPill(_) | Role::CamBubble(_) => {
                 crate::capture::redraw(self, role)
