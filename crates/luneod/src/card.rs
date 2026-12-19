@@ -787,7 +787,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     let all_agents = &app.core.agents.list;
     // The column below the title (section: title line at by + pad + 6, content 12 px under it).
     let (ty0, sel_a) = (by + t.pad + 18.0, if keyboard_area == Area::Right { app.ui.agent_sel } else { None });
-    let ah = by + ah_total - ty0 - t.pad * 0.5;
+    let ah = by + ah_total - ty0 - t.pad * 0.5 - crate::lanes::height(app);
     let (first, rows) = crate::agents::visible(app, all_agents, sel_a, ah);
     let (above, below) = (first, all_agents.len() - first - rows.len());
     let waiting = all_agents.iter().filter(|s| s.phase == crate::agents::Phase::NeedsYou).count();
@@ -798,12 +798,22 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     if above + below > 0 {
         cnt.push_str(&format!(" · {}{}scroll", if above > 0 { format!("↑{above} ") } else { String::new() }, if below > 0 { format!("↓{below} ") } else { String::new() }));
     }
+    let lanes_n = app.core.lanes.list.len();
+    if lanes_n > 0 {
+        let l = format!("{lanes_n} {}", if lanes_n == 1 { "lane" } else { "lanes" });
+        cnt = if all_agents.is_empty() { l } else { format!("{l} · {cnt}") };
+    }
     let ty = section(c, t, rx, by, "Agents", Some(&cnt));
+    // Agent lanes (B-196) on top, the user's own sessions below.
+    let lanes_h = crate::lanes::paint(app, c, t, rx, ty, rw, &mut hits);
+    let ty = ty + lanes_h;
     if all_agents.is_empty() {
-        let sf = panel::ui(t, t.fs_small, false);
-        c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running", sf, t.faint);
+        if lanes_n == 0 {
+            let sf = panel::ui(t, t.fs_small, false);
+            c.text(rx + t.pad, ty + 14.0, "No Claude Code sessions running · agent <task> starts a lane", sf, t.faint);
+        }
     } else {
-        app.ui.agent_rect.set([rx, by, rw, ah_total]);
+        app.ui.agent_rect.set([rx, by + lanes_h, rw, ah_total - lanes_h]);
         crate::agents::paint(app, c, t, all_agents, sel_a, &rows, rx, ty, rw, &mut hits);
     }
 
@@ -1074,6 +1084,15 @@ pub fn rows(app: &App) -> Vec<Json> {
                     push(format!("panel:agent:{}:{}", s.name, l.to_lowercase()), format!("{l} ({})", s.name), "Agents", json!({}));
                 }
             }
+            Hit::Lane(id) => {
+                if let Some(l) = app.core.lanes.list.iter().find(|l| l.id == *id) {
+                    push(format!("panel:lane:{id}"), format!("lane {}: {}", l.name(), l.task), "Agents", json!({ "phase": l.phase.label() }));
+                }
+            }
+            Hit::LaneBtn(id, b) => {
+                let l = b.label();
+                push(format!("panel:lane:{id}:{}", l.to_lowercase()), format!("{l} (lane {id})"), "Agents", json!({}));
+            }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
@@ -1219,6 +1238,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::OvMin(a)) => crate::overview::click_min(app, a),
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
+        Some(Hit::LaneBtn(id, b)) => crate::lanes::press(app, id, b),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;

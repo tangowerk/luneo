@@ -535,13 +535,17 @@ pub struct AgentsCfg {
     /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
     /// click or key did what it should; smaller than `image_px` by default).
     pub action_image_px: u32,
-    /// How many test monitors agents may have at once (1–16).
+    /// How many test monitors agents may have at once (1–16); also the most agent lanes open at once.
     pub max_test_monitors: u32,
+    /// Folder whose direct subfolders are projects for agent lanes (palette "agent <task>"); `~/` allowed.
+    pub project_root: String,
+    /// Folder for agent tasks that are no project (`<date>-<words>` inside); `~/` allowed.
+    pub tasks_root: String,
 }
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4 }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into(), tasks_root: "~/tasks".into() }
     }
 }
 
@@ -2143,6 +2147,8 @@ mod tests {
         ("dictation.replace.*", false, "text typed instead of a spoken word"),
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
+        ("agents.project_root", false, "a folder; agent lanes run only when the user starts one in the palette"),
+        ("agents.tasks_root", false, "a folder; agent lanes run only when the user starts one in the palette"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("autostart[].*", true, "commands run at login"),
         ("env.*", true, "variables for every started program"),

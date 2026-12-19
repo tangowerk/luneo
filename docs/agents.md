@@ -122,6 +122,30 @@ workspace. `desktop_state` also shows luneo's own panel and toasts and the panel
 AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly,
 `panel:ai_wait` returns its answer.
 
+## Agent lanes (B-196)
+Type `agent <task>` (or `agent: <task>`) in the palette to hand a task to Claude Code in a lane
+of its own. The entry names the place it will work in; Tab lists the others:
+
+- a project named in the task: a direct subfolder of `[agents] project_root` (default
+  `~/projects`), the longest matching name first;
+- the folder of the focused window or workspace;
+- a task folder `<tasks_root>/<date>-<words>` (`[agents] tasks_root`, default `~/tasks`);
+- a new project (`new project <name>` in the task, or Tab): the folder is made and `git init` runs.
+
+Claude Code runs headless (`claude -p`) in that folder with the user's own Claude Code setup and
+luneo's MCP server with scope `testmonitor`: starting the lane was the permission for that, so
+no grant dialog appears; `access:request` still asks for more. One lane works in a folder at a
+time: a second task for the same folder waits in the queue and starts once the first is done.
+At most `[agents] max_test_monitors` (4) lanes are open.
+
+The panel's Agents column shows the lanes above the user's own Claude Code sessions: project,
+task, state, the current step or question, its test monitor, tokens and cost (as Claude Code
+reports them). Claude Code's permission questions wait on the card (Allow / Deny; a toast and
+sound as for sessions), Stop ends the process (Resume continues the session), Close removes the
+lane. Lanes are kept in `$XDG_STATE_HOME/luneo/lanes.json`; a luneod restart ends their
+processes and they come back as interrupted. Actions `lane.start|stop|close|resume|answer`
+(CLI `luneo run …`, not offered to agents), state in `luneo --json introspect | jq .lanes`.
+
 ## Reading window contents (AT-SPI)
 Agents read window contents through AT-SPI instead of pixels where apps support it:
 `ui:tree` returns the visible accessibility tree as indented lines with refs

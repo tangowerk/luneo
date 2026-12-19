@@ -140,6 +140,17 @@ fn panel_connection(app: &App, client: u64) -> Option<bool> {
     Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.agent.is_none()))
 }
 
+/// The agent lane (B-196) whose Claude Code process started this connection: same test as
+/// [`panel_connection`] (luneo's binary in the process group of a process luneod started).
+fn lane_connection(app: &App, client: u64) -> Option<u64> {
+    let runs = crate::lanes::runs(app);
+    if runs.is_empty() {
+        return None;
+    }
+    let peer = crate::ipc::peer(app, client)?;
+    run_of(peer, &runs, &super::claude::luneo_bin())
+}
+
 /// The session of the run whose group `peer` is in, if `peer` runs `luneo` (same file as
 /// `luneo_bin`) and that run's leader is still the process luneod started.
 fn run_of(peer: crate::procid::Proc, runs: &[(crate::procid::Proc, u64)], luneo: &std::path::Path) -> Option<u64> {
@@ -175,6 +186,10 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     };
     p.tool = tool;
     if panel.is_none() {
+        // An agent lane's own connection (B-196): scope testmonitor, granted by starting the lane.
+        if let Some(id) = lane_connection(app, client) {
+            crate::lanes::connected(app, client, id);
+        }
         use_remembered(app, client, p.agent.as_deref());
     }
     if p.tool == READ_STATE {
@@ -1032,6 +1047,9 @@ pub fn client_gone(app: &mut App, client: u64) {
     }
     crate::capture::testmon::client_gone(app, client);
     app.cap.agent.client_gone(client);
+    for l in &mut app.core.lanes.list {
+        l.clients.retain(|c| *c != client);
+    }
     // An agent's recording ends with its connection.
     if app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client)) {
         crate::capture::video::stop(app);

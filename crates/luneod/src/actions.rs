@@ -197,6 +197,41 @@ pub const ACTIONS: &[Def] = &[
         run: session_interrupt,
     },
     Def {
+        name: "lane.start",
+        class: Class::ReadOnly,
+        summary: "Start an agent lane (B-196): Claude Code works on task in dir (default: the place the palette proposes) with luneo scope testmonitor; a second task for a busy folder waits in the queue",
+        schema: schema::<LaneStartParams>,
+        run: lane_start,
+    },
+    Def {
+        name: "lane.stop",
+        class: Class::ReadOnly,
+        summary: "Stop an agent lane's Claude Code (it can be resumed); a queued lane leaves the queue",
+        schema: schema::<LaneIdParams>,
+        run: lane_stop,
+    },
+    Def {
+        name: "lane.close",
+        class: Class::ReadOnly,
+        summary: "Close an agent lane (its process ends; the Claude Code session stays resumable with claude --resume)",
+        schema: schema::<LaneIdParams>,
+        run: lane_close,
+    },
+    Def {
+        name: "lane.resume",
+        class: Class::ReadOnly,
+        summary: "Continue an interrupted, failed or finished agent lane, with text as the next message (default: carry on)",
+        schema: schema::<LaneResumeParams>,
+        run: lane_resume,
+    },
+    Def {
+        name: "lane.answer",
+        class: Class::ReadOnly,
+        summary: "Answer an agent lane's open permission question (allow true/false)",
+        schema: schema::<LaneAnswerParams>,
+        run: lane_answer,
+    },
+    Def {
         name: "network.reset_adapter",
         class: Class::ReadOnly,
         summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
@@ -1024,6 +1059,8 @@ fn guest_fake(name: &str) -> bool {
         n if n.starts_with("dictate.") => set("LUNEO_DICTATE_FILE"),
         // The guest's own Claude Code sessions (agents::dir reads only CLAUDE_CONFIG_DIR in a guest).
         "session.answer" | "session.reply" | "session.interrupt" => own_claude_dir(),
+        // A fake Claude Code (LUNEO_LANE_CLAUDE) runs the guest's lanes.
+        n if n.starts_with("lane.") => set("LUNEO_LANE_CLAUDE"),
         _ => false,
     }
 }
@@ -1716,6 +1753,78 @@ struct AgentReplyParams {
     pid: i64,
     /// One line; line breaks become spaces.
     text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LaneStartParams {
+    task: String,
+    /// Folder to work in (`~/` allowed); default: the first place the palette proposes.
+    #[serde(default)]
+    dir: Option<String>,
+    /// project, newproject (made with git init) or task (made); default from the folder.
+    #[serde(default)]
+    kind: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LaneIdParams {
+    /// The lane's id (introspect .lanes.list[].id).
+    id: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LaneResumeParams {
+    id: u64,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LaneAnswerParams {
+    id: u64,
+    allow: bool,
+}
+
+fn lane_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneStartParams = params(p)?;
+    let kind = match p.kind.as_deref() {
+        None | Some("") => None,
+        Some("project") => Some(crate::lanes::PlaceKind::Project),
+        Some("newproject") => Some(crate::lanes::PlaceKind::NewProject),
+        Some("task") => Some(crate::lanes::PlaceKind::Task),
+        Some(k) => return Err(Error::new(code::INVALID_PARAMS, format!("kind {k:?}: project, newproject or task"))),
+    };
+    let dir = p.dir.filter(|d| !d.trim().is_empty()).map(|d| crate::wsdir::expand(d.trim()));
+    let effect = crate::lanes::start(app, &p.task, dir, kind, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn lane_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneIdParams = params(p)?;
+    let effect = crate::lanes::stop(app, p.id, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn lane_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneIdParams = params(p)?;
+    let effect = crate::lanes::close(app, p.id, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn lane_resume(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneResumeParams = params(p)?;
+    let effect = crate::lanes::resume(app, p.id, p.text.as_deref(), dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn lane_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneAnswerParams = params(p)?;
+    let effect = crate::lanes::answer(app, p.id, p.allow, dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
 fn session_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -4023,6 +4132,11 @@ mod tests {
         "session.answer",
         "session.reply",
         "session.interrupt",
+        "lane.start", // a fake Claude Code with LUNEO_LANE_CLAUDE
+        "lane.stop",
+        "lane.close",
+        "lane.resume",
+        "lane.answer",
         "network.reset_adapter",
         "network.wifi",
         "network.tailscale",

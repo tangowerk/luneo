@@ -1805,6 +1805,70 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
     out
 }
 
+/// The task of `agent <task>` / `agent: <task>` (Some("") for the bare word with a colon or space).
+fn lane_task(qt: &str) -> Option<&str> {
+    let lower = qt.get(..6).map(str::to_ascii_lowercase)?;
+    if lower != "agent " && lower != "agent:" {
+        return None;
+    }
+    Some(qt[6..].trim_start_matches(':').trim())
+}
+
+/// The lane start entry for `task` in place `pl` (Enter starts it there).
+fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Entry {
+    let kind = match pl.kind {
+        crate::lanes::PlaceKind::Project => "project",
+        crate::lanes::PlaceKind::NewProject => "newproject",
+        crate::lanes::PlaceKind::Task => "task",
+    };
+    let params = json!({ "task": task, "dir": crate::wsdir::tilde(&pl.dir), "kind": kind });
+    let where_ = match pl.kind {
+        crate::lanes::PlaceKind::NewProject => format!("new project {}", crate::wsdir::tilde(&pl.dir)),
+        _ => crate::wsdir::tilde(&pl.dir),
+    };
+    if sub {
+        let label = match pl.kind {
+            crate::lanes::PlaceKind::NewProject => format!("new project {}", pl.name()),
+            _ => pl.name(),
+        };
+        return Entry::new(Kind::Sub, "", format!("{label}  ·  {}", pl.why), "", call("lane.start", params));
+    }
+    let open = app.core.lanes.list.len();
+    let max = crate::lanes::max(app);
+    let state = match crate::lanes::holder(app, &pl.dir) {
+        Some(h) => format!("waits behind lane {}", h.name()),
+        None => format!("lane {} of {max}", open + 1),
+    };
+    let mut e = Entry::new(
+        Kind::Ai,
+        "lane:start",
+        format!("Agent in {}: {task}", pl.name()),
+        format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why),
+        call("lane.start", params),
+    );
+    if open >= max {
+        e.detail = format!("{open} lanes open (at most {max}): close a finished one in the panel first");
+        e.warn = true;
+        e.run = Run::None;
+    }
+    e
+}
+
+/// `agent <task>`: start a lane in the proposed place (Tab: the other places).
+fn lane_entries(app: &App, task: &str) -> Vec<Entry> {
+    if task.is_empty() {
+        let n = app.core.lanes.list.len();
+        let mut e = Entry::new(Kind::Ai, "lane:start", "Start an agent: type the task", format!("Claude Code in its own lane · {n} of {} open", crate::lanes::max(app)), Run::None);
+        e.order = 0;
+        return vec![e];
+    }
+    let places = crate::lanes::places_for(app, task);
+    let Some(first) = places.first() else { return Vec::new() };
+    let mut e = lane_entry(app, task, first, false);
+    e.order = 0;
+    vec![e]
+}
+
 /// `+ text`: a note pinned on the focused workspace (B-131); `+` alone lists the workspace's
 /// notes, Enter on one removes it (`luneo undo` brings it back).
 fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
@@ -1886,6 +1950,10 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         return vec![Entry::new(Kind::Web, "web", if s.is_empty() { "Search the web".into() } else { s.clone() }, "web search", run)];
     }
 
+    // `agent <task>` / `agent: <task>`: an agent lane (B-196).
+    if let Some(task) = lane_task(qt) {
+        return lane_entries(app, task);
+    }
     let words: Vec<&str> = qt.split_whitespace().collect();
     if words.len() < 2 {
         return out;
@@ -1995,7 +2063,8 @@ fn search(app: &mut App) {
         None if picker => Vec::new(),
         None => dynamic(app, &q),
     };
-    let prefixed = path || (!picker && matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+')));
+    let prefixed = path
+        || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+')) || lane_task(q.trim_start()).is_some()));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -2213,6 +2282,13 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
     let sub = |title: &str, run: Run| Entry::new(Kind::Sub, "", title, "", run);
     let mut v = Vec::new();
     match (&e.kind, &e.run) {
+        // An agent lane: every place the task can run in (B-196).
+        (Kind::Ai, Run::Call(c)) if c.name == "lane.start" => {
+            let task = c.params["task"].as_str().unwrap_or_default();
+            for pl in crate::lanes::places_for(app, task) {
+                v.push(lane_entry(app, task, &pl, true));
+            }
+        }
         (Kind::App, Run::Call(c)) => {
             let id = c.params["id"].as_str().unwrap_or_default().to_string();
             v.push(sub("Open or focus", e.run.clone()));

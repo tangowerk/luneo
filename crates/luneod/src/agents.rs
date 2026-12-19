@@ -543,7 +543,7 @@ fn parse_into<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
 }
 
 /// `mcp__luneo__screen` → `luneo:screen`.
-fn short_tool(name: &str) -> String {
+pub(crate) fn short_tool(name: &str) -> String {
     match name.strip_prefix("mcp__") {
         Some(rest) => rest.replacen("__", ":", 1),
         None => name.to_string(),
@@ -551,7 +551,7 @@ fn short_tool(name: &str) -> String {
 }
 
 /// What a tool call works on, one line.
-fn tool_target(name: &str, input: &Json) -> String {
+pub(crate) fn tool_target(name: &str, input: &Json) -> String {
     let home = |s: &str| short(s);
     let s = match name {
         "Bash" => input["description"].as_str().filter(|d| !d.is_empty()).or(input["command"].as_str()).unwrap_or("").to_string(),
@@ -566,7 +566,7 @@ fn tool_target(name: &str, input: &Json) -> String {
 }
 
 /// The first characters of `s` (on a char boundary), with an ellipsis when cut.
-fn first_lines(s: &str, max: usize) -> String {
+pub(crate) fn first_lines(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
     }

@@ -1,0 +1,1146 @@
+//! Agent lanes (B-196, SPEC 2026-12-19): a lane is one agent session luneo started for the user
+//! from the palette ("agent <task>"). Claude Code runs headless (`claude -p`, stream-json in and
+//! out) in the lane's folder with the user's own Claude Code setup; luneo's MCP server joins with
+//! scope testmonitor (starting the lane from the palette was the user's permission for that).
+//! Its permission questions wait on the lane's card; luneo's own tools are decided in luneod.
+//!
+//! Where a lane works: a project (a direct subfolder of `[agents] project_root`, named in the
+//! task or bound to the focused workspace), a new project (`new project <name>`: folder + git
+//! init) or a task folder `<tasks_root>/<date>-<words>`. One writing lane per folder: a second
+//! task for the same folder waits in the queue until the first has finished.
+//!
+//! The process gets the task on stdin, stdin closes after its result (the process ends); a later
+//! message resumes the Claude Code session (`--resume`). Lanes are kept in
+//! `$XDG_STATE_HOME/luneo/lanes.json`: a luneod restart ends their processes, they come back as
+//! "interrupted" and can be resumed.
+
+use std::io::{ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+
+use calloop::generic::Generic;
+use calloop::{Interest, Mode, PostAction, RegistrationToken};
+use luneo_render::{Canvas, Rgba};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
+
+use crate::app::App;
+use crate::items::{Item, Kind, Urgency};
+use crate::panel::{self, Hit, Hits};
+use crate::theme::Theme;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    /// Waits for another lane in the same folder.
+    Queued,
+    Working,
+    /// A permission question waits on the card.
+    NeedsYou,
+    /// Its turn ended with a result.
+    Done,
+    /// Ended without a result (error, crash).
+    Failed,
+    /// Stopped by the user or by a luneod restart; can be resumed.
+    Interrupted,
+}
+
+impl Phase {
+    pub fn label(self) -> &'static str {
+        match self {
+            Phase::Queued => "queued",
+            Phase::Working => "working",
+            Phase::NeedsYou => "needs you",
+            Phase::Done => "done",
+            Phase::Failed => "failed",
+            Phase::Interrupted => "interrupted",
+        }
+    }
+
+    /// Holds its folder: a new task for it waits.
+    fn writing(self) -> bool {
+        matches!(self, Phase::Working | Phase::NeedsYou)
+    }
+}
+
+/// What a lane's folder is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PlaceKind {
+    Project,
+    /// Made when the lane starts: folder + `git init`.
+    NewProject,
+    /// `<tasks_root>/<date>-<words>`, made when the lane starts.
+    Task,
+}
+
+/// A place a task can run in (the palette offers several, the first is the default).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub dir: PathBuf,
+    pub kind: PlaceKind,
+    /// Why it is offered ("named in the task", "focused workspace" …).
+    pub why: &'static str,
+}
+
+impl Place {
+    /// The lane's short name: the project folder, or `tasks/<folder>`.
+    pub fn name(&self) -> String {
+        let last = self.dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        match self.kind {
+            // `tasks/2026-12-19-weather-widget` → `tasks/weather-widget` (the date is in the folder).
+            PlaceKind::Task => {
+                let b = last.as_bytes();
+                let dated = b.len() > 11 && b[..10].iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() }) && b[10] == b'-';
+                format!("tasks/{}", if dated { &last[11..] } else { &last })
+            }
+            _ => last,
+        }
+    }
+}
+
+/// A permission question of the lane's Claude Code (a `can_use_tool` control request).
+#[derive(Clone, Debug)]
+pub struct Ask {
+    request_id: String,
+    input: Json,
+    pub tool: String,
+    pub target: String,
+    /// What exactly would run (Bash: the command).
+    pub exact: String,
+}
+
+struct Run {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    token: Option<RegistrationToken>,
+    proc: Option<crate::procid::Proc>,
+    /// Bumped per process: messages of an ended one are ignored.
+    seq: u64,
+    /// The turn ended with a result.
+    result: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Lane {
+    pub id: u64,
+    pub task: String,
+    pub dir: PathBuf,
+    pub kind: PlaceKind,
+    pub phase: Phase,
+    /// Unix ms: created, last phase change.
+    pub created: u64,
+    pub since: u64,
+    /// Claude Code's session (for --resume).
+    #[serde(default)]
+    pub session_id: String,
+    /// Tokens (input incl. cache, output) and cost (USD, as Claude Code reports it) of all turns.
+    #[serde(default)]
+    pub tokens: u64,
+    #[serde(default)]
+    pub cost: f64,
+    /// What it does now: (tool, target).
+    #[serde(skip)]
+    pub activity: Option<(String, String)>,
+    /// Its last text (the answer once done).
+    #[serde(default)]
+    pub last: String,
+    #[serde(default)]
+    pub error: String,
+    #[serde(skip)]
+    pub ask: Option<Ask>,
+    /// luneo MCP connections of its process (they hold its test monitor).
+    #[serde(skip)]
+    pub clients: Vec<u64>,
+    #[serde(skip)]
+    run: Option<Run>,
+}
+
+impl Lane {
+    pub fn name(&self) -> String {
+        Place { dir: self.dir.clone(), kind: self.kind, why: "" }.name()
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.run.as_ref().map(|r| r.child.id())
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    pub list: Vec<Lane>,
+    next: u64,
+    seq: u64,
+    loaded: bool,
+}
+
+/// What a lane's Claude Code is told besides the user's own setup.
+const PROMPT: &str = "You run in an agent lane of luneo, the user's Linux desktop, started from its command palette. \
+Nobody watches a terminal: the user sees your current step, your permission questions and your final answer on the \
+lane's card in luneo's panel. For anything with a graphical interface use the luneo tools on a test monitor of your \
+own (test_monitor create, then start programs there with app:exec workspace=<its name>); you have access to your test \
+monitor only, access:request asks the user for more. Don't wait for answers in the middle of the work: decide \
+sensibly and say what you decided. End with a short summary of what you changed and where.";
+
+fn now_ms() -> u64 {
+    crate::journal::now_ms()
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// `[agents] project_root` / `tasks_root` as paths.
+pub fn roots(app: &App) -> (PathBuf, PathBuf) {
+    let c = &app.core.config.agents;
+    (crate::wsdir::expand(&c.project_root), crate::wsdir::expand(&c.tasks_root))
+}
+
+/// Today's date, local time: "2026-12-19".
+fn today() -> String {
+    // SAFETY: localtime_r writes into the tm we own.
+    let tm = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut tm);
+        tm
+    };
+    format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+}
+
+/// A folder name from words: lower case letters, digits and dashes (umlauts folded).
+pub fn slug(s: &str, words: usize) -> String {
+    let mut out = String::new();
+    let mut n = 0;
+    for w in s.split(|c: char| !c.is_alphanumeric() && c != '-') {
+        let w: String = w
+            .chars()
+            .flat_map(|c| match c {
+                'ä' | 'Ä' => vec!['a', 'e'],
+                'ö' | 'Ö' => vec!['o', 'e'],
+                'ü' | 'Ü' => vec!['u', 'e'],
+                'ß' => vec!['s', 's'],
+                c if c.is_ascii_alphanumeric() || c == '-' => vec![c.to_ascii_lowercase()],
+                _ => vec![],
+            })
+            .collect();
+        let w = w.trim_matches('-');
+        if w.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('-');
+        }
+        out.push_str(w);
+        n += 1;
+        if n == words {
+            break;
+        }
+    }
+    if out.is_empty() { "task".into() } else { out }
+}
+
+/// The name after "new project" / "neues Projekt" in a task, if any.
+fn new_project_name(task: &str) -> Option<String> {
+    let lower = task.to_lowercase();
+    let at = ["new project", "neues projekt", "neuen projekt", "neues repo", "new repo"].iter().find_map(|k| lower.find(k).map(|i| i + k.len()))?;
+    let rest = &task[at..];
+    let word = rest.split_whitespace().next()?.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
+    let s = slug(word, 1);
+    (!word.is_empty() && s != "task").then_some(s)
+}
+
+/// The places a task can run in, the default first: the project(s) the task names, the project
+/// of the focused workspace (`bound`), a new project, a task folder.
+pub fn places(task: &str, root: &Path, tasks: &Path, projects: &[String], bound: Option<&Path>, date: &str) -> Vec<Place> {
+    let mut out: Vec<Place> = Vec::new();
+    let push = |out: &mut Vec<Place>, p: Place| {
+        if !out.iter().any(|o| o.dir == p.dir) {
+            out.push(p);
+        }
+    };
+    if let Some(name) = new_project_name(task) {
+        let dir = root.join(&name);
+        let kind = if projects.contains(&name) { PlaceKind::Project } else { PlaceKind::NewProject };
+        push(&mut out, Place { dir, kind, why: "new project in the task" });
+    }
+    // Projects named in the task: whole words, case ignored, the longest name first (luneo-beam
+    // before luneo).
+    let words: Vec<String> = task
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.')
+        .map(|w| w.trim_matches('.').to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let mut named: Vec<&String> = projects.iter().filter(|p| words.iter().any(|w| *w == p.to_lowercase())).collect();
+    named.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    for p in named {
+        push(&mut out, Place { dir: root.join(p), kind: PlaceKind::Project, why: "named in the task" });
+    }
+    if let Some(b) = bound.filter(|b| b.is_dir() || b.starts_with(root)) {
+        push(&mut out, Place { dir: b.to_path_buf(), kind: PlaceKind::Project, why: "focused workspace" });
+    }
+    push(&mut out, Place { dir: tasks.join(format!("{date}-{}", slug(task, 4))), kind: PlaceKind::Task, why: "a task, no project" });
+    if !out.iter().any(|p| p.kind == PlaceKind::NewProject) {
+        push(&mut out, Place { dir: root.join(slug(task, 3)), kind: PlaceKind::NewProject, why: "a new project" });
+    }
+    out
+}
+
+/// The project folders under the root (not hidden), sorted.
+fn projects(root: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|n| !n.starts_with('.'))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The folder of the focused window (its header's) or of the focused workspace.
+fn focused_folder(app: &App) -> Option<PathBuf> {
+    let f = crate::wsnotes::focused_key(app)?;
+    crate::wsdir::is_dir(&f).then(|| crate::wsdir::expand(&f)).filter(|p| Some(p.as_path()) != home().as_deref())
+}
+
+/// The places for a task on this desktop (palette).
+pub fn places_for(app: &App, task: &str) -> Vec<Place> {
+    let (root, tasks) = roots(app);
+    places(task, &root, &tasks, &projects(&root), focused_folder(app).as_deref(), &today())
+}
+
+/// Lanes counted against `[agents] max_test_monitors`.
+pub fn max(app: &App) -> usize {
+    app.core.config.agents.max_test_monitors.clamp(1, 16) as usize
+}
+
+/// The lane that holds `dir` (works in it), if any.
+pub fn holder<'a>(app: &'a App, dir: &Path) -> Option<&'a Lane> {
+    app.core.lanes.list.iter().find(|l| l.dir == dir && l.phase.writing())
+}
+
+fn state_path() -> PathBuf {
+    std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().map(|h| h.join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("luneo/lanes.json")
+}
+
+/// Reads the kept lanes once (luneod start): running ones were ended by the restart.
+pub fn load(app: &mut App) {
+    if app.core.lanes.loaded {
+        return;
+    }
+    app.core.lanes.loaded = true;
+    let Ok(t) = std::fs::read_to_string(state_path()) else { return };
+    let Ok(mut list) = serde_json::from_str::<Vec<Lane>>(&t) else { return };
+    for l in &mut list {
+        if l.phase.writing() {
+            l.phase = Phase::Interrupted;
+        }
+    }
+    app.core.lanes.next = list.iter().map(|l| l.id).max().unwrap_or(0);
+    app.core.lanes.list = list;
+    pump(app);
+}
+
+fn save(app: &App) {
+    let p = state_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let Ok(t) = serde_json::to_string_pretty(&app.core.lanes.list) else { return };
+    let tmp = p.with_extension("json.tmp");
+    if std::fs::write(&tmp, t).is_ok() {
+        let _ = std::fs::rename(&tmp, &p);
+    }
+}
+
+/// Something shown changed: save, repaint the panel, tell state subscribers.
+fn changed(app: &mut App) {
+    save(app);
+    if crate::card::is_open(app) {
+        crate::card::refresh(app);
+    }
+    crate::state::touch(app);
+}
+
+fn lane_mut(app: &mut App, id: u64) -> Option<&mut Lane> {
+    app.core.lanes.list.iter_mut().find(|l| l.id == id)
+}
+
+/// Starts a lane for `task` in `dir` (None: the default place). Returns what happened.
+pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<PlaceKind>, dry: bool) -> Result<String, String> {
+    load(app);
+    let task = task.trim();
+    if task.is_empty() {
+        return Err("the task is empty".into());
+    }
+    let place = match dir {
+        Some(d) => {
+            let d = if d.is_absolute() { d } else { crate::wsdir::expand(&d.to_string_lossy()) };
+            let kind = kind.unwrap_or(if d.is_dir() { PlaceKind::Project } else { PlaceKind::NewProject });
+            Place { dir: d, kind, why: "" }
+        }
+        None => places_for(app, task).into_iter().next().ok_or("no place for the task")?,
+    };
+    if place.dir.parent().is_none() || Some(&place.dir) == home().as_ref() {
+        return Err(format!("not a folder for a lane: {}", place.dir.display()));
+    }
+    if app.core.lanes.list.len() >= max(app) {
+        return Err(format!("{} lanes are open (at most {}): close a finished one first", app.core.lanes.list.len(), max(app)));
+    }
+    let name = place.name();
+    let waits = holder(app, &place.dir).map(|l| l.name());
+    let effect = match &waits {
+        Some(w) => format!("agent lane {name} queued behind the running lane in {w}"),
+        None => format!("agent lane started in {name}"),
+    };
+    if dry {
+        return Ok(format!("would: {effect}"));
+    }
+    app.core.lanes.next += 1;
+    let id = app.core.lanes.next;
+    let now = now_ms();
+    app.core.lanes.list.push(Lane {
+        id,
+        task: task.to_string(),
+        dir: place.dir,
+        kind: place.kind,
+        phase: Phase::Queued,
+        created: now,
+        since: now,
+        session_id: String::new(),
+        tokens: 0,
+        cost: 0.0,
+        activity: None,
+        last: String::new(),
+        error: String::new(),
+        ask: None,
+        clients: Vec::new(),
+        run: None,
+    });
+    pump(app);
+    changed(app);
+    match app.core.lanes.list.iter().find(|l| l.id == id) {
+        Some(l) if l.phase == Phase::Failed => Err(format!("agent lane {name}: {}", l.error)),
+        _ => Ok(effect),
+    }
+}
+
+/// Starts the queued lanes whose folder is free (oldest first).
+fn pump(app: &mut App) {
+    let ids: Vec<u64> = app.core.lanes.list.iter().filter(|l| l.phase == Phase::Queued).map(|l| l.id).collect();
+    for id in ids {
+        let Some(dir) = app.core.lanes.list.iter().find(|l| l.id == id).map(|l| l.dir.clone()) else { continue };
+        if holder(app, &dir).is_some() {
+            continue;
+        }
+        let first = app.core.lanes.list.iter().find(|l| l.id == id).map(|l| l.task.clone()).unwrap_or_default();
+        if let Err(e) = launch(app, id, None, &first)
+            && let Some(l) = lane_mut(app, id)
+        {
+            l.phase = Phase::Failed;
+            l.error = e;
+            l.since = now_ms();
+        }
+    }
+}
+
+/// Makes the folder of a new project or task.
+fn prepare(dir: &Path, kind: PlaceKind) -> Result<(), String> {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    if kind == PlaceKind::NewProject {
+        let ok = crate::spawn::command("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !ok {
+            eprintln!("luneod: lanes: git init failed in {}", dir.display());
+        }
+    }
+    Ok(())
+}
+
+/// The Claude Code program (`LUNEO_LANE_CLAUDE` for tests with a fake).
+fn claude_bin() -> PathBuf {
+    match std::env::var_os("LUNEO_LANE_CLAUDE").filter(|v| !v.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => crate::ai::claude::find_command("claude"),
+    }
+}
+
+/// Starts the lane's process and sends `msg`; `resume`: Claude Code's session to continue.
+fn launch(app: &mut App, id: u64, resume: Option<String>, msg: &str) -> Result<(), String> {
+    let (dir, kind) = {
+        let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or("no such lane")?;
+        (l.dir.clone(), l.kind)
+    };
+    prepare(&dir, kind)?;
+    let mcp = json!({ "mcpServers": { "luneo": {
+        "type": "stdio",
+        "command": crate::ai::claude::luneo_bin(),
+        "args": ["mcp", "--scope", "testmonitor"],
+    }}});
+    let mut cmd = crate::spawn::command(claude_bin());
+    cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
+        .args(["--mcp-config", &mcp.to_string()])
+        .args(["--permission-mode", "default", "--permission-prompt-tool", "stdio"])
+        .args(["--append-system-prompt", PROMPT]);
+    if let Some(r) = &resume {
+        cmd.args(["--resume", r]);
+    }
+    cmd.current_dir(&dir);
+    // A luneod started from inside a Claude Code session must not look like a nested one.
+    cmd.env_remove("CLAUDECODE").env_remove("CLAUDE_CODE_ENTRYPOINT");
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+    let mut child = cmd.spawn().map_err(|e| format!("can't start Claude Code ({}): {e}", cmd.get_program().display()))?;
+    let mut stdin = child.stdin.take().expect("piped");
+    let stdout = child.stdout.take().expect("piped");
+    // SAFETY: fcntl on a pipe fd we own.
+    unsafe {
+        let fd = stdout.as_raw_fd();
+        libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK);
+    }
+    let line = json!({ "type": "user", "message": { "role": "user", "content": msg } });
+    if let Err(e) = writeln!(stdin, "{line}").and_then(|_| stdin.flush()) {
+        // SAFETY: kill(2) on the child's own process group.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM) };
+        let _ = crate::spawn::watch(app, child, None);
+        return Err(format!("Claude Code: {e}"));
+    }
+    app.core.lanes.seq += 1;
+    let seq = app.core.lanes.seq;
+    let mut buf: Vec<u8> = Vec::new();
+    let token = app
+        .handle()
+        .insert_source(Generic::new(stdout, Interest::READ, Mode::Level), move |_, out: &mut calloop::generic::NoIoDrop<ChildStdout>, app: &mut App| {
+            // SAFETY: reading does not drop the fd.
+            let out = unsafe { out.get_mut() };
+            Ok(readable(app, id, seq, out, &mut buf))
+        })
+        .map_err(|e| e.to_string())?;
+    let proc = crate::procid::Proc::of(child.id() as i32);
+    let l = lane_mut(app, id).ok_or("no such lane")?;
+    l.run = Some(Run { child, stdin: Some(stdin), token: Some(token), proc, seq, result: false });
+    l.phase = Phase::Working;
+    l.since = now_ms();
+    l.activity = None;
+    l.error.clear();
+    Ok(())
+}
+
+fn readable(app: &mut App, id: u64, seq: u64, out: &mut ChildStdout, buf: &mut Vec<u8>) -> PostAction {
+    let mut chunk = [0u8; 16384];
+    let mut eof = false;
+    loop {
+        match out.read(&mut chunk) {
+            Ok(0) => {
+                eof = true;
+                break;
+            }
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => {
+                eof = true;
+                break;
+            }
+        }
+    }
+    while let Some(nl) = buf.iter().position(|&b| b == b'\n') {
+        let line: Vec<u8> = buf.drain(..=nl).collect();
+        if let Ok(v) = serde_json::from_slice::<Json>(&line[..nl]) {
+            message(app, id, seq, v);
+        }
+    }
+    if eof {
+        ended(app, id, seq);
+        return PostAction::Remove;
+    }
+    PostAction::Continue
+}
+
+/// The lane `id` while its process is run `seq`.
+fn live(app: &mut App, id: u64, seq: u64) -> Option<&mut Lane> {
+    lane_mut(app, id).filter(|l| l.run.as_ref().is_some_and(|r| r.seq == seq))
+}
+
+fn control_reply(l: &mut Lane, request_id: &str, response: Json) {
+    let line = json!({ "type": "control_response", "response": { "subtype": "success", "request_id": request_id, "response": response } });
+    if let Some(stdin) = l.run.as_mut().and_then(|r| r.stdin.as_mut())
+        && let Err(e) = writeln!(stdin, "{line}").and_then(|_| stdin.flush())
+    {
+        eprintln!("luneod: lanes: {e}");
+    }
+}
+
+fn message(app: &mut App, id: u64, seq: u64, v: Json) {
+    if std::env::var_os("LUNEO_AI_DEBUG").is_some() {
+        eprintln!("luneod: lane {id}: {v}");
+    }
+    let Some(l) = live(app, id, seq) else { return };
+    match v["type"].as_str().unwrap_or("") {
+        "system" if v["subtype"] == "init" => {
+            if let Some(s) = v["session_id"].as_str() {
+                l.session_id = s.to_string();
+            }
+            save(app);
+        }
+        "assistant" => {
+            for b in v["message"]["content"].as_array().into_iter().flatten() {
+                match b["type"].as_str() {
+                    Some("tool_use") => {
+                        let name = b["name"].as_str().unwrap_or("");
+                        l.activity = Some((crate::agents::short_tool(name), crate::agents::tool_target(name, &b["input"])));
+                    }
+                    Some("text") => {
+                        let t = b["text"].as_str().unwrap_or("").trim();
+                        if !t.is_empty() {
+                            l.last = crate::agents::first_lines(t, 600);
+                            l.activity = None;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            changed(app);
+        }
+        "user" => {
+            // Tool results: the step is over.
+            if v["message"]["content"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "tool_result")) {
+                l.activity = None;
+                changed(app);
+            }
+        }
+        "control_request" => {
+            let rid = v["request_id"].as_str().unwrap_or("").to_string();
+            let r = &v["request"];
+            if r["subtype"] != "can_use_tool" {
+                control_reply(l, &rid, json!({}));
+                return;
+            }
+            let tool = r["tool_name"].as_str().unwrap_or("").to_string();
+            let input = r["input"].clone();
+            // luneo's own tools are decided in luneod (scope testmonitor, questions for more).
+            if tool.starts_with("mcp__luneo__") {
+                control_reply(l, &rid, json!({ "behavior": "allow", "updatedInput": input }));
+                return;
+            }
+            let target = crate::agents::tool_target(&tool, &input);
+            let exact = match tool.as_str() {
+                "Bash" => input["command"].as_str().unwrap_or("").to_string(),
+                "Edit" | "Write" => input["file_path"].as_str().map(|p| crate::wsdir::tilde(Path::new(p))).unwrap_or_default(),
+                "WebFetch" => input["url"].as_str().unwrap_or("").to_string(),
+                _ => String::new(),
+            };
+            let exact = if exact == target { String::new() } else { crate::agents::first_lines(&exact, 600) };
+            // A newer question replaces an older one (Claude Code asks one at a time).
+            if let Some(old) = l.ask.take() {
+                control_reply(l, &old.request_id, json!({ "behavior": "deny", "message": "superseded" }));
+            }
+            l.ask = Some(Ask { request_id: rid, input, tool: crate::agents::short_tool(&tool), target, exact });
+            l.phase = Phase::NeedsYou;
+            l.since = now_ms();
+            let title = format!("{} needs you", l.name());
+            let body = format!("{}: {}", l.ask.as_ref().map(|a| a.tool.clone()).unwrap_or_default(), l.ask.as_ref().map(|a| a.target.clone()).unwrap_or_default());
+            if app.core.config.agents.toast_waiting {
+                toast(app, id, title, body);
+            }
+            changed(app);
+        }
+        "result" => {
+            if let Some(s) = v["session_id"].as_str() {
+                l.session_id = s.to_string();
+            }
+            let u = &v["usage"];
+            let n = |k: &str| u[k].as_u64().unwrap_or(0);
+            l.tokens += n("input_tokens") + n("output_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens");
+            l.cost += v["total_cost_usd"].as_f64().unwrap_or(0.0);
+            let text = v["result"].as_str().unwrap_or("").trim().to_string();
+            if !text.is_empty() {
+                l.last = crate::agents::first_lines(&text, 600);
+            }
+            let failed = v["is_error"] == true;
+            if failed {
+                let errs: Vec<&str> = v["errors"].as_array().into_iter().flatten().filter_map(Json::as_str).collect();
+                l.error = if errs.is_empty() { if text.is_empty() { "Claude Code failed".into() } else { text.clone() } } else { errs.join("; ") };
+            }
+            l.phase = if failed { Phase::Failed } else { Phase::Done };
+            l.since = now_ms();
+            l.activity = None;
+            l.ask = None;
+            if let Some(r) = l.run.as_mut() {
+                r.result = true;
+                // The process ends once its input closes; a follow-up resumes the session.
+                r.stdin = None;
+            }
+            let (title, body) = (format!("{} {}", l.name(), if failed { "failed" } else { "is done" }), crate::agents::first_lines(&l.last, 160));
+            if app.core.config.agents.toast_done {
+                toast(app, id, title, body);
+            }
+            changed(app);
+            pump(app);
+        }
+        _ => {}
+    }
+}
+
+/// The process' output closed: reap it; without a result the lane failed (or was stopped).
+fn ended(app: &mut App, id: u64, seq: u64) {
+    let Some(l) = live(app, id, seq) else { return };
+    let Some(mut r) = l.run.take() else { return };
+    r.token = None; // the source removes itself
+    r.stdin = None;
+    if !r.result && l.phase != Phase::Interrupted {
+        l.phase = Phase::Failed;
+        l.since = now_ms();
+        if l.error.is_empty() {
+            l.error = "Claude Code ended without a result".into();
+        }
+    }
+    l.ask = None;
+    l.activity = None;
+    l.clients.clear();
+    let _ = crate::spawn::watch(app, r.child, None);
+    changed(app);
+    pump(app);
+}
+
+fn end_run(app: &mut App, mut r: Run) {
+    r.stdin = None;
+    if let Some(t) = r.token.take() {
+        app.handle().remove(t);
+    }
+    // SAFETY: kill(2) on the child's process group (it is its own group leader).
+    unsafe {
+        libc::kill(-(r.child.id() as i32), libc::SIGTERM);
+    }
+    let _ = crate::spawn::watch(app, r.child, None);
+}
+
+/// Stops a lane's process (it can be resumed); a queued lane leaves the queue.
+pub fn stop(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
+    let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
+    let name = l.name();
+    if l.phase == Phase::Queued {
+        return close(app, id, dry);
+    }
+    if l.run.is_none() {
+        return Err(format!("lane {name} isn't running"));
+    }
+    if dry {
+        return Ok(format!("would stop lane {name}"));
+    }
+    let l = lane_mut(app, id).expect("found");
+    let run = l.run.take();
+    l.phase = Phase::Interrupted;
+    l.since = now_ms();
+    l.ask = None;
+    l.activity = None;
+    l.clients.clear();
+    if let Some(r) = run {
+        end_run(app, r);
+    }
+    changed(app);
+    pump(app);
+    Ok(format!("stopped lane {name}"))
+}
+
+/// Removes a lane (its process ends; Claude Code's session stays resumable there).
+pub fn close(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
+    let i = app.core.lanes.list.iter().position(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
+    let name = app.core.lanes.list[i].name();
+    if dry {
+        return Ok(format!("would close lane {name}"));
+    }
+    let mut l = app.core.lanes.list.remove(i);
+    if let Some(r) = l.run.take() {
+        end_run(app, r);
+    }
+    app.core.items.remove(&item_id(id));
+    changed(app);
+    pump(app);
+    Ok(format!("closed lane {name}"))
+}
+
+/// Continues an interrupted, failed or finished lane with `text` (default: carry on).
+pub fn resume(app: &mut App, id: u64, text: Option<&str>, dry: bool) -> Result<String, String> {
+    let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
+    let name = l.name();
+    if l.run.is_some() || l.phase == Phase::Queued {
+        return Err(format!("lane {name} is {}", l.phase.label()));
+    }
+    if let Some(h) = holder(app, &l.dir) {
+        return Err(format!("{} works in this folder now", h.name()));
+    }
+    if dry {
+        return Ok(format!("would resume lane {name}"));
+    }
+    let sid = Some(l.session_id.clone()).filter(|s| !s.is_empty());
+    let msg = text.map(str::trim).filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| match sid {
+        Some(_) => "You were interrupted. Continue the task where you stopped.".into(),
+        None => l.task.clone(),
+    });
+    launch(app, id, sid, &msg)?;
+    changed(app);
+    Ok(format!("resumed lane {name}"))
+}
+
+/// Answers the lane's open permission question.
+pub fn answer(app: &mut App, id: u64, allow: bool, dry: bool) -> Result<String, String> {
+    let l = lane_mut(app, id).ok_or_else(|| format!("no lane {id}"))?;
+    let name = l.name();
+    let a = l.ask.clone().ok_or_else(|| format!("lane {name} has no open question"))?;
+    let effect = format!("{} {name}: {} {}", if allow { "allowed" } else { "denied" }, a.tool, a.target);
+    if dry {
+        return Ok(effect);
+    }
+    l.ask = None;
+    let r = if allow {
+        json!({ "behavior": "allow", "updatedInput": a.input })
+    } else {
+        json!({ "behavior": "deny", "message": "The user denied this in luneo's panel." })
+    };
+    control_reply(l, &a.request_id, r);
+    l.phase = Phase::Working;
+    l.since = now_ms();
+    app.core.items.remove(&item_id(id));
+    changed(app);
+    Ok(effect)
+}
+
+fn item_id(id: u64) -> String {
+    format!("lane:{id}")
+}
+
+fn toast(app: &mut App, id: u64, title: String, body: String) {
+    let item = Item {
+        id: item_id(id),
+        kind: Kind::Notice,
+        source: "agents".into(),
+        title,
+        body,
+        urgency: Urgency::Normal,
+        target: None,
+        action: None,
+        dismissable: true,
+        created: 0,
+        read: false,
+        opened: false,
+        added: None,
+        notif: None,
+    };
+    app.core.items.remove(&item.id);
+    crate::status::add_item(app, item);
+    if app.core.config.agents.sound
+        && app.core.config.notify.sound
+        && !crate::games::quiet(app)
+        && let Some(p) = crate::notify::bundled("notify")
+    {
+        crate::notify::play_file(app, &p);
+    }
+}
+
+/// The processes of running lanes with their lane id (MCP: their luneo connections).
+pub fn runs(app: &App) -> Vec<(crate::procid::Proc, u64)> {
+    app.core.lanes.list.iter().filter_map(|l| Some((l.run.as_ref()?.proc?, l.id))).collect()
+}
+
+/// A luneo MCP connection of lane `id`'s process: noted, granted scope testmonitor (the user
+/// started the lane from the palette for exactly that).
+pub fn connected(app: &mut App, client: u64, id: u64) {
+    let Some(l) = lane_mut(app, id) else { return };
+    if !l.clients.contains(&client) {
+        l.clients.push(client);
+    }
+    let agent = format!("lane {}", l.name());
+    if !app.cap.agent.granted(client) && !app.cap.agent.revoked.contains(&client) {
+        let pid = crate::ipc::peer_agent_pid(app, client);
+        app.cap.agent.grant(client, agent, crate::ai::scope::Scope::TestMonitor, pid);
+        crate::capture::control::sync(app);
+    }
+}
+
+/// The test monitor a lane's connection holds.
+pub fn monitor(app: &App, l: &Lane) -> Option<String> {
+    l.clients.iter().find_map(|c| crate::capture::testmon::of_client(app, *c)).map(|m| m.name.clone())
+}
+
+/// For introspection and desktop:agents.
+pub fn state(app: &App) -> Json {
+    let lanes: Vec<Json> = app
+        .core
+        .lanes
+        .list
+        .iter()
+        .map(|l| {
+            json!({
+                "id": l.id,
+                "name": l.name(),
+                "task": l.task,
+                "dir": crate::wsdir::tilde(&l.dir),
+                "kind": l.kind,
+                "phase": l.phase,
+                "since": l.since,
+                "session_id": l.session_id,
+                "pid": l.pid(),
+                "tokens": l.tokens,
+                "cost_usd": (l.cost * 100.0).round() / 100.0,
+                "activity": l.activity.as_ref().map(|(t, w)| format!("{t} {w}")),
+                "ask": l.ask.as_ref().map(|a| json!({ "tool": a.tool, "target": a.target, "exact": a.exact })),
+                "last": l.last,
+                "error": l.error,
+                "test_monitor": monitor(app, l),
+                "clients": l.clients,
+            })
+        })
+        .collect();
+    json!({ "max": max(app), "list": lanes })
+}
+
+// ---- panel ---------------------------------------------------------------------------------------
+
+/// Buttons on a lane's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Btn {
+    Allow,
+    Deny,
+    Stop,
+    Resume,
+    Close,
+}
+
+impl Btn {
+    pub fn label(self) -> &'static str {
+        match self {
+            Btn::Allow => "Allow",
+            Btn::Deny => "Deny",
+            Btn::Stop => "Stop",
+            Btn::Resume => "Resume",
+            Btn::Close => "Close",
+        }
+    }
+}
+
+pub fn buttons(l: &Lane) -> Vec<Btn> {
+    match l.phase {
+        Phase::NeedsYou if l.ask.is_some() => vec![Btn::Allow, Btn::Deny, Btn::Stop],
+        Phase::Working | Phase::NeedsYou => vec![Btn::Stop],
+        Phase::Queued => vec![Btn::Close],
+        Phase::Done => vec![Btn::Close],
+        Phase::Failed | Phase::Interrupted => vec![Btn::Resume, Btn::Close],
+    }
+}
+
+/// A card button (click).
+pub fn press(app: &mut App, id: u64, b: Btn) {
+    let r = match b {
+        // A click right after an agent's input is the agent's: it never approves a question.
+        Btn::Allow if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
+        Btn::Allow => answer(app, id, true, false),
+        Btn::Deny => answer(app, id, false, false),
+        Btn::Stop => stop(app, id, false),
+        Btn::Resume => resume(app, id, None, false),
+        Btn::Close => close(app, id, false),
+    };
+    match r {
+        Ok(e) => crate::palette::set_note(app, &e, false),
+        Err(e) => crate::palette::set_note(app, &e, true),
+    }
+}
+
+/// Height of a lane card.
+pub const CARD: f32 = 84.0;
+const GAP: f32 = 6.0;
+const THUMB_W: f32 = 112.0;
+const BTN_H: f32 = 20.0;
+
+/// Height the lanes take in the agents column.
+pub fn height(app: &App) -> f32 {
+    let n = app.core.lanes.list.len();
+    n as f32 * (CARD + GAP)
+}
+
+fn ago(ms: u64) -> String {
+    let s = now_ms().saturating_sub(ms) / 1000;
+    match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{} min", s / 60),
+        _ => format!("{} h", s / 3600),
+    }
+}
+
+fn tokens(n: u64) -> String {
+    match n {
+        0..1000 => n.to_string(),
+        1000..1_000_000 => format!("{} k", n / 1000),
+        _ => format!("{:.1} M", n as f64 / 1e6),
+    }
+}
+
+/// Paints the lane cards at (x, y, w); returns the height used.
+#[allow(clippy::too_many_arguments)]
+pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+    let list = &app.core.lanes.list;
+    if list.is_empty() {
+        return 0.0;
+    }
+    let sf = panel::ui(t, t.fs_small, false);
+    let mf = panel::num(t, t.fs_small, false);
+    let mut ry = y;
+    for l in list {
+        let (bx, bw) = (x + t.pad * 0.5, w - t.pad);
+        let rad = (t.radius * 0.6).min(8.0);
+        hits.push(bx, ry, bw, CARD, Hit::Lane(l.id));
+        let needs = l.phase == Phase::NeedsYou;
+        c.rrect(bx, ry, bw, CARD, rad, t.surface_2);
+        c.border(bx, ry, bw, CARD, rad, 1.0, if needs { t.warn } else { t.line });
+        // The test monitor's place (its live picture comes with step 2).
+        let (tx0, ty0, th) = (bx + 8.0, ry + 8.0, CARD - 16.0);
+        c.rrect(tx0, ty0, THUMB_W, th, 5.0, Rgba(11, 11, 11, 255));
+        c.border(tx0, ty0, THUMB_W, th, 5.0, 1.0, t.line_strong);
+        let mon = monitor(app, l);
+        let lbl = mon.as_deref().map(|m| m.trim_start_matches("LUNEO-")).unwrap_or("no monitor");
+        let lw = c.measure(lbl, mf);
+        c.text(tx0 + (THUMB_W - lw) / 2.0, ty0 + th / 2.0, lbl, mf, if mon.is_some() { t.muted } else { t.faint });
+        let tx = tx0 + THUMB_W + 12.0;
+        let right_x = bx + bw - 10.0;
+        let col = match l.phase {
+            Phase::NeedsYou | Phase::Failed => t.warn,
+            Phase::Working => t.accent,
+            Phase::Done => Rgba(127, 176, 105, 255),
+            Phase::Queued | Phase::Interrupted => t.muted,
+        };
+        // Line 1: project, task, state.
+        let cy = ry + 18.0;
+        let st = format!("{} · {}", l.phase.label(), ago(l.since));
+        let sw = c.measure(&st, mf);
+        c.text(right_x - sw, cy, &st, mf, col);
+        let pf = panel::ui(t, t.fs_body + 2.0, true);
+        let room = right_x - sw - 12.0 - tx;
+        let proj = panel::fit(c, &l.name(), pf, room * 0.5);
+        let pw = c.text(tx, cy, &proj, pf, t.accent);
+        let task = panel::fit(c, &l.task, sf, room - pw - 10.0);
+        c.text(tx + pw + 10.0, cy, &task, sf, t.text);
+        // Line 2: the question, the step, the answer or the error.
+        let ly = cy + 22.0;
+        let avail = right_x - tx;
+        let tf = panel::ui(t, t.fs_small, true);
+        match (&l.ask, &l.activity) {
+            (Some(a), _) => {
+                let aw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
+                let what = if a.exact.is_empty() { a.target.clone() } else { a.exact.split_whitespace().collect::<Vec<_>>().join(" ") };
+                let f = panel::fit(c, &what, mf, avail - aw - 8.0);
+                c.text(tx + aw + 8.0, ly, &f, mf, t.text);
+            }
+            (None, Some((tool, target))) => {
+                let aw = c.text(tx, ly, tool, tf, t.accent);
+                let f = panel::fit(c, target, sf, avail - aw - 8.0);
+                c.text(tx + aw + 8.0, ly, &f, sf, t.text);
+            }
+            (None, None) => {
+                let (txt, tc) = match l.phase {
+                    Phase::Failed => (l.error.clone(), t.warn),
+                    Phase::Queued => (
+                        holder(app, &l.dir).map(|h| format!("waits until lane {} is done", h.name())).unwrap_or_else(|| "waits".into()),
+                        t.muted,
+                    ),
+                    Phase::Working if l.last.is_empty() => ("thinking …".into(), t.muted),
+                    _ => (l.last.split_whitespace().collect::<Vec<_>>().join(" "), t.muted),
+                };
+                let f = panel::fit(c, &txt, sf, avail);
+                c.text(tx, ly, &f, sf, tc);
+            }
+        }
+        // Line 3: scope, tokens and cost, age; the buttons on the right.
+        let l3 = ly + 22.0;
+        let chip = "test monitor";
+        let cw = c.measure(chip, mf) + 12.0;
+        c.border(tx, l3 - 9.0, cw, 18.0, 4.0, 1.0, t.line_strong);
+        c.text(tx + 6.0, l3, chip, mf, t.muted);
+        let info = format!("{} · ${:.2} · {} min", tokens(l.tokens), l.cost, now_ms().saturating_sub(l.created) / 60_000);
+        c.text(tx + cw + 10.0, l3, &info, mf, t.faint);
+        let bf = panel::ui(t, t.fs_small, false);
+        let btns = buttons(l);
+        let widths: Vec<f32> = btns.iter().map(|b| c.measure(b.label(), bf) + 16.0).collect();
+        let mut bx3 = right_x - widths.iter().sum::<f32>() - 5.0 * (btns.len() as f32 - 1.0);
+        let byy = l3 - BTN_H / 2.0;
+        for (k, b) in btns.iter().enumerate() {
+            let lw = widths[k];
+            let primary = *b == Btn::Allow;
+            c.rrect(bx3, byy, lw, BTN_H, t.radius.min(4.0), t.surface);
+            c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, if primary { t.accent } else { t.line_strong });
+            c.text(bx3 + 8.0, l3, b.label(), bf, if primary { t.accent } else { t.text });
+            hits.push(bx3, byy, lw, BTN_H, Hit::LaneBtn(l.id, *b));
+            bx3 += lw + 5.0;
+        }
+        ry += CARD + GAP;
+    }
+    ry - y
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ps(task: &str, bound: Option<&str>) -> Vec<(String, PlaceKind)> {
+        let projects: Vec<String> = ["luneo", "luneo-beam", "spark-gateway"].iter().map(|s| s.to_string()).collect();
+        places(task, Path::new("/home/user/projects"), Path::new("/home/user/tasks"), &projects, bound.map(Path::new), "2026-12-19")
+            .into_iter()
+            .map(|p| (p.dir.display().to_string(), p.kind))
+            .collect()
+    }
+
+    #[test]
+    fn named_project_first_longest_name_wins() {
+        let v = ps("Empfangsring in luneo-beam fixen", None);
+        assert_eq!(v[0], ("/home/user/projects/luneo-beam".into(), PlaceKind::Project));
+        let v = ps("Fehlermeldungen im Druckdialog von luneo prüfen", None);
+        assert_eq!(v[0], ("/home/user/projects/luneo".into(), PlaceKind::Project));
+        assert_eq!(v[1], ("/home/user/tasks/2026-12-19-fehlermeldungen-im-druckdialog-von".into(), PlaceKind::Task));
+        assert_eq!(v[2].1, PlaceKind::NewProject);
+        // "luneod" is no project name.
+        assert_eq!(ps("luneod logs ansehen", None)[0].1, PlaceKind::Task);
+    }
+
+    #[test]
+    fn focused_workspace_then_task() {
+        let v = ps("README kürzen", Some("/home/user/projects/spark-gateway"));
+        assert_eq!(v[0], ("/home/user/projects/spark-gateway".into(), PlaceKind::Project));
+        assert_eq!(v[1].1, PlaceKind::Task);
+        let v = ps("Wetter-Widget für den Desktop bauen", None);
+        assert_eq!(v[0], ("/home/user/tasks/2026-12-19-wetter-widget-fuer-den-desktop".into(), PlaceKind::Task));
+    }
+
+    #[test]
+    fn new_project() {
+        let v = ps("new project wetterstation: ein Widget bauen", None);
+        assert_eq!(v[0], ("/home/user/projects/wetterstation".into(), PlaceKind::NewProject));
+        assert_eq!(v.iter().filter(|p| p.1 == PlaceKind::NewProject).count(), 1);
+        // An existing one is just the project.
+        assert_eq!(ps("neues Projekt luneo", None)[0], ("/home/user/projects/luneo".into(), PlaceKind::Project));
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("Größe ändern!", 4), "groesse-aendern");
+        assert_eq!(slug("  ", 3), "task");
+        assert_eq!(slug("a b c d e", 3), "a-b-c");
+        let p = Place { dir: PathBuf::from("/home/user/tasks/2026-12-19-weather-widget"), kind: PlaceKind::Task, why: "" };
+        assert_eq!(p.name(), "tasks/weather-widget");
+    }
+}

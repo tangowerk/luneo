@@ -26,6 +26,11 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
     ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),
+    ("lane_start", "the user starts agent lanes (B-196); agents don't start other agents"),
+    ("lane_stop", "the user's control over agent lanes"),
+    ("lane_close", "the user's control over agent lanes"),
+    ("lane_resume", "the user's control over agent lanes"),
+    ("lane_answer", "only the user answers an agent lane's permission questions"),
 ];
 
 /// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
