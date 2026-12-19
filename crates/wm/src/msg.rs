@@ -28,30 +28,31 @@ use client::luneo_wm_v1::{self, LuneoWmV1};
 
 const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
 
-  state                 workspaces, windows, focus, cameras as JSON (default)
+  state                 views (as workspaces), apps, windows, focus, cameras as JSON (default)
   watch                 print every event as a JSON line
-  focus ID | close ID   focus / close a window
-  move ID NAME          put a window on the workspace of that name (else the lowest free one)
-  move-to ID WS [follow]  put a window on workspace WS (id; ID 0: the focused one)
-  show WS               show workspace WS (id) on its monitor
-  name WS NAME          name a workspace ('' takes the name away)
-  go l|r|u|d|next|prev|cycle|cycle_prev|1-9
-  swap l|r|u|d|master   move the focused window one place / make it the master
-  map 0|1|2             close / open / toggle the map
+  focus ID | close ID   focus (a hidden app: shown on the active monitor) / close a window
+  show-app ID [OUTPUT] [beside]  show an app on OUTPUT ('' or none: the active monitor), beside:
+                        as the second app of a dual view
+  dual 0|1|2            dual view off / on / toggle on the active monitor
+  app-key ID KEY        an app's identity (it takes that identity's place)
+  place ID N            move an app to place N
+  move-to ID VIEW [follow]  show an app in VIEW (a workspace id of state; ID 0: the focused one)
+  show VIEW             focus VIEW's monitor
+  go l|r|next|prev|last|cycle|cycle_prev|1-9   the other half / the next app / place N
+  swap l|r              a dual view's halves change sides
   latency               the latency counters (B-197) as JSON
   float ID 0|1|2        window back into the tiling / floating / toggle (ID 0: focused)
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
-  layout WS master|grid|dwindle|columns|next   a workspace's layout (WS 0: the active monitor's)
-  reset-layout WS       the workspace's dividers back to the default (WS 0: the active monitor's)
-  grow WIN DX DY        a tiled window's tile DX, DY px bigger (negative: smaller; WIN 0: the focused one)
+  reset-layout VIEW     a dual view's divider back to 50:50 (VIEW 0: the active monitor's)
+  grow WIN DX DY        a dual view's half DX px wider (negative: narrower; WIN 0: the focused one)
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (px of the screen layout: outputs side by side)
   rel DX DY [N]         relative motion like a mouse, N steps of DX DY (pointer constraints, games)
   click X Y [right|middle]  a click (default: left)
-  drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen|mid:map]
+  drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen]
                         press, move in steps, release (super: Super held; mid: toggle the
-                        focused window's floating/fullscreen or open the map halfway)
+                        focused window's floating/fullscreen halfway)
   scroll X Y DY         scroll at a point (DY > 0: down)
   key 'SUPER + W'       act as if the keys were pressed (luneo-wm's keys, bindings);
                         the key: an XKB keysym name or code:N (XKB keycode)
@@ -63,7 +64,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   disable-output NAME 1|0 [S]  turn an output off / back on for S seconds (the override ends
                         when this client goes; luneod's only, or any client in a debug test guest),
                         printing the events meanwhile
-  minimize ID 0|1|2     restore / minimize / toggle (ID 0: focused)
+  minimize ID 0|1|2     show / hide / toggle an app (ID 0: focused)
   geometry ID X Y W H   move and size a floating window (world px; W H 0 0: keep the size)
   where                 where the pointer is (query_pointer): output, screen layout, world
   zoom NAME|'' FACTOR    desktop zoom around the pointer (1: off; '': the pointer's output;
@@ -121,7 +122,7 @@ struct Window {
     floating: bool,
     fullscreen: bool,
     urgent: bool,
-    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game, 32 header, 64 pseudo fullscreen.
+    /// window_flags (v7): 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 game, 32 header, 64 pseudo fullscreen, 128 hidden (v28).
     flags: u32,
     /// window_handle (v16): what apps pass to the portals as its parent_window.
     handles: Vec<String>,
@@ -137,6 +138,8 @@ struct State {
     seat: Option<wl_seat::WlSeat>,
     workspaces: Vec<Workspace>,
     windows: Vec<Window>,
+    /// The app list in place order (v28 apps).
+    apps: Vec<u32>,
     focus: (u32, u32),
     camera: Option<(String, i32, i32, i32, i32)>,
     /// Every output's camera (W5), in the order they came (the active one is `camera`).
@@ -205,7 +208,7 @@ impl State {
             .iter()
             .map(|w| {
                 format!(
-                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"workspace\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"minimized\":{},\"handles\":[{}]}}",
+                    "{{\"id\":{},\"app_id\":{},\"title\":{},\"pid\":{},\"workspace\":{},\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"floating\":{},\"fullscreen\":{},\"urgent\":{},\"flags\":{},\"hidden\":{},\"handles\":[{}]}}",
                     w.id,
                     esc(&w.app_id),
                     esc(&w.title),
@@ -219,7 +222,7 @@ impl State {
                     w.fullscreen,
                     w.urgent,
                     w.flags,
-                    w.flags & 8 != 0,
+                    w.flags & 128 != 0,
                     w.handles.iter().map(|h| esc(h)).collect::<Vec<_>>().join(",")
                 )
             })
@@ -247,8 +250,9 @@ impl State {
             })
             .collect();
         format!(
-            "{{\"workspaces\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"cards\":[{}],\"outputs\":[{}]}}",
+            "{{\"workspaces\":[{}],\"apps\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"cards\":[{}],\"outputs\":[{}]}}",
             spaces.join(","),
+            self.apps.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
@@ -390,9 +394,11 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 esc(title)
             ),
             E::TestWindowClosed { id } => format!("{{\"event\":\"test_window_closed\",\"id\":{id}}}"),
+            E::Apps { windows } => format!("{{\"event\":\"apps\",\"windows\":{:?}}}", app_ids(windows)),
             E::Done => String::new(),
         };
         match event {
+            E::Apps { windows } => st.apps = app_ids(&windows),
             E::Latency { section, data } => st.latency.push((section, data)),
             E::Workspace { id, output, home, slot, name, layout, flags } => {
                 let w = Workspace { id, output, home, slot, name, layout, flags };
@@ -655,18 +661,19 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         },
         "focus" => wm.focus_window(num(a(1))?),
         "close" => wm.close_window(num(a(1))?),
-        "move" => wm.move_window(num(a(1))?, a(2).ok_or("missing workspace name")?.clone()),
         "move-to" => wm.move_window_to(num(a(1))?, num(a(2))?, a(3).is_some_and(|f| f == "follow") as u32),
         "show" => wm.show_workspace(num(a(1))?),
-        "name" => wm.name_workspace(num(a(1))?, a(2).ok_or("missing name")?.clone()),
         "grow" => wm.grow_window(num(a(1))?, num(a(2))?, num(a(3))?),
         "reset-layout" => wm.reset_layout(num(a(1))?),
         "go" => wm.go(a(1).ok_or("missing target")?.clone()),
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
         "map" => wm.map(num(a(1))?),
+        "show-app" => wm.show_app(num(a(1))?, a(2).cloned().unwrap_or_default(), a(3).is_some_and(|b| b == "beside") as u32),
+        "dual" => wm.set_dual(num(a(1))?),
+        "app-key" => wm.set_app_key(num(a(1))?, a(2).ok_or("missing key")?.clone()),
+        "place" => wm.move_place(num(a(1))?, num(a(2))?),
         "float" => wm.set_floating(num(a(1))?, num(a(2))?),
         "fullscreen" => wm.set_fullscreen(num(a(1))?, num(a(2))?),
-        "layout" => wm.set_layout(num(a(1))?, a(2).ok_or("missing layout")?.clone()),
         "bind-button" => wm.bind_button(num(a(1))?, num(a(2))?, num(a(3))?, a(4).ok_or("missing action")?.clone()),
         "mods" => wm.test_mods(num(a(1))?),
         "try-bind" => {
@@ -1002,4 +1009,9 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         println!("{}", st.json());
     }
     Ok(())
+}
+
+/// The apps event's window ids (4 bytes each, host order).
+fn app_ids(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect()
 }

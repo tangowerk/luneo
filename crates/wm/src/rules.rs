@@ -9,8 +9,6 @@ use luneo_wmconf::WmConfig;
 
 /// How long after placement a title change is matched again.
 pub const LATE: Duration = Duration::from_millis(1000);
-/// How long luneod's folder routing must not move a window a rule put on its workspace.
-pub const KEEP: Duration = Duration::from_millis(2000);
 
 /// What the matching rules say: the first enabled rule that sets an effect decides it.
 #[derive(Debug, Clone, Default, PartialEq)]

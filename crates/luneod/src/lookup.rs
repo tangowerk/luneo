@@ -185,9 +185,17 @@ pub fn builtin_group(layout: Option<&crate::keymap::Layout>) -> Group {
     };
     let mut rows = Vec::new();
     for b in luneo_wmconf::BUILTIN_BINDS.iter().filter(|b| !b.test_bed) {
-        if b.action.strip_prefix("go-").is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit())) {
+        let digit = |p: &str| b.action.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
+        if digit("go-") {
             if b.action == "go-1" {
-                rows.push(Row { name: "Go to workspace 1–9".into(), keys: vec!["Super".into(), "1…9".into()], combo: None, focus: false });
+                rows.push(Row { name: "App in place 1–9".into(), keys: vec!["Super".into(), "1…9".into()], combo: None, focus: false });
+            }
+            continue;
+        }
+        if digit("beside-") {
+            if b.action == "beside-1" {
+                let keys = vec!["Super".into(), "Shift".into(), "1…9".into()];
+                rows.push(Row { name: "App in place 1–9 beside the focused one".into(), keys, combo: None, focus: false });
             }
             continue;
         }
@@ -420,10 +428,11 @@ desc = "Bad mod"
         assert_eq!(g.name, "luneo-wm");
         let find = |n: &str| g.rows.iter().find(|r| r.name.contains(n));
         assert_eq!(find("Open a terminal").map(|r| r.keys.clone()), Some(vec!["Ctrl".into(), "Alt".into(), "Return".into()]));
-        assert!(find("Workspace 1").is_none(), "the numbered keys are one row");
-        assert_eq!(find("workspace 1–9").map(|r| r.keys.len()), Some(2));
+        assert!(find("App in place 1 beside").is_none(), "the numbered keys are one row");
+        assert_eq!(find("App in place 1–9").map(|r| r.keys.len()), Some(2));
+        assert_eq!(find("1–9 beside").map(|r| r.keys.len()), Some(3));
         assert!(find("test bed").is_none());
         assert!(g.rows.iter().all(|r| r.combo.is_none()));
-        assert!(find("map of all").is_some_and(|r| r.keys.last().is_some_and(|k| !k.is_empty())));
+        assert!(find("Dual view").is_some());
     }
 }

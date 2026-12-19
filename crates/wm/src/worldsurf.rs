@@ -66,12 +66,12 @@ impl WorldSurf {
 
 impl Wm {
     /// The height of a window's header, 0 none: it has one (set_header) and is tiled, maximized
-    /// or floated by the user; not fullscreen, minimized, a game or a dialog.
+    /// or a floating app; not fullscreen, hidden, a game or a dialog.
     pub fn header_full(&self, w: &crate::world::Win) -> i32 {
-        if !w.placed || w.fullscreen || w.minimized || w.game {
+        if !w.placed || w.fullscreen || w.hidden || w.game {
             return 0;
         }
-        if w.floating && self.ws.float_at(w.id).is_none() {
+        if w.floating && self.stage.float_at(w.id).is_none() {
             return 0;
         }
         self.world.surfs.iter().find_map(|s| match s.pos {

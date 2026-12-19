@@ -74,8 +74,8 @@ pub struct Bound {
 
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
-/// v26 latency counters, B-197; v27 grow_window and test windows, B-194).
-pub const VERSION: u32 = 27;
+/// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199).
+pub const VERSION: u32 = 28;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -104,12 +104,6 @@ pub fn changed(wm: &mut Wm) {
         wm.proto.scheduled = false;
         flush(wm);
     });
-}
-
-/// Someone can bring a minimized window back: luneod (or any client in a debug test guest with
-/// LUNEO_WM_WINDOWS_ANY=1). Without one, xdg minimize requests are ignored (A-10).
-pub fn restorer_bound(wm: &Wm) -> bool {
-    wm.proto.clients.iter().any(|c| c.luneod || crate::privileged::windows_any())
 }
 
 /// luneod is bound: it may set and end a desktop zoom (v9, A-12; a test client's zoom stays
@@ -160,51 +154,38 @@ pub fn bind_released(res: &LuneoWmV1, id: u32) {
     }
 }
 
-pub fn map_state(wm: &mut Wm, open: bool) {
-    // With its own done: no camera moves with the map any more to carry one (R4).
-    for c in &wm.proto.clients {
-        c.res.map_state(open as u32);
-        c.res.done();
-    }
-    changed(wm);
-}
-
-/// The map's cards (map_card, v20), then done.
-pub fn map_cards(wm: &mut Wm, cards: &[(String, u32, [i32; 4], u32)]) {
-    for c in &wm.proto.clients {
-        for (out, ws, r, f) in cards {
-            c.res.map_card(out.clone(), *ws, r[0], r[1], r[2], r[3], *f);
-        }
-        c.res.done();
-    }
-}
-
 /// What a workspace event says (proto.rs sends one when it changed).
 pub type WsSig = (u32, String, String, u32, String, &'static str, u32);
 
 /// workspace event flags.
-pub const WS_GUEST: u32 = 1;
 pub const WS_SHOWN: u32 = 2;
 pub const WS_ACTIVE: u32 = 4;
 
-/// Every workspace as its event says it.
+/// Every monitor's view as its workspace event says it (v28: slot 1, layout "stage" or "dual").
 fn ws_sig(wm: &Wm) -> Vec<WsSig> {
-    wm.ws
-        .list
+    wm.stage
+        .views
         .iter()
-        .map(|w| {
-            let screen = crate::screens::screen_of_ws(wm, w.id);
+        .map(|v| {
+            let screen = crate::screens::screen_of_ws(wm, v.id);
             let output = screen.map(|s| wm.screens[s].output.name()).unwrap_or_default();
-            let active = screen.is_some_and(|s| crate::screens::key_of(&wm.screens[s].output) == wm.active_key);
-            let mut flags = 0;
-            for (on, bit) in [(wm.ws.is_guest(w), WS_GUEST), (crate::screens::shown(wm, w.id), WS_SHOWN), (active, WS_ACTIVE)] {
-                if on {
-                    flags |= bit;
-                }
+            let active = v.home == wm.active_key;
+            let mut flags = WS_SHOWN;
+            if active {
+                flags |= WS_ACTIVE;
             }
-            (w.id, output, w.home.clone(), w.slot, w.name.clone(), w.layout.name(), flags)
+            (v.id, output, v.home.clone(), 1, String::new(), if v.dual() { "dual" } else { "stage" }, flags)
         })
         .collect()
+}
+
+/// The apps event: window ids in place order.
+fn send_apps(wm: &Wm, res: &LuneoWmV1) {
+    if res.version() < 28 {
+        return;
+    }
+    let bytes: Vec<u8> = wm.stage.apps.iter().flat_map(|a| a.win.to_ne_bytes()).collect();
+    res.apps(bytes);
 }
 
 fn send_ws(res: &LuneoWmV1, s: &WsSig) {
@@ -213,7 +194,7 @@ fn send_ws(res: &LuneoWmV1, s: &WsSig) {
 
 fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
-    let ws = wm.ws.id_of(id).unwrap_or(0);
+    let ws = if w.hidden { 0 } else { wm.view_of_win(id).unwrap_or(0) };
     res.window(id, w.app_id.clone(), w.title.clone(), w.pid, ws);
     res.window_state(id, w.floating as u32, w.fullscreen as u32);
     res.window_urgent(id, w.urgent as u32);
@@ -253,13 +234,14 @@ pub fn mods_held(wm: &mut Wm, mods: u32) {
 pub const FLAG_FLOATING: u32 = 1;
 pub const FLAG_FULLSCREEN: u32 = 2;
 pub const FLAG_MAXIMIZED: u32 = 4;
-pub const FLAG_MINIMIZED: u32 = 8;
 /// The window's content type says "game" (wp-content-type, W10b).
 pub const FLAG_GAME: u32 = 16;
 /// A header is shown above it (set_header, v19, R3).
 pub const FLAG_HEADER: u32 = 32;
 /// Pseudo fullscreen (set_pseudo_fullscreen, v21, P1).
 pub const FLAG_PSEUDO_FULLSCREEN: u32 = 64;
+/// Not shown (v28, B-199): a hidden app or a dialog of one (FLAG_MINIMIZED is no longer sent).
+pub const FLAG_HIDDEN: u32 = 128;
 
 fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
     let mut f = 0;
@@ -267,7 +249,7 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
         (w.floating, FLAG_FLOATING),
         (w.fullscreen, FLAG_FULLSCREEN),
         (w.maximized, FLAG_MAXIMIZED),
-        (w.minimized, FLAG_MINIMIZED),
+        (w.hidden, FLAG_HIDDEN),
         (w.game, FLAG_GAME),
         (wm.header_space(w) > 0, FLAG_HEADER),
         (w.pseudo_fs, FLAG_PSEUDO_FULLSCREEN),
@@ -283,12 +265,11 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
 fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
     let output = wm.output.as_ref().map(|o| o.name()).unwrap_or_default();
     let p = crate::screens::pointer_global(wm);
-    // As input does: the output's place in the space; on the map the point of the card under it.
+    // As input does: the output's place in the space.
     let at = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)).map(|g| g.loc.to_f64());
-    let world = match (wm.map.is_some(), at) {
-        (true, _) => crate::map::pointer_world(wm).unwrap_or_default(),
-        (false, Some(loc)) => wm.pointer_screen + loc,
-        (false, None) => wm.pointer_screen,
+    let world = match at {
+        Some(loc) => wm.pointer_screen + loc,
+        None => wm.pointer_screen,
     };
     res.pointer(output, p.x.round() as i32, p.y.round() as i32, world.x.round() as i32, world.y.round() as i32);
     res.done();
@@ -332,7 +313,9 @@ fn flush(wm: &mut Wm) {
     let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
     let outs = std::mem::take(&mut wm.outputs.dirty);
     let outs_gone = std::mem::take(&mut wm.outputs.removed);
+    let apps = std::mem::take(&mut wm.apps_dirty);
     if windows.is_empty()
+        && !apps
         && places.is_empty()
         && closed.is_empty()
         && removed.is_empty()
@@ -353,6 +336,9 @@ fn flush(wm: &mut Wm) {
         }
         for id in &windows {
             send_window(wm, &c.res, *id);
+        }
+        if apps {
+            send_apps(wm, &c.res);
         }
         for id in &places {
             send_place(wm, &c.res, *id);
@@ -393,9 +379,10 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
             send_window(wm, &res, w.id);
             send_place(wm, &res, w.id);
         }
+        send_apps(wm, &res);
         send_focus(wm, &res);
         send_camera(wm, &res);
-        res.map_state(wm.map.is_some() as u32);
+        res.map_state(0);
         for k in &wm.outputs.known {
             send_output(&res, k);
         }
@@ -444,13 +431,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::GetWorldSurface { id, surface } => crate::worldsurf::create(wm, id, surface, _init),
             R::FocusWindow { window } => {
                 // luneod's focus_window is the person's choice (palette, window list).
-                crate::activation::by_user(wm, |wm| {
-                    if wm.map.is_some() {
-                        crate::map::land(wm, Some(window));
-                    } else {
-                        wm.focus_id(window);
-                    }
-                });
+                crate::activation::by_user(wm, |wm| wm.focus_id(window));
             }
             R::CloseWindow { window } => {
                 if let Some(w) = wm.win(window) {
@@ -463,13 +444,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.grow_window(id, dx, dy);
             }
-            R::MoveWindow { window, workspace } => {
-                if wm.rule_keeps_ws(window) {
-                    eprintln!("luneo-wm: window {window} stays on its workspace (window rule), not moved to {workspace:?}");
-                } else {
-                    wm.move_to_named(window, &workspace);
-                }
-            }
+            // Workspaces by name are gone (v28): nothing to do.
+            R::MoveWindow { .. } => {}
             R::MoveWindowTo { window, workspace, follow } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.move_to_ws(id, workspace, follow != 0);
@@ -482,7 +458,13 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::Go { target } => wm.go(&target),
             R::Swap { dir } => wm.swap(&dir),
-            R::Map { state } => crate::map::request(wm, state),
+            R::Map { .. } => {}
+            R::ShowApp { window, output, beside } => {
+                crate::activation::by_user(wm, |wm| wm.show_app(window, Some(&output), beside != 0));
+            }
+            R::SetDual { state } => wm.set_dual(state),
+            R::SetAppKey { window, key } => wm.set_app_key(window, &key),
+            R::MovePlace { window, place } => wm.move_place(window, place),
             R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.
@@ -494,11 +476,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock, release });
                 }
             }
-            R::NameWorkspace { workspace, name } => {
-                if wm.ws.rename(workspace, &name) {
-                    changed(wm);
-                }
-            }
+            R::NameWorkspace { .. } => {}
             R::SetFloating { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_floating(id, state);
@@ -507,10 +485,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_fullscreen(id, state);
             }
-            R::SetLayout { workspace, layout } => {
-                let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
-                wm.set_layout(id, &layout);
-            }
+            R::SetLayout { .. } => {}
             R::TestMods { mods } => {
                 wm.test_mods = mods;
                 // Tests hold modifiers this way too (headers show their buttons while Super is held).
@@ -689,7 +664,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
     }
 
     fn destroyed(wm: &mut Wm, _client: smithay::reexports::wayland_server::backend::ClientId, resource: &LuneoWmV1, _: &()) {
-        let had_restorer = restorer_bound(wm);
         let had_zoomer = zoomer_bound(wm);
         wm.proto.clients.retain(|c| c.res.id() != resource.id());
         // Nobody left who could take a zoom back (luneod restarts, crashed): it ends (A-12).
@@ -697,17 +671,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             crate::zoom::reset(wm);
             // No luneod: the rescue terminal opens unless it comes back.
             crate::rescue::arm(wm);
-        }
-        // The last client that could restore minimized windows is gone (luneod restarts, crashed):
-        // they all come back, none stays out of reach (A-10).
-        if had_restorer && !restorer_bound(wm) {
-            let hidden: Vec<u32> = wm.wins.iter().filter(|w| w.minimized).map(|w| w.id).collect();
-            if !hidden.is_empty() {
-                eprintln!("luneo-wm: no luneod left: {} minimized window(s) restored", hidden.len());
-            }
-            for id in hidden {
-                wm.set_minimized(id, 0);
-            }
         }
         wm.held_binds.retain(|h| h.res.id() != resource.id());
         crate::keycap::cancel(wm, resource);

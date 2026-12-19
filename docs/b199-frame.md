@@ -2,7 +2,7 @@
 
 luneo is becoming the desktop (SPEC B-199): apps render inside luneo, framed by a status line on
 top and the app list on the left (mockup `mockups/b199-frame`, variant D). Step 1a draws that
-frame over today's tiling; step 1b replaces the workspaces with the stage.
+frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 
 ## What it shows
 - **Status line** (40 px, every monitor): clock and date (click: panel), agent lanes with their
@@ -11,11 +11,11 @@ frame over today's tiling; step 1b replaces the workspaces with the stage.
   Monitors narrower than 1600 logical px show volume, battery and notifications only, and the lanes
   as one icon.
 - **App list** (244 px, 170 px on narrow monitors): a search field (opens the panel) and every open
-  window as an app. The name is the app's identity: a terminal goes by the project folder it works
-  in, other apps by their desktop entry name; the window title is the small line below (the narrow
+  app in its place (luneo-wm's order). The name is the app's identity: a terminal goes by the
+  project folder it works in, other apps by their desktop entry name; the window title is the small line below (the narrow
   list shows it only when two apps share a name, or when an agent asks something: "needs you").
   Windows shown on this monitor are highlighted, the focused one with an accent bar. A click
-  focuses the window; the wheel scrolls the list.
+  shows the app on this monitor (step 1b); the wheel scrolls the list.
 - **App tiles**: every icon is reduced to a one-colour glyph in the icon's own accent colour on a
   dark tile of that colour (`images::Fit::Glyph`); without an icon a monogram in the same style.
 

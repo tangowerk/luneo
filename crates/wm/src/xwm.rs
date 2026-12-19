@@ -262,11 +262,11 @@ pub fn world_of(wm: &Wm, p: Point<i32, Logical>) -> Point<i32, Logical> {
     g.loc + (p - out.current_location())
 }
 
-/// A fullscreen X window keeps covering the monitor its workspace lies on, also while the camera
+/// A fullscreen X window keeps covering the monitor its view lies on, also while the camera
 /// looks elsewhere: Wine drops fullscreen when the window stops covering a monitor, and asks for
 /// it again at once (it still sizes itself to the monitor), so off screen the two fought (W10).
 fn fullscreen_desk(wm: &Wm, x: &X11Surface, r: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-    let ws = win_of(wm, x).and_then(|id| wm.ws.id_of(id));
+    let ws = win_of(wm, x).and_then(|id| wm.view_of_win(id));
     let out = ws.and_then(|i| crate::screens::screen_of_ws(wm, i)).and_then(|i| wm.screens.get(i));
     match out.map(|s| &s.output) {
         Some(o) if crate::screens::size_of(o) == (r.size.w, r.size.h) => Rectangle::new(o.current_location(), r.size),
@@ -307,7 +307,7 @@ pub fn sync(wm: &Wm) {
     }
     for w in &wm.wins {
         let Some(x) = w.window.x11_surface() else { continue };
-        if !w.placed || w.minimized {
+        if !w.placed || w.hidden {
             continue;
         }
         let Some(r) = wm.space.element_geometry(&w.window) else { continue };
@@ -636,10 +636,6 @@ impl XwmHandler for Wm {
 
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         let Some(id) = win_of(self, &window) else { return };
-        if !crate::proto::restorer_bound(self) {
-            eprintln!("luneo-wm: X window {id} asked to be minimized: ignored (no luneod to restore it)");
-            return;
-        }
         self.set_minimized(id, 1);
     }
 

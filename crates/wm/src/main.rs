@@ -35,12 +35,8 @@ mod config;
 mod input;
 mod inputdev;
 mod constraints;
-mod columns;
-mod dwindle;
-mod gridsplit;
 mod keycap;
 mod layers;
-mod map;
 mod mirror;
 mod msg;
 mod msglayer;
@@ -54,6 +50,7 @@ mod scanfb;
 mod screens;
 mod session;
 mod split;
+mod stage;
 mod state;
 mod syncobj;
 mod tear;
@@ -66,7 +63,6 @@ mod vout;
 mod netout;
 mod world;
 mod worldsurf;
-mod wspaces;
 mod zoom;
 
 use std::io::Write;
@@ -191,6 +187,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, headless: boo
         session::set_env(&socket, x_display.as_deref());
     }
     let mut wm = Wm::new(dh, handle, event_loop.get_signal(), socket.clone());
+    wm.load_places();
     wm.xwayland = xw;
     xwayland::watch(&mut wm);
     config::watch(&mut wm);

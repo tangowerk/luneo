@@ -1,5 +1,6 @@
-//! Windows in the world: which workspace they lie on, where, and the camera on the workspace an
-//! output shows.
+//! Windows in the world: where the stage (stage.rs) shows them, and the camera on the view an
+//! output shows. A hidden app (and a dialog of one) is out of the space: not drawn, no input,
+//! no frame callbacks; its client hears `suspended` (B-199 T5).
 
 use smithay::desktop::{Window, layer_map_for_output};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
@@ -16,9 +17,15 @@ pub struct Win {
     pub placed: bool,
     /// Dialogs and fixed-size windows float above the tiles, over the window they belong to.
     pub floating: bool,
-    /// Top-left of a dialog floating over its parent in the world (windows floated by the user
-    /// float above their workspace instead: `Workspaces::float_at`).
+    /// Top-left of a dialog floating over its parent in the world (floating apps lie above
+    /// their view instead: `Stage::float_at`).
     pub float_at: Point<i32, Logical>,
+    /// A dialog's parent window (dialogs are no apps: shown with their parent, moved with it).
+    pub parent: Option<u32>,
+    /// The parent's top-left when `float_at` was set (the dialog moves along when it changes).
+    pub parent_at: Option<Point<i32, Logical>>,
+    /// A dialog nobody moved yet: it stays centred over its parent (its own size may come late).
+    pub centred: bool,
     /// Size luneo-wm gives a floating window (None: the client's own, dialogs).
     pub float_size: Option<(i32, i32)>,
     /// Covers the output where the camera shows it (W4).
@@ -31,13 +38,10 @@ pub struct Win {
     pub maximized: bool,
     /// Asked for the focus without a valid xdg-activation token (A-07); cleared when focused.
     pub urgent: bool,
-    /// Minimized (A-10): out of the layout and the space (not drawn, takes no input); its
-    /// workspace keeps its place (`Workspaces::hide`).
-    pub minimized: bool,
-    /// When it was minimized last (`Wm::minimize_seq`): set_minimized with window 0 restores the
-    /// newest.
-    pub minimized_at: u64,
-    /// Where the camera looks at a fullscreen floating window (a tiled one its workspace's middle).
+    /// Not shown (B-199): a hidden app, or a dialog of one; out of the space (not drawn, takes no
+    /// input). The stage keeps its place in the list.
+    pub hidden: bool,
+    /// Where the camera looks at a fullscreen floating window (a tiled one its view's middle).
     pub fs_at: Option<(f64, f64)>,
     /// Where and how big it was before it went fullscreen (world).
     pub before_fs: Option<Rectangle<i32, Logical>>,
@@ -139,11 +143,10 @@ impl Wm {
         layer_map_for_output(output).non_exclusive_zone()
     }
 
-    /// Every monitor's strip, in desk order (top to bottom, then left to right), and the one
-    /// workspaces of a gone monitor lie on as guests: the largest monitor's.
-    pub fn strips(&self) -> (Vec<crate::wspaces::Strip>, usize) {
+    /// Every monitor's strip, in desk order (top to bottom, then left to right).
+    pub fn strips(&self) -> Vec<crate::stage::Strip> {
         let (rects, _) = crate::screens::layout(self);
-        let mut v: Vec<((i32, i32), i64, crate::wspaces::Strip)> = self
+        let mut v: Vec<((i32, i32), crate::stage::Strip)> = self
             .screens
             .iter()
             .zip(rects)
@@ -153,33 +156,117 @@ impl Wm {
                     let (w, h) = crate::screens::size_of(&s.output);
                     z = Rectangle::new((0, 0).into(), (w.max(1), h.max(1)).into());
                 }
-                let strip = crate::wspaces::Strip { key: crate::screens::key_of(&s.output), view: (z.size.w, z.size.h), y: 0.0 };
-                ((r.loc.y, r.loc.x), z.size.w as i64 * z.size.h as i64, strip)
+                let strip = crate::stage::Strip { key: crate::screens::key_of(&s.output), view: (z.size.w, z.size.h), y: 0.0 };
+                ((r.loc.y, r.loc.x), strip)
             })
             .collect();
-        v.sort_by_key(|(at, _, _)| *at);
-        let fallback = v.iter().enumerate().max_by_key(|(i, (_, area, _))| (*area, -(*i as i64))).map_or(0, |(i, _)| i);
-        (v.into_iter().map(|(_, _, s)| s).collect(), fallback)
+        v.sort_by_key(|(at, _)| *at);
+        v.into_iter().map(|(_, s)| s).collect()
     }
 
-    /// The smallest size a tile gets when its divider is dragged.
-    pub fn tile_min(&self) -> (i32, i32) {
-        (160, 100)
-    }
-
-    /// A workspace's dividers back to the default (palette, `reset_layout`).
-    /// A tiled window's tile grows by dx, dy px through a divider it shares (grow_window, B-194).
-    pub fn grow_window(&mut self, id: u32, dx: i32, dy: i32) {
-        let min = self.tile_min();
-        if self.ws.grow_tile(id, (dx as f64, dy as f64), (min.0 as f64, min.1 as f64)) {
+    /// A tile of a dual view grows by dx px through the divider (grow_window, B-194; Super+−/+).
+    pub fn grow_window(&mut self, id: u32, dx: i32, _dy: i32) {
+        if self.stage.grow(id, dx as f64) {
+            self.ws_dirty = true;
             self.relayout();
         }
     }
 
+    /// A view's divider back to 50:50 (`reset_layout`).
     pub fn reset_split(&mut self, ws: u32) {
-        if self.ws.reset_split(ws) {
+        if self.stage.set_ratio(ws, crate::stage::RATIO) {
+            self.ws_dirty = true;
             self.relayout();
         }
+    }
+
+    /// Whether a window is an app of the stage (not a dialog).
+    pub fn is_app(&self, id: u32) -> bool {
+        self.stage.app(id).is_some()
+    }
+
+    /// Whether the stage shows a window now: an app its view shows, a dialog with its parent.
+    pub fn visible(&self, id: u32) -> bool {
+        let mut id = id;
+        // A dialog's parent may be a dialog itself (a short chain).
+        for _ in 0..8 {
+            // A parent that is gone (its dialog is an app of its own soon): shown.
+            let Some(w) = self.win(id) else { return true };
+            if self.is_app(id) {
+                return self.stage.shown(id);
+            }
+            match w.parent {
+                Some(p) => id = p,
+                None => return true,
+            }
+        }
+        true
+    }
+
+    /// The window of app `app` that gets the keyboard: the one of its windows (the app or a
+    /// dialog of it) focused last that is shown, else the app.
+    pub fn focus_target(&self, app: u32) -> u32 {
+        self.history
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.app_of(*id) == Some(app) && self.win(*id).is_some_and(|w| w.placed && !w.hidden))
+            .unwrap_or(app)
+    }
+
+    /// The app a window belongs to: itself, or a dialog's (grand)parent.
+    pub fn app_of(&self, id: u32) -> Option<u32> {
+        let mut id = id;
+        for _ in 0..8 {
+            if self.is_app(id) {
+                return Some(id);
+            }
+            id = self.win(id)?.parent?;
+        }
+        None
+    }
+
+    /// The stage's places changed: they are kept for the next start (identities in place order,
+    /// `$XDG_STATE_HOME/luneo/app-places`).
+    pub fn save_places(&mut self) {
+        if !std::mem::take(&mut self.stage.places_dirty) {
+            return;
+        }
+        let Some(path) = places_path() else { return };
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text: String = self.stage.places.iter().map(|k| format!("{}\n", k.replace('\n', " "))).collect();
+        if let Err(e) = std::fs::write(&path, text) {
+            eprintln!("luneo-wm: {}: {e}", path.display());
+        }
+    }
+
+    /// The places kept by `save_places`.
+    pub fn load_places(&mut self) {
+        let Some(path) = places_path() else { return };
+        if let Ok(text) = std::fs::read_to_string(path) {
+            self.stage.places = text.lines().filter(|l| !l.is_empty()).map(String::from).collect();
+        }
+    }
+
+    /// An app's identity (luneod's set_app_key): it takes that identity's place.
+    pub fn set_app_key(&mut self, id: u32, key: &str) {
+        let before: Vec<u32> = self.stage.apps.iter().map(|a| a.win).collect();
+        self.stage.set_key(id, key);
+        self.save_places();
+        if self.stage.apps.iter().map(|a| a.win).ne(before) {
+            self.apps_dirty = true;
+            crate::proto::changed(self);
+        }
+    }
+
+    /// An app moves to place n (1-based).
+    pub fn move_place(&mut self, id: u32, n: u32) {
+        self.stage.move_place(id, n as usize);
+        self.save_places();
+        self.apps_dirty = true;
+        crate::proto::changed(self);
     }
 
     /// Recomputes where every window lies, tells windows their size and moves them there.
@@ -187,46 +274,57 @@ impl Wm {
         if self.output.is_none() {
             return;
         }
-        let (strips, fallback) = self.strips();
+        let strips = self.strips();
         if self.active_key.is_empty() || !strips.iter().any(|s| s.key == self.active_key) {
             self.active_key = self.output.as_ref().map(crate::screens::key_of).unwrap_or_default();
         }
-        self.ws.fallback = fallback;
-        self.ws.home_now = self.active_key.clone();
         let look = &self.conf.cur.look;
-        self.ws.gaps = crate::wspaces::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
-        self.ws.single = crate::wspaces::Single {
+        self.stage.gaps = crate::stage::Gaps { inner: look.gap as f64, outer: look.gap_out as f64 };
+        self.stage.single = crate::stage::Single {
             ratio: look.single_ratio().unwrap_or(0.0),
             min_aspect: look.single_min_aspect,
             margin: look.single_margin as f64,
         };
-        self.ws.set_default(crate::wspaces::Layout::parse(&look.layout).unwrap_or_default());
-        let before = self.ws.list.len();
+        let before: Vec<u32> = self.stage.views.iter().map(|v| v.id).collect();
         let mut moves = Vec::new();
         // Where each window was before (a change shows in one frame: `Held`).
         let was: Vec<Was> =
             self.wins.iter().map(|w| (w.id, self.space.element_location(&w.window), w.fullscreen, configured(&w.window))).collect();
-        self.ws.layout(strips);
-        if self.ws.list.len() != before {
+        self.stage.layout(strips);
+        if self.stage.views.iter().map(|v| v.id).ne(before) {
             self.ws_dirty = true;
         }
+        // Apps the stage hides leave the space, those it shows come back (placed below).
+        self.sync_hidden();
+        // A dialog stays centred over its parent until it is moved, then moves with it (by the
+        // parent's place this layout gives it).
+        let parents: Vec<(u32, Rectangle<i32, Logical>)> = self
+            .wins
+            .iter()
+            .filter(|w| w.placed && !w.hidden)
+            .filter_map(|w| {
+                let p = self.win(w.parent?)?;
+                let (loc, size, _) = self.target(p)?;
+                let size = size.map_or_else(|| p.window.geometry().size, Into::into);
+                Some((w.id, Rectangle::new(loc, size)))
+            })
+            .collect();
+        for (id, pr) in parents {
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                let own = w.window.geometry().size;
+                if w.centred && own.w > 0 && own.h > 0 {
+                    w.float_at = Point::from((pr.loc.x + (pr.size.w - own.w) / 2, pr.loc.y + (pr.size.h - own.h) / 2));
+                } else if let Some(old) = w.parent_at.filter(|o| *o != pr.loc) {
+                    w.float_at += pr.loc - old;
+                }
+                w.parent_at = Some(pr.loc);
+            }
+        }
         for w in &self.wins {
-            if !w.placed || w.minimized || self.held == Some(w.id) {
+            if !w.placed || w.hidden || self.held == Some(w.id) {
                 continue;
             }
-            let (loc, size, tiled) = if w.fullscreen {
-                let Some(r) = self.fullscreen_rect(w.id) else { continue };
-                (r.loc, Some((r.size.w, r.size.h)), false)
-            } else if w.floating {
-                // Pseudo fullscreen with the client's own size: that size, not one it picks.
-                (self.float_loc(w), w.float_size.or(w.pseudo_fs.then_some(w.size)), false)
-            } else {
-                let maxed = if w.maximized { self.ws.max_rect(w.id) } else { None };
-                let Some(r) = maxed.or_else(|| self.ws.rect(w.id)) else { continue };
-                // A header (R3) takes the top of the tile.
-                let h = self.header_space(w).min(r.h as i32 - 1).max(0);
-                (Point::from((r.x as i32, r.y as i32 + h)), Some((r.w as i32, r.h as i32 - h)), maxed.is_none())
-            };
+            let Some((loc, size, tiled)) = self.target(w) else { continue };
             // A pseudo fullscreen app hears fullscreen at its place's size.
             let fullscreen = w.fullscreen || w.pseudo_fs;
             let maximized = w.maximized && !w.fullscreen;
@@ -287,16 +385,86 @@ impl Wm {
         self.hold_changed(&was);
         // Floating windows stay above the tiles (a focused fullscreen window above them).
         self.restack();
-        // Every camera on a workspace of its own strip (a monitor came or went).
-        if let Some(v) = crate::screens::refit_parked(self).filter(|_| self.map.is_none()) {
+        // Every camera on its own monitor's view (a monitor came or went).
+        if let Some(v) = crate::screens::refit_parked(self) {
             self.jump(v);
-        } else if self.map.is_none() && !self.camera.flying() {
+        } else if !self.camera.flying() {
             if let Some(v) = self.focus_view() {
                 self.jump(v);
             }
         }
+        if self.stage.apps.iter().map(|a| (a.win, a.view)).ne(self.apps_sig.iter().copied()) {
+            self.apps_sig = self.stage.apps.iter().map(|a| (a.win, a.view)).collect();
+            self.apps_dirty = true;
+            self.ws_dirty = true;
+        }
         crate::proto::changed(self);
         self.schedule_redraw();
+    }
+
+    /// Windows the stage hides leave the space (their menus close, they lose the activated
+    /// state and hear `suspended`); windows it shows again lose `hidden` (relayout maps them).
+    fn sync_hidden(&mut self) {
+        let change: Vec<(u32, bool)> = self
+            .wins
+            .iter()
+            .filter(|w| w.placed)
+            .filter_map(|w| {
+                let hide = !self.visible(w.id);
+                (hide != w.hidden).then_some((w.id, hide))
+            })
+            .collect();
+        for (id, hide) in change {
+            let Some(w) = self.wins.iter_mut().find(|w| w.id == id) else { continue };
+            w.hidden = hide;
+            let window = w.window.clone();
+            self.windows_dirty.insert(id);
+            if let Some(t) = window.toplevel() {
+                t.with_pending_state(|s| {
+                    if hide {
+                        s.states.set(xdg_toplevel::State::Suspended);
+                    } else {
+                        s.states.unset(xdg_toplevel::State::Suspended);
+                    }
+                });
+                if t.is_initial_configure_sent() && !hide {
+                    // Shown again: relayout sends its configure with the place.
+                } else if t.is_initial_configure_sent() {
+                    t.send_pending_configure();
+                }
+            }
+            if hide {
+                crate::grab::cancel(self, Some(id));
+                self.hide_popups(&window);
+                if window.set_activated(false) {
+                    crate::xwm::send_pending(&window);
+                }
+                // Frames it committed and that won't be shown now: discarded, not left hanging.
+                crate::present::discard(self, &window);
+                self.space.unmap_elem(&window);
+                if self.focused == Some(id) {
+                    self.focused = None;
+                    self.focus_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Where relayout puts a window: top-left, size (None: its own), tiled.
+    fn target(&self, w: &Win) -> Option<(Point<i32, Logical>, Option<(i32, i32)>, bool)> {
+        if w.fullscreen {
+            let r = self.fullscreen_rect(w.id)?;
+            Some((r.loc, Some((r.size.w, r.size.h)), false))
+        } else if w.floating {
+            // Pseudo fullscreen with the client's own size: that size, not one it picks.
+            Some((self.float_loc(w), w.float_size.or(w.pseudo_fs.then_some(w.size)), false))
+        } else {
+            let maxed = if w.maximized { self.stage.max_rect(w.id) } else { None };
+            let r = maxed.or_else(|| self.stage.rect(w.id))?;
+            // A header (R3) takes the top of the tile.
+            let h = self.header_space(w).min(r.h as i32 - 1).max(0);
+            Some((Point::from((r.x as i32, r.y as i32 + h)), Some((r.w as i32, r.h as i32 - h)), maxed.is_none()))
+        }
     }
 
     /// After a relayout: when a client still has to answer a new size, every window that moved or
@@ -312,13 +480,13 @@ impl Wm {
         let resized = |w: &Win| {
             was.iter().find(|x| x.0 == w.id).is_some_and(|x| x.3 != configured(&w.window)) && !caught_up(&w.window)
         };
-        if !self.wins.iter().any(|w| w.placed && !w.minimized && resized(w)) {
+        if !self.wins.iter().any(|w| w.placed && !w.hidden && resized(w)) {
             return;
         }
         let until = std::time::Instant::now() + hold_time();
         let mut any = false;
         let waits: Vec<u32> = self.wins.iter().filter(|w| resized(w)).map(|w| w.id).collect();
-        for w in self.wins.iter_mut().filter(|w| w.placed && !w.minimized) {
+        for w in self.wins.iter_mut().filter(|w| w.placed && !w.hidden) {
             let Some(&(_, old, fullscreen, _)) = was.iter().find(|x| x.0 == w.id) else { continue };
             let now = self.space.element_location(&w.window);
             let wait = waits.contains(&w.id);
@@ -387,31 +555,35 @@ impl Wm {
         self.schedule_redraw();
     }
 
-    /// The view on the workspace the active output shows.
+    /// The view on the stage view the active output shows.
     pub fn focus_view(&self) -> Option<View> {
         if self.camera.target().zoom < 1.0 {
             return None;
         }
-        let w = self.ws.get(self.ws_now?)?;
+        let w = self.stage.view(self.ws_now?)?;
         Some(View { x: w.origin.0, y: w.origin.1, zoom: 1.0 })
     }
 
-    /// The world point a camera centres on for this window: its workspace's middle.
+    /// The view that shows a window: its app's (a dialog's parent's).
+    pub fn view_of_win(&self, id: u32) -> Option<u32> {
+        self.stage.id_of(self.app_of(id)?)
+    }
+
+    /// The world point a camera centres on for this window: its view's middle.
     pub fn view_point(&self, id: u32) -> Option<(f64, f64)> {
         let w = self.win(id)?;
         match (w.fullscreen, w.fs_at) {
             (true, Some(p)) => Some(p),
-            _ if w.floating && !w.fullscreen && self.ws.of(id).is_none() => None,
-            _ => self.ws.of(id).map(|w| w.origin),
+            _ => self.view_of_win(id).and_then(|v| self.stage.view(v)).map(|v| v.origin),
         }
     }
 
     /// Where a fullscreen window lies: exactly the output's rectangle when the camera looks at its
-    /// view point (the same arithmetic as `apply_camera`). The output is the one its workspace
-    /// lies on, not the active one.
+    /// view point (the same arithmetic as `apply_camera`). The output is the one its view lies
+    /// on, not the active one.
     pub fn fullscreen_rect(&self, id: u32) -> Option<Rectangle<i32, Logical>> {
         let (x, y) = self.view_point(id)?;
-        let shows = self.ws.id_of(id).and_then(|i| crate::screens::screen_of_ws(self, i));
+        let shows = self.view_of_win(id).and_then(|i| crate::screens::screen_of_ws(self, i));
         let output = shows.and_then(|i| self.screens.get(i)).map(|s| &s.output).or(self.output.as_ref())?;
         let size = self.space.output_geometry(output)?.size;
         let z = layer_map_for_output(output).non_exclusive_zone();
@@ -422,16 +594,17 @@ impl Wm {
         Some(Rectangle::new(loc, size))
     }
 
-    /// Top-left of a floating window: above its workspace, or (dialogs) where it was put.
+    /// Top-left of a floating window: above its view (a floating app), or (dialogs) where it
+    /// was put.
     pub fn float_loc(&self, w: &Win) -> Point<i32, Logical> {
-        self.ws.float_at(w.id).map_or(w.float_at, |(x, y)| Point::from((x.round() as i32, y.round() as i32)))
+        self.stage.float_at(w.id).map_or(w.float_at, |(x, y)| Point::from((x.round() as i32, y.round() as i32)))
     }
 
     /// The fullscreen window the output shows right now (camera at rest on it, the focused window,
     /// no map): drawn alone over everything but overlay layers. A single opaque surface here is
     /// what direct scanout (W5) can put on the primary plane.
     pub fn fullscreen_shown(&self) -> Option<&Win> {
-        if self.map.is_some() || self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
+        if self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
             return None;
         }
         let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed && w.held().is_none())?;
@@ -458,7 +631,7 @@ impl Wm {
         let maxed: Vec<Window> = self
             .wins
             .iter()
-            .filter(|w| w.maximized && w.placed && !w.minimized && !w.fullscreen && !w.floating)
+            .filter(|w| w.maximized && w.placed && !w.hidden && !w.fullscreen && !w.floating)
             .map(|w| w.window.clone())
             .collect();
         for m in maxed {
@@ -466,8 +639,8 @@ impl Wm {
         }
         let tile = focused.and_then(|id| self.win(id)).filter(|w| !w.floating && !w.fullscreen && !w.maximized);
         let ws_maxed = tile.is_some_and(|t| {
-            let ws = self.ws.id_of(t.id);
-            self.wins.iter().any(|w| w.maximized && self.ws.id_of(w.id) == ws)
+            let ws = self.stage.id_of(t.id);
+            self.wins.iter().any(|w| w.maximized && self.stage.id_of(w.id) == ws)
         });
         if let Some(t) = tile.filter(|_| ws_maxed) {
             let t = t.window.clone();
@@ -477,7 +650,7 @@ impl Wm {
         let floats: Vec<Window> = self
             .wins
             .iter()
-            .filter(|w| w.floating && w.placed && !w.minimized && !w.fullscreen && Some(w.id) != focused)
+            .filter(|w| w.floating && w.placed && !w.hidden && !w.fullscreen && Some(w.id) != focused)
             .map(|w| w.window.clone())
             .collect();
         for f in floats {
@@ -495,9 +668,13 @@ impl Wm {
         crate::xwm::raise_ors(self);
     }
 
-    /// Floats a window above its workspace (1), puts it back into the tiling (0) or toggles (2).
+    /// Floats an app above its view (1), puts it back into the view's tiles (0) or toggles (2).
+    /// Dialogs always float.
     pub fn set_floating(&mut self, id: u32, state: u32) {
-        let Some(w) = self.win(id).filter(|w| w.placed && !w.minimized) else { return };
+        let Some(w) = self.win(id).filter(|w| w.placed && !w.hidden) else { return };
+        if !self.is_app(id) {
+            return;
+        }
         let on = match state {
             0 => false,
             1 => true,
@@ -519,24 +696,19 @@ impl Wm {
         if on {
             // It stays where it is, at its size.
             let Some(g) = geo else { return };
-            self.ws.float(id, (g.loc.x as f64, g.loc.y as f64));
+            self.stage.float(id, (g.loc.x as f64, g.loc.y as f64));
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
                 w.floating = true;
                 w.float_size = Some((g.size.w, g.size.h));
             }
         } else {
-            if self.ws.of(id).and_then(|w| w.float(id)).is_some() {
-                self.ws.unfloat(id);
-            } else if let Some(ws) = self.ws_now.or_else(|| self.active_ws()) {
-                // A dialog: onto the workspace the active output shows.
-                self.ws.add(ws, id);
-            }
+            self.stage.unfloat(id);
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
                 w.floating = false;
                 w.float_size = None;
             }
             if self.focused == Some(id) {
-                self.ws.set_last(id);
+                self.stage.touch(id);
                 self.focus_dirty = true;
             }
         }
@@ -545,34 +717,15 @@ impl Wm {
         self.relayout();
     }
 
-    /// A workspace's layout: master, grid, dwindle, columns, or the next one (`next`, Super+L;
-    /// `toggle` too, as before R2).
-    pub fn set_layout(&mut self, ws: u32, layout: &str) {
-        let Some(w) = self.ws.get(ws) else { return };
-        let to = match layout {
-            "next" | "toggle" => w.layout.next(),
-            l => match crate::wspaces::Layout::parse(l) {
-                Some(l) => l,
-                None => return,
-            },
-        };
-        if !self.ws.set_layout(ws, to) {
-            return;
-        }
-        self.ws_dirty = true;
-        self.relayout();
-    }
-
-    /// Whether a window may be maximized: a tiled one.
+    /// Whether a window may be maximized: a tile of a dual view.
     fn may_maximize(&self, w: &Win) -> bool {
-        !w.floating && self.ws.of(w.id).is_some_and(|ws| ws.tiled(w.id))
+        !w.floating && self.stage.tiled(w.id)
     }
 
-    /// Maximized on (1), off (0) or toggled (2): the window fills its workspace's tiling area
-    /// above the other tiles. Returns whether the state changed (a configure with it is on its
-    /// way then).
+    /// Maximized on (1), off (0) or toggled (2): the window fills its view's tiling area above
+    /// the other tile. Returns whether the state changed (a configure with it is on its way then).
     pub fn set_maximized(&mut self, id: u32, state: u32) -> bool {
-        let Some(w) = self.win(id).filter(|w| w.placed && !w.minimized) else { return false };
+        let Some(w) = self.win(id).filter(|w| w.placed && !w.hidden) else { return false };
         let on = match state {
             0 => false,
             1 => true,
@@ -589,65 +742,34 @@ impl Wm {
         true
     }
 
-    /// Minimized on (1), off (0) or toggled (2) (A-10). Minimized, a window leaves the layout and
-    /// the space (not drawn, no input, no frame callbacks); its workspace keeps its place for it, and the focus moves on as if it had closed. Restored, it lies where it was,
-    /// without the focus (focus_window restores and focuses).
+    /// Hidden on (1), shown (0) or toggled (2) (luneo_wm_v1 set_minimized, an app's own
+    /// minimize): a hidden app leaves its view, which shows the most recently used hidden app
+    /// (B-199 Q18); shown, it comes onto the active monitor (in place of the focused half), with
+    /// the focus. A dialog stands for its app.
     pub fn set_minimized(&mut self, id: u32, state: u32) {
-        let Some(w) = self.win(id).filter(|w| w.placed) else { return };
+        let Some(app) = self.app_of(id) else { return };
         let on = match state {
             0 => false,
             1 => true,
-            _ => !w.minimized,
+            _ => self.stage.shown(app),
         };
-        if w.minimized == on {
+        if on != self.stage.shown(app) {
             return;
         }
-        crate::grab::cancel(self, Some(id));
-        let Some(w) = self.win(id) else { return };
-        let window = w.window.clone();
-        self.minimize_seq += 1;
-        let seq = self.minimize_seq;
-        if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
-            w.minimized = on;
-            if on {
-                w.minimized_at = seq;
-            }
-        }
-        self.windows_dirty.insert(id);
         if on {
-            self.hide_popups(&window);
-            // No longer the active window (its configure says so before it leaves the screen).
-            if window.set_activated(false) {
-                crate::xwm::send_pending(&window);
-            }
-            // Frames it committed and that won't be shown now: discarded, not left hanging.
-            crate::present::discard(self, &window);
-            let ws = self.ws.id_of(id);
-            self.ws.hide(id);
-            self.space.unmap_elem(&window);
-            let was_focused = self.focused == Some(id);
-            if was_focused {
-                self.focused = None;
-                self.focus_dirty = true;
-            }
+            let view = self.stage.id_of(app);
+            let was_focused = self.focused.and_then(|f| self.app_of(f)) == Some(app);
+            self.stage.hide(app);
+            self.ws_dirty = true;
             self.relayout();
             if was_focused {
-                let next = self.next_focus(ws).and_then(|id| self.win(id)).map(|w| w.window.clone());
-                if self.keyboard_on_layer() {
-                    // The palette or panel has the keyboard: it keeps it; only the window the
-                    // keyboard comes back to changes.
-                    self.focus_window_keep_keyboard(next);
-                } else {
-                    self.focus_window(next, SERIAL_COUNTER.next_serial());
-                }
+                self.focus_front(view);
             }
         } else {
-            self.ws.unhide(id);
-            // relayout maps it again where it belongs.
-            self.relayout();
+            self.show_app(app, None, false);
         }
         // The pointer finds what lies under it now (not the hidden window, or the one back).
-        if self.map.is_none() && self.drag.is_none() {
+        if self.drag.is_none() {
             let screen = self.pointer_screen;
             crate::input::pointer_to(self, screen, self.start.elapsed().as_millis() as u32);
         }
@@ -655,9 +777,46 @@ impl Wm {
         self.schedule_redraw();
     }
 
-    /// The window minimized last (set_minimized's window 0 when restoring).
+    /// The keyboard goes to the front app of view `view` (none: it leaves the windows), unless a
+    /// layer (palette, panel) holds it: then only the window it comes back to changes.
+    pub fn focus_front(&mut self, view: Option<u32>) {
+        let next = view
+            .and_then(|v| self.stage.view(v))
+            .and_then(|v| v.front(&self.stage.apps))
+            .map(|a| self.focus_target(a))
+            .or_else(|| self.next_focus(view))
+            .and_then(|id| self.win(id))
+            .map(|w| w.window.clone());
+        if self.keyboard_on_layer() {
+            self.focus_window_keep_keyboard(next);
+        } else {
+            self.focus_window(next, SERIAL_COUNTER.next_serial());
+        }
+    }
+
+    /// Shows app `id` on the monitor `output` names (None: the active one): in place of the
+    /// focused half, or `beside` it as a dual view. It gets the focus. Shown on another monitor,
+    /// it moves here (Q10); the monitor it left shows its most recent hidden app.
+    pub fn show_app(&mut self, id: u32, output: Option<&str>, beside: bool) {
+        let Some(app) = self.app_of(id) else { return };
+        if let Some(name) = output.filter(|n| !n.is_empty()) {
+            let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };
+            crate::screens::set_active(self, i);
+        }
+        crate::screens::to_active(self);
+        let Some(view) = self.active_ws() else { return };
+        self.stage.show(app, view, beside);
+        self.ws_dirty = true;
+        self.relayout();
+        // A dialog asked: it gets the focus with its app; else the app's window focused last.
+        let target = if id != app && self.win(id).is_some_and(|w| !w.hidden) { id } else { self.focus_target(app) };
+        self.focus_id(target);
+    }
+
+    /// No window is hidden for luneo-wm alone: every app is in its list (Super+1–9). Kept for
+    /// set_minimized with window 0 and state 0: the app hidden last comes back.
     pub fn last_minimized(&self) -> Option<u32> {
-        self.wins.iter().filter(|w| w.minimized).max_by_key(|w| w.minimized_at).map(|w| w.id)
+        self.stage.apps.iter().filter(|a| a.view.is_none()).max_by_key(|a| a.used).map(|a| a.win)
     }
 
     /// A window going away from the screen closes its menus; a menu's grab of keyboard and
@@ -690,12 +849,13 @@ impl Wm {
             return;
         }
         crate::grab::cancel(self, Some(id));
-        if self.ws.of(id).is_some() {
-            self.ws.move_float(id, (at.0 as f64, at.1 as f64));
+        if self.stage.floating(id) {
+            self.stage.move_float(id, (at.0 as f64, at.1 as f64));
         }
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
-            // A dialog without a workspace keeps its place on the Win.
+            // A dialog keeps its place on the Win.
             w.float_at = Point::from(at);
+            w.centred = false;
             if let Some((sw, sh)) = size {
                 w.float_size = Some((sw.max(1), sh.max(1)));
             }
@@ -704,8 +864,8 @@ impl Wm {
         self.relayout();
     }
 
-    /// Fullscreen on (1), off (0) or toggled (2): the window covers the output its workspace lies
-    /// on; the camera doesn't move for it.
+    /// Fullscreen on (1), off (0) or toggled (2): the window covers the output its view lies on;
+    /// the camera doesn't move for it.
     pub fn set_fullscreen(&mut self, id: u32, state: u32) {
         let Some(w) = self.win(id) else { return };
         if !w.placed {
@@ -737,19 +897,8 @@ impl Wm {
             wait: true,
             until: std::time::Instant::now() + hold_time(),
         });
-        // A floating window goes fullscreen where the camera looks now (at its middle on the map).
-        let fs_at = if on && w.floating {
-            let t = self.camera.target();
-            if (t.zoom - 1.0).abs() < 1e-6 {
-                Some((t.x, t.y))
-            } else {
-                self.space.element_geometry(&w.window).map(|g| {
-                    (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0)
-                })
-            }
-        } else {
-            None
-        };
+        // Every window goes fullscreen on its view's monitor (view_point).
+        let fs_at: Option<(f64, f64)> = None;
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.fullscreen = on;
             w.want_fullscreen = false;
@@ -766,7 +915,7 @@ impl Wm {
         self.schedule_redraw();
     }
 
-    /// The camera goes to `to` at once (a workspace switch: no animation).
+    /// The camera goes to `to` at once (no animation).
     pub fn jump(&mut self, to: View) {
         let moved = self.camera.flying() || self.camera.view != to;
         self.camera.set(to);
@@ -774,7 +923,7 @@ impl Wm {
         if moved {
             let screen = self.pointer_screen;
             let after = self.output.as_ref().and_then(|o| self.space.output_geometry(o)).map(|g| g.loc).unwrap_or_default();
-            if self.map.is_none() && self.drag.is_none() {
+            if self.drag.is_none() {
                 self.pointer_follows(screen, after);
             }
             if crate::screens::mixed_scales(self) {
@@ -841,8 +990,8 @@ impl Wm {
         self.focus_window(Some(window), SERIAL_COUNTER.next_serial());
     }
 
-    /// Bookkeeping when the keyboard goes to a window: focus history, the workspace's last
-    /// window, the monitor that shows it.
+    /// Bookkeeping when the keyboard goes to a window: focus history, the app's use, the monitor
+    /// that shows it.
     pub fn window_focused(&mut self, id: Option<u32>) {
         if self.focused == id {
             return;
@@ -858,69 +1007,52 @@ impl Wm {
         self.history.retain(|h| *h != id);
         self.history.push(id);
         self.set_urgent(id, false);
-        // The window's monitor becomes the active one and shows its workspace.
+        // The window's monitor becomes the active one.
         crate::screens::follow_focus(self, id);
-        // Columns: the focused one comes into sight.
-        let scrolled = self.ws.set_last(id);
-        if let Some(ws) = self.ws.id_of(id).filter(|ws| Some(*ws) != self.ws_now) {
-            self.ws_now = Some(ws);
+        if let Some(app) = self.app_of(id) {
+            self.stage.touch(app);
+            self.apps_dirty = true;
+        }
+        if let Some(v) = self.view_of_win(id).filter(|v| Some(*v) != self.ws_now) {
+            self.ws_now = Some(v);
             self.ws_dirty = true;
             if let Some(v) = self.focus_view() {
                 self.jump(v);
             }
-        } else if let Some(v) = self.float_view(id) {
-            // A dialog without a workspace out of sight: the camera goes to its middle.
-            self.jump(v);
-        }
-        if scrolled {
-            self.relayout();
         }
         crate::proto::changed(self);
     }
 
-    /// The view on a floating window without a workspace that lies out of sight.
-    fn float_view(&self, id: u32) -> Option<View> {
-        if (self.camera.target().zoom - 1.0).abs() > 1e-6 || self.ws.of(id).is_some() {
-            return None;
-        }
-        let w = self.win(id).filter(|w| w.floating && !w.fullscreen)?;
-        let g = self.space.element_geometry(&w.window)?;
-        let (cx, cy) = (g.loc.x as f64 + g.size.w as f64 / 2.0, g.loc.y as f64 + g.size.h as f64 / 2.0);
-        let t = self.camera.target();
-        let z = self.zone();
-        let seen = (cx - t.x).abs() < z.size.w as f64 / 2.0 && (cy - t.y).abs() < z.size.h as f64 / 2.0;
-        (!seen).then_some(View { x: cx, y: cy, zoom: 1.0 })
-    }
-
-    /// The window to focus after one on workspace `ws` closed: the latest one there, else the
-    /// latest on a workspace an output shows.
+    /// The window to focus after one in view `ws` went: the latest one shown there, else the
+    /// latest shown anywhere.
     pub fn next_focus(&self, ws: Option<u32>) -> Option<u32> {
-        let on = |id: &u32| ws.is_some() && self.ws.id_of(*id) == ws;
-        let shown = |id: &&u32| self.win(**id).is_some_and(|w| !w.minimized);
-        let visible = |id: &&u32| self.ws.id_of(**id).is_none_or(|w| crate::screens::shown(self, w));
+        let shown = |id: &&u32| self.win(**id).is_some_and(|w| !w.hidden && w.placed);
         self.history
             .iter()
             .rev()
             .filter(shown)
-            .find(|id| on(id))
-            .or_else(|| self.history.iter().rev().filter(shown).find(visible))
+            .find(|id| ws.is_some() && self.view_of_win(**id) == ws)
+            .or_else(|| self.history.iter().rev().filter(shown).next())
             .copied()
     }
 
-    /// The workspace the active monitor shows (made when it has none yet).
+    /// The view the active monitor shows.
     pub fn active_ws(&mut self) -> Option<u32> {
-        if let Some(w) = self.ws_now.filter(|w| self.ws.get(*w).is_some()) {
+        if let Some(w) = self.ws_now.filter(|w| self.stage.view(*w).is_some()) {
             return Some(w);
         }
-        let key = self.active_key.clone();
-        (!key.is_empty()).then(|| self.ws.at(&key, 1))
+        let v = self.stage.view_on(&self.active_key).map(|v| v.id);
+        if v.is_some() {
+            self.ws_now = v;
+        }
+        v
     }
 
-    /// Workspace `ws` on its monitor: that monitor becomes the active one and shows it, its
-    /// front window gets the keyboard (none: the keyboard leaves the windows).
+    /// View `ws`'s monitor becomes the active one, its front app gets the keyboard (none: the
+    /// keyboard leaves the windows).
     pub fn show_ws(&mut self, ws: u32) {
-        let Some(w) = self.ws.get(ws) else { return };
-        let front = w.front();
+        let Some(v) = self.stage.view(ws) else { return };
+        let front = v.front(&self.stage.apps).map(|a| self.focus_target(a));
         if let Some(i) = crate::screens::screen_of_ws(self, ws) {
             crate::screens::set_active(self, i);
             crate::screens::to_active(self);
@@ -940,125 +1072,132 @@ impl Wm {
         crate::proto::changed(self);
     }
 
-    /// Focus moves: l r u d on the workspace, cycle/cycle_prev through its windows, N the active
-    /// monitor's workspace N, next/prev through the workspaces with windows of every monitor.
+    /// An app gets the focus: shown somewhere, its monitor becomes the active one; hidden, it
+    /// comes onto the active monitor (Super+1–9, Super+Tab, Alt+Tab, the app list).
+    pub fn activate_app(&mut self, id: u32) {
+        if self.stage.shown(id) {
+            let t = self.focus_target(id);
+            self.focus_id(t);
+        } else {
+            self.show_app(id, None, false);
+        }
+    }
+
+    /// The focused app (a dialog's app).
+    fn focused_app(&self) -> Option<u32> {
+        self.focused.and_then(|f| self.app_of(f))
+    }
+
+    /// Focus moves (luneo_wm_v1 go): l r the other half of a dual view; N the app in place N;
+    /// next/prev the app after/before the focused one in the list; last the app used before;
+    /// cycle/cycle_prev through the apps by use (Alt+Tab).
     pub fn go(&mut self, target: &str) {
-        if let Some(d) = dir(target) {
-            let Some(cur) = self.focused.filter(|f| self.ws.of(*f).is_some_and(|w| w.tiled(*f))) else { return };
-            if let Some(t) = self.ws.toward(cur, d) {
+        if let Some((dx, _)) = dir(target) {
+            let Some(cur) = self.focused_app() else { return };
+            if let Some(t) = self.stage.toward(cur, dx) {
                 self.focus_id(t);
             }
             return;
         }
-        if target == "cycle" || target == "cycle_prev" {
-            // The next window of this workspace in the order they came (Alt+Tab).
-            let Some(w) = self.ws_now.and_then(|i| self.ws.get(i)) else { return };
-            let mut order: Vec<(u64, u32)> = w.tiles.iter().map(|t| (t.rank, t.win)).chain(w.floats.iter().map(|f| (f.rank, f.win))).collect();
-            order.sort();
-            let n = order.len();
-            if n < 2 {
-                return;
-            }
-            let at = self.focused.and_then(|f| order.iter().position(|(_, w)| *w == f)).unwrap_or(0);
-            let next = if target == "cycle" { (at + 1) % n } else { (at + n - 1) % n };
-            self.focus_id(order[next].1);
-            return;
-        }
         crate::screens::to_active(self);
-        if let Ok(k) = target.parse::<u32>() {
-            if (1..=crate::wspaces::SLOTS).contains(&k) && !self.active_key.is_empty() {
-                let key = self.active_key.clone();
-                let ws = self.ws.at(&key, k);
-                self.show_ws(ws);
+        if let Ok(k) = target.parse::<usize>() {
+            if let Some(id) = self.stage.at_place(k) {
+                self.activate_app(id);
             }
             return;
         }
-        // Super+Tab: every workspace with windows, monitor by monitor; the focus follows onto
-        // the other monitor (KC 2026-12-15).
-        let row = self.ws.occupied();
-        let n = row.len();
-        if n == 0 || !matches!(target, "next" | "prev") {
+        let n = self.stage.apps.len();
+        if n == 0 {
             return;
         }
-        let cur = self.ws_now.and_then(|w| row.iter().position(|r| *r == w));
-        let idx = match target {
-            "next" => cur.map_or(0, |c| (c + 1) % n),
-            _ => cur.map_or(n - 1, |c| (c + n - 1) % n),
+        let cur = self.focused_app();
+        let id = match target {
+            "next" | "prev" => {
+                let at = cur.and_then(|c| self.stage.apps.iter().position(|a| a.win == c));
+                let i = match (target, at) {
+                    ("next", Some(i)) => (i + 1) % n,
+                    ("next", None) => 0,
+                    (_, Some(i)) => (i + n - 1) % n,
+                    (_, None) => n - 1,
+                };
+                self.stage.apps[i].win
+            }
+            "last" | "cycle" | "cycle_prev" => {
+                let order = self.stage.by_use();
+                let at = cur.and_then(|c| order.iter().position(|w| *w == c)).unwrap_or(0);
+                let i = match target {
+                    "cycle_prev" => (at + n - 1) % n,
+                    _ if cur.is_none() => 0,
+                    _ => (at + 1) % n,
+                };
+                order[i]
+            }
+            _ => return,
         };
-        self.show_ws(row[idx]);
+        if Some(id) != cur {
+            self.activate_app(id);
+        }
     }
 
-    /// The focused window moves one place in a direction (l r u d), or becomes the master
-    /// ("master").
+    /// The halves of the focused app's dual view change sides (l, r).
     pub fn swap(&mut self, to: &str) {
-        let Some(cur) = self.focused.filter(|f| self.ws.of(*f).is_some_and(|w| w.tiled(*f))) else { return };
-        if to == "master" {
-            self.ws.swap_master(cur);
-        } else {
-            let Some(d) = dir(to) else { return };
-            self.ws.swap(cur, d);
+        if !matches!(to, "l" | "r") {
+            return;
         }
-        self.relayout();
+        let Some(v) = self.focused_app().and_then(|a| self.stage.id_of(a)) else { return };
+        if self.stage.swap(v) {
+            self.ws_dirty = true;
+            self.relayout();
+        }
     }
 
-    /// Puts a window on the workspace of that name: the workspace that has it, else the lowest
-    /// free one of the active monitor, named so (none free: the window stays). The focus goes
-    /// with a focused window.
-    pub fn move_to_named(&mut self, id: u32, name: &str) {
-        if self.ws.of(id).is_some_and(|w| w.name == name) {
+    /// Dual view on (1), off (0) or toggled (2) on the active monitor (Super+D).
+    pub fn set_dual(&mut self, state: u32) {
+        let Some(v) = self.active_ws() else { return };
+        let focused = self.focused_app();
+        if !self.stage.set_dual(v, state) {
             return;
         }
-        let Some(target) = self.ws.named(name) else {
-            eprintln!("luneo-wm: no free workspace for {name:?}: window {id} stays");
-            return;
-        };
-        self.move_to_ws(id, target, self.focused == Some(id));
-    }
-
-    /// Puts a window on workspace `target`; `follow`: the focus goes with it (its monitor shows
-    /// that workspace).
-    pub fn move_to_ws(&mut self, id: u32, target: u32, follow: bool) {
-        let Some(w) = self.win(id) else { return };
-        if !w.placed || self.ws.get(target).is_none() {
-            return;
-        }
-        let minimized = w.minimized;
-        let floating = w.floating;
-        if self.ws.id_of(id) == Some(target) {
-            return;
-        }
-        // A floating window keeps its place on the screen: the same offset from its new workspace.
-        let float_rel = floating.then(|| self.ws.float_at(id)).flatten().zip(self.ws.of(id).map(|w| w.origin));
-        self.ws.remove(id);
-        self.ws.add(target, id);
-        if let Some(((x, y), (ox, oy))) = float_rel {
-            let o = self.ws.get(target).map_or((0.0, 0.0), |w| w.origin);
-            self.ws.float(id, (x - ox + o.0, y - oy + o.1));
-        }
-        if minimized {
-            self.ws.hide(id);
-        }
-        self.windows_dirty.insert(id);
         self.ws_dirty = true;
         self.relayout();
-        if follow && !minimized {
-            self.ws.set_last(id);
-            self.show_ws(target);
-        } else if self.focused == Some(id) {
-            // Sent away without the focus: the next window of the workspace left behind.
-            let next = self.next_focus(self.ws_now).filter(|n| *n != id).and_then(|n| self.win(n)).map(|w| w.window.clone());
-            self.focus_window(next, SERIAL_COUNTER.next_serial());
+        // The new half gets the focus (on); off, the focus stays with the app left.
+        let front = self.stage.view(v).and_then(|v| if v.dual() { v.tiles.get(1).copied() } else { v.tiles.first().copied() });
+        match front {
+            Some(f) if focused.is_none_or(|a| !self.stage.shown(a)) || self.stage.view(v).is_some_and(|v| v.dual()) => {
+                self.focus_id(f)
+            }
+            _ => {}
         }
     }
 
-    /// A new toplevel's first commit: dialogs float over their parent, everything else goes on
-    /// the workspace its rules name, else the one the active monitor shows.
+    /// Shows app `id` in view `target` (its monitor's); `follow`: the focus goes with it.
+    pub fn move_to_ws(&mut self, id: u32, target: u32, follow: bool) {
+        let Some(app) = self.app_of(id) else { return };
+        if self.stage.view(target).is_none() || self.stage.id_of(app) == Some(target) {
+            return;
+        }
+        let from = self.stage.id_of(app);
+        self.stage.show(app, target, false);
+        self.windows_dirty.insert(app);
+        self.ws_dirty = true;
+        self.relayout();
+        if follow {
+            self.show_ws(target);
+            self.focus_id(app);
+        } else if self.focused_app() == Some(app) {
+            self.focus_front(from);
+        }
+    }
+
+    /// A new toplevel's first commit: a dialog (a window with a parent) floats over its parent;
+    /// everything else is a new app, shown at once on the active monitor (B-199 Q17; a window
+    /// rule's output first makes that monitor the active one), in place of the focused half.
     pub fn place_new(&mut self, id: u32) {
         let Some(w) = self.win(id) else { return };
         let window = w.window.clone();
         let (min, max) = crate::xwm::min_max(&window);
         let fixed = min.w > 0 && min == max;
-        let parent = crate::xwm::parent_id(self, &window);
+        let parent = crate::xwm::parent_id(self, &window).filter(|p| self.win(*p).is_some_and(|w| w.placed));
         let (app_id, title) = crate::xwm::names(&window);
         // The size the window asked for (X: its own geometry).
         let own_size = || match window.x11_surface() {
@@ -1070,57 +1209,53 @@ impl Wm {
         if !fx.is_empty() {
             eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
         }
-        let dialog = parent.is_some() || fixed || crate::xwm::x_dialog(&window);
-        let floating = fx.floating.unwrap_or(dialog);
-        // Floated by a rule, not a dialog: it floats above a workspace (as floated by hand).
-        let ws_float = floating && fx.floating == Some(true) && parent.is_none();
-        let floating = floating && !ws_float;
-        // An output rule makes that monitor the active one (a workspace rule's name wins over it
-        // for a window that goes on a workspace; a floating dialog has none, so its output counts).
-        let shown = crate::rules::output_applies(&fx, !floating)
+        let dialog = parent.is_some();
+        // Fixed-size windows and X dialogs without a parent float as apps of their own.
+        let floating = fx.floating.unwrap_or(dialog || fixed || crate::xwm::x_dialog(&window));
+        let shown = crate::rules::output_applies(&fx, !dialog)
             && crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default());
-        if !shown && parent.is_none() {
+        if !shown && !dialog {
             crate::screens::to_active(self);
         }
-        let float_at = if floating {
-            // Centred over the window it belongs to (or the middle of the screen).
-            let size = if fixed { min } else { own_size() };
-            let size = fx.size.map(Into::into).unwrap_or(size);
-            let size = if size.w > 0 { size } else { (640, 480).into() };
-            let center = parent
-                .and_then(|a| self.win(a))
-                .and_then(|a| self.space.element_geometry(&a.window))
+        let size = || {
+            let s = if fixed { min } else { own_size() };
+            let s = fx.size.map(Into::into).unwrap_or(s);
+            if s.w > 0 { s } else { (640, 480).into() }
+        };
+        let parent_geo = parent.and_then(|a| self.win(a)).and_then(|a| self.space.element_geometry(&a.window));
+        let float_at = if dialog {
+            // Centred over the window it belongs to.
+            let size = size();
+            let center = parent_geo
                 .map(|g| g.loc.to_f64() + g.size.to_f64().downscale(2.0))
                 .unwrap_or_else(|| (self.camera.view.x, self.camera.view.y).into());
             Point::from(((center.x - size.w as f64 / 2.0) as i32, (center.y - size.h as f64 / 2.0) as i32))
         } else {
             Point::default()
         };
-        let ws = if floating {
-            None
-        } else {
-            let ruled = fx.workspace.as_deref().and_then(|r| self.ruled_ws(r));
-            let ws = ruled.or_else(|| self.active_ws());
-            if let Some(ws) = ws {
-                self.ws.add(ws, id);
-                self.ws_dirty = true;
-                if ws_float {
-                    // Above its workspace in the middle, at its own (or the rule's) size.
-                    let size = fx.size.unwrap_or_else(|| {
-                        let s = own_size();
-                        if s.w > 0 { (s.w, s.h) } else { (640, 480) }
-                    });
-                    let o = self.ws.get(ws).map_or((0.0, 0.0), |w| w.origin);
-                    self.ws.float(id, (o.0 - size.0 as f64 / 2.0, o.1 - size.1 as f64 / 2.0));
+        if !dialog {
+            let home = self.active_key.clone();
+            self.stage.add(id, "", &home);
+            if let Some(v) = self.active_ws() {
+                self.stage.show(id, v, false);
+                if floating {
+                    // Above its view in the middle, at its own (or the rule's) size.
+                    let size = size();
+                    let o = self.stage.view(v).map_or((0.0, 0.0), |v| v.origin);
+                    self.stage.float(id, (o.0 - size.w as f64 / 2.0, o.1 - size.h as f64 / 2.0));
                 }
             }
-            ws
-        };
+            self.ws_dirty = true;
+            self.apps_dirty = true;
+        }
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.placed = true;
-            w.floating = floating || ws_float;
+            w.floating = floating;
             w.float_at = float_at;
-            if floating || ws_float {
+            w.parent = parent;
+            w.parent_at = parent_geo.map(|g| g.loc);
+            w.centred = dialog;
+            if floating {
                 w.float_size = fx.size.or(w.float_size);
             }
             w.app_id = app_id;
@@ -1140,9 +1275,6 @@ impl Wm {
                 w.modal = true;
             }
         }
-        if ws.is_some() && self.ws_now.is_none() {
-            self.ws_now = ws;
-        }
         self.windows_dirty.insert(id);
         let want_fs = self.win(id).is_some_and(|w| w.want_fullscreen);
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
@@ -1153,22 +1285,6 @@ impl Wm {
         }
         crate::look::mapped(self, id);
         self.relayout();
-        // A window ruled onto a workspace another output doesn't show yet: its monitor shows it.
-        if let Some(ws) = ws.filter(|ws| !crate::screens::shown(self, *ws)) {
-            self.show_ws(ws);
-        }
-    }
-
-    /// The workspace a `workspace` rule names: 1–9 the active monitor's of that number, else the
-    /// workspace of that name (see `move_to_named`).
-    fn ruled_ws(&mut self, r: &str) -> Option<u32> {
-        match r.trim().parse::<u32>() {
-            Ok(k) if (1..=crate::wspaces::SLOTS).contains(&k) && !self.active_key.is_empty() => {
-                let key = self.active_key.clone();
-                Some(self.ws.at(&key, k))
-            }
-            _ => self.ws.named(r),
-        }
     }
 
     /// A title (or app id) changed shortly after placement: rules that match now and didn't
@@ -1187,23 +1303,14 @@ impl Wm {
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.ruled = new.clone();
         }
-        // A workspace rule wins over an output rule (as at placement), only while it holds; a
-        // window not on a workspace (a floating dialog) keeps its output.
-        let on_ws = self.ws.of(id).is_some();
-        if crate::rules::late_output(&old, &new, on_ws) {
+        // An app goes to the monitor an output rule names now (a dialog stays with its parent).
+        let app = self.is_app(id);
+        if crate::rules::late_output(&old, &new, app) {
             let output = new.output.clone().unwrap_or_default();
-            // A window on a workspace goes to the workspace that output shows; a floating dialog
-            // only brings the output to the front.
-            if crate::screens::show_output(self, &output) && on_ws && new.workspace.is_none() {
-                if let Some(ws) = self.active_ws() {
-                    self.move_to_ws(id, ws, self.focused == Some(id));
-                }
-            }
-        }
-        // As at placement: a floating dialog gets no workspace.
-        if let Some(r) = new.workspace.as_deref().filter(|_| new.workspace != old.workspace && on_ws) {
-            if let Some(ws) = self.ruled_ws(r) {
-                self.move_to_ws(id, ws, self.focused == Some(id));
+            let i = self.screens.iter().position(|s| crate::screens::output_named(&s.output, &output));
+            let view = i.and_then(|i| self.stage.view_on(&crate::screens::key_of(&self.screens[i].output))).map(|v| v.id);
+            if let (Some(v), true) = (view, app) {
+                self.move_to_ws(id, v, self.focused == Some(id));
             }
         }
         if let Some(f) = new.floating.filter(|_| new.floating != old.floating) {
@@ -1219,15 +1326,14 @@ impl Wm {
             self.set_fullscreen(id, f as u32);
         }
     }
+}
 
-    /// luneod's folder routing would move a window that a rule put on its workspace right after
-    /// it opened: the rule wins for `rules::KEEP`.
-    pub fn rule_keeps_ws(&self, id: u32) -> bool {
-        self.win(id).is_some_and(|w| {
-            (w.ruled.workspace.is_some() || w.ruled.output.is_some())
-                && w.placed_at.is_some_and(|t| t.elapsed() < crate::rules::KEEP)
-        })
-    }
+/// Where the stage's places are kept.
+fn places_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))?;
+    Some(base.join("luneo/app-places"))
 }
 
 /// Directions as luneo_wm_v1 names them.

@@ -48,9 +48,6 @@ pub fn network(wm: &mut Wm, owner: &ObjectId, name: &str, kind: u32, id: u32, x:
         cancel_all(wm);
         return;
     }
-    if wm.map.is_some() {
-        return;
-    }
     let Some(handle) = wm.seat.get_touch() else { return };
     let key = (name.to_string(), id);
     let time = now(wm);

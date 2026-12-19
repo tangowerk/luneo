@@ -16,12 +16,18 @@
     Windows and workspaces are named by ids luneo-wm assigns (never 0, never reused while it
     runs).
 
+    Version 28 (B-199, luneo is the desktop): no workspaces any more. Every main window is an app
+    in one list (apps event); every monitor shows one app, or two in a dual view. The workspace
+    events now describe each monitor's view (slot 1, layout "stage"); a window's workspace is the
+    view that shows it (0: hidden, or a dialog of a hidden app). Requests about workspace names
+    and layouts do nothing.
+
     Version 18 started over without the island messages: clients bind version 18 (luneod refuses
     an older luneo-wm). From here on new requests and events go at the end of the interface:
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="27">
+  <interface name="luneo_wm_v1" version="28">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -869,6 +875,44 @@
       <description summary="a window of a virtual output went away (its output removed too)"/>
       <arg name="id" type="uint"/>
     </event>
+
+    <event name="apps" since="28">
+      <description summary="the app list in place order (B-199)">
+        Window ids, 4 bytes each in host order, place 1 first: every app (a main window, not a
+        dialog). Sent when the order changes or an app is shown or hidden, followed by done
+        (with the window events of what changed). Super+1–9 is the app in place n.
+      </description>
+      <arg name="windows" type="array"/>
+    </event>
+
+    <request name="show_app" since="28">
+      <description summary="show an app on a monitor (B-199)">
+        The app (a dialog: its app) comes onto output (empty: the active monitor) in place of the
+        focused half, or (beside 1) as the second app next to the focused one (a dual view), and
+        gets the focus. Shown on another monitor, it moves here; that monitor shows the app used
+        before.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="output" type="string"/>
+      <arg name="beside" type="uint"/>
+    </request>
+
+    <request name="set_dual" since="28">
+      <description summary="dual view on (1), off (0) or toggled (2) on the active monitor"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_app_key" since="28">
+      <description summary="an app's identity (program, website, project): it takes that identity's place"/>
+      <arg name="window" type="uint"/>
+      <arg name="key" type="string"/>
+    </request>
+
+    <request name="move_place" since="28">
+      <description summary="an app moves to place n (1-based) in the list"/>
+      <arg name="window" type="uint"/>
+      <arg name="place" type="uint"/>
+    </request>
   </interface>
   <interface name="luneo_world_surface_v1" version="3">
     <description summary="a client surface placed in the world (W3)">

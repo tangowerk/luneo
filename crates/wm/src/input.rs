@@ -201,7 +201,6 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
     let keyboard = wm.seat.get_keyboard().expect("seat keyboard");
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
-    let map_open = wm.map.is_some();
     let locked = wm.lock.locked;
     // Read before the filter runs (it holds the keyboard).
     let on_layer = wm.keyboard_on_layer();
@@ -225,7 +224,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             | (mods.logo as u32 * MOD_SUPER);
         let raw = sym.modified_sym().raw();
         let base = sym.raw_latin_sym_or_raw_current_sym().map_or(raw, |k| k.raw());
-        // Ctrl+Alt+Fn: another virtual terminal (DRM session only), also with the map open.
+        // Ctrl+Alt+Fn: another virtual terminal (DRM session only).
         if (keysyms::KEY_XF86Switch_VT_1..=keysyms::KEY_XF86Switch_VT_12).contains(&raw) {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::Vt((raw - keysyms::KEY_XF86Switch_VT_1 + 1) as i32));
@@ -237,7 +236,7 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
         }
         // Esc hides headers shown on demand (headers.rs) and goes no further; a layer that holds
         // the keyboard (the panel) keeps its Esc.
-        if !locked && !map_open && m == 0 && raw == keysyms::KEY_Escape && crate::headers::open(wm) && !on_layer {
+        if !locked && m == 0 && raw == keysyms::KEY_Escape && crate::headers::open(wm) && !on_layer {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::HideHeaders);
         }
@@ -245,8 +244,6 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
             // Only volume, brightness and media keys reach their bindings (binds marked `locked`);
             // everything else goes to the lock surface.
             lookup_locked(&binds, m, base, raw, code)
-        } else if map_open {
-            Some(Action::Map(raw))
         } else if held_back(inhibit, m) {
             lookup_inhibited(&binds, m, base, raw, code)
         } else {
@@ -377,14 +374,12 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
         return;
     }
     // As key(): Esc hides headers shown on demand unless a layer holds the keyboard.
-    if !wm.lock.locked && wm.map.is_none() && mods == 0 && sym == keysyms::KEY_Escape && crate::headers::open(wm) && !wm.keyboard_on_layer() {
+    if !wm.lock.locked && mods == 0 && sym == keysyms::KEY_Escape && crate::headers::open(wm) && !wm.keyboard_on_layer() {
         crate::headers::set(wm, 0, 0);
         return;
     }
     let action = if wm.lock.locked {
         lookup_locked(&binds, mods, sym, sym, keycode)
-    } else if wm.map.is_some() {
-        Some(Action::Map(sym))
     } else if held_back(crate::constraints::inhibit(wm), mods) {
         lookup_inhibited(&binds, mods, sym, sym, keycode)
     } else {
@@ -415,24 +410,17 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::Go(t)) => wm.go(t),
         Some(Action::GoN(n)) => wm.go(&n.to_string()),
         Some(Action::Swap(d)) => wm.swap(d),
-        Some(Action::LayoutNext) => {
-            if let Some(i) = wm.ws_now {
-                wm.set_layout(i, "next");
+        Some(Action::Beside(n)) => {
+            crate::screens::to_active(wm);
+            if let Some(id) = wm.stage.at_place(n as usize) {
+                wm.show_app(id, None, true);
             }
         }
-        Some(Action::SendN(n)) => {
-            let key = wm.active_key.clone();
-            if let (Some(id), false) = (wm.focused, key.is_empty()) {
-                let ws = wm.ws.at(&key, n);
-                wm.move_to_ws(id, ws, true);
-            }
-        }
-        Some(Action::MapToggle) => crate::map::request(wm, 2),
+        Some(Action::Dual) => wm.set_dual(2),
         Some(Action::Screen(d)) => crate::screens::focus_dir(wm, d),
         Some(Action::SendScreen(d)) => crate::screens::send_dir(wm, d),
         Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
         Some(Action::SplitToggle) => crate::split::toggle(wm),
-        Some(Action::Map(sym)) => crate::map::key(wm, sym),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
         Some(Action::HideHeaders) => crate::headers::set(wm, 0, 0),
         Some(Action::None) | None => {}
@@ -441,7 +429,7 @@ fn run(wm: &mut Wm, action: Option<Action>) {
 
 use luneo_wmconf::binds::sym_lower as xkb_lower;
 
-/// luneo-wm's own keys (W2): workspaces, the map, outputs, the ways out. The list is
+/// luneo-wm's own keys (W2; B-199): apps by place, the dual view, outputs, the ways out. The list is
 /// `luneo_wmconf::BUILTIN_BINDS` (luneod's key lookup leaves these combinations out); luneod adds
 /// its own bindings over the protocol.
 fn builtin(m: u32, sym: u32, code: u32) -> Option<Action> {
@@ -461,8 +449,8 @@ fn action_of(name: &str) -> Option<Action> {
     Some(match name {
         "terminal" => Action::Terminal,
         "quit" => Action::Quit,
-        "layout-next" => Action::LayoutNext,
-        "map" => Action::MapToggle,
+        "dual" => Action::Dual,
+        "go-last" => Action::Go("last"),
         "split-toggle" => Action::SplitToggle,
         "screen-left" => Action::Screen((-1, 0)),
         "screen-right" => Action::Screen((1, 0)),
@@ -472,14 +460,13 @@ fn action_of(name: &str) -> Option<Action> {
         "send-screen-right" => Action::SendScreen((1, 0)),
         "send-screen-up" => Action::SendScreen((0, -1)),
         "send-screen-down" => Action::SendScreen((0, 1)),
-        "swap-master" => Action::Swap("master"),
         "go-next" => Action::Go("next"),
         "go-prev" => Action::Go("prev"),
         _ => {
             if let Some(d) = name.strip_prefix("swap-") {
                 Action::Swap(dir(d)?)
-            } else if let Some(n) = name.strip_prefix("send-") {
-                Action::SendN(n.parse().ok().filter(|n| (1..=9).contains(n))?)
+            } else if let Some(n) = name.strip_prefix("beside-") {
+                Action::Beside(n.parse().ok().filter(|n| (1..=9).contains(n))?)
             } else {
                 let g = name.strip_prefix("go-")?;
                 match dir(g) {
@@ -505,10 +492,6 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
         let serial = SERIAL_COUNTER.next_serial();
         pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
         pointer.frame(wm);
-        return;
-    }
-    if wm.map.is_some() {
-        crate::map::pointer(wm, screen);
         return;
     }
     let pos = screen + geo.loc.to_f64();
@@ -538,16 +521,15 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
 
 /// Focus follows the mouse (`[input] focus_follows_mouse`, luneo's default): a person's pointer
 /// coming over a window gives it the keyboard. Not while a button or a drag holds the pointer,
-/// the map is open, a layer surface has the keyboard (panel, palette) or lies under the pointer
+/// a layer surface has the keyboard (panel, palette) or lies under the pointer
 /// above the windows, nor for a window only partly in sight (a column at the edge would scroll
 /// under the pointer): a click takes that one. Warps (a focus moving the pointer) don't count:
 /// only real motion calls this (screens::pointer_to_global). The monitor the pointer comes onto
 /// becomes the active one (keys, new windows); with no window to take under the pointer there,
-/// the keyboard goes to that workspace's front window (none: it leaves the windows).
+/// the keyboard goes to that monitor's front app (none: it leaves the windows).
 pub fn hover_focus(wm: &mut Wm) {
     if !wm.conf.cur.input.focus_follows_mouse
         || wm.lock.locked
-        || wm.map.is_some()
         || wm.drag.is_some()
         || wm.keycap.is_some()
         || wm.keyboard_on_layer()
@@ -582,7 +564,7 @@ pub fn hover_focus(wm: &mut Wm) {
                 wm.focus_window(Some(window), SERIAL_COUNTER.next_serial());
             }
         }
-        None if crossed => match wm.ws_now.and_then(|ws| wm.ws.get(ws)).and_then(|w| w.front()) {
+        None if crossed => match wm.ws_now.and_then(|ws| wm.stage.view(ws)).and_then(|v| v.front(&wm.stage.apps)) {
             Some(f) => wm.focus_id(f),
             None if wm.focused.is_some() => wm.focus_window(None, SERIAL_COUNTER.next_serial()),
             None => {}
@@ -634,10 +616,6 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
         pointer.frame(wm);
         return;
     }
-    if wm.map.is_some() {
-        crate::map::button(wm, button, state);
-        return;
-    }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     let serial = SERIAL_COUNTER.next_serial();
     if wm.drag.is_none() && !pointer.is_grabbed() && crate::headers::button(wm, button, state, pointer.current_location()) {
@@ -684,10 +662,6 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
 }
 
 pub fn pointer_axis(wm: &mut Wm, frame: AxisFrame) {
-    if wm.map.is_some() && !wm.lock.locked {
-        crate::map::axis(wm, &frame);
-        return;
-    }
     let pointer = wm.seat.get_pointer().expect("seat pointer");
     pointer.axis(wm, frame);
     pointer.frame(wm);
@@ -708,17 +682,15 @@ fn button_bind(wm: &Wm, button: u32) -> Option<crate::grab::Kind> {
 #[derive(Debug, PartialEq)]
 enum Action {
     None,
-    LayoutNext,
     Terminal,
     Quit,
     Go(&'static str),
     GoN(u32),
     Swap(&'static str),
-    MapToggle,
-    Map(u32),
+    Dual,
     Screen((i32, i32)),
     SendScreen((i32, i32)),
-    SendN(u32),
+    Beside(u32),
     Vt(i32),
     SplitToggle,
     Bind(usize, u32),
@@ -790,11 +762,13 @@ mod tests {
         assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_SHIFT, keysyms::KEY_Left, 0), Some(Action::SendScreen((-1, 0))));
         assert_eq!(builtin(MOD_SUPER | MOD_ALT, keysyms::KEY_Down, 0), Some(Action::Screen((0, 1))));
         assert_eq!(builtin(MOD_SUPER | MOD_ALT | MOD_CTRL, keysyms::KEY_Up, 0), None);
-        assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_3, 0), Some(Action::SendN(3)));
-        assert_eq!(builtin(MOD_SUPER | MOD_CTRL, keysyms::KEY_Return, 0), Some(Action::Swap("master")));
+        assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_3, 0), Some(Action::Beside(3)));
+        assert_eq!(builtin(MOD_SUPER | MOD_CTRL, keysyms::KEY_Return, 0), None);
         assert_eq!(builtin(MOD_SUPER | MOD_SHIFT, keysyms::KEY_ISO_Left_Tab, 0), Some(Action::Go("prev")));
-        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_L, 0), Some(Action::LayoutNext));
-        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), Some(Action::MapToggle));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_Tab, 0), Some(Action::Go("last")));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_d, 0), Some(Action::Dual));
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_L, 0), None);
+        assert_eq!(builtin(MOD_SUPER, keysyms::KEY_dead_circumflex, 49), None);
         assert_eq!(builtin(MOD_SUPER, keysyms::KEY_space, 65), None);
     }
 

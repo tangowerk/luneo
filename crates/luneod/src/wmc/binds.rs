@@ -548,9 +548,9 @@ mod tests {
             bind("keys = \"SUPER + mouse:272\"\nmouse = true\ndsp = \"window.drag\""),
         ];
         let keys: Vec<_> = registered(&all, "luneo", 5, None).iter().map(|b| b.get("exec").or(b.get("dsp")).and_then(toml::Value::as_str).unwrap().to_string()).collect();
-        // Super+Left/L/` are luneo-wm's; the test bed's key is not (outside the test bed); the
-        // second Super+Return is shadowed by the first.
-        assert_eq!(keys, ["y", "kitty", "window.drag"]);
+        // Super+Left is luneo-wm's (Super+L and Super+` are free since B-199); the test bed's key
+        // is not (outside the test bed); the second Super+Return is shadowed by the first.
+        assert_eq!(keys, ["gimp", "x", "y", "kitty", "window.drag"]);
         // Super + the key that types 1 is luneo-wm's go-1: known only with the layout.
         let all = vec![bind("keys = \"SUPER + code:10\"\nexec = \"one\""), bind("keys = \"SUPER + code:20\"\nexec = \"sz\"")];
         assert_eq!(registered(&all, "luneo", 5, None).len(), 2);

@@ -1812,7 +1812,7 @@ pub fn elements<R: crate::gfx::Gfx>(
 ) -> Vec<DrmElement<R>> {
     let mut out: Vec<DrmElement<R>> = Vec::new();
     let scale = output.current_scale().fractional_scale();
-    if crate::audit::on() && wm.map.is_none() {
+    if crate::audit::on() {
         crate::audit::windows(wm, output);
     }
     if active && cursor {
@@ -1820,9 +1820,7 @@ pub fn elements<R: crate::gfx::Gfx>(
         let zoom = crate::zoom::factor(wm, output);
         out.extend(cursor_elements(wm, renderer, scale, zoom));
     }
-    let shown = if wm.map.is_some() {
-        crate::backend::map_elements(wm, renderer, output)
-    } else if active && wm.fullscreen_shown().is_some() {
+    let shown = if active && wm.fullscreen_shown().is_some() {
         crate::backend::fullscreen_elements(wm, renderer, fs_bg)
     } else {
         // Windows through look.rs (corners, dimming, fades), world surfaces when luneod has some.

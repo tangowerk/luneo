@@ -56,7 +56,6 @@ pub fn root(s: &WlSurface) -> WlSurface {
 /// luneo-wm's (lock, map) is in front.
 pub fn focused(wm: &Wm, s: &WlSurface) -> bool {
     !wm.lock.locked
-        && wm.map.is_none()
         && wm.constraints.keyboard.as_ref().is_some_and(|f| *f == root(s))
 }
 
@@ -162,7 +161,7 @@ fn confine(
 /// then the pointer moves unless a constraint holds it.
 pub fn motion(wm: &mut Wm, delta: Point<f64, Logical>, unaccel: Point<f64, Logical>, utime: u64, time: u32) {
     let pointer = wm.seat.get_pointer().expect("seat pointer");
-    if wm.map.is_some() || wm.drag.is_some() {
+    if wm.drag.is_some() {
         crate::screens::pointer_moved(wm, delta, time);
         maybe_activate(wm);
         return;
@@ -251,7 +250,7 @@ pub fn focus_changed(wm: &mut Wm, focused: Option<&WlSurface>) {
 pub fn update(wm: &mut Wm) {
     maybe_activate(wm);
     let focus = wm.constraints.keyboard.clone();
-    let allowed = !wm.lock.locked && wm.map.is_none() && rescue_keys_known(wm);
+    let allowed = !wm.lock.locked && rescue_keys_known(wm);
     for i in &wm.constraints.inhibitors {
         let mine = allowed && focus.as_ref().is_some_and(|f| root(i.wl_surface()) == *f);
         if mine && !i.is_active() {
@@ -276,7 +275,7 @@ pub enum Inhibit {
 /// What the focused window holds back: its shortcuts inhibitor (A-06), and for games (W10b) the
 /// window rule's `super_keys` (unset: luneo keeps Super).
 pub fn inhibit(wm: &Wm) -> Inhibit {
-    if wm.lock.locked || wm.map.is_some() || !rescue_keys_known(wm) {
+    if wm.lock.locked || !rescue_keys_known(wm) {
         return Inhibit::Off;
     }
     let client = wm.constraints.inhibitors.iter().any(|i| i.is_active());

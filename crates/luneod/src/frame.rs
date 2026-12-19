@@ -6,7 +6,11 @@
 //!
 //! Drawn only when what they show changes: the modules that own the data call [`touch`], which
 //! compares each surface's view with the one drawn last at the next idle moment. The clock ticks
-//! once a minute. Step 1a lies over today's tiling: a click on an app focuses its window.
+//! once a minute.
+//!
+//! Step 1b (the stage): the list is luneo-wm's app list in place order (v28 apps); a click shows
+//! the app on the monitor whose list was clicked (fetched from another one, or brought back when
+//! hidden). luneod tells luneo-wm each app's identity (`key_of`), by which it keeps the places.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -50,6 +54,12 @@ const MONO: [u32; 8] = [0xe68e0d, 0x7fb069, 0x6fa8dc, 0xc678dd, 0xe06c75, 0x56b6
 
 #[derive(Default)]
 pub struct State {
+    /// The identity luneo-wm was told per app (set_app_key).
+    keys: HashMap<u32, String>,
+    /// When luneod first saw each app (a terminal's folder settles only after its shell started).
+    born: HashMap<u32, std::time::Instant>,
+    /// A later look at identities is due (send_keys).
+    keys_due: bool,
     /// Fingerprint of the view each surface showed last.
     drawn: HashMap<Role, u64>,
     /// A comparison waits for the next idle moment.
@@ -188,6 +198,7 @@ pub fn sync(app: &mut App) {
 
 /// The window model changed: fullscreen windows take the frame away, and the list follows.
 pub fn wm_changed(app: &mut App) {
+    send_keys(app);
     let want = outputs(app);
     let have: Vec<String> = app.roles().into_iter().filter_map(|r| if let Role::FrameTop(o) = r { Some(o) } else { None }).collect();
     if want.len() != have.len() || want.iter().any(|o| !have.contains(o)) {
@@ -345,7 +356,7 @@ fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<St
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
-    let terminal = ["kitty", "foot", "alacritty", "ghostty", "wezterm", "org.wezfurlong.wezterm", "com.mitchellh.ghostty"].contains(&w.app_id.to_lowercase().as_str());
+    let terminal = TERMINALS.contains(&w.app_id.to_lowercase().as_str());
     if terminal && let (Some(dir), _) = crate::header::folder::of(app, w) {
         let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&dir).to_string();
         return (name, w.title.clone(), icon);
@@ -354,15 +365,76 @@ fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<St
     (program, sub, icon)
 }
 
+/// An app's identity for its place (B-199 S3): a terminal by its project folder, else the
+/// program (its app id).
+fn key_of(app: &mut App, w: &crate::wmc::Window) -> String {
+    let id = w.app_id.to_lowercase();
+    if TERMINALS.contains(&id.as_str())
+        && let (Some(dir), _) = crate::header::folder::of(app, w)
+    {
+        return format!("dir:{}", dir.trim_end_matches('/'));
+    }
+    if id.is_empty() { String::new() } else { format!("app:{id}") }
+}
+
+/// Terminals: named by the folder they work in.
+const TERMINALS: [&str; 7] = ["kitty", "foot", "alacritty", "ghostty", "wezterm", "org.wezfurlong.wezterm", "com.mitchellh.ghostty"];
+
+/// How long a new terminal's folder may still be its launcher's (no shell yet), and how often
+/// identities are looked at again while one changes (folder::of looks at most every 2 s).
+const SETTLE: Duration = Duration::from_millis(2500);
+
+/// luneo-wm hears every app's identity once (again when it changes: a terminal's cd). A new
+/// terminal's identity waits until its shell had time to start, so no passing folder takes a
+/// place.
+fn send_keys(app: &mut App) {
+    let wins: Vec<crate::wmc::Window> =
+        app.core.wm.apps.iter().filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id)).cloned().collect();
+    let live: Vec<u32> = wins.iter().map(|w| w.id).collect();
+    app.ui.frame.keys.retain(|id, _| live.contains(id));
+    app.ui.frame.born.retain(|id, _| live.contains(id));
+    let now = std::time::Instant::now();
+    let mut again = false;
+    for w in &wins {
+        let born = *app.ui.frame.born.entry(w.id).or_insert(now);
+        if TERMINALS.contains(&w.app_id.to_lowercase().as_str()) {
+            let (_, late) = crate::header::folder::of(app, w);
+            if late || now.duration_since(born) < SETTLE {
+                again = true;
+                if now.duration_since(born) < SETTLE {
+                    continue;
+                }
+            }
+        }
+        let key = key_of(app, w);
+        if key.is_empty() || app.ui.frame.keys.get(&w.id) == Some(&key) {
+            continue;
+        }
+        crate::wmc::set_app_key(app, w.id, &key);
+        app.ui.frame.keys.insert(w.id, key);
+    }
+    if again && !app.ui.frame.keys_due {
+        app.ui.frame.keys_due = true;
+        let _ = app.handle().insert_source(Timer::from_duration(SETTLE), |_, _, app: &mut App| {
+            app.ui.frame.keys_due = false;
+            send_keys(app);
+            touch(app);
+            TimeoutAction::Drop
+        });
+    }
+}
+
 fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
     let own = std::process::id() as i32;
-    let mut wins: Vec<crate::wmc::Window> = app.core.wm.windows.iter().filter(|w| w.pid != own).cloned().collect();
-    wins.sort_by_key(|w| w.id);
+    // luneo-wm's order (places); windows it lists that luneod hasn't heard of yet wait.
+    let order = app.core.wm.apps.clone();
+    let wins: Vec<crate::wmc::Window> =
+        order.iter().filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && w.pid != own)).cloned().collect();
     let focused = app.core.wm.focus.0;
     let mut out = Vec::new();
     for w in &wins {
         let ws = app.core.wm.workspaces.iter().find(|s| s.id == w.workspace);
-        let shown = ws.is_some_and(|s| s.shown) && !w.minimized;
+        let shown = ws.is_some_and(|s| s.shown) && !w.hidden && w.workspace != 0;
         let seen = match ws {
             Some(s) if shown && s.output == output => {
                 if w.id == focused { Seen::Focused } else { Seen::Here }
@@ -637,8 +709,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
 }
 
 fn list_len(app: &App) -> usize {
-    let own = std::process::id() as i32;
-    app.core.wm.windows.iter().filter(|w| w.pid != own).count()
+    app.core.wm.apps.len()
 }
 
 fn act(app: &mut App, out: &str, h: FHit) {
@@ -648,7 +719,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
             if crate::palette::is_open(app) {
                 crate::card::close(app);
             }
-            crate::wmc::focus_window(app, id);
+            crate::wmc::show_app(app, id, out, false);
         }
         FHit::MusicPlay => {
             if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {

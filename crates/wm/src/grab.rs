@@ -2,12 +2,11 @@
 //! button moves, Super+right button resizes, `bind_button` in luneo_wm_v1) and a client's own
 //! move/resize requests (client-side title bars).
 //!
-//! A floating window follows the pointer freely and keeps its new place above its workspace. A
-//! tiled window carried this way follows the pointer too and, let go over another tile, takes
-//! that one's place (as Omarchy); elsewhere it goes back to its own. Resizing a floating window:
-//! the corner nearest to the pointer (or the edge a client asked for) follows it, the opposite
-//! one stays put. Resizing a tiled window moves the layout's divider next to that corner: the
-//! master's width, a grid's lines (SPEC 2026-12-16).
+//! A floating window follows the pointer freely and keeps its new place above its view. A tiled
+//! app carried this way follows the pointer too; let go over the other half of a dual view, the
+//! halves change sides; let go on another monitor, it is shown there (stage.rs); elsewhere it goes
+//! back. Resizing a floating window: the corner nearest to the pointer (or the edge a client asked
+//! for) follows it, the opposite one stays put. Resizing a tile of a dual view moves its divider.
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -37,8 +36,8 @@ pub struct WinDrag {
     edges: (i32, i32),
     /// A tiled window carried (it lands on a tile when let go) or resized (its divider).
     tiled: bool,
-    /// Resizing a tiled window: the layout's dividers when it started.
-    split: Option<crate::wspaces::Resize>,
+    /// Resizing a tile of a dual view: its ratio when it started.
+    ratio: Option<f64>,
     /// Started by the client: the release that ends it reaches the client too.
     client: bool,
 }
@@ -86,13 +85,13 @@ fn pointer_world(wm: &Wm) -> Point<f64, Logical> {
 }
 
 /// Starts moving or resizing a window. `edges`: the sides a client asked for (None: the corner
-/// nearest to the pointer). Refused on the map, for fullscreen and maximized windows.
+/// nearest to the pointer). Refused for fullscreen and maximized windows.
 pub fn start(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>) -> bool {
     start_from(wm, id, kind, edges, true)
 }
 
 fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, client: bool) -> bool {
-    if wm.map.is_some() || wm.drag.is_some() {
+    if wm.drag.is_some() {
         return false;
     }
     let Some(w) = wm.win(id).filter(|w| w.placed && !w.fullscreen) else { return false };
@@ -107,9 +106,9 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
     let Some(start) = wm.space.element_geometry(&window) else { return false };
     let ptr = pointer_world(wm);
     let edges = edges.unwrap_or_else(|| corner(start, ptr));
-    let split = if tiled { wm.ws.resize_start(id) } else { None };
+    let ratio = if tiled { wm.stage.view_of(id).filter(|v| v.dual()).map(|v| v.ratio) } else { None };
     let start_screen = wm.pointer_screen;
-    wm.drag = Some(WinDrag { win: id, kind, start_ptr: ptr, start_screen, start, edges, tiled, split, client });
+    wm.drag = Some(WinDrag { win: id, kind, start_ptr: ptr, start_screen, start, edges, tiled, ratio, client });
     if tiled && kind == Kind::Move {
         wm.held = Some(id);
     }
@@ -180,12 +179,15 @@ pub fn motion(wm: &mut Wm, pos: Point<f64, Logical>) {
     let (id, kind, start, edges, tiled) = (d.win, d.kind, d.start, d.edges, d.tiled);
     let delta = pos - d.start_ptr;
     if kind == Kind::Resize && tiled {
-        if let Some(split) = d.split.clone() {
+        if let Some(r) = d.ratio {
             let way = wm.pointer_screen - d.start_screen;
-            let min = wm.tile_min();
-            wm.ws.resize_tile(id, &split, edges, (way.x, way.y), (min.0 as f64, min.1 as f64));
-            wm.relayout();
+            let Some(v) = wm.stage.view_of(id) else { return };
+            let (vid, w) = (v.id, v.area_w().max(1.0));
+            if wm.stage.set_ratio(vid, r + way.x / w) {
+                wm.relayout();
+            }
         }
+        let _ = edges;
         return;
     }
     let Some(w) = wm.win(id) else {
@@ -219,12 +221,13 @@ pub fn motion(wm: &mut Wm, pos: Point<f64, Logical>) {
     wm.schedule_redraw();
 }
 
-/// A floating window's top-left: above its workspace, or (a dialog) in the world.
+/// A floating window's top-left: above its view (a floating app), or (a dialog) in the world.
 fn set_float_loc(wm: &mut Wm, id: u32, loc: Point<i32, Logical>) {
-    if wm.ws.of(id).and_then(|w| w.float(id)).is_some() {
-        wm.ws.move_float(id, (loc.x as f64, loc.y as f64));
+    if wm.stage.floating(id) {
+        wm.stage.move_float(id, (loc.x as f64, loc.y as f64));
     } else if let Some(w) = wm.wins.iter_mut().find(|w| w.id == id) {
         w.float_at = loc;
+        w.centred = false;
     }
 }
 
@@ -249,16 +252,11 @@ pub fn commit(wm: &mut Wm, surface: &WlSurface) {
 }
 
 fn on_tile(wm: &Wm, id: u32) -> bool {
-    wm.win(id).is_some_and(|w| !w.floating && !w.fullscreen) && wm.ws.of(id).is_some_and(|w| w.tiled(id))
+    wm.win(id).is_some_and(|w| !w.floating && !w.fullscreen) && wm.stage.tiled(id)
 }
 
-/// The workspace whose work area holds world point `p`.
-pub fn ws_at(wm: &Wm, p: (f64, f64)) -> Option<u32> {
-    wm.ws.list.iter().find(|w| w.bounds().contains(p)).map(|w| w.id)
-}
-
-/// The workspace the pointer's monitor shows when that is not the monitor of workspace `own`
-/// (a window carried over the edge).
+/// The view the pointer's monitor shows when that is not view `own` (a window carried over the
+/// edge).
 fn other_monitor(wm: &mut Wm, own: Option<u32>) -> Option<u32> {
     let own = own?;
     let here = wm.active_screen()?;
@@ -282,10 +280,8 @@ pub fn cancel(wm: &mut Wm, id: Option<u32>) {
         }
     }
     wm.places_dirty.insert(d.win);
-    if wm.map.is_none() {
-        let screen = wm.pointer_screen;
-        crate::input::pointer_to(wm, screen, wm.start.elapsed().as_millis() as u32);
-    }
+    let screen = wm.pointer_screen;
+    crate::input::pointer_to(wm, screen, wm.start.elapsed().as_millis() as u32);
     wm.schedule_redraw();
 }
 
@@ -304,32 +300,31 @@ pub fn end(wm: &mut Wm) {
                 wm.relayout();
             }
         }
-        // Still a tile (it may have floated or gone fullscreen since): over another tile it takes
-        // that one's place (another workspace's too: the map, another monitor's), else it goes
-        // back. Let go on another monitor, it joins the workspace shown there.
+        // Still a tile (it may have floated or gone fullscreen since): over the other half of a
+        // dual view the halves change sides; let go on another monitor it is shown there; else it
+        // goes back.
         Kind::Move if d.tiled && on_tile(wm, id) => {
             let p = pointer_world(wm);
-            let own = wm.ws.id_of(id);
-            if let Some(t) = ws_at(wm, (p.x, p.y)).or_else(|| other_monitor(wm, own)).or(own) {
-                wm.ws.drop_at(id, t, (p.x, p.y));
-                if Some(t) != own {
-                    wm.ws_dirty = true;
-                    wm.windows_dirty.insert(id);
+            let own = wm.stage.id_of(id);
+            if let Some(t) = other_monitor(wm, own) {
+                wm.move_to_ws(id, t, true);
+            } else if let Some(o) = wm.stage.toward(id, -1).or_else(|| wm.stage.toward(id, 1)) {
+                if wm.stage.rect(o).is_some_and(|r| r.contains((p.x, p.y))) {
+                    if let Some(v) = own {
+                        wm.stage.swap(v);
+                    }
                 }
             }
             wm.relayout();
         }
-        // A floating window let go on another monitor: it floats above the workspace shown there,
-        // where it was let go.
+        // A floating app let go on another monitor: it floats above the view shown there, where
+        // it was let go.
         Kind::Move => {
-            let own = wm.ws.id_of(id);
-            let float = wm.ws.float_at(id).is_some();
-            if let (Some(t), true) = (other_monitor(wm, own), float) {
+            let own = wm.stage.id_of(id);
+            if let (Some(t), true) = (other_monitor(wm, own), wm.stage.floating(id)) {
                 let at = wm.space.element_location(&window).unwrap_or_default();
-                wm.ws.remove(id);
-                wm.ws.add(t, id);
-                wm.ws.float(id, (at.x as f64, at.y as f64));
-                wm.ws.set_last(id);
+                wm.stage.show(id, t, false);
+                wm.stage.move_float(id, (at.x as f64, at.y as f64));
                 wm.ws_dirty = true;
                 wm.windows_dirty.insert(id);
                 wm.relayout();

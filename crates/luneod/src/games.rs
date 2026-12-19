@@ -40,7 +40,7 @@ struct Game {
 }
 
 fn fullscreen_game(w: &crate::wmc::Window) -> bool {
-    w.fullscreen && !w.minimized && (w.game || w.app_id.starts_with("steam_app_"))
+    w.fullscreen && !w.minimized && !w.hidden && (w.game || w.app_id.starts_with("steam_app_"))
 }
 
 fn output_of(st: &crate::wmc::State, w: &crate::wmc::Window) -> String {

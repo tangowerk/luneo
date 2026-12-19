@@ -158,9 +158,6 @@ impl SessionLockHandler for Wm {
         if self.drag.is_some() {
             crate::grab::end(self);
         }
-        if self.map.is_some() {
-            crate::map::request(self, 0);
-        }
         focus(self);
         refresh_pointer(self);
         self.schedule_redraw();

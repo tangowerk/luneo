@@ -1,0 +1,822 @@
+//! The stage (B-199 "luneo is the desktop", step 1b; SPEC B-199 Q1–Q18, T2–T7): no workspaces
+//! any more. Every main window is an app; every monitor shows one app as a card (or two side by
+//! side: the dual view), the others are hidden (not drawn, no input) until they are shown again.
+//! No Wayland here: luneo-wm maps the result into its space (world.rs).
+//!
+//! - **Apps** form one list for all monitors, in fixed places (Super+1–9 = place n): an app takes
+//!   the place its identity had before (luneod tells luneo-wm the key: program, website, kitty by
+//!   project folder), else it goes to the end. The places are kept by key (`places`).
+//! - **Views:** one per monitor (`View`), with its shown apps (`tiles`, at most two, left first),
+//!   the ratio of a dual view and the app focused there last. An app is shown on at most one
+//!   monitor; showing it on another moves it there.
+//! - **Hidden:** an app no view shows. Closing or hiding the app a view shows brings the most
+//!   recently used hidden app (Q18); a dual view that loses one half shows the other alone.
+//! - **Floating** apps (Super+T, rules, fixed-size windows without a parent) lie above a view, at
+//!   a place relative to it; they are shown or hidden like any app. Dialogs (windows with a
+//!   parent) are no apps: world.rs keeps them over their parent.
+//!
+//! The world: every monitor's view lies in a strip of its own (one below the other, as before),
+//! its middle at `View::origin`; a camera shows a monitor's view and never moves otherwise.
+
+/// The left app's share of a dual view by default (Q13: 50:50).
+pub const RATIO: f64 = 0.5;
+/// A dual view's share never goes below or above this.
+const RATIO_MIN: f64 = 0.2;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub fn contains(&self, (x, y): (f64, f64)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
+/// Gaps between the two apps of a dual view and between an app and the edge of the work area
+/// (`[look]` gap and gap_out).
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Gaps {
+    pub inner: f64,
+    pub outer: f64,
+}
+
+/// `[look] single`: an app alone on a very wide screen, centred in an aspect ratio.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Single {
+    /// width / height; 0: off.
+    pub ratio: f64,
+    /// The work area's width / height from which it applies.
+    pub min_aspect: f64,
+    /// px above and below.
+    pub margin: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct App {
+    pub win: u32,
+    /// Its identity (luneod's `set_app_key`), empty until known.
+    pub key: String,
+    /// When it was focused last (`Stage::seq`): the most recent hidden app fills a view.
+    pub used: u64,
+    /// When it came (ties in places).
+    pub arrived: u64,
+    /// The monitor that showed it last (`Strip::key`).
+    pub home: String,
+    /// The view that shows it now (None: hidden).
+    pub view: Option<u32>,
+    /// Floating: its top-left relative to its view's origin.
+    pub float: Option<(f64, f64)>,
+}
+
+/// One monitor's view.
+#[derive(Debug, Clone)]
+pub struct View {
+    pub id: u32,
+    /// The monitor (`Strip::key`).
+    pub home: String,
+    /// Tiled apps shown, left first (0–2).
+    pub tiles: Vec<u32>,
+    /// The left app's share of the width in a dual view.
+    pub ratio: f64,
+    /// The app focused here last (a tile or a floating app).
+    pub last: Option<u32>,
+    /// World position of the middle of its work area.
+    pub origin: (f64, f64),
+    /// Its work area's size at the last layout.
+    pub view: (i32, i32),
+    pub gaps: Gaps,
+    pub single: Single,
+}
+
+impl View {
+    fn new(id: u32, home: &str) -> View {
+        View {
+            id,
+            home: home.to_string(),
+            tiles: Vec::new(),
+            ratio: RATIO,
+            last: None,
+            origin: (0.0, 0.0),
+            view: (0, 0),
+            gaps: Gaps::default(),
+            single: Single::default(),
+        }
+    }
+
+    pub fn dual(&self) -> bool {
+        self.tiles.len() == 2
+    }
+
+    /// The work area relative to the origin, less the outer gap, plus the half inner gap each
+    /// tile gives up at its edges.
+    fn area(&self) -> Rect {
+        let (w, h) = (self.view.0 as f64, self.view.1 as f64);
+        let g = (self.gaps.outer - self.gaps.inner / 2.0).min((w.min(h) - 1.0) / 2.0);
+        Rect { x: -w / 2.0 + g, y: -h / 2.0 + g, w: w - 2.0 * g, h: h - 2.0 * g }
+    }
+
+    /// The width of the area the tiles share (a dual view's ratio is a share of it).
+    pub fn area_w(&self) -> f64 {
+        self.area().w
+    }
+
+    /// A lone app on a very wide work area (`[look] single`): centred in its aspect ratio, as
+    /// high as the area less the margins. None: not that case.
+    fn single_rect(&self) -> Option<Rect> {
+        let s = self.single;
+        let a = self.area();
+        if self.tiles.len() != 1 || s.ratio <= 0.0 || a.h <= 0.0 || a.w / a.h < s.min_aspect {
+            return None;
+        }
+        let h = (a.h - 2.0 * s.margin).max(a.h / 2.0);
+        let w = (h * s.ratio).round();
+        if w >= a.w {
+            return None;
+        }
+        Some(Rect { x: a.x + ((a.w - w) / 2.0).round(), y: a.y + ((a.h - h) / 2.0).round(), w, h })
+    }
+
+    /// Tile i relative to the origin: the whole area, or a dual view's half (edges rounded half
+    /// up, so both share them; the inner gap between).
+    fn tile(&self, i: usize) -> Rect {
+        let a = self.area();
+        let g = self.gaps.inner / 2.0;
+        let r = |v: f64| (v + 0.5).floor();
+        let (f0, f1) = match (self.tiles.len(), i) {
+            (2, 0) => (0.0, self.ratio.clamp(RATIO_MIN, 1.0 - RATIO_MIN)),
+            (2, _) => (self.ratio.clamp(RATIO_MIN, 1.0 - RATIO_MIN), 1.0),
+            _ => (0.0, 1.0),
+        };
+        let (x0, x1) = (r(a.x + f0 * a.w + g), r(a.x + f1 * a.w - g));
+        let (y0, y1) = (r(a.y + g), r(a.y + a.h - g));
+        Rect { x: x0, y: y0, w: (x1 - x0).max(1.0), h: (y1 - y0).max(1.0) }
+    }
+
+    /// A tiled app's rectangle in the world.
+    pub fn rect(&self, win: u32) -> Option<Rect> {
+        let i = self.tiles.iter().position(|t| *t == win)?;
+        let t = self.single_rect().unwrap_or_else(|| self.tile(i));
+        Some(Rect { x: t.x + self.origin.0, y: t.y + self.origin.1, ..t })
+    }
+
+    /// The whole tiling area in the world (a maximized app in a dual view).
+    pub fn max_rect(&self) -> Rect {
+        let a = self.area();
+        let g = self.gaps.inner / 2.0;
+        Rect { x: a.x + g + self.origin.0, y: a.y + g + self.origin.1, w: (a.w - 2.0 * g).max(1.0), h: (a.h - 2.0 * g).max(1.0) }
+    }
+
+    /// The app that gets the keyboard when the view is focused: the one focused here last while
+    /// it is still here, else the left tile.
+    pub fn front(&self, apps: &[App]) -> Option<u32> {
+        let here = |w: u32| apps.iter().any(|a| a.win == w && a.view == Some(self.id));
+        self.last.filter(|w| here(*w)).or_else(|| self.tiles.first().copied())
+    }
+}
+
+/// A monitor's strip of the world, as the last layout made it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Strip {
+    /// The monitor: `desc:make model serial`, else its connector.
+    pub key: String,
+    /// Its work area.
+    pub view: (i32, i32),
+    /// The world y its view has its middle on (set by the layout).
+    pub y: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct Stage {
+    /// Every app, in place order (place 1 first).
+    pub apps: Vec<App>,
+    pub views: Vec<View>,
+    /// The monitors' strips, top to bottom (desk order).
+    pub strips: Vec<Strip>,
+    /// Identities in place order (kept across restarts by world.rs): an app whose key is here
+    /// takes that place among the open apps.
+    pub places: Vec<String>,
+    /// The places changed (world.rs saves them).
+    pub places_dirty: bool,
+    next_id: u32,
+    seq: u64,
+    pub gaps: Gaps,
+    pub single: Single,
+}
+
+impl Stage {
+    fn tick(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq
+    }
+
+    pub fn app(&self, win: u32) -> Option<&App> {
+        self.apps.iter().find(|a| a.win == win)
+    }
+
+    fn app_mut(&mut self, win: u32) -> Option<&mut App> {
+        self.apps.iter_mut().find(|a| a.win == win)
+    }
+
+    pub fn view(&self, id: u32) -> Option<&View> {
+        self.views.iter().find(|v| v.id == id)
+    }
+
+    fn view_mut(&mut self, id: u32) -> Option<&mut View> {
+        self.views.iter_mut().find(|v| v.id == id)
+    }
+
+    /// The view of monitor `home`.
+    pub fn view_on(&self, home: &str) -> Option<&View> {
+        self.views.iter().find(|v| v.home == home)
+    }
+
+    /// The view that shows `win` (tiled or floating above it).
+    pub fn view_of(&self, win: u32) -> Option<&View> {
+        self.view(self.app(win)?.view?)
+    }
+
+    pub fn id_of(&self, win: u32) -> Option<u32> {
+        self.view_of(win).map(|v| v.id)
+    }
+
+    pub fn shown(&self, win: u32) -> bool {
+        self.app(win).is_some_and(|a| a.view.is_some())
+    }
+
+    pub fn tiled(&self, win: u32) -> bool {
+        self.view_of(win).is_some_and(|v| v.tiles.contains(&win))
+    }
+
+    pub fn floating(&self, win: u32) -> bool {
+        self.app(win).is_some_and(|a| a.float.is_some())
+    }
+
+    /// The app in place n (1-based).
+    pub fn at_place(&self, n: usize) -> Option<u32> {
+        self.apps.get(n.checked_sub(1)?).map(|a| a.win)
+    }
+
+    /// Where a key's place lies among the remembered ones (unknown: after all).
+    fn rank(&self, a: &App) -> (usize, u64) {
+        let p = if a.key.is_empty() { None } else { self.places.iter().position(|k| *k == a.key) };
+        (p.unwrap_or(usize::MAX), a.arrived)
+    }
+
+    fn sort(&mut self) {
+        let mut apps = std::mem::take(&mut self.apps);
+        apps.sort_by_key(|a| self.rank(a));
+        self.apps = apps;
+    }
+
+    /// A new app (hidden until shown): at the end of the list, or at its identity's place.
+    pub fn add(&mut self, win: u32, key: &str, home: &str) {
+        if self.app(win).is_some() {
+            return;
+        }
+        let t = self.tick();
+        self.apps.push(App { win, key: String::new(), used: t, arrived: t, home: home.to_string(), view: None, float: None });
+        if !key.is_empty() {
+            self.set_key(win, key);
+        }
+    }
+
+    /// The app's identity is known: it takes that identity's place (a new identity's place is
+    /// at the end of the remembered ones, where it is now).
+    pub fn set_key(&mut self, win: u32, key: &str) {
+        let Some(a) = self.app(win) else { return };
+        if a.key == key {
+            return;
+        }
+        if !key.is_empty() && !self.places.iter().any(|k| k == key) {
+            // After the remembered place of the app in front of it (the order stays as it shows).
+            let i = self.apps.iter().position(|a| a.win == win).unwrap_or(0);
+            let before = self.apps[..i].iter().rev().find_map(|a| self.places.iter().position(|k| !a.key.is_empty() && *k == a.key));
+            let at = before.map_or(0, |p| p + 1);
+            // Unknown apps before it count as after every remembered place: then the end.
+            let at = if self.apps[..i].iter().any(|a| a.key.is_empty() || !self.places.contains(&a.key)) { self.places.len() } else { at };
+            self.places.insert(at.min(self.places.len()), key.to_string());
+            self.places_dirty = true;
+        }
+        if let Some(a) = self.app_mut(win) {
+            a.key = key.to_string();
+        }
+        self.sort();
+    }
+
+    /// Moves an app to place n (1-based; drag in the list): its identity's remembered place moves
+    /// along.
+    pub fn move_place(&mut self, win: u32, n: usize) {
+        let Some(i) = self.apps.iter().position(|a| a.win == win) else { return };
+        let n = n.clamp(1, self.apps.len()) - 1;
+        if i == n {
+            return;
+        }
+        let a = self.apps.remove(i);
+        self.apps.insert(n, a);
+        // The remembered order follows the list: its keys in list order, then the rest.
+        let mut keys: Vec<String> = Vec::new();
+        for a in &self.apps {
+            if !a.key.is_empty() && !keys.contains(&a.key) {
+                keys.push(a.key.clone());
+            }
+        }
+        let rest: Vec<String> = self.places.iter().filter(|k| !keys.contains(k)).cloned().collect();
+        // Closed apps keep their places relative to the ones before them.
+        let mut merged = keys;
+        for k in rest {
+            let pos = self.places.iter().position(|p| *p == k).unwrap_or(0);
+            let after = self.places[..pos].iter().rev().find_map(|p| merged.iter().position(|m| m == p));
+            merged.insert(after.map_or(0, |a| a + 1), k);
+        }
+        self.places = merged;
+        self.places_dirty = true;
+        // Unknown apps keep their arrival order after the known ones: fix their arrival so the
+        // sort keeps the list as moved.
+        let order: Vec<u32> = self.apps.iter().map(|a| a.win).collect();
+        for (k, w) in order.iter().enumerate() {
+            if let Some(a) = self.app_mut(*w) {
+                a.arrived = k as u64;
+            }
+        }
+        self.sort();
+    }
+
+    /// The app was focused: it is the most recently used one, its view's last.
+    pub fn touch(&mut self, win: u32) {
+        let t = self.tick();
+        let Some(a) = self.app_mut(win) else { return };
+        a.used = t;
+        let Some(v) = a.view else { return };
+        if let Some(v) = self.view_mut(v) {
+            v.last = Some(win);
+        }
+    }
+
+    /// The most recently used hidden app that isn't `but` (fills a view).
+    fn recent_hidden(&self, but: Option<u32>, tiled: bool) -> Option<u32> {
+        self.apps
+            .iter()
+            .filter(|a| a.view.is_none() && Some(a.win) != but && (!tiled || a.float.is_none()))
+            .max_by_key(|a| a.used)
+            .map(|a| a.win)
+    }
+
+    /// Apps by use, most recent first (Alt+Tab, Super+Tab).
+    pub fn by_use(&self) -> Vec<u32> {
+        let mut v: Vec<&App> = self.apps.iter().collect();
+        v.sort_by_key(|a| std::cmp::Reverse(a.used));
+        v.into_iter().map(|a| a.win).collect()
+    }
+
+    /// Takes `win` out of the view that shows it (it is hidden then). The view, emptied, shows
+    /// the most recently used hidden app instead (`refill`: not for a move between views).
+    fn take_out(&mut self, win: u32, refill: bool) {
+        let Some(vid) = self.app(win).and_then(|a| a.view) else { return };
+        if let Some(a) = self.app_mut(win) {
+            a.view = None;
+        }
+        let Some(v) = self.view_mut(vid) else { return };
+        let was = v.tiles.len();
+        v.tiles.retain(|t| *t != win);
+        if v.last == Some(win) {
+            v.last = v.tiles.first().copied();
+        }
+        if refill && was == 1 && v.tiles.is_empty() {
+            self.fill(vid, Some(win));
+        }
+    }
+
+    /// An empty view shows the most recently used hidden app (not `but`).
+    fn fill(&mut self, vid: u32, but: Option<u32>) {
+        if self.view(vid).is_none_or(|v| !v.tiles.is_empty()) {
+            return;
+        }
+        if let Some(next) = self.recent_hidden(but, true) {
+            self.put(next, vid, false);
+        }
+    }
+
+    /// Puts a hidden app into view `vid`: as the only app, in place of the focused half of a
+    /// dual view, or (`beside`) as the second app next to the focused one.
+    fn put(&mut self, win: u32, vid: u32, beside: bool) {
+        let float = self.app(win).and_then(|a| a.float);
+        let Some(v) = self.view(vid) else { return };
+        let home = v.home.clone();
+        let mut out = Vec::new();
+        if float.is_none() {
+            let v = self.view_mut(vid).expect("view");
+            let focus = v.last.filter(|l| v.tiles.contains(l)).or_else(|| v.tiles.first().copied());
+            match (beside, focus) {
+                (true, Some(f)) => {
+                    out.extend(v.tiles.iter().copied().filter(|t| *t != f));
+                    v.tiles = vec![f, win];
+                }
+                (_, None) => v.tiles = vec![win],
+                (false, Some(f)) => {
+                    let i = v.tiles.iter().position(|t| *t == f).unwrap_or(0);
+                    out.push(v.tiles[i]);
+                    v.tiles[i] = win;
+                }
+            }
+        }
+        if let Some(v) = self.view_mut(vid) {
+            v.last = Some(win);
+        }
+        for o in out {
+            if let Some(a) = self.app_mut(o) {
+                a.view = None;
+            }
+        }
+        if let Some(a) = self.app_mut(win) {
+            a.view = Some(vid);
+            a.home = home;
+        }
+    }
+
+    /// Shows `win` in view `vid` (in place of the focused half, or `beside` it). Shown on another
+    /// monitor, it moves here; that view shows its most recent hidden app instead.
+    pub fn show(&mut self, win: u32, vid: u32, beside: bool) {
+        if self.app(win).is_none() || self.view(vid).is_none() {
+            return;
+        }
+        let here = self.app(win).and_then(|a| a.view) == Some(vid);
+        if here && !beside {
+            if let Some(v) = self.view_mut(vid) {
+                v.last = Some(win);
+            }
+            return;
+        }
+        let from = self.app(win).and_then(|a| a.view);
+        self.take_out(win, false);
+        self.put(win, vid, beside);
+        if let Some(f) = from.filter(|f| *f != vid) {
+            self.fill(f, Some(win));
+        }
+    }
+
+    /// Hides `win` (minimize, an app's own request); its view shows the most recent hidden app.
+    pub fn hide(&mut self, win: u32) {
+        self.take_out(win, true);
+    }
+
+    /// The app is gone. Returns the view that showed it.
+    pub fn remove(&mut self, win: u32) -> Option<u32> {
+        let vid = self.app(win).and_then(|a| a.view);
+        self.take_out(win, true);
+        self.apps.retain(|a| a.win != win);
+        vid
+    }
+
+    /// Dual view on (1), off (0) or toggled (2): on, the most recent hidden app comes beside the
+    /// focused one; off, the focused one stays alone. Returns whether the view changed.
+    pub fn set_dual(&mut self, vid: u32, state: u32) -> bool {
+        let Some(v) = self.view(vid) else { return false };
+        let on = match state {
+            0 => false,
+            1 => true,
+            _ => !v.dual(),
+        };
+        if on == v.dual() {
+            return false;
+        }
+        if on {
+            let Some(next) = self.recent_hidden(None, true) else { return false };
+            if v.tiles.is_empty() {
+                return false;
+            }
+            self.put(next, vid, true);
+        } else {
+            let keep = v.last.filter(|l| v.tiles.contains(l)).unwrap_or(v.tiles[0]);
+            let other = v.tiles.iter().copied().find(|t| *t != keep);
+            if let Some(o) = other {
+                self.take_out(o, false);
+            }
+        }
+        true
+    }
+
+    /// A dual view's halves change sides.
+    pub fn swap(&mut self, vid: u32) -> bool {
+        let Some(v) = self.view_mut(vid).filter(|v| v.dual()) else { return false };
+        v.tiles.reverse();
+        true
+    }
+
+    /// The left half's share of a dual view.
+    pub fn set_ratio(&mut self, vid: u32, r: f64) -> bool {
+        let Some(v) = self.view_mut(vid) else { return false };
+        let r = r.clamp(RATIO_MIN, 1.0 - RATIO_MIN);
+        if (v.ratio - r).abs() < 1e-9 {
+            return false;
+        }
+        v.ratio = r;
+        true
+    }
+
+    /// `win`'s half of a dual view grows by `dx` px (Super+−/+, grow_window): the divider moves.
+    pub fn grow(&mut self, win: u32, dx: f64) -> bool {
+        let Some(v) = self.view_of(win).filter(|v| v.dual()) else { return false };
+        let (vid, left, w, r) = (v.id, v.tiles[0] == win, v.area_w().max(1.0), v.ratio);
+        let r = if left { r + dx / w } else { r - dx / w };
+        self.set_ratio(vid, r)
+    }
+
+    /// Floats an app above its view, top-left at world point `at` (a tiled app leaves its tile:
+    /// the view shows the most recent hidden app there).
+    pub fn float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(vid) = self.app(win).and_then(|a| a.view) else { return };
+        let o = self.view(vid).map_or((0.0, 0.0), |v| v.origin);
+        let was_tiled = self.tiled(win);
+        if was_tiled {
+            let v = self.view_mut(vid).expect("view");
+            let was = v.tiles.len();
+            v.tiles.retain(|t| *t != win);
+            if was == 1 {
+                self.fill(vid, Some(win));
+            }
+        }
+        if let Some(v) = self.view_mut(vid) {
+            v.last = Some(win);
+        }
+        if let Some(a) = self.app_mut(win) {
+            a.float = Some((at.0 - o.0, at.1 - o.1));
+        }
+    }
+
+    /// A floating app goes back into its view's tiles (in place of the focused half).
+    pub fn unfloat(&mut self, win: u32) {
+        let Some(a) = self.app_mut(win) else { return };
+        if a.float.take().is_none() {
+            return;
+        }
+        let Some(vid) = a.view.take() else { return };
+        self.put(win, vid, false);
+    }
+
+    /// A floating app's top-left in the world (above its view).
+    pub fn float_at(&self, win: u32) -> Option<(f64, f64)> {
+        let a = self.app(win)?;
+        let (x, y) = a.float?;
+        let o = self.view(a.view?)?.origin;
+        Some((x + o.0, y + o.1))
+    }
+
+    pub fn move_float(&mut self, win: u32, at: (f64, f64)) {
+        let Some(o) = self.view_of(win).map(|v| v.origin) else { return };
+        if let Some(a) = self.app_mut(win).filter(|a| a.float.is_some()) {
+            a.float = Some((at.0 - o.0, at.1 - o.1));
+        }
+    }
+
+    pub fn rect(&self, win: u32) -> Option<Rect> {
+        self.view_of(win)?.rect(win)
+    }
+
+    pub fn max_rect(&self, win: u32) -> Option<Rect> {
+        Some(self.view_of(win)?.max_rect())
+    }
+
+    /// The other half of `win`'s dual view in direction dx (-1 left, 1 right).
+    pub fn toward(&self, win: u32, dx: i32) -> Option<u32> {
+        let v = self.view_of(win).filter(|v| v.dual())?;
+        let i = v.tiles.iter().position(|t| *t == win)?;
+        match (i, dx) {
+            (0, 1) => Some(v.tiles[1]),
+            (1, -1) => Some(v.tiles[0]),
+            _ => None,
+        }
+    }
+
+    /// Lays the views out: one per monitor, its strip below the one before. A monitor's new view
+    /// shows the app that was shown there last (its monitor came back), else the most recent
+    /// hidden app; a gone monitor's apps are hidden (they keep it as their home).
+    pub fn layout(&mut self, strips: Vec<Strip>) {
+        if strips.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = strips.iter().map(|s| s.key.clone()).collect();
+        let gone: Vec<u32> = self.views.iter().filter(|v| !keys.contains(&v.home)).map(|v| v.id).collect();
+        for a in self.apps.iter_mut().filter(|a| a.view.is_some_and(|v| gone.contains(&v))) {
+            a.view = None;
+        }
+        self.views.retain(|v| keys.contains(&v.home));
+        let mut new = Vec::new();
+        for k in &keys {
+            if self.view_on(k).is_none() {
+                self.next_id += 1;
+                self.views.push(View::new(self.next_id, k));
+                new.push(self.next_id);
+            }
+        }
+        let apart = strips.iter().map(|s| s.view.1 as f64).fold(0.0, f64::max) * 2.0;
+        let mut strips = strips;
+        for (k, s) in strips.iter_mut().enumerate() {
+            s.y = k as f64 * apart;
+        }
+        let (gaps, single) = (self.gaps, self.single);
+        for v in self.views.iter_mut() {
+            let Some(s) = strips.iter().find(|s| s.key == v.home) else { continue };
+            v.view = s.view;
+            v.gaps = gaps;
+            v.single = single;
+            v.origin = (0.0, s.y.round());
+        }
+        self.views.sort_by_key(|v| keys.iter().position(|k| *k == v.home));
+        self.strips = strips;
+        for vid in new {
+            let home = self.view(vid).map(|v| v.home.clone()).unwrap_or_default();
+            // Its own apps first: the most recent one that was shown there.
+            let own = self
+                .apps
+                .iter()
+                .filter(|a| a.view.is_none() && a.float.is_none() && a.home == home)
+                .max_by_key(|a| a.used)
+                .map(|a| a.win);
+            match own {
+                Some(w) => self.put(w, vid, false),
+                None => self.fill(vid, None),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stage(monitors: &[(&str, i32, i32)]) -> Stage {
+        let mut s = Stage { gaps: Gaps { inner: 10.0, outer: 10.0 }, ..Default::default() };
+        s.layout(monitors.iter().map(|(k, w, h)| Strip { key: k.to_string(), view: (*w, *h), y: 0.0 }).collect());
+        s
+    }
+
+    fn vid(s: &Stage, k: &str) -> u32 {
+        s.view_on(k).unwrap().id
+    }
+
+    #[test]
+    fn one_app_fills_the_view_two_share_it() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        s.add(1, "", "A");
+        s.show(1, a, false);
+        let r = s.rect(1).unwrap();
+        assert_eq!((r.x, r.y, r.w, r.h), (-490.0, -290.0, 980.0, 580.0));
+        s.add(2, "", "A");
+        s.show(2, a, true);
+        let (l, rr) = (s.rect(1).unwrap(), s.rect(2).unwrap());
+        assert_eq!((l.x, l.w), (-490.0, 485.0));
+        assert_eq!((rr.x, rr.w), (5.0, 485.0));
+        assert!(s.view(a).unwrap().dual());
+        assert!(s.grow(1, 99.0));
+        assert!((s.view(a).unwrap().ratio - 0.6).abs() < 1e-9);
+        assert!(s.swap(a));
+        assert_eq!(s.view(a).unwrap().tiles, vec![2, 1]);
+    }
+
+    #[test]
+    fn showing_replaces_the_focused_half_and_hides_the_app_before() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=3 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.show(2, a, true);
+        s.touch(1);
+        s.show(3, a, false);
+        assert_eq!(s.view(a).unwrap().tiles, vec![3, 2]);
+        assert!(!s.shown(1));
+    }
+
+    #[test]
+    fn closing_brings_the_most_recent_hidden_app() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=3 {
+            s.add(w, "", "A");
+            s.show(w, a, false);
+            s.touch(w);
+        }
+        s.touch(1);
+        s.show(3, a, false);
+        s.touch(3);
+        // 3 shown; hidden: 1 (used after 2), 2.
+        assert_eq!(s.remove(3), Some(a));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
+        s.hide(1);
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        s.remove(2);
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
+        s.remove(1);
+        assert!(s.view(a).unwrap().tiles.is_empty());
+    }
+
+    #[test]
+    fn a_dual_view_losing_a_half_shows_the_other_alone() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=3 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.show(2, a, true);
+        s.remove(2);
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
+        assert!(!s.shown(3));
+        assert!(s.set_dual(a, 2));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1, 3]);
+        s.touch(3);
+        assert!(s.set_dual(a, 0));
+        assert_eq!(s.view(a).unwrap().tiles, vec![3]);
+    }
+
+    #[test]
+    fn an_app_is_shown_on_one_monitor_only() {
+        let mut s = stage(&[("A", 1000, 600), ("B", 800, 600)]);
+        let (a, b) = (vid(&s, "A"), vid(&s, "B"));
+        s.add(1, "", "A");
+        s.add(2, "", "A");
+        s.show(1, a, false);
+        s.touch(1);
+        s.show(2, b, false);
+        s.touch(2);
+        s.show(1, b, false);
+        assert_eq!(s.view(b).unwrap().tiles, vec![1]);
+        // A took the most recent hidden app: 2, just replaced on B.
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        assert_eq!(s.app(1).unwrap().home, "B");
+    }
+
+    #[test]
+    fn a_monitor_coming_back_shows_its_app_again() {
+        let mut s = stage(&[("A", 1000, 600), ("B", 800, 600)]);
+        let b = vid(&s, "B");
+        s.add(1, "", "B");
+        s.show(1, b, false);
+        s.layout(vec![Strip { key: "A".into(), view: (1000, 600), y: 0.0 }]);
+        assert!(!s.shown(1));
+        s.layout(vec![Strip { key: "A".into(), view: (1000, 600), y: 0.0 }, Strip { key: "B".into(), view: (800, 600), y: 0.0 }]);
+        assert_eq!(s.view_on("B").unwrap().tiles, vec![1]);
+        assert!(s.view_on("B").unwrap().origin.1 > 0.0, "strips lie one below the other");
+    }
+
+    #[test]
+    fn places_follow_identities() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        s.add(1, "kitty:luneo", "A");
+        s.add(2, "web:mail", "A");
+        s.add(3, "", "A");
+        assert_eq!(s.places, vec!["kitty:luneo", "web:mail"]);
+        s.move_place(2, 1);
+        assert_eq!(s.places, vec!["web:mail", "kitty:luneo"]);
+        s.remove(1);
+        // kitty comes back: its place is after mail again, before the unknown app.
+        s.add(4, "", "A");
+        s.set_key(4, "kitty:luneo");
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![2, 4, 3]);
+        assert_eq!(s.at_place(2), Some(4));
+        // A new identity after an unknown app: at the end of the remembered ones.
+        s.add(5, "", "A");
+        s.set_key(5, "x");
+        assert_eq!(s.places.last().map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn floating_apps_lie_above_their_view() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        s.add(1, "", "A");
+        s.add(2, "", "A");
+        s.show(1, a, false);
+        s.touch(1);
+        s.show(2, a, false);
+        s.float(2, (10.0, 20.0));
+        // Its tile went to the most recent hidden app.
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
+        assert_eq!(s.float_at(2), Some((10.0, 20.0)));
+        assert!(s.shown(2) && s.floating(2));
+        s.unfloat(2);
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+    }
+
+    #[test]
+    fn single_app_on_a_wide_screen() {
+        let mut s = stage(&[("A", 3440, 1440)]);
+        s.single = Single { ratio: 1.6, min_aspect: 2.0, margin: 0.0 };
+        s.layout(vec![Strip { key: "A".into(), view: (3440, 1440), y: 0.0 }]);
+        let a = vid(&s, "A");
+        s.add(1, "", "A");
+        s.show(1, a, false);
+        let r = s.rect(1).unwrap();
+        assert!(r.w < 3000.0 && (r.w / r.h - 1.6).abs() < 0.01);
+        s.add(2, "", "A");
+        s.show(2, a, true);
+        assert!(s.rect(1).unwrap().w > 1600.0, "two apps share the whole width");
+    }
+}

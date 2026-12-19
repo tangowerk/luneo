@@ -69,8 +69,9 @@ const WS_GUEST: u32 = 1;
 const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
-/// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers).
-pub const VERSION: u32 = 27;
+/// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
+/// the stage: B-199).
+pub const VERSION: u32 = 28;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -96,6 +97,8 @@ pub struct Window {
     pub header: bool,
     /// Pseudo fullscreen: the app is fullscreen, the window at its place (window_flags bit 64, v21, P1).
     pub pseudo: bool,
+    /// Not shown by the stage (window_flags bit 128, v28): a hidden app or a dialog of one.
+    pub hidden: bool,
 }
 
 /// A window on one of luneod's test monitors (luneo_wm_v1 v27 test_window).
@@ -114,6 +117,8 @@ pub struct State {
     pub wm: Option<Wm>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<Window>,
+    /// The apps in place order (v28 apps, B-199): window ids, place 1 first.
+    pub apps: Vec<u32>,
     /// Windows on luneod's virtual test outputs (v27 test_window, B-194): in no other list.
     pub test_windows: Vec<TestWindow>,
     /// Every connected output as luneo_wm_v1 v6 reports it (empty before v6).
@@ -198,6 +203,7 @@ const FLAG_MINIMIZED: u32 = 8;
 const FLAG_GAME: u32 = 16;
 const FLAG_HEADER: u32 = 32;
 const FLAG_PSEUDO: u32 = 64;
+const FLAG_HIDDEN: u32 = 128;
 
 /// A window's states from its window_flags.
 fn apply_flags(w: &mut Window, flags: u32) {
@@ -208,6 +214,22 @@ fn apply_flags(w: &mut Window, flags: u32) {
     w.game = flags & FLAG_GAME != 0;
     w.header = flags & FLAG_HEADER != 0;
     w.pseudo = flags & FLAG_PSEUDO != 0;
+    w.hidden = flags & FLAG_HIDDEN != 0;
+}
+
+/// Shows an app on monitor `output` ('' the active one; v28 show_app): in place of the focused
+/// half, or `beside` it as a dual view. A hidden app comes back, one on another monitor moves.
+pub fn show_app(app: &mut App, id: u32, output: &str, beside: bool) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.show_app(id, output.to_string(), beside as u32);
+    }
+}
+
+/// An app's identity (v28 set_app_key): luneo-wm keeps its place by it.
+pub fn set_app_key(app: &App, id: u32, key: &str) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_app_key(id, key.to_string());
+    }
 }
 
 /// Whether the window with this address (`0x<id>`) is minimized.
@@ -530,7 +552,7 @@ pub fn output_at(st: &State, x: i64, y: i64) -> Option<String> {
 /// A fullscreen window on the workspace `output` shows (its middle inside the output's camera).
 pub fn fullscreen_on(st: &State, output: &str) -> bool {
     let Some(&(_, cx, cy, cw, ch)) = st.cameras.iter().find(|c| c.0 == output) else { return false };
-    st.windows.iter().filter(|w| w.fullscreen).any(|w| {
+    st.windows.iter().filter(|w| w.fullscreen && !w.hidden && !w.minimized).any(|w| {
         let (mx, my) = (w.place.0 + w.place.2 / 2, w.place.1 + w.place.3 / 2);
         mx >= cx && mx < cx + cw && my >= cy && my < cy + ch
     })
@@ -741,6 +763,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::TestWindowClosed { id } => st.test_windows.retain(|t| t.id != id),
+            ev::Event::Apps { windows } => {
+                st.apps = windows.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
+            }
             ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
             ev::Event::ModsHeld { mods } => app.core.wm.mods = mods,
             ev::Event::Latency { section, data } => {

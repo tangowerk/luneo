@@ -114,16 +114,20 @@ pub struct Wm {
     /// Focused window ids, latest last.
     pub history: Vec<u32>,
     pub focused: Option<u32>,
-    pub ws: crate::wspaces::Workspaces,
-    /// The workspace the active output shows.
+    /// The apps and every monitor's view of them (B-199, stage.rs).
+    pub stage: crate::stage::Stage,
+    /// The view the active output shows.
     pub ws_now: Option<u32>,
     /// The monitor keys and new windows act on (SPEC 2026-12-15): the focused window's, or the
     /// one clicked or switched to last (`screens::key_of`).
     pub active_key: String,
-    /// What luneod heard last of the workspaces (proto.rs `ws_sig`).
+    /// What luneod heard last of the views (proto.rs `ws_sig`).
     pub ws_sig: Vec<crate::proto::WsSig>,
+    /// The app list (order, shown where) at the last relayout.
+    pub apps_sig: Vec<(u32, Option<u32>)>,
+    /// The app list changed: luneod hears it (apps event).
+    pub apps_dirty: bool,
     pub camera: crate::camera::Camera,
-    pub map: Option<crate::map::MapState>,
     /// A timer for the next flight frame is pending.
     pub anim_timer: bool,
     /// When luneo-wm last told a client a binding was pressed (the bind's round trip, proto.rs).
@@ -220,8 +224,6 @@ pub struct Wm {
     pub touch: crate::touch::Touch,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
 
-    /// Counts minimizes (A-10, `Win::minimized_at`).
-    pub minimize_seq: u64,
     /// wp_presentation, tearing control, cursor shape (A-10).
     #[allow(dead_code)] // owns the globals
     pub present: crate::present::Present,
@@ -267,12 +269,13 @@ impl Wm {
             next_win: 0,
             history: Vec::new(),
             focused: None,
-            ws: Default::default(),
+            stage: Default::default(),
             ws_now: None,
             active_key: String::new(),
             ws_sig: Vec::new(),
+            apps_sig: Vec::new(),
+            apps_dirty: false,
             camera: crate::camera::Camera::new(),
-            map: None,
             anim_timer: false,
             bind_sent: None,
             frame_start: None,
@@ -329,7 +332,6 @@ impl Wm {
             foreign: crate::foreign::Foreign::new(&dh),
             games: crate::games::Games::new(&dh),
             user_focus: None,
-            minimize_seq: 0,
             present: crate::present::Present::new(&dh),
             present_seq: 0,
             outputs: Default::default(),
@@ -366,7 +368,7 @@ impl Wm {
         while let Some(parent) = get_parent(&root) {
             root = parent;
         }
-        // From `wins`, not the space: a minimized window isn't mapped (A-10).
+        // From `wins`, not the space: a hidden window isn't mapped (B-199).
         self.wins.iter().find(|w| w.surface().as_ref() == Some(&root)).map(|w| w.window.clone())
     }
 
@@ -408,8 +410,8 @@ impl Wm {
 
     /// Gives `window` the keyboard (and marks it activated), raising it.
     pub fn focus_window(&mut self, window: Option<Window>, serial: Serial) {
-        // A minimized window comes back first (A-10: focus_window, a valid activation).
-        if let Some(id) = window.as_ref().and_then(|w| self.win_by_window(w)).filter(|w| w.minimized).map(|w| w.id) {
+        // A hidden app comes back first (onto the active monitor; focus_window is a valid activation).
+        if let Some(id) = window.as_ref().and_then(|w| self.win_by_window(w)).filter(|w| w.hidden && w.placed).map(|w| w.id) {
             self.set_minimized(id, 0);
         }
         if let Some(w) = &window {
@@ -546,7 +548,12 @@ impl Wm {
         if let Some(w) = self.wins.iter_mut().find(|w| w.window == window && w.placed && w.size != (size.w, size.h)) {
             w.size = (size.w, size.h);
             let id = w.id;
+            // A dialog centred over its parent: its own size is known now.
+            let recentre = w.centred && w.parent.is_some();
             self.places_dirty.insert(id);
+            if recentre {
+                self.relayout();
+            }
             crate::proto::changed(self);
         }
     }
@@ -652,14 +659,11 @@ impl Wm {
     }
 
     /// The window that gets the keyboard back (a layer or the lock let it go): the focused one,
-    /// else the latest on the workspace the active monitor shows. Never one on a hidden workspace:
-    /// giving the keyboard back must not switch workspaces (an empty one stays shown).
+    /// else the latest the active monitor shows. Never a hidden one: giving the keyboard back
+    /// must not change what a monitor shows (an empty view stays empty).
     pub fn active_window(&self) -> Option<Window> {
-        let seen = |id: &u32| {
-            self.win(*id).is_some_and(|w| !w.minimized)
-                && self.ws.id_of(*id).is_none_or(|ws| crate::screens::shown(self, ws))
-        };
-        let here = |id: &u32| self.ws_now.is_some() && self.ws.id_of(*id) == self.ws_now;
+        let seen = |id: &u32| self.win(*id).is_some_and(|w| !w.hidden && w.placed);
+        let here = |id: &u32| self.ws_now.is_some() && self.view_of_win(*id) == self.ws_now;
         self.focused
             .filter(seen)
             .or_else(|| self.history.iter().rev().copied().find(|id| here(id) && seen(id)))
@@ -804,14 +808,10 @@ impl XdgShellHandler for Wm {
         }
     }
 
-    /// The client minimizes itself (A-10): as luneo_wm_v1 set_minimized, but only while a
-    /// luneod that knows minimized windows (v7) is bound: nothing else could bring it back.
+    /// The client minimizes itself: its app is hidden (B-199; the list and Super+1–9 bring it
+    /// back, with or without luneod).
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
-        if !crate::proto::restorer_bound(self) {
-            eprintln!("luneo-wm: window {id} asked to be minimized: ignored (no luneod with luneo_wm_v1 v7 to restore it)");
-            return;
-        }
         self.set_minimized(id, 1);
     }
 
@@ -875,8 +875,10 @@ impl Wm {
             pseudo_fs: false,
             maximized: false,
             urgent: false,
-            minimized: false,
-            minimized_at: 0,
+            hidden: false,
+            parent: None,
+            parent_at: None,
+            centred: false,
             fs_at: None,
             before_fs: None,
             held: None,
@@ -907,9 +909,24 @@ impl Wm {
             self.held = None;
         }
         self.space.unmap_elem(&w.window);
-        let ws = self.ws.id_of(w.id);
-        if self.ws.remove(w.id).is_some() {
-            self.ws_dirty = true;
+        let ws = self.stage.remove(w.id).or_else(|| w.parent.and_then(|p| self.view_of_win(p)));
+        self.ws_dirty = true;
+        self.apps_dirty = true;
+        // Its dialogs stay as floating apps of their own.
+        let orphans: Vec<u32> = self.wins.iter().filter(|o| o.parent == Some(w.id)).map(|o| o.id).collect();
+        for o in orphans {
+            if let Some(d) = self.wins.iter_mut().find(|d| d.id == o) {
+                d.parent = None;
+                d.centred = false;
+                d.parent_at = None;
+            }
+            let home = self.active_key.clone();
+            self.stage.add(o, "", &home);
+            let at = self.win(o).map(|d| d.float_at).unwrap_or_default();
+            if let Some(v) = ws.or_else(|| self.active_ws()) {
+                self.stage.show(o, v, false);
+                self.stage.float(o, (at.x as f64, at.y as f64));
+            }
         }
         self.history.retain(|h| *h != w.id);
         self.closed.push(w.id);
@@ -921,12 +938,16 @@ impl Wm {
         }
         self.relayout();
         if was_focused {
-            let next = self.next_focus(ws).and_then(|id| self.win(id)).map(|w| w.window.clone());
+            // A dialog gives the keyboard back to its parent, an app to its view's front app.
+            let next = w.parent.filter(|p| self.win(*p).is_some_and(|p| !p.hidden)).or_else(|| {
+                ws.and_then(|v| self.stage.view(v)).and_then(|v| v.front(&self.stage.apps)).or_else(|| self.next_focus(ws))
+            });
+            let next = next.and_then(|id| self.win(id)).map(|w| w.window.clone());
             self.focus_window(next, SERIAL_COUNTER.next_serial());
         }
         // The pointer finds what lies under it now: the closed window's cursor shape ends there,
         // not at the next move.
-        if self.map.is_none() && self.drag.is_none() {
+        if self.drag.is_none() {
             let time = self.start.elapsed().as_millis() as u32;
             crate::input::pointer_to(self, self.pointer_screen, time);
         }
@@ -939,7 +960,7 @@ impl Wm {
     fn popup_of_minimized(&self, popup: &PopupSurface) -> bool {
         let Ok(root) = find_popup_root_surface(&PopupKind::Xdg(popup.clone())) else { return false };
         // A virtual output's windows keep their popups (A-14), its orphans don't.
-        self.wins.iter().any(|w| w.minimized && w.surface().as_ref() == Some(&root)) || crate::vout::orphaned(self, &root)
+        self.wins.iter().any(|w| w.hidden && w.surface().as_ref() == Some(&root)) || crate::vout::orphaned(self, &root)
     }
 
     /// A client's move/resize request names the press of a button still held on its window (a
