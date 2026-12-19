@@ -93,7 +93,7 @@ force-install policy is planned, not built (see the end).
   opens a normal window and puts its tab into a group right away. The extension therefore lets a
   new tab settle for 400 ms and leaves grouped tabs, and every window that holds a group, alone.
 
-## Planned: force-install by policy (root, not built)
+## Not built: force-install by policy (KC 2026-12-19: developer mode stays)
 - Goal: Google Chrome installs luneo's extension without developer mode. Chrome then shows
   "managed by your organization".
 - Way: pack the extension once as CRX3 with the user's key (`google-chrome --pack-extension=DIR
@@ -101,4 +101,4 @@ force-install policy is planned, not built (see the end).
   `{"<id>": {"installation_mode": "force_installed", "update_url": "<update manifest>"}}` to
   `/etc/opt/chrome/policies/managed/luneo.json` (root).
 - Open: whether Chrome accepts a `file://` update URL (prüfen), or luneod has to serve the update
-  manifest and CRX over `http://127.0.0.1`. Developer mode works, so this waits for KC's decision.
+  manifest and CRX over `http://127.0.0.1`. Kept here in case developer mode stops working.
