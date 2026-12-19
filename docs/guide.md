@@ -26,20 +26,15 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
   alternative (a `>` command in the background, copy instead of paste), Tab shows actions.
 - **F1** in the panel lists the keys of the view you are in, then every bind.
-- **Workspaces**: every monitor has the workspaces 1–9. Super+1…9 shows one, Super+Shift+1…9
-  sends the focused window there, Super+Tab goes through the workspaces in use. A new window
-  opens on the workspace you are on; a window rule (`[[window_rule]] workspace`) can send an
-  app elsewhere. Layouts per workspace, Super+L steps through them: master and stack
-  (Super+Ctrl+Enter swaps with the master), grid, dwindle (a new window halves the focused one)
-  and scrolling columns (the focused column scrolls into sight). Super+right-drag moves a
-  divider or a column's edge, Super+left-drag swaps two windows; dragged over a monitor's edge
-  a window moves to the other monitor. Setup → Look sets the layout a workspace starts with
-  (`[look] layout`). The focus follows the mouse (Setup → luneo-wm → Input to turn it off).
-- **Window headers**: hidden until asked for (a click on the small grip at a window's top, or
-  Super+H for all windows; Esc hides them), a bar over each window shows the folder it works in (its agent's,
-  its terminal's, from its title or open files; Folder › picks one by hand), git, the folder's
-  notes and the agent's state. A click on it opens the notes, + Note, Folder › and Move ›;
-  holding Super shows the buttons in every bar ([r3-window-header.md](r3-window-header.md)).
+- **Apps**: every main window is an app with a fixed place in one list, shown on the left of
+  every monitor. Each monitor shows one app, or two side by side (dual view, Super+D).
+  Super+1…9 brings the app in place n to this monitor, Super+Shift+1…9 beside the focused one,
+  Super+Tab the app used before, Alt+Tab goes through the apps by use, Super+wheel through the
+  list. Super+←/→ moves between the halves of a dual view (else to the next monitor's app),
+  Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app. A terminal's
+  app is its project folder: its notes and checklist show under the entry when it has the focus;
+  a click on a note edits it, "+ note" adds one ([b199-stage.md](b199-stage.md)).
+- **Super alone** opens the panel; the app list and the status line stay visible.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes and backgrounds have pickers of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;
@@ -65,7 +60,8 @@ luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
 luneo mcp                                       MCP server on stdio (for agents)
 luneo agent stop                                kill switch: end all agent screen/input access
-luneo minimize [ADDR] | restore [ADDR]          minimize (restore from the panel's search) / bring back
+luneo app list | show N|ADDR [MONITOR] [--beside] | dual [on|off] | ratio R | swap
+luneo app place [ADDR] N | monitor [ADDR] MONITOR | note TEXT   the stage: apps, views, notes
 luneo launch [--focus REGEX] [--here] -- CMD    launch-or-focus; --here: focused terminal's directory
 luneo close-all [--yes]                         close every window (menu: second Enter)
 luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_backlight*)
@@ -126,7 +122,6 @@ rounding = 15
 single = "16:10"          # a window alone on an ultrawide stays centred in this shape ("off": fills it)
 single_min_aspect = 2.0   # from which screen shape (width / height) that applies
 single_margin = 8
-header = "hidden"         # window headers: hidden over the window's top until its grip is clicked or Super+H, or "always" above it
 fullscreen = "pseudo"     # an app going fullscreen keeps its window's place ("real": covers the screen; games always do)
 shadow = 18               # soft shadow under each window, in pixels (0: none); shadow_strength = 0.35
 fade_zoom = 0.94          # windows grow from 94 % as they fade in, shrink as they close (1: no zoom)

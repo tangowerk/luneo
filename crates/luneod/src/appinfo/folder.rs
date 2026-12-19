@@ -47,7 +47,7 @@ pub fn auto(dir: &Path) -> Option<String> {
 /// A window's folder (`~` form) or None, looking again when its title changed. True in the
 /// second value when a late look is due (the caller asks for a repaint after `AGAIN`).
 pub fn of(app: &mut App, w: &Window) -> (Option<String>, bool) {
-    if let Some(d) = app.ui.header.folders.manual.get(&w.id) {
+    if let Some(d) = app.ui.appinfo.folders.manual.get(&w.id) {
         return (Some(d.clone()), false);
     }
     let addr = format!("0x{:x}", w.id);
@@ -56,7 +56,7 @@ pub fn of(app: &mut App, w: &Window) -> (Option<String>, bool) {
     {
         return (Some(d), false);
     }
-    let f = &mut app.ui.header.folders;
+    let f = &mut app.ui.appinfo.folders;
     let now = Instant::now();
     if let Some(s) = f.seen.get(&w.id) {
         let same = s.title == w.title && s.pid == w.pid;
@@ -74,7 +74,7 @@ pub fn of(app: &mut App, w: &Window) -> (Option<String>, bool) {
 
 /// Windows that closed: their folders go.
 pub fn retain(app: &mut App, open: &HashSet<u32>) {
-    let f = &mut app.ui.header.folders;
+    let f = &mut app.ui.appinfo.folders;
     f.seen.retain(|id, _| open.contains(id));
     f.manual.retain(|id, _| open.contains(id));
     f.late.retain(|id| open.contains(id));

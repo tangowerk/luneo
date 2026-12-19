@@ -1,11 +1,11 @@
-//! Notes written in place (R3, from the island canvas's editor, B-157): "+ Note" or a note in a
-//! header's drop-down opens a small editor right there (a layer surface with the keyboard). Notes
-//! belong to the window's folder (`workspace.note` with the folder as key). Enter starts a new
+//! Notes written in place (R3, from the island canvas's editor, B-157; B-199: from the frame's
+//! app list): "+ Note" or a note opens a small editor right there (a layer surface with the
+//! keyboard). Notes belong to the app's identity (`app.note` with the identity as `app`). Enter starts a new
 //! line, Ctrl+Enter keeps the note, Escape drops the change, an emptied note is removed; a click
 //! elsewhere (the keyboard leaves) keeps it too. The text is a small field (crate::textedit): the
 //! cursor moves with the arrows, Home/End, Ctrl+arrows (words) and a click; Shift extends a
 //! selection, Ctrl+A/C/X/V work on it and the clipboard (a paste keeps its line breaks). Every
-//! change goes through the `workspace.note` / `workspace.unnote` actions, so `luneo undo` takes it
+//! change goes through the `app.note` / `app.unnote` actions, so `luneo undo` takes it
 //! back.
 
 use luneo_proto::Call;
@@ -17,7 +17,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::textedit::{Field, Layout};
 
-/// The longest note (as `workspace.note`).
+/// The longest note (as `app.note`).
 const MAX: usize = 400;
 /// Lines of text the editor shows (the newest when there are more).
 const LINES: usize = 6;
@@ -71,7 +71,7 @@ static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 /// Opens the editor at `rect` (logical coordinates on output `out`) for note `id` of folder
 /// `key`, or for a new note.
 pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]) {
-    if let Some(e) = app.ui.header.note.as_mut() {
+    if let Some(e) = app.ui.appinfo.note.as_mut() {
         if waiting(e.pending, std::time::Instant::now()) {
             // The paste being read lands first; this note opens after the old one is kept.
             e.then = Some((out.to_string(), key.to_string(), id, rect));
@@ -80,7 +80,7 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
         finish(app, true);
     }
     let text = id
-        .and_then(|id| crate::wsnotes::notes_of(app, key).notes.into_iter().find(|n| n.id == id))
+        .and_then(|id| crate::appinfo::notes::notes_of(app, key).notes.into_iter().find(|n| n.id == id))
         .map(|n| n.text)
         .unwrap_or_default();
     let w = if id.is_some() { rect[2] } else { rect[2].max(330.0) };
@@ -100,7 +100,7 @@ pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]
             tiny: false,
         },
     );
-    app.ui.header.note = Some(e);
+    app.ui.appinfo.note = Some(e);
 }
 
 fn height() -> f32 {
@@ -129,7 +129,7 @@ const TOP: f32 = 20.0;
 const STEP: f32 = 20.0;
 
 fn draw(app: &mut App) {
-    let Some(e) = app.ui.header.note.clone() else { return };
+    let Some(e) = app.ui.appinfo.note.clone() else { return };
     let t = app.theme;
     let mut done = None;
     app.present(&role(&e), |_, c, w, h| {
@@ -169,14 +169,14 @@ fn draw(app: &mut App) {
         done = Some((top, lay));
         Default::default()
     });
-    if let Some((top, lay)) = done && let Some(cur) = app.ui.header.note.as_mut() {
+    if let Some((top, lay)) = done && let Some(cur) = app.ui.appinfo.note.as_mut() {
         (cur.top, cur.lay) = (top, lay);
     }
 }
 
 /// Keys, clicks inside the editor and the keyboard leaving it. False: not the editor's.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    if app.ui.header.note.is_none() {
+    if app.ui.appinfo.note.is_none() {
         return false;
     }
     match ev {
@@ -197,7 +197,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
 
 /// A click in the text puts the cursor there.
 fn click(app: &mut App, x: f32, y: f32) {
-    let Some(e) = app.ui.header.note.as_mut() else { return };
+    let Some(e) = app.ui.appinfo.note.as_mut() else { return };
     if e.lay.lines.is_empty() {
         return;
     }
@@ -208,7 +208,7 @@ fn click(app: &mut App, x: f32, y: f32) {
 }
 
 fn key(app: &mut App, k: &KeyIn) {
-    let Some(e) = app.ui.header.note.as_mut() else { return };
+    let Some(e) = app.ui.appinfo.note.as_mut() else { return };
     let (sh, word) = (k.shift, k.ctrl);
     let lay = e.lay.clone();
     match k.sym {
@@ -233,7 +233,7 @@ fn key(app: &mut App, k: &KeyIn) {
         Keysym::v | Keysym::V if word => {
             let seq = e.seq;
             let started = crate::clipboard::read_text_started(app, move |app, t| {
-                let Some(e) = app.ui.header.note.as_mut().filter(|e| e.seq == seq) else { return };
+                let Some(e) = app.ui.appinfo.note.as_mut().filter(|e| e.seq == seq) else { return };
                 e.pending = None;
                 e.f.insert(&crate::textedit::lines(&t), MAX);
                 match e.finish_keep.take() {
@@ -241,7 +241,7 @@ fn key(app: &mut App, k: &KeyIn) {
                     None => draw(app),
                 }
             });
-            if let Some(e) = app.ui.header.note.as_mut() {
+            if let Some(e) = app.ui.appinfo.note.as_mut() {
                 e.pending = pending_after(e.pending, started, std::time::Instant::now());
             }
             return;
@@ -256,7 +256,7 @@ fn key(app: &mut App, k: &KeyIn) {
 
 /// Ctrl+C / Ctrl+X: the selection to the clipboard; a cut removes it only once the copy worked.
 fn copy(app: &mut App, cut: bool) {
-    let Some(e) = app.ui.header.note.as_ref() else { return };
+    let Some(e) = app.ui.appinfo.note.as_ref() else { return };
     let s = e.f.selected().to_string();
     if s.is_empty() {
         return;
@@ -265,7 +265,7 @@ fn copy(app: &mut App, cut: bool) {
         eprintln!("luneod: note: copy: {err}");
         return;
     }
-    if cut && let Some(e) = app.ui.header.note.as_mut() {
+    if cut && let Some(e) = app.ui.appinfo.note.as_mut() {
         e.f.insert("", MAX);
         draw(app);
     }
@@ -273,7 +273,7 @@ fn copy(app: &mut App, cut: bool) {
 
 /// Finishes now, or (a paste still being read) once it has landed, at the latest after `WAIT`.
 fn request_finish(app: &mut App, keep: bool) {
-    let Some(e) = app.ui.header.note.as_mut() else { return };
+    let Some(e) = app.ui.appinfo.note.as_mut() else { return };
     if !keep || !waiting(e.pending, std::time::Instant::now()) {
         return finish(app, keep);
     }
@@ -282,7 +282,7 @@ fn request_finish(app: &mut App, keep: bool) {
     if first {
         let seq = e.seq;
         let _ = app.handle().insert_source(calloop::timer::Timer::from_duration(WAIT), move |_, _, app: &mut App| {
-            if let Some(e) = app.ui.header.note.as_mut().filter(|e| e.seq == seq)
+            if let Some(e) = app.ui.appinfo.note.as_mut().filter(|e| e.seq == seq)
                 && let Some(keep) = e.finish_keep.take()
             {
                 finish(app, keep);
@@ -294,7 +294,7 @@ fn request_finish(app: &mut App, keep: bool) {
 
 /// Closes the editor; `keep` writes the change (an emptied note is removed).
 fn finish(app: &mut App, keep: bool) {
-    let Some(mut e) = app.ui.header.note.take() else { return };
+    let Some(mut e) = app.ui.appinfo.note.take() else { return };
     app.destroy(&role(&e));
     if let Some((out, key, id, rect)) = e.then.take() {
         save(app, &e, keep);
@@ -311,10 +311,10 @@ fn save(app: &mut App, e: &Edit, keep: bool) {
     let text = e.f.text.trim();
     let call = match (e.id, text.is_empty()) {
         (None, true) => return,
-        (None, false) => Call { name: "workspace.note".into(), params: json!({ "text": text, "workspace": e.key }) },
-        (Some(id), true) => Call { name: "workspace.unnote".into(), params: json!({ "id": id, "workspace": e.key }) },
+        (None, false) => Call { name: "app.note".into(), params: json!({ "text": text, "app": e.key }) },
+        (Some(id), true) => Call { name: "app.unnote".into(), params: json!({ "id": id, "app": e.key }) },
         (Some(_), false) if text == e.old.trim() => return,
-        (Some(id), false) => Call { name: "workspace.note".into(), params: json!({ "text": text, "workspace": e.key, "id": id }) },
+        (Some(id), false) => Call { name: "app.note".into(), params: json!({ "text": text, "app": e.key, "id": id }) },
     };
     if let Err(err) = crate::actions::run(app, call, false, false, true) {
         eprintln!("luneod: note: {}", err.message);

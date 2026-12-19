@@ -47,7 +47,7 @@ fn read(dir: &std::path::Path) -> Option<Git> {
 /// The git facts of a folder (`~` form) as known now; asks again in the background when they are
 /// old (a change repaints the headers).
 pub fn of(app: &mut App, folder: &str) -> Option<Git> {
-    let c = &mut app.ui.header.git;
+    let c = &mut app.ui.appinfo.git;
     let fresh = c.known.get(folder).is_some_and(|(t, _)| t.elapsed() < AGE);
     let known = c.known.get(folder).and_then(|(_, g)| g.clone());
     if !fresh && !c.busy.contains(folder) {
@@ -56,7 +56,7 @@ pub fn of(app: &mut App, folder: &str) -> Option<Git> {
         let dir = crate::wsdir::expand(folder);
         let key = folder.to_string();
         crate::files::background(app, move || read(&dir), move |app, g| {
-            let c = &mut app.ui.header.git;
+            let c = &mut app.ui.appinfo.git;
             c.busy.remove(&key);
             let old = c.known.insert(key, (Instant::now(), g.clone()));
             if old.is_none_or(|(_, o)| o != g) {

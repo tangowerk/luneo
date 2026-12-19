@@ -392,8 +392,7 @@ pub fn scan(app: &mut App, notify: bool) {
     if changed && crate::card::is_open(app) {
         crate::card::refresh(app);
     }
-    // Headers show each window's agent (R3; they repaint only what differs).
-    crate::header::changed(app);
+    crate::appinfo::changed(app);
     crate::state::touch(app);
 }
 

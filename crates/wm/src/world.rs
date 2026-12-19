@@ -394,6 +394,13 @@ impl Wm {
             }
         }
         if self.stage.apps.iter().map(|a| (a.win, a.view)).ne(self.apps_sig.iter().copied()) {
+            // A shown app moving to another view stays visible (sync_hidden doesn't mark it): its
+            // window event carries the new view, clients would keep the old one.
+            for a in &self.stage.apps {
+                if !self.apps_sig.contains(&(a.win, a.view)) {
+                    self.windows_dirty.insert(a.win);
+                }
+            }
             self.apps_sig = self.stage.apps.iter().map(|a| (a.win, a.view)).collect();
             self.apps_dirty = true;
             self.ws_dirty = true;

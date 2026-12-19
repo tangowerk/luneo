@@ -1,12 +1,12 @@
-//! Workspaces + windows overview in the panel (M11b, SPEC 2026-12-05): the dashboard's main area
-//! shows the workspaces that have windows plus the visible ones, grouped by monitor left to
-//! right, each as a box in its monitor's shape with the windows as rectangles (a snapshot taken
-//! once when the panel opens, icon + title until it arrives), and the minimized windows below.
-//! Terminals show what they work on (the directory, "Claude Code · dir"; B-012).
+//! Apps overview in the panel (M11b; B-199 stage): the dashboard's main area shows what each
+//! monitor shows (one app, or two side by side), one box per monitor in its shape with the apps
+//! as rectangles (a snapshot taken once when the panel opens, icon + title until it arrives), and
+//! the hidden apps below. Terminals show what they work on (the directory, "Claude Code · dir";
+//! B-012).
 //!
-//! Keys while the selection is in the overview: arrows move between windows (and empty visible
-//! workspaces), Enter switches to it, Tab opens its menu, Delete closes it, a digit moves it to
-//! that workspace (0 = 10). A window can be dragged onto another workspace box.
+//! Keys while the selection is in the overview: arrows move between apps, Enter shows it, Tab
+//! opens its menu, Delete closes it, a digit gives it that place in the app list. An app can be
+//! dragged onto another monitor's box.
 
 use std::collections::HashMap;
 
@@ -164,9 +164,8 @@ pub fn opened(app: &mut App) {
     // The most recently focused first: they are what the user looks at.
     let mut order: Vec<(i64, String, String)> = clients
         .into_iter()
-        // A minimized window isn't in the space: no grab (its snapshot is the one taken when it
-        // was minimized).
-        .filter(|c| !crate::wmc::minimized(&app.core.wm, &c.address))
+        // A hidden app isn't drawn: no grab.
+        .filter(|c| !app.core.wm.windows.iter().any(|w| crate::wmc::addr(w.id) == c.address && w.hidden))
         .filter(|c| !c.stable_id.is_empty())
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
@@ -276,12 +275,11 @@ fn refresh_wm(app: &mut App) {
     for out in outs {
         let (ow, oh) = app.output_size(Some(&out)).or_else(|| app.output_size(None)).unwrap_or((16.0, 9.0));
         let mut ws = Vec::new();
-        let used = |id: u32| st.windows.iter().any(|w| w.workspace == id && !w.minimized);
-        let mut mine_isl: Vec<&crate::wmc::Workspace> =
-            st.workspaces.iter().filter(|i| group_of(i) == out && (i.shown || used(i.id))).collect();
+        // A monitor's view (B-199: one per monitor).
+        let mut mine_isl: Vec<&crate::wmc::Workspace> = st.workspaces.iter().filter(|i| group_of(i) == out && i.shown).collect();
         mine_isl.sort_by_key(|i| i.slot);
         for isl in mine_isl {
-            let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.workspace == isl.id && !w.minimized).collect();
+            let mine: Vec<&crate::wmc::Window> = st.windows.iter().filter(|w| w.workspace == isl.id && !w.hidden).collect();
             // The workspace's extent: its windows' rectangles.
             let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
             for w in &mine {
@@ -320,45 +318,31 @@ fn refresh_wm(app: &mut App) {
                 .collect();
             wins.sort_by(|a, b| (a.rect[1], a.rect[0]).partial_cmp(&(b.rect[1], b.rect[0])).unwrap_or(std::cmp::Ordering::Equal));
             let active = st.focus.1 == isl.id;
-            let label = crate::wsdir::label(&isl.name);
-            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), named: !label.is_empty(), label, active, focused: active, new: false, wins });
-        }
-        // The lowest free workspace of this monitor (not shown, no window, minimized ones too).
-        let free = st
-            .workspaces
-            .iter()
-            .filter(|i| group_of(i) == out && !i.guest && !i.shown && (1..=9).contains(&i.slot))
-            .filter(|i| !st.windows.iter().any(|w| w.workspace == i.id))
-            .min_by_key(|i| i.slot);
-        if !ws.is_empty()
-            && let Some(isl) = free
-        {
-            ws.push(Ws { id: isl.id as i64, key: isl.slot.to_string(), label: "new".into(), named: false, active: false, focused: false, new: true, wins: Vec::new() });
+            ws.push(Ws { id: isl.id as i64, key: String::new(), named: false, label: String::new(), active, focused: active, new: false, wins });
         }
         if !ws.is_empty() {
             groups.push(Group { monitor: out, aspect: ow / oh.max(1.0), ws });
         }
     }
-    // Minimized windows: the side column, newest first (crate::minimize keeps the order).
-    let min: Vec<Win> = app
-        .ui
-        .min
-        .list
+    // Hidden apps (no monitor shows them), in place order.
+    let min: Vec<Win> = st
+        .apps
         .iter()
-        .filter_map(|m| {
-            let w = st.windows.iter().find(|w| crate::wmc::addr(w.id) == m.address)?;
-            Some(Win {
-                ident: ov.idents.get(&m.address).cloned().flatten(),
-                snap: m.snap.or_else(|| ov.snaps.get(&m.address).copied()),
-                address: m.address.clone(),
+        .filter_map(|id| st.windows.iter().find(|w| w.id == *id && w.hidden))
+        .map(|w| {
+            let address = crate::wmc::addr(w.id);
+            Win {
+                ident: ov.idents.get(&address).cloned().flatten(),
+                snap: ov.snaps.get(&address).copied(),
+                address,
                 class: w.app_id.clone(),
                 title: w.title.clone(),
                 icon: icon(&w.app_id),
                 rect: [0.0, 0.0, 1.0, 1.0],
                 floating: w.floating,
                 focused: false,
-                ws: m.from.clone(),
-            })
+                ws: String::new(),
+            }
         })
         .collect();
     let ov = Ov { groups, min };
@@ -546,7 +530,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
     }
     let mut cy = pl.end;
     if !ov.min.is_empty() {
-        mon_line(c, x, cy, w, "Minimized");
+        mon_line(c, x, cy, w, "Hidden");
         cy += MON;
         let mut mx = x;
         let tf = panel::ui(t, t.fs_small, false);
@@ -747,7 +731,7 @@ pub fn paint_list(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag
         cy += lines as f32 * (col_h + COL_GAP) - COL_GAP + 8.0;
     }
     if !ov.min.is_empty() && cy + MON + LIST_ROW <= bottom {
-        c.text(x, cy + MON / 2.0, &panel::label(t, "Minimized"), mf, t.faint);
+        c.text(x, cy + MON / 2.0, &panel::label(t, "Hidden"), mf, t.faint);
         cy += MON;
         let mid = cy + LIST_ROW / 2.0;
         let mut cx = x;
@@ -818,13 +802,17 @@ fn note(app: &mut App, r: Result<String, String>) {
     }
 }
 
-/// Switches to a window (or restores a minimized one) and closes the panel.
+/// Switches to an app (a hidden one comes onto the active monitor) and closes the panel.
 fn activate(app: &mut App, t: &Target) {
     // Focusing needs the keyboard back from the card first.
     let (name, params) = match t {
         Target::Win(a) => ("window.focus", json!({ "address": a })),
-        Target::Min(a) => ("window.restore", json!({ "address": a })),
-        Target::Ws(id) => ("workspace.focus", json!({ "id": id })),
+        Target::Min(a) => ("app.show", json!({ "address": a })),
+        Target::Ws(id) => {
+            let st = &app.core.wm;
+            let Some(w) = st.apps.iter().copied().find(|a| st.windows.iter().any(|w| w.id == *a && w.workspace as i64 == *id)) else { return };
+            ("window.focus", json!({ "address": crate::wmc::addr(w) }))
+        }
     };
     // A dry run first: a window that is gone keeps the panel open with the reason.
     if let Err(e) = crate::actions::run(app, Call { name: name.into(), params: params.clone() }, true, false, false) {
@@ -834,15 +822,22 @@ fn activate(app: &mut App, t: &Target) {
     crate::card::close_then(app, Call { name: name.into(), params });
 }
 
-/// Moves a window to workspace `target` (an id; stays in the panel).
+/// Moves an app onto the monitor whose view is `target` (an id; stays in the panel).
 fn move_to(app: &mut App, addr: &str, target: String) {
     let same = app.ui.ov.ov.win(addr).is_some_and(|w| w.ws == target);
+    let Some(out) = app.core.wm.workspaces.iter().find(|v| v.id.to_string() == target).map(|v| v.output.clone()) else { return };
     if same {
         return;
     }
-    let k = target.parse::<u32>().map_or_else(|_| target.clone(), |id| crate::wmc::ws_key(&app.core.wm, id));
-    let r = run(app, "window.move", json!({ "address": addr, "workspace": target }));
-    note(app, r.map(|_| format!("moved to workspace {k}")));
+    let r = run(app, "app.monitor", json!({ "address": addr, "monitor": out }));
+    note(app, r.map(|_| format!("moved to {out}")));
+    refresh(app);
+}
+
+/// A digit: the app takes that place in the list.
+fn to_place(app: &mut App, addr: &str, n: u32) {
+    let r = run(app, "app.place", json!({ "address": addr, "place": n }));
+    note(app, r.map(|_| format!("place {n}")));
     refresh(app);
 }
 
@@ -857,23 +852,17 @@ fn menu(app: &mut App, addr: &str, minimized: bool) {
     let mut items: Vec<(String, Call)> = Vec::new();
     let call = |n: &str, p: serde_json::Value| Call { name: n.into(), params: p };
     if minimized {
-        items.push(("Restore here".into(), call("window.restore", json!({ "address": addr }))));
+        items.push(("Show here".into(), call("app.show", json!({ "address": addr }))));
     } else {
         items.push(("Switch to it".into(), call("window.focus", json!({ "address": addr }))));
-        items.push(("Minimize".into(), call("window.minimize", json!({ "address": addr }))));
     }
-    // Visible workspaces of the other monitors first, then the numbers.
+    items.push(("Beside the focused app".into(), call("app.show", json!({ "address": addr, "beside": true }))));
+    // The other monitors.
     for g in &app.ui.ov.ov.groups {
-        if let Some(v) = g.ws.iter().find(|x| x.active)
+        if let Some(v) = g.ws.iter().find(|x| x.active || !x.wins.is_empty())
             && v.id.to_string() != w.ws
         {
-            items.push((format!("Move to {} (workspace {})", g.monitor, v.key), call("window.move", json!({ "address": addr, "workspace": v.id.to_string() }))));
-        }
-    }
-    for slot in 1..=9 {
-        let Some(target) = crate::wmc::slot_ws(&app.core.wm, slot).map(|x| x.id.to_string()) else { continue };
-        if target != w.ws {
-            items.push((format!("Move to workspace {slot}"), call("window.move", json!({ "address": addr, "workspace": target }))));
+            items.push((format!("Show on {}", g.monitor), call("app.monitor", json!({ "address": addr, "monitor": g.monitor }))));
         }
     }
     items.push(("Close".into(), call("window.close", json!({ "address": addr }))));
@@ -899,11 +888,11 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     app.ui.ov.sel = Some(cur.clone());
     let digit = k.text.as_deref().and_then(|s| s.chars().next()).and_then(|ch| ch.to_digit(10)).filter(|_| !k.ctrl && !k.alt);
     if let Some(d) = digit {
-        if let Target::Win(a) | Target::Min(a) = &cur {
+        if let Target::Win(a) | Target::Min(a) = &cur
+            && d > 0
+        {
             let a = a.clone();
-            if let Some(target) = crate::wmc::slot_ws(&app.core.wm, d).map(|x| x.id.to_string()) {
-                move_to(app, &a, target);
-            }
+            to_place(app, &a, d);
         }
         return true;
     }

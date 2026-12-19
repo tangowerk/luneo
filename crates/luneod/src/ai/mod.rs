@@ -38,13 +38,13 @@ const AI_ACTIONS: &[&str] = &[
     "display.brightness",
     "config.set",
     "config.unset",
-    "workspace.focus",
     "window.focus",
-    "window.move",
     "window.set",
     "window.close",
-    "window.minimize",
-    "window.restore",
+    "app.list",
+    "app.show",
+    "app.dual",
+    "app.monitor",
     "display.kbd_backlight",
     "app.launch",
     "item.clear",
@@ -1636,8 +1636,8 @@ mod tests {
     #[test]
     fn calls_written_as_text() {
         let ts = tools();
-        let c = text_call("workspace_focus(3)", &ts).unwrap();
-        assert_eq!(c.args, Ok(json!({ "id": 3 })));
+        let c = text_call("app_monitor(3)", &ts).unwrap();
+        assert_eq!(c.args, Ok(json!({ "monitor": 3 })));
         let c = text_call("`audio_volume(target=input, value=40)`", &ts).unwrap();
         assert_eq!(c.args, Ok(json!({ "target": "input", "value": 40 })));
         assert!(text_call("Ich habe das gemacht (fertig).", &ts).is_none());

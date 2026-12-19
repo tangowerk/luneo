@@ -22,8 +22,10 @@ item (`b*`). Older notes describe the state of their day; the guide describes to
 - [W10a: native Xwayland (luneo-wm as X window manager)](w10a-xwayland.md)
 - [W10c: tearing for fullscreen games](w10c-tearing.md)
 - [Workspaces per monitor (2026-12-08)](workspaces-per-monitor.md)
-- [R3: window headers (2026-12-16, B-176)](r3-window-header.md)
-- [R4: the map (2026-12-16, B-177)](r4-map.md)
+- [R3: window headers (2026-12-16, B-176)](r3-window-header.md) (gone with B-199)
+- [R4: the map (2026-12-16, B-177)](r4-map.md) (gone with B-199)
+- [B-199 step 1a: the frame (status line, app list)](b199-frame.md)
+- [B-199 steps 1b and 1c: the stage (apps instead of workspaces)](b199-stage.md)
 - [B-134: wl_shm output as fallback without dmabuf (2026-12-13)](b134-shm-fallback.md)
 - [B-141 step 2: luneo-wm on the CPU (Pixman)](b141-pixman.md)
 

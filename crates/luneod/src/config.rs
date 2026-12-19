@@ -126,6 +126,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("workspace", "luneo doesn't place windows by folder any more: window rules place apps (SPEC 2026-12-16 R2)"),
     ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
     ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
+    ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes (B-199)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -223,9 +224,6 @@ pub struct DesktopCfg {
     /// Terminal luneo opens for shells and terminal apps (binary name, e.g. `kitty`); empty: the
     /// first one installed (B-121, Setup → Default apps).
     pub terminal: String,
-    /// A slim bar above each window: the folder it works in, git, its notes and its agent; the
-    /// pointer on it opens notes, folder and move (R3). Needs luneo-wm v19.
-    pub window_header: bool,
     /// luneo's frame on every monitor (B-199): a status line on top and the app list on the left;
     /// windows keep out of both.
     pub frame: bool,
@@ -559,7 +557,6 @@ impl Default for DesktopCfg {
             zoom_step: 1.0,
             app_scopes: true,
             terminal: String::new(),
-            window_header: true,
             frame: true,
         }
     }

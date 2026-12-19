@@ -640,12 +640,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     active: flags & WS_ACTIVE != 0,
                 };
                 match st.workspaces.iter_mut().find(|w| w.id == id) {
-                    Some(w) => {
-                        let old = std::mem::replace(w, ws).name;
-                        if old != name {
-                            crate::wsnotes::renamed(app, id, &old, &name);
-                        }
-                    }
+                    Some(w) => *w = ws,
                     None => st.workspaces.push(ws),
                 }
             }
@@ -695,10 +690,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.map = open != 0;
                 st.map_changed = true;
             }
-            ev::Event::MapCard { output, workspace, x, y, width, height, flags } => {
-                st.map_changed = true;
-                crate::mapview::card(app, crate::mapview::Card { output, ws: workspace, rect: [x, y, width, height], flags });
-            }
+            ev::Event::MapCard { .. } => {}
             ev::Event::BindPressed { id } => {
                 binds::run_bind(app, id, true);
                 // Out now, not after whatever else this batch of events makes luneod do.
@@ -707,20 +699,12 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
-                let map_now = std::mem::take(&mut st.map_changed);
-                if map_now {
-                    crate::mapview::sync(app);
-                }
-                let st = &mut app.core.wm;
+                st.map_changed = false;
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
-                // Windows came, went or moved under the open map: its labels follow.
-                if st.map && !map_now {
-                    crate::mapview::sync(app);
-                }
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);
@@ -734,12 +718,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::frame::wm_changed(app);
                 crate::games::sync(app);
                 crate::stream::games_sync(app);
-                crate::header::changed(app);
-                // The panel's side column and the palette list minimized windows.
-                if std::mem::take(&mut app.core.wm.minimized_changed) {
-                    crate::minimize::refresh(app);
-                    crate::ui::minimized_changed(app);
-                }
+                app.core.wm.minimized_changed = false;
                 if std::mem::take(&mut app.core.wm.outputs_changed) {
                     crate::monitors::changed(app);
                     crate::lid::wm_outputs(app);
@@ -766,7 +745,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Apps { windows } => {
                 st.apps = windows.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
             }
-            ev::Event::SuperHeld { held } => crate::header::super_held(app, held != 0),
+            ev::Event::SuperHeld { .. } => {}
             ev::Event::ModsHeld { mods } => app.core.wm.mods = mods,
             ev::Event::Latency { section, data } => {
                 if let Some(s) = app.core.wm.latency.get_mut(section as usize) {

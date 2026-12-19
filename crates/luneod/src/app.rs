@@ -106,12 +106,8 @@ pub enum Role {
     World(String),
     /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
     FileChooser(String),
-    /// The drop-down under a window header on an output (R3, crate::header::drop).
-    HeaderDrop(String),
-    /// A note being written, on an output (R3, crate::header::note).
+    /// A note being written, on an output (crate::appinfo::note).
     NoteEdit(String),
-    /// The map's plates and labels on an output (R4, crate::mapview).
-    MapView(String),
     /// The frame's status line on top of an output (B-199, crate::frame).
     FrameTop(String),
     /// The frame's app list on the left of an output (B-199, crate::frame).
@@ -1290,7 +1286,6 @@ impl App {
     pub fn gc_raw_images(&mut self) {
         let mut keep: std::collections::HashSet<u64> =
             self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
-        keep.extend(self.ui.min.snap_keys());
         keep.extend(self.ui.ov.snap_keys());
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {

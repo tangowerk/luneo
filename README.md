@@ -62,9 +62,9 @@ Before removing it, run `luneo uninstall`.
 |---|---|
 | Super+Space | Panel: type to search, Enter runs, Tab shows actions |
 | F1 (in the panel) | The keys of the current view, then every bind |
-| Super+1…9 / Super+Shift+1…9 | Show a workspace / send the window there |
-| Super+L | Next layout for this workspace |
-| Super+H | Window headers: folder, git, notes, agent state |
+| Super (alone) | Panel, beside the app list |
+| Super+1…9 / Super+Shift+1…9 | The app in place n / beside the focused app (dual view) |
+| Super+D / Super+Tab | Dual view on/off / the app used before |
 | Print / Alt+Print | Screenshot / screen recording |
 | Super+Ctrl+Z | Undo luneo's last change |
 | Super+Ctrl+Esc | Stop every agent at once |

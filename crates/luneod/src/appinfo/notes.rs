@@ -1,8 +1,8 @@
-//! Notes and a list per workspace (B-131, `workspace.note`, `workspace.list`; agents write them
-//! through MCP). They are kept under the workspace's folder (its name), else `#<id>`, in
-//! `$XDG_STATE_HOME/luneo/workspace-notes.json`. The window headers (R3, crate::header) show the
-//! notes of their window's folder; without a workspace given, a note goes to the focused window's
-//! folder.
+//! Notes and a checklist per app identity (B-131, B-199 S4: `app.note`, `app.checklist`; agents
+//! write them through MCP). A terminal's are kept under its project folder (`~/…`), any other
+//! app's under `app:<app id>`, in `$XDG_STATE_HOME/luneo/workspace-notes.json`. The frame's app
+//! list shows them. Notes of the old workspaces without a folder (`#<id>`, names given by hand)
+//! went into one archive (`archive`, T8), findable by search.
 
 use std::collections::HashMap;
 
@@ -56,7 +56,7 @@ fn notes_path() -> std::path::PathBuf {
 }
 
 fn notes(app: &mut App) -> &mut HashMap<String, Notes> {
-    let st = &mut app.ui.notes;
+    let st = &mut app.ui.appinfo.notes;
     st.notes.get_or_insert_with(load_notes)
 }
 
@@ -69,7 +69,7 @@ fn load_notes() -> HashMap<String, Notes> {
         .or_else(|_| std::fs::read_to_string(state_dir().join("island-notes.json")))
         .unwrap_or_default();
     let mut all: HashMap<String, Notes> = serde_json::from_str(&text).unwrap_or_default();
-    if migrate_notes(&mut all, crate::wsdir::migrated_key) {
+    if migrate_notes(&mut all, |k| crate::wsdir::migrated_key(k).or_else(|| archived(k))) {
         let bak = state_dir().join("island-notes.json.pre-dirs");
         if !bak.exists() {
             let _ = std::fs::write(&bak, &text);
@@ -84,6 +84,15 @@ fn load_notes() -> HashMap<String, Notes> {
     all
 }
 
+/// The key of notes kept under an old workspace without a folder: the archive (T8).
+fn archived(k: &str) -> Option<String> {
+    let kept = k == ARCHIVE || k.starts_with("app:") || k.starts_with('~') || k.starts_with('/');
+    (!kept).then(|| ARCHIVE.to_string())
+}
+
+/// Notes of the old workspaces without a folder (B-199 T8).
+pub const ARCHIVE: &str = "archive";
+
 /// Moves notes from old keys to the ones `to` gives (joined with notes already there, numbered
 /// after them); true when something moved.
 fn migrate_notes(all: &mut HashMap<String, Notes>, to: impl Fn(&str) -> Option<String>) -> bool {
@@ -93,19 +102,6 @@ fn migrate_notes(all: &mut HashMap<String, Notes>, to: impl Fn(&str) -> Option<S
         merge_notes(all, key, old);
     }
     !moves.is_empty()
-}
-
-/// A workspace got a folder: notes it had without one (under `#<id>` or a name given by hand) go
-/// with it. Notes of a folder stay with that folder.
-pub fn renamed(app: &mut App, id: u32, old: &str, new: &str) {
-    let from = if old.is_empty() { format!("#{id}") } else { old.to_string() };
-    if crate::wsdir::is_dir(&from) || from == new || new.is_empty() {
-        return;
-    }
-    let all = notes(app);
-    let Some(n) = all.remove(&from) else { return };
-    merge_notes(all, new, n);
-    save_notes(app);
 }
 
 /// Adds `old`'s notes (and its list, when `key` has none) to the notes of `key`.
@@ -123,8 +119,8 @@ pub(crate) fn merge_notes(all: &mut HashMap<String, Notes>, key: &str, old: Note
 }
 
 fn save_notes(app: &mut App) {
-    // The headers count each folder's notes (R3).
-    crate::header::changed(app);
+    // The app list shows them.
+    super::changed(app);
     let all = notes(app).clone();
     let path = notes_path();
     if let Some(d) = path.parent() {
@@ -138,61 +134,55 @@ fn save_notes(app: &mut App) {
     }
 }
 
-/// Where a note goes by default: the folder the focused window's header shows (R3), else the
-/// workspace the active monitor shows (its folder, else `#<id>`).
-pub fn focused_key(app: &App) -> Option<String> {
-    if let Some(f) = crate::header::drawn(app, app.core.wm.focus.0).and_then(|b| b.folder.clone()) {
-        return Some(f);
+/// The key an app's notes are kept under (B-199 S4): a terminal's project folder, else
+/// `app:<app id>`.
+pub fn app_key(app: &mut App, id: u32) -> String {
+    match crate::frame::key(app, id) {
+        Some(k) if k.starts_with("dir:") => k["dir:".len()..].to_string(),
+        Some(k) if !k.is_empty() => k,
+        _ => {
+            let a = app.core.wm.windows.iter().find(|w| w.id == id).map(|w| w.app_id.to_lowercase()).unwrap_or_default();
+            format!("app:{a}")
+        }
     }
-    let ws = app.core.wm.focus.1;
-    (ws != 0).then(|| key(app, ws))
 }
 
-/// The key a workspace's notes are kept under: its name (its folder), else `#<id>`.
-pub(crate) fn key(app: &App, id: u32) -> String {
-    let n = app.core.wm.workspaces.iter().find(|w| w.id == id).map(|w| w.name.clone()).unwrap_or_default();
-    if n.is_empty() { format!("#{id}") } else { n }
-}
-
-/// Adds a note to a workspace (default the focused one); returns its id.
-pub fn add_note(app: &mut App, ws: Option<String>, text: &str, by: &str) -> Result<(String, u64), String> {
-    let key = ws.or_else(|| focused_key(app)).ok_or("no workspace")?;
+/// Adds a note to an app's identity `key`; returns its id.
+pub fn add_note(app: &mut App, key: &str, text: &str, by: &str) -> Result<u64, String> {
     let text = text.trim();
     if text.is_empty() {
         return Err("the note is empty".into());
     }
     let t = crate::journal::now_ms();
     let all = notes(app);
-    let e = all.entry(key.clone()).or_default();
+    let e = all.entry(key.to_string()).or_default();
     let id = e.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
     e.notes.push(Note { id, text: text.chars().take(400).collect(), by: by.to_string(), t });
     save_notes(app);
-    Ok((key, id))
+    Ok(id)
 }
 
 /// Replaces a note's text; returns the old text (for the undo).
-pub fn edit_note(app: &mut App, ws: Option<String>, id: u64, text: &str) -> Result<(String, String), String> {
-    let key = ws.or_else(|| focused_key(app)).ok_or("no workspace")?;
+pub fn edit_note(app: &mut App, key: &str, id: u64, text: &str) -> Result<(String, String), String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err("the note is empty (workspace.unnote removes it)".into());
+        return Err("the note is empty (app.unnote removes it)".into());
     }
     let all = notes(app);
-    let n = all.get_mut(&key).and_then(|e| e.notes.iter_mut().find(|n| n.id == id)).ok_or_else(|| format!("no note {id} on {key}"))?;
+    let n = all.get_mut(key).and_then(|e| e.notes.iter_mut().find(|n| n.id == id)).ok_or_else(|| format!("no note {id} on {key}"))?;
     let old = std::mem::replace(&mut n.text, text.chars().take(400).collect());
     save_notes(app);
-    Ok((key, old))
+    Ok((key.to_string(), old))
 }
 
 /// Removes a note; returns it (for the undo).
-pub fn remove_note(app: &mut App, ws: Option<String>, id: u64) -> Result<(String, Note), String> {
-    let key = ws.or_else(|| focused_key(app)).ok_or("no workspace")?;
+pub fn remove_note(app: &mut App, key: &str, id: u64) -> Result<Note, String> {
     let all = notes(app);
-    let e = all.get_mut(&key).ok_or_else(|| format!("no notes on {key}"))?;
+    let e = all.get_mut(key).ok_or_else(|| format!("no notes on {key}"))?;
     let i = e.notes.iter().position(|n| n.id == id).ok_or_else(|| format!("no note {id} on {key}"))?;
     let n = e.notes.remove(i);
     save_notes(app);
-    Ok((key, n))
+    Ok(n)
 }
 
 /// Puts a note back as it was (undo of a removal).
@@ -205,19 +195,18 @@ pub fn restore_note(app: &mut App, ws: &str, n: Note) {
     save_notes(app);
 }
 
-/// Sets (or with no items clears) a workspace's list; returns the previous one.
-pub fn set_list(app: &mut App, ws: Option<String>, title: &str, items: Vec<String>, by: &str) -> Result<(String, Option<List>), String> {
-    let key = ws.or_else(|| focused_key(app)).ok_or("no workspace")?;
+/// Sets (or with no items clears) an identity's checklist; returns the previous one.
+pub fn set_list(app: &mut App, key: &str, title: &str, items: Vec<String>, by: &str) -> Option<List> {
     let t = crate::journal::now_ms();
     let all = notes(app);
-    let e = all.entry(key.clone()).or_default();
+    let e = all.entry(key.to_string()).or_default();
     let old = e.list.take();
     if !items.is_empty() {
         let title = if title.trim().is_empty() { "List".to_string() } else { title.trim().to_string() };
         e.list = Some(List { title, items: items.into_iter().take(12).map(|i| i.chars().take(120).collect()).collect(), by: by.to_string(), t });
     }
     save_notes(app);
-    Ok((key, old))
+    old
 }
 
 pub fn notes_of(app: &mut App, key: &str) -> Notes {
@@ -226,7 +215,7 @@ pub fn notes_of(app: &mut App, key: &str) -> Notes {
 
 pub fn state(app: &App) -> Json {
     json!({
-        "notes": app.ui.notes.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
+        "notes": app.ui.appinfo.notes.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
     })
 }
 
@@ -248,5 +237,14 @@ mod tests {
         assert!(!all.contains_key("luneo"));
         assert!(all.contains_key("gone"), "a name without a folder keeps its notes");
         assert!(!migrate_notes(&mut all, to));
+    }
+
+    #[test]
+    fn notes_without_a_folder_go_to_the_archive() {
+        assert_eq!(archived("#4").as_deref(), Some(ARCHIVE));
+        assert_eq!(archived("scratch").as_deref(), Some(ARCHIVE));
+        assert_eq!(archived("~/projects/luneo"), None);
+        assert_eq!(archived("app:firefox"), None);
+        assert_eq!(archived(ARCHIVE), None);
     }
 }

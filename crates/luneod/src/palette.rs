@@ -28,7 +28,7 @@ use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
 mod dirs;
-pub use dirs::{DirFor, layout_label, open_folders};
+pub use dirs::{DirFor, open_folders};
 
 pub const ROW_H: f32 = 40.0;
 /// Icon column of the list.
@@ -525,36 +525,32 @@ pub fn app_list(app: &App) -> Vec<apps::Entry> {
 // ---------------------------------------------------------------------------------------------
 // Entries
 
-/// Open windows: the focused one first, then by age.
+/// Open windows: the focused one first, then by age. A hidden app comes onto the active monitor.
 fn windows(app: &App) -> Vec<Entry> {
     let st = &app.core.wm;
-    let cur = Some(st.focus.1).filter(|f| *f != 0).map(|f| f.to_string());
     st.windows
         .iter()
         .filter(|w| !w.app_id.is_empty() || !w.title.is_empty())
         .enumerate()
         .map(|(n, w)| {
-            let place = st.workspaces.iter().find(|i| i.id == w.workspace).map(|i| crate::wsdir::label(&i.name)).unwrap_or_default();
+            let place = match st.workspaces.iter().find(|i| i.id == w.workspace && !w.hidden) {
+                Some(v) => format!("on {}", v.output),
+                None => "hidden".to_string(),
+            };
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
             let ident = app.ui.ov.ident(&addr).map(str::to_string);
-            let place = if w.minimized { format!("{place} · minimized") } else { place };
             let detail = match &ident {
                 Some(i) => format!("{} · {place} · {i}", w.app_id),
                 None => format!("{} · {place}", w.app_id),
             };
-            // A minimized window comes back on its workspace (restore focuses it).
-            let name = if w.minimized { "window.restore" } else { "window.focus" };
+            let name = if w.hidden { "app.show" } else { "window.focus" };
             let run = Run::Call(Call { name: name.into(), params: json!({ "address": addr }) });
             let mut e = Entry::new(Kind::Window, format!("win:{}", w.app_id), title, detail, run)
                 .hay(format!("{} {} {place} {}", w.app_id, w.title, ident.unwrap_or_default()));
             e.order = if w.id == st.focus.0 { 0 } else { n as i64 + 1 };
             let icon = app.ui.pal.apps.for_class(&w.app_id).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
             e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&w.app_id.to_lowercase())));
-            e.alt = Some(Run::Call(Call {
-                name: "window.move".into(),
-                params: json!({ "address": addr, "workspace": cur, "from": w.workspace }),
-            }));
             e
         })
         .collect()
@@ -1878,23 +1874,23 @@ fn lane_entries(app: &App, task: &str) -> Vec<Entry> {
     vec![e]
 }
 
-/// `+ text`: a note pinned on the focused workspace (B-131); `+` alone lists the workspace's
+/// `+ text`: a note pinned on the focused app (B-131, B-199 S4); `+` alone lists the app's
 /// notes, Enter on one removes it (`luneo undo` brings it back).
 fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
-    let key = crate::wsnotes::focused_key(app);
+    let key = crate::appinfo::focused_key(app);
     let Some(key) = key else {
-        let mut e = Entry::new(Kind::Action, "note:off", "Workspace notes", "no workspace to pin it on", Run::None);
+        let mut e = Entry::new(Kind::Action, "note:off", "App notes", "no app to pin it on", Run::None);
         e.warn = true;
         return vec![e];
     };
     if !text.is_empty() {
-        let call = Call { name: "workspace.note".into(), params: json!({ "text": text, "workspace": key }) };
+        let call = Call { name: "app.note".into(), params: json!({ "text": text, "app": key }) };
         return vec![Entry::new(Kind::Action, "note:new", format!("Note: {text}"), format!("enter pins it on {key}"), Run::Call(call))];
     }
     let mut out =
         vec![Entry::new(Kind::Action, "note:new", format!("Pin a note on {key}"), "type the note after +, enter pins it", Run::None)];
-    for (i, n) in crate::wsnotes::notes_of(app, &key).notes.iter().enumerate() {
-        let call = Call { name: "workspace.unnote".into(), params: json!({ "id": n.id, "workspace": key }) };
+    for (i, n) in crate::appinfo::notes::notes_of(app, &key).notes.iter().enumerate() {
+        let call = Call { name: "app.unnote".into(), params: json!({ "id": n.id, "app": key }) };
         let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.text.clone(), "enter removes the note (luneo undo brings it back)", Run::Call(call));
         e.order = i as i64 + 1;
         out.push(e);
@@ -1986,7 +1982,6 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         "volume" => Some(luneo_proto::level(Some("output"), rest[0])),
         "mic" => Some(luneo_proto::level(Some("input"), rest[0])),
         "brightness" => Some(luneo_proto::level(None, rest[0])),
-        "workspace" | "ws" => Some(rest[0].parse::<i64>().map(|id| ("workspace.focus", json!({ "id": id }))).map_err(|_| "workspace <id>".to_string())),
         _ => None,
     };
     if let Some(r) = shortcut {
@@ -2316,13 +2311,9 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
         }
         (Kind::Window, Run::Call(c)) => {
             let addr = c.params["address"].clone();
-            v.push(sub("Focus", e.run.clone()));
-            if let Some(Run::Call(m)) = &e.alt
-                && m.params["workspace"].as_str().is_some_and(|w| m.params["from"].as_i64().map(|f| f.to_string()).as_deref() != Some(w))
-            {
-                v.push(sub("Move to the current workspace", Run::Call(Call { name: m.name.clone(), params: json!({ "address": addr, "workspace": m.params["workspace"] }) })));
-            }
-            v.push(sub("Move to another workspace …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
+            v.push(sub("Show", e.run.clone()));
+            v.push(sub("Show beside the focused app", call("app.show", json!({ "address": addr, "beside": true }))));
+            v.push(sub("Project folder …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
             v.push(sub("Close", Run::Call(Call { name: "window.close".into(), params: json!({ "address": addr }) })));
         }
         (Kind::Action, Run::Call(c)) => {
@@ -2476,7 +2467,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     }
     app.ui.pal.apps.refresh();
     app.refresh_icon_theme();
-    crate::minimize::refresh(app);
     crate::card::load_lookup(app);
     let mut pal = Palette::new(output.clone());
     pal.mode = mode;
@@ -2913,7 +2903,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 p.preview_from = None;
             }
             // Focusing a window needs the keyboard back from the card first.
-            if matches!(c.name.as_str(), "window.focus" | "workspace.focus" | "window.restore") {
+            if matches!(c.name.as_str(), "window.focus" | "app.show") {
                 if let Err(e) = actions::run(app, c.clone(), true, false, false) {
                     set_note(app, e.message, true);
                     return false;
@@ -4690,7 +4680,7 @@ pub fn paint_main(
     let mut cy = y;
     if let Some(st) = ws {
         if !st.ov.is_empty() {
-            cy = main_section(c, t, x, cy, "Workspaces");
+            cy = main_section(c, t, x, cy, "Apps");
             let sel = if p.area == Area::Ws { st.sel.as_ref() } else { None };
             // The overview takes what it needs up to about two thirds; the recent list the rest.
             let max_h = (y + h - cy) * 0.68;

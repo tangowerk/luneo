@@ -41,7 +41,31 @@ Super+^ map.
 The app list follows luneo-wm's order; a click shows the app on the monitor whose list was clicked
 (fetched from another monitor or brought back when hidden).
 
+## Step 1c: keys, actions, notes
+- **Super alone** (tapped within 0.6 s, no other key, click or wheel in between) opens the panel
+  inside the frame's card area; the status line and the app list stay visible. **Super+wheel**
+  switches to the next/previous app. luneo-wm runs a bind on the bare Super keysym on release
+  (`tap_bind`); `assets/binds.toml` lost the workspace, layout, map and minimize binds (107 → 62).
+- **Actions** (CLI `luneo app …`, MCP group `app`): `app.list` (apps in place order, views per
+  monitor), `app.show` (address or place; on a monitor; `beside` for dual), `app.dual`, `app.ratio`
+  (0.2–0.8), `app.swap`, `app.place`, `app.monitor` (a name or left/right/up/down), `app.note`,
+  `app.unnote`, `app.checklist`. The `workspace.*` actions, `window.move/swap/grow/minimize/restore`
+  and `luneo workspace|minimize|restore` are gone. The panel's AI is offered list, show, dual,
+  monitor (plus find, launch, run, open).
+- **Notes** hang on an app's identity: a terminal's project folder (`~/…`) or `app:<id>`. Notes
+  stored under old workspace names (`#<id>`, plain names) move once to the key `archive`. In the
+  frame's app list, an entry with notes shows a mark with their count; the focused app's entry
+  unfolds up to three notes, its checklist (up to five items) and "+ note" ("N more in search").
+  A click on a note or "+ note" opens the editor at that spot (Ctrl+Enter keeps, Esc drops).
+- **Gone in luneod**: window headers (`[desktop] window_header` retired; `[look] header` no longer does
+  anything: luneo-wm draws a grip and keeps room only for a header surface luneod places), the map card, minimize and the folder binding of workspaces. The panel's
+  overview box "Apps" shows each monitor's view and the hidden apps; a click shows a hidden app.
+  The file chooser's first block lists the project folders of open apps.
+- luneo-wm sends a `window` event when a shown app moves to another view (its visibility doesn't
+  change, so before only `apps` went out and clients kept the old view).
+
 ## Testing
 `WM_ENV=LUNEO_WM_SPLIT=2 scripts/wm-guest.sh start 2400x900` (two monitors; Super+Ctrl+Alt+O
 unplugs/replugs the second), then `luneo-wm msg key 'SUPER + 2'`, `msg state` (apps, hidden,
-views).
+views). `luneo app list` shows luneod's picture of the same; `luneo app show 2 LUNEO-2 --beside`,
+`luneo app monitor 0x3 left`.

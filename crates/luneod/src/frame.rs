@@ -48,6 +48,12 @@ const I_LANE: &str = "\u{f085}";
 const I_PLAY: &str = "\u{f04b}";
 const I_PAUSE: &str = "\u{f04c}";
 const I_BELL: &str = "\u{f009a}";
+const I_NOTE: &str = "\u{f039e}";
+/// A note or checklist line under the focused app (B-199 S4).
+const NOTE_H: f32 = 20.0;
+/// Notes and checklist items shown under the focused app (the rest: count, search).
+const NOTES_MAX: usize = 3;
+const ITEMS_MAX: usize = 5;
 
 /// Monogram colours for apps without an icon (picked by the name's hash).
 const MONO: [u32; 8] = [0xe68e0d, 0x7fb069, 0x6fa8dc, 0xc678dd, 0xe06c75, 0x56b6c2, 0xd19a66, 0x98c379];
@@ -67,6 +73,8 @@ pub struct State {
     clock: Option<RegistrationToken>,
     /// App list scroll per output (logical px).
     scroll: HashMap<String, f32>,
+    /// Height the unfolded notes add to each output's list (scroll range).
+    extra: HashMap<String, f32>,
 }
 
 /// What a click on the frame means.
@@ -81,6 +89,8 @@ pub enum FHit {
     Search,
     /// An app (window id).
     App(u32),
+    /// A note under the focused app (window id, note id; None: a new one).
+    Note(u32, Option<u64>),
 }
 
 /// Whether an app shows, and where.
@@ -103,6 +113,24 @@ struct AppView {
     seen: Seen,
     /// Its agent asks something.
     needs: bool,
+    /// Its notes (id, text) and checklist (title, items), by its identity (B-199 S4).
+    notes: Vec<(u64, String)>,
+    list: Option<(String, Vec<String>)>,
+}
+
+impl AppView {
+    /// Lines unfolded under the entry: the focused app's notes and checklist, "+ note".
+    fn unfolded(&self) -> usize {
+        if self.seen != Seen::Focused || self.notes.is_empty() && self.list.is_none() {
+            return 0;
+        }
+        let list = self.list.as_ref().map_or(0, |(_, i)| 1 + i.len().min(ITEMS_MAX));
+        self.notes.len().min(NOTES_MAX) + list + 1
+    }
+
+    fn height(&self) -> f32 {
+        ROW_H + self.unfolded() as f32 * NOTE_H + if self.unfolded() > 0 { 6.0 } else { 0.0 }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -292,6 +320,8 @@ fn draw(app: &mut App, role: &Role) {
         }
         Role::FrameList(o) => {
             let v = list_view(app, o);
+            let extra: f32 = v.iter().map(|a| a.height() - ROW_H).sum();
+            app.ui.frame.extra.insert(o.clone(), extra);
             let scroll = app.ui.frame.scroll.get(o).copied().unwrap_or(0.0);
             let fp = fingerprint(&v, &t, app.surface_size(role), scroll.to_bits());
             if app.ui.frame.drawn.get(role) == Some(&fp) {
@@ -357,7 +387,7 @@ fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<St
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
     let terminal = TERMINALS.contains(&w.app_id.to_lowercase().as_str());
-    if terminal && let (Some(dir), _) = crate::header::folder::of(app, w) {
+    if terminal && let (Some(dir), _) = crate::appinfo::folder::of(app, w) {
         let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&dir).to_string();
         return (name, w.title.clone(), icon);
     }
@@ -365,12 +395,31 @@ fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<St
     (program, sub, icon)
 }
 
+/// The identity luneo-wm was told for app `id` (None: not yet, e.g. a terminal still settling).
+pub fn key(app: &mut App, id: u32) -> Option<String> {
+    if let Some(k) = app.ui.frame.keys.get(&id) {
+        return Some(k.clone());
+    }
+    let w = app.core.wm.windows.iter().find(|w| w.id == id)?.clone();
+    Some(key_of(app, &w)).filter(|k| !k.is_empty())
+}
+
+/// The identity luneo-wm was told for app `id`, without looking again.
+pub fn told_key(app: &App, id: u32) -> Option<&str> {
+    app.ui.frame.keys.get(&id).map(String::as_str)
+}
+
+/// An app's name as the list shows it (a terminal by its project).
+pub fn name_of(app: &mut App, w: &crate::wmc::Window) -> String {
+    identity(app, w).0
+}
+
 /// An app's identity for its place (B-199 S3): a terminal by its project folder, else the
 /// program (its app id).
 fn key_of(app: &mut App, w: &crate::wmc::Window) -> String {
     let id = w.app_id.to_lowercase();
     if TERMINALS.contains(&id.as_str())
-        && let (Some(dir), _) = crate::header::folder::of(app, w)
+        && let (Some(dir), _) = crate::appinfo::folder::of(app, w)
     {
         return format!("dir:{}", dir.trim_end_matches('/'));
     }
@@ -398,7 +447,7 @@ fn send_keys(app: &mut App) {
     for w in &wins {
         let born = *app.ui.frame.born.entry(w.id).or_insert(now);
         if TERMINALS.contains(&w.app_id.to_lowercase().as_str()) {
-            let (_, late) = crate::header::folder::of(app, w);
+            let (_, late) = crate::appinfo::folder::of(app, w);
             if late || now.duration_since(born) < SETTLE {
                 again = true;
                 if now.duration_since(born) < SETTLE {
@@ -445,7 +494,11 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let addr = crate::wmc::addr(w.id);
         let needs = app.core.agents.list.iter().any(|s| s.window.as_deref() == Some(addr.as_str()) && s.phase == crate::agents::Phase::NeedsYou);
         let (name, sub, icon) = identity(app, w);
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs });
+        let key = crate::appinfo::notes::app_key(app, w.id);
+        let n = crate::appinfo::notes::notes_of(app, &key);
+        let notes = n.notes.iter().map(|n| (n.id, n.text.lines().next().unwrap_or_default().to_string())).collect();
+        let list = n.list.map(|l| (l.title, l.items));
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, notes, list });
     }
     out
 }
@@ -516,17 +569,29 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool
     let nf = panel::ui(t, 13.0, false);
     let subf = panel::ui(t, 11.0, false);
     for a in v {
-        if y + ROW_H >= top && y < h {
+        let full = a.height();
+        if y + full >= top && y < h {
             let (x0, rw) = (PAD, w - 2.0 * PAD);
             if matches!(a.seen, Seen::Here | Seen::Focused) {
-                c.rrect(x0, y, rw, ROW_H, 8.0, t.surface_hi);
+                c.rrect(x0, y, rw, full, 8.0, t.surface_hi);
                 let bar = if a.seen == Seen::Focused { t.accent } else { t.line_strong };
                 c.rrect(x0 - 6.0, y + 9.0, 3.0, ROW_H - 18.0, 1.5, bar);
             }
             let tx = x0 + 8.0;
             tile(app, c, t, tx, y + (ROW_H - TILE) / 2.0, TILE, a.icon.as_deref(), &a.name);
             let nx = tx + TILE + 10.0;
-            let maxw = x0 + rw - 8.0 - nx;
+            let mut maxw = x0 + rw - 8.0 - nx;
+            // A folded entry with notes: their mark and count on the right.
+            if !a.notes.is_empty() && a.unfolded() == 0 {
+                let mf = panel::icon(11.0);
+                let s = format!("{}", a.notes.len());
+                let sw = c.measure(&s, subf);
+                let gw = c.measure(I_NOTE, mf);
+                let mx = x0 + rw - 8.0 - sw;
+                c.text(mx, y + ROW_H / 2.0, &s, subf, t.faint);
+                c.text(mx - 3.0 - gw, y + ROW_H / 2.0, I_NOTE, mf, t.faint);
+                maxw -= sw + gw + 9.0;
+            }
             let cy = y + ROW_H / 2.0;
             let sub = if a.needs { "needs you".to_string() } else { a.sub.clone() };
             let name_col = if a.seen == Seen::Hidden { t.muted } else { t.text };
@@ -539,11 +604,47 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool
                 fitted(c, nx, cy + 9.0, &sub, subf, maxw, if a.needs { t.warn } else { t.muted });
             }
             hits.push(x0, y.max(top), rw, (y + ROW_H).min(h) - y.max(top), Hit::Frame(FHit::App(a.id)));
+            if a.unfolded() > 0 {
+                paint_notes(c, t, a, x0, y + ROW_H, rw, top, h, &mut hits);
+            }
         }
-        y += ROW_H + ROW_GAP;
+        y += full + ROW_GAP;
     }
     c.unclip();
     hits
+}
+
+/// The focused app's notes and checklist under its entry; a click on a note opens it.
+#[allow(clippy::too_many_arguments)]
+fn paint_notes(c: &mut Canvas, t: &Theme, a: &AppView, x0: f32, y0: f32, rw: f32, top: f32, h: f32, hits: &mut Hits) {
+    let (nx, maxw) = (x0 + 12.0, rw - 20.0);
+    let f = panel::ui(t, 11.0, false);
+    let gf = panel::icon(11.0);
+    let mut y = y0;
+    let mut line = |c: &mut Canvas, glyph: &str, text: &str, col: Rgba, hit: Option<FHit>, y: &mut f32| {
+        let cy = *y + NOTE_H / 2.0;
+        let gw = if glyph.is_empty() { 0.0 } else { c.text(nx, cy, glyph, gf, t.faint) + 5.0 };
+        fitted(c, nx + gw, cy, text, f, maxw - gw, col);
+        if let Some(h_) = hit
+            && *y + NOTE_H > top
+            && *y < h
+        {
+            hits.push(x0, y.max(top), rw, (*y + NOTE_H).min(h) - y.max(top), Hit::Frame(h_));
+        }
+        *y += NOTE_H;
+    };
+    for (id, text) in a.notes.iter().rev().take(NOTES_MAX).rev() {
+        line(c, I_NOTE, text, t.text, Some(FHit::Note(a.id, Some(*id))), &mut y);
+    }
+    if let Some((title, items)) = &a.list {
+        line(c, "", title, t.muted, None, &mut y);
+        for i in items.iter().take(ITEMS_MAX) {
+            line(c, "", &format!("· {i}"), t.text, None, &mut y);
+        }
+    }
+    let more = a.notes.len().saturating_sub(NOTES_MAX);
+    let add = if more > 0 { format!("+ note  ·  {more} more in search (+)") } else { "+ note".into() };
+    line(c, "", &add, t.faint, Some(FHit::Note(a.id, None)), &mut y);
 }
 
 /// Width of a status chip.
@@ -692,7 +793,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             let o = o.clone();
             let n = list_len(app);
             let avail = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - (6.0 + SEARCH_H + 32.0);
-            let max = (n as f32 * (ROW_H + ROW_GAP) - avail).max(0.0);
+            let extra = app.ui.frame.extra.get(&o).copied().unwrap_or(0.0);
+            let max = (n as f32 * (ROW_H + ROW_GAP) + extra - avail).max(0.0);
             let s = app.ui.frame.scroll.entry(o).or_insert(0.0);
             *s = (*s + dy).clamp(0.0, max);
             let r = r.clone();
@@ -721,6 +823,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
             crate::wmc::show_app(app, id, out, false);
         }
+        FHit::Note(id, note) => open_note(app, out, id, note),
         FHit::MusicPlay => {
             if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
                 eprintln!("luneod: frame: {e}");
@@ -730,6 +833,15 @@ fn act(app: &mut App, out: &str, h: FHit) {
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
         FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),
     }
+}
+
+/// Opens the note editor over the list for app `id`'s note (None: a new one).
+fn open_note(app: &mut App, out: &str, id: u32, note: Option<u64>) {
+    let role = Role::FrameList(out.to_string());
+    let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(id, note))).map(|(r, _)| *r));
+    let Some(r) = rect else { return };
+    let key = crate::appinfo::notes::app_key(app, id);
+    crate::appinfo::note::open(app, out, &key, note, [r[0], TOP_H as f32 + r[1], r[2], r[3]]);
 }
 
 /// State for `introspect`.

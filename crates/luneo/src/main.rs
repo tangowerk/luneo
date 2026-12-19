@@ -13,13 +13,18 @@ usage: luneo [--json] <command>   (luneo --version)
   volume [+|-|+N|-N|N|mute|unmute|toggle]   default output (+/- use osd.volume_step)
   mic [+|-|+N|-N|N|mute|unmute|toggle]      default input (no argument: toggle mute)
   brightness [+|-|+N|-N|N|max|min]          display backlight
-  workspace <id>                            switch workspace
+  app list                                  the apps: place, address, name, monitor, notes
+  app show N|ADDRESS [MONITOR] [--beside]   show an app (place N or 0x…) here or on MONITOR,
+                                            --beside: next to the focused one (dual view)
+  app dual [on|off]                         dual view on the active monitor (default: toggle)
+  app ratio R | swap                        dual view: left share 0.2–0.8 / swap the halves
+  app place [ADDRESS] N                     move an app (default the focused) to place N
+  app monitor [ADDRESS] MONITOR             move an app to MONITOR (name, left, right, up, down)
+  app note TEXT                             pin a note to the focused app
   close [--yes]                             close the active window (irreversible)
-  close-all [--yes]                         close every window, minimized ones too
+  close-all [--yes]                         close every window
   restart-wm [--yes]                        restart luneo-wm and luneod without logging out
                                             (every app closes)
-  minimize [ADDRESS] | restore [ADDRESS]    minimize a window (search: restore) / bring back
-                                            (default: active window / newest minimized)
   launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
                                             window whose class matches instead; --here:
                                             start in the focused terminal's directory
@@ -364,6 +369,35 @@ fn restart_wm_direct(yes: bool) -> ExitCode {
     }
 }
 
+/// `luneo app …` (B-199): the stage's app actions.
+fn app_cmd(args: &[String]) -> Result<(&'static str, Json), String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| *a != "--beside").collect();
+    let beside = args.iter().any(|a| a == "--beside");
+    let target = |t: &str| if t.starts_with("0x") { json!({ "address": t }) } else { t.parse::<usize>().map_or(json!({ "address": t }), |n| json!({ "place": n })) };
+    let usage = "app list | show N|ADDRESS [MONITOR] [--beside] | dual [on|off] | ratio R | swap | place [ADDRESS] N | monitor [ADDRESS] MONITOR | note TEXT";
+    match words.as_slice() {
+        ["list"] | [] => Ok(("app.list", json!({}))),
+        ["show", t, rest @ ..] => {
+            let mut p = target(t);
+            p["beside"] = json!(beside);
+            if let [m] = rest {
+                p["monitor"] = json!(m);
+            }
+            Ok(("app.show", p))
+        }
+        ["dual"] => Ok(("app.dual", json!({}))),
+        ["dual", s] => Ok(("app.dual", json!({ "state": s }))),
+        ["ratio", r] => r.parse::<f64>().map(|r| ("app.ratio", json!({ "ratio": r }))).map_err(|_| usage.to_string()),
+        ["swap"] => Ok(("app.swap", json!({}))),
+        ["place", n] => n.parse::<usize>().map(|n| ("app.place", json!({ "place": n }))).map_err(|_| usage.to_string()),
+        ["place", a, n] => n.parse::<usize>().map(|n| ("app.place", json!({ "address": a, "place": n }))).map_err(|_| usage.to_string()),
+        ["monitor", m] => Ok(("app.monitor", json!({ "monitor": m }))),
+        ["monitor", a, m] => Ok(("app.monitor", json!({ "address": a, "monitor": m }))),
+        ["note", text @ ..] if !text.is_empty() => Ok(("app.note", json!({ "text": text.join(" ") }))),
+        _ => Err(usage.into()),
+    }
+}
+
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -436,15 +470,10 @@ fn main() -> ExitCode {
         "volume" => act(level(Some("output"), a(1).unwrap_or("+"))),
         "mic" => act(level(Some("input"), a(1).unwrap_or("toggle"))),
         "brightness" => act(level(None, a(1).unwrap_or("+"))),
-        "workspace" => match a(1).and_then(|v| v.parse::<i64>().ok()) {
-            Some(id) => act(Ok(("workspace.focus", json!({ "id": id })))),
-            None => Err("workspace <id>".into()),
-        },
+        "app" => act(app_cmd(&args[1..])),
         "close" => act(Ok(("window.close", json!({})))),
         "close-all" => act(Ok(("window.close_all", json!({})))),
         "restart-wm" => act(Ok(("system.restart_wm", json!({})))),
-        "minimize" => act(Ok(("window.minimize", json!({ "address": a(1) })))),
-        "restore" => act(Ok(("window.restore", json!({ "address": a(1) })))),
         "kbd" => match a(1).unwrap_or("cycle") {
             "cycle" => act(Ok(("display.kbd_backlight", json!({ "cycle": true })))),
             "+" => act(Ok(("display.kbd_backlight", json!({ "step": 1 })))),

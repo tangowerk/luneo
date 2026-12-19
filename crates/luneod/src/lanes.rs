@@ -394,9 +394,9 @@ fn projects(root: &Path) -> Vec<String> {
     v
 }
 
-/// The folder of the focused window (its header's) or of the focused workspace.
+/// The project folder of the focused app.
 fn focused_folder(app: &App) -> Option<PathBuf> {
-    let f = crate::wsnotes::focused_key(app)?;
+    let f = crate::appinfo::focused_dir(app)?;
     crate::wsdir::is_dir(&f).then(|| crate::wsdir::expand(&f)).filter(|p| Some(p.as_path()) != home().as_deref())
 }
 

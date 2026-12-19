@@ -48,12 +48,8 @@ pub struct Ui {
     pub chats: crate::chats::Ui,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
-    /// Notes and lists per workspace (B-131).
-    pub notes: crate::wsnotes::State,
-    /// Window headers (R3).
-    pub header: crate::header::State,
-    /// The map's plates and labels (R4).
-    pub mapview: crate::mapview::State,
+    /// Folders, git, notes of apps (B-199).
+    pub appinfo: crate::appinfo::State,
     /// The portal's file chooser (B-173).
     pub fc: crate::filechooser::State,
     pub files: crate::files::State,
@@ -84,8 +80,6 @@ pub struct Ui {
     reply: Option<(String, String)>,
     /// Countdown before a dictated reply is sent: (seconds left, timer).
     reply_send: Option<(u8, RegistrationToken)>,
-    /// Minimized windows (M10).
-    pub min: crate::minimize::State,
     /// Workspaces + windows overview (M11b).
     pub ov: crate::overview::State,
     /// Keyboard selection in the agents block (inside Area::Right, above the feed).
@@ -180,11 +174,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
-        // Drawn by their owner when what they show changes: the headers (R3).
-        Role::World(..) => crate::header::redraw(app, role),
-        Role::NoteEdit(..) => crate::header::note::configured(app),
-        Role::HeaderDrop(..) => crate::header::drop::configured(app),
-        Role::MapView(o) => crate::mapview::configured(app, &o.clone()),
+        Role::World(..) => {}
+        Role::NoteEdit(..) => crate::appinfo::note::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -477,16 +468,9 @@ pub fn hypr_changed(app: &mut App, structural: bool) {
         crate::corners::sync(app);
     }
     if card::is_open(app) {
-        crate::minimize::refresh(app);
         crate::overview::refresh(app);
         card::refresh(app);
     }
-}
-
-/// Minimized windows changed (minimize, restore, snapshot arrived).
-pub fn minimized_changed(app: &mut App) {
-    crate::overview::refresh(app);
-    card::refresh(app);
 }
 
 pub fn theme_changed(app: &mut App) {
@@ -528,8 +512,12 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
             actions::run(app, c, false, false, true).map_err(|e| e.message)?;
         }
         Target::Workspace(ws) => {
-            let c = luneo_proto::Call { name: "workspace.focus".into(), params: json!({ "id": ws }) };
-            actions::run(app, c, false, false, true).map_err(|e| e.message)?;
+            // A monitor's view (B-199): its app gets the focus.
+            let st = &app.core.wm;
+            if let Some(w) = st.apps.iter().copied().find(|a| st.windows.iter().any(|w| w.id == *a && w.workspace as i64 == ws as i64)) {
+                let c = luneo_proto::Call { name: "window.focus".into(), params: json!({ "address": crate::wmc::addr(w) }) };
+                actions::run(app, c, false, false, true).map_err(|e| e.message)?;
+            }
         }
         Target::Command(cmd) => exec(app, &crate::spawn::terminal_cmd(&cmd))?,
         Target::Run(name, params) => {
@@ -639,7 +627,6 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             run_menu(app);
         }
         Hit::Frame(_) | Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Lane(_) | Hit::LaneBtn(..) | Hit::Open | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
-        Hit::Header(..) | Hit::HeaderBar(_) | Hit::HeaderNote(..) | Hit::HeaderSession(_) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
@@ -859,7 +846,7 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::capture::input(app, &ev) {
         return;
     }
-    if crate::header::note::input(app, &ev) || crate::header::input(app, &ev) {
+    if crate::appinfo::note::input(app, &ev) {
         return;
     }
     if crate::frame::input(app, &ev) {
@@ -1014,7 +1001,6 @@ pub fn state(app: &App) -> serde_json::Value {
     json!({
         "panel": card::state(app),
         "search": palette::state(app),
-        "minimized": crate::minimize::state(app),
         "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
     })

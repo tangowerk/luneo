@@ -39,7 +39,7 @@ pub const READ_ONLY: &[&str] = &[
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
     "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
-    "whatsapp_status", "wait",
+    "whatsapp_status", "wait", "app_list",
 ];
 
 /// Internal tools that may destroy something besides the actions without undo (MCP `destructiveHint`).
@@ -96,39 +96,36 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "window",
-        intro: "Windows (by address from desktop_state; default the active one) and workspaces.",
+        intro: "Windows (by address from desktop_state; default the active one): focus, float or fullscreen, close, wait for one, a terminal's project folder. Dialogs float over their app.",
         ops: &[
             ("focus", "window_focus"),
-            ("move", "window_move"),
-            ("swap", "window_swap"),
-            ("grow", "window_grow"),
             ("set", "window_set"),
             ("close", "window_close"),
             ("close_all", "window_close_all"),
-            ("minimize", "window_minimize"),
-            ("restore", "window_restore"),
-            ("workspace", "workspace_focus"),
             ("wait", "window_wait"),
             ("folder", "window_folder"),
         ],
     },
     Group {
-        name: "workspace",
-        intro: "Workspaces: every monitor has the workspaces 1-9; Go between workspaces and their windows, open the map, bind a workspace to a folder (names it), set its layout (master and stack, grid, dwindle, columns), pin notes and a list to a workspace.",
-        ops: &[
-            ("go", "workspace_go"),
-            ("map", "workspace_map"),
-            ("dir", "workspace_dir"),
-            ("layout", "workspace_layout"),
-            ("note", "workspace_note"),
-            ("unnote", "workspace_unnote"),
-            ("list", "workspace_list"),
-        ],
-    },
-    Group {
         name: "app",
-        intro: "Applications, programs and files.",
-        ops: &[("find", "find_apps"), ("launch", "app_launch"), ("run", "app_run"), ("exec", "exec"), ("open", "file_open")],
+        intro: "Apps (no workspaces): each main window is an app with a fixed place in one list (Super+1–9); a monitor shows one app or two side by side (dual view). Also notes on apps, programs and files.",
+        ops: &[
+            ("list", "app_list"),
+            ("show", "app_show"),
+            ("dual", "app_dual"),
+            ("ratio", "app_ratio"),
+            ("swap", "app_swap"),
+            ("place", "app_place"),
+            ("monitor", "app_monitor"),
+            ("note", "app_note"),
+            ("unnote", "app_unnote"),
+            ("checklist", "app_checklist"),
+            ("find", "find_apps"),
+            ("launch", "app_launch"),
+            ("run", "app_run"),
+            ("exec", "exec"),
+            ("open", "file_open"),
+        ],
     },
     Group {
         name: "desktop",
@@ -356,7 +353,8 @@ impl Profile {
                 // Dictation needs the user's voice: the user starts it, not the panel's AI.
                 "desktop" => !op.starts_with("dictate"),
                 "window" => op != "wait",
-                "app" => op != "exec",
+                // The stage's everyday moves; notes, places and the divider stay with external agents.
+                "app" => matches!(op, "list" | "show" | "dual" | "monitor" | "find" | "launch" | "run" | "open"),
                 "config" => matches!(op, "set" | "unset"),
                 "screen" => op != "contact_sheet",
                 // B-040: the panel's AI may click and type too (it steps the panel aside); holding

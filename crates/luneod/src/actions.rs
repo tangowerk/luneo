@@ -13,6 +13,8 @@ use crate::audio::{Level, Target};
 use crate::osd::{OsdKind, OsdState};
 use crate::{config, daemon, ipc, items, palette, spawn, status, ui};
 
+mod stage;
+
 pub struct Outcome {
     /// Human-readable effect, e.g. "volume 40 → 45".
     pub effect: String,
@@ -323,60 +325,74 @@ pub const ACTIONS: &[Def] = &[
         run: file_open,
     },
     Def {
-        name: "workspace.map",
+        name: "app.list",
         class: Class::ReadOnly,
-        summary: "Workspaces: open the map (every monitor shows its 9 workspaces live: click or drag windows, pick one), or close it when it is open",
+        summary: "The apps in place order (place, address, name, identity, monitor and half showing it, focus, notes, checklist) and each monitor's view (dual, ratio)",
         schema: schema::<Empty>,
-        run: ws_map,
+        run: stage::app_list,
     },
     Def {
-        name: "workspace.go",
+        name: "app.show",
         class: Class::Reversible,
-        summary: "Workspaces: go to the next / previous workspace with windows (all monitors), to workspace N (1–9) of the focused monitor, to the nearest window of this workspace in a direction, or to a window (to = next|prev|left|right|up|down|N|0x…: its workspace, then the window)",
-        schema: schema::<WsGoParams>,
-        run: ws_go,
+        summary: "Show an app (address or place) on a monitor (default the active one), in place of the focused one or beside it (dual view); undo shows the one before",
+        schema: schema::<stage::ShowParams>,
+        run: stage::app_show,
     },
     Def {
-        name: "workspace.dir",
+        name: "app.dual",
         class: Class::Reversible,
-        summary: "Workspaces: bind a workspace (default the focused one; workspace = its id) to a folder (dir: a path, ~ for home; a folder inside a git checkout means the repository's root); a workspace already on that folder takes its windows (they merge)",
-        schema: schema::<WsDirParams>,
-        run: ws_dir,
+        summary: "Dual view on the active monitor: on, off or toggle (default)",
+        schema: schema::<stage::DualParams>,
+        run: stage::app_dual,
     },
     Def {
-        name: "workspace.layout",
+        name: "app.ratio",
         class: Class::Reversible,
-        summary: "Workspaces: a workspace's layout (default the focused monitor's; workspace = its id): master (master and stack), grid, dwindle, columns (scrolling), next (the next of these, as Super+L), or reset (the dividers back: master 55 %, equal tiles, dwindle halves, columns half wide)",
-        schema: schema::<WsLayoutParams>,
-        run: ws_layout,
+        summary: "The divider of the active monitor's dual view: the left half's share, 0.2–0.8 (0.5 halves)",
+        schema: schema::<stage::RatioParams>,
+        run: stage::app_ratio,
     },
     Def {
-        name: "workspace.note",
+        name: "app.swap",
         class: Class::Reversible,
-        summary: "Workspaces: pin a note to a folder or workspace (default the folder the focused window works in, as its header shows, else the focused workspace; workspace = a folder ~/… or #<id>)",
-        schema: schema::<WsNoteParams>,
-        run: ws_note,
+        summary: "Swap the halves of the active monitor's dual view",
+        schema: schema::<Empty>,
+        run: stage::app_swap,
     },
     Def {
-        name: "workspace.unnote",
+        name: "app.place",
         class: Class::Reversible,
-        summary: "Workspaces: remove a note from a workspace by its id (desktop_state notes / workspace.note's reply)",
-        schema: schema::<WsUnnoteParams>,
-        run: ws_unnote,
+        summary: "Move an app (default the focused one) to place n of the list; the place stays with its identity (it gets it back when it opens again)",
+        schema: schema::<stage::PlaceParams>,
+        run: stage::app_place,
     },
     Def {
-        name: "workspace.list",
+        name: "app.monitor",
         class: Class::Reversible,
-        summary: "Workspaces: pin a short list to a workspace (e.g. the project's open backlog items); no items removes it",
-        schema: schema::<WsListParams>,
-        run: ws_list,
+        summary: "Move an app (default the focused one) to a monitor: name, or left, right, up, down",
+        schema: schema::<stage::MonitorParams>,
+        run: stage::app_monitor,
     },
     Def {
-        name: "workspace.focus",
+        name: "app.note",
         class: Class::Reversible,
-        summary: "Switch to a workspace by id",
-        schema: schema::<WorkspaceParams>,
-        run: workspace_focus,
+        summary: "Pin a note to an app (default the focused one; a terminal's notes belong to its project folder, so every terminal there shows them) or change one (id); the app list shows it",
+        schema: schema::<stage::NoteParams>,
+        run: stage::app_note,
+    },
+    Def {
+        name: "app.unnote",
+        class: Class::Reversible,
+        summary: "Remove a note from an app by its id (app:list)",
+        schema: schema::<stage::UnnoteParams>,
+        run: stage::app_unnote,
+    },
+    Def {
+        name: "app.checklist",
+        class: Class::Reversible,
+        summary: "Pin a short checklist to an app (e.g. the project's open backlog items, up to 12 lines); no items removes it",
+        schema: schema::<stage::ChecklistParams>,
+        run: stage::app_checklist,
     },
     Def {
         name: "window.close",
@@ -398,20 +414,6 @@ pub const ACTIONS: &[Def] = &[
         summary: "Run a command (nothing to undo): focus = launch-or-focus by window class regex (restores a minimized match), here = start in the focused terminal's directory; returns at once (to wait for a command to end and get its exit code and output, agents use app:exec with wait_exit)",
         schema: schema::<RunParams>,
         run: app_run,
-    },
-    Def {
-        name: "window.minimize",
-        class: Class::Reversible,
-        summary: "Minimize a window (default: the active one) into the info panel",
-        schema: schema::<WindowParams>,
-        run: window_minimize,
-    },
-    Def {
-        name: "window.restore",
-        class: Class::Reversible,
-        summary: "Restore a minimized window (default: the newest) to its workspace and focus it",
-        schema: schema::<WindowParams>,
-        run: window_restore,
     },
     Def {
         name: "window.close_all",
@@ -444,7 +446,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]; a card shows its buttons only while the pointer is over it: move there first, a ref is resolved when the step runs), the search field (panel:search), the quick buttons in the header (panel:quick:<name>: a switch switches, a chip – audio, network, bluetooth – opens its view; panel:quick:<name>:open is the same chip), volume bars (panel:level:<key>, @N for N %), workspace previews (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since; a ref fails while the panel is closed (Escape in a mode such as audio closes the whole panel). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
+        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]; a card shows its buttons only while the pointer is over it: move there first, a ref is resolved when the step runs), the search field (panel:search), the quick buttons in the header (panel:quick:<name>: a switch switches, a chip – audio, network, bluetooth – opens its view; panel:quick:<name>:open is the same chip), volume bars (panel:level:<key>, @N for N %), monitor views in the apps box (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since; a ref fails while the panel is closed (Escape in a mode such as audio closes the whole panel). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -507,30 +509,9 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.folder",
         class: Class::Reversible,
-        summary: "Set the folder a window's header shows (notes, git): dir a path (~/…; in a git checkout its root), empty: found automatically again",
+        summary: "Set the project folder of an app (its identity, notes and git in the app list): dir a path (~/…; in a git checkout its root), empty: found automatically again",
         schema: schema::<WindowFolderParams>,
         run: window_folder,
-    },
-    Def {
-        name: "window.move",
-        class: Class::Reversible,
-        summary: "Move a window to a workspace (id, name or folder) or a monitor without following it",
-        schema: schema::<WindowMoveParams>,
-        run: window_move,
-    },
-    Def {
-        name: "window.grow",
-        class: Class::Reversible,
-        summary: "Resize a tiled window's tile by width, height px (negative: smaller) through a divider it shares",
-        schema: schema::<WindowGrowParams>,
-        run: window_grow,
-    },
-    Def {
-        name: "window.swap",
-        class: Class::Reversible,
-        summary: "Swap two tiled windows' places (focus stays): `with` another window's address, or the neighbour in `direction` (left, right, up, down)",
-        schema: schema::<WindowSwapParams>,
-        run: window_swap,
     },
     Def {
         name: "window.set",
@@ -961,27 +942,24 @@ pub fn list() -> Vec<ActionInfo> {
 /// panel's `>` line, MCP app:exec) run as the user without confinement; only commands naming
 /// pkexec/sudo/doas/su or a systemctl/loginctl power verb are refused (spawn::guest_line_gate).
 const GUEST_SAFE: &[&str] = &[
-    // The guest's compositor: windows, workspaces, monitors, zoom, keys.
+    // The guest's compositor: apps, windows, monitors, zoom, keys.
     "desktop.zoom",
     "desktop.key",
-    "workspace.focus",
     "window.focus",
-    "window.move",
     "window.folder",
-    "window.swap",
-    "window.grow",
     "window.set",
     "window.close",
-    "window.minimize",
-    "window.restore",
     "window.close_all",
-    "workspace.map",
-    "workspace.go",
-    "workspace.dir",
-    "workspace.layout",
-    "workspace.note",
-    "workspace.unnote",
-    "workspace.list",
+    "app.list",
+    "app.show",
+    "app.dual",
+    "app.ratio",
+    "app.swap",
+    "app.place",
+    "app.monitor",
+    "app.note",
+    "app.unnote",
+    "app.checklist",
     "app.run",
     "app.launch",
     "file.open",
@@ -1371,37 +1349,6 @@ struct WindowAddrParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WindowMoveParams {
-    /// Window address (0x…).
-    address: String,
-    /// Workspace: id, monitor and number ("DP-2 3"), name, or folder ("~/projects/x": its
-    /// workspace, else the lowest free one); default the focused monitor's.
-    workspace: Option<String>,
-    /// Instead of workspace: a monitor (name, or left/right/up/down).
-    monitor: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WindowGrowParams {
-    address: Option<String>,
-    width: Option<i64>,
-    height: Option<i64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WindowSwapParams {
-    /// Window address (0x…); default: the active window.
-    address: Option<String>,
-    /// The other window's address.
-    with: Option<String>,
-    /// left, right, up or down: the neighbour there.
-    direction: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct WindowSetParams {
     /// Window address (0x…); default: the active window.
     address: Option<String>,
@@ -1483,10 +1430,8 @@ struct PanelParams {
     submit: Option<bool>,
     /// With a `>` query: run it in the background (Ctrl+Enter) instead of a terminal.
     background: Option<bool>,
-    /// Mode folder (panel.show only): the workspace whose folder to pick (id; default the focused
-    /// one).
-    workspace: Option<u32>,
-    /// Mode folder (panel.show only): the window (0x…) to move to the picked folder's workspace.
+    /// Mode folder (panel.show only): the app (0x…) whose project folder to pick (default the
+    /// focused one).
     window: Option<String>,
 }
 
@@ -1954,12 +1899,6 @@ fn desktop_key(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: UniversalParams = params(p)?;
     let effect = if dry { p.what.clone() } else { crate::desktop::universal(app, &p.what).map_err(failed)? };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WorkspaceParams {
-    id: i64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2775,285 +2714,6 @@ fn file_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsGoParams {
-    /// next, prev, left|right|up|down (a window of this workspace), a workspace key (1…9) or a
-    /// window address (0x…).
-    #[schemars(with = "String")]
-    to: Json,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsDirParams {
-    /// The folder: a path (~ for home); its git repository's root when it lies in one.
-    dir: String,
-    /// The workspace's id (desktop_state); default the focused monitor's.
-    workspace: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsLayoutParams {
-    /// master, grid, dwindle, columns, next or reset.
-    layout: String,
-    /// The workspace's id (desktop_state); default the focused monitor's.
-    workspace: Option<u32>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsNoteParams {
-    /// The note's text (up to 400 characters).
-    text: String,
-    /// Workspace: its folder ("~/projects/x") or #<id>; default the focused one.
-    workspace: Option<String>,
-    /// Who wrote it.
-    by: Option<String>,
-    /// Replaces the text of this note (from the notes in introspect) instead of adding one.
-    id: Option<u64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsUnnoteParams {
-    id: u64,
-    workspace: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct WsListParams {
-    /// Heading, e.g. "Backlog · luneo".
-    #[serde(default)]
-    title: String,
-    /// Up to 12 short lines; [] removes the list (required: a call without it changes nothing).
-    items: Option<Vec<String>>,
-    workspace: Option<String>,
-    by: Option<String>,
-}
-
-fn ws_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsNoteParams = params(p)?;
-    if dry {
-        return Ok(Outcome { effect: "would pin the note".into(), inverse: None, key: None, state: Json::Null });
-    }
-    if let Some(id) = p.id {
-        let (key, old) = crate::wsnotes::edit_note(app, p.workspace, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-        return Ok(Outcome {
-            effect: format!("note {id} on {key} changed"),
-            inverse: Some(call("workspace.note", json!({ "text": old, "workspace": key, "id": id }))),
-            key: None,
-            state: json!({ "id": id, "workspace": key }),
-        });
-    }
-    let by = p.by.unwrap_or_default();
-    let (key, id) = crate::wsnotes::add_note(app, p.workspace, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
-    Ok(Outcome {
-        effect: format!("note {id} on {key}"),
-        inverse: Some(call("workspace.unnote", json!({ "id": id, "workspace": key }))),
-        key: None,
-        state: json!({ "id": id, "workspace": key }),
-    })
-}
-
-fn ws_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsUnnoteParams = params(p)?;
-    if dry {
-        return Ok(Outcome { effect: format!("would remove note {}", p.id), inverse: None, key: None, state: Json::Null });
-    }
-    let (key, n) = crate::wsnotes::remove_note(app, p.workspace, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
-    // The undo puts the very note back (same id).
-    let inverse = call("workspace.note", json!({ "text": n.text, "workspace": key, "by": n.by }));
-    Ok(Outcome { effect: format!("removed note {} from {key}", p.id), inverse: Some(inverse), key: None, state: Json::Null })
-}
-
-fn ws_list(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsListParams = params(p)?;
-    let Some(items) = p.items else {
-        return Err(Error::new(code::INVALID_PARAMS, "items: the lines to pin ([] removes the list; desktop_state lists the workspaces)"));
-    };
-    if dry {
-        return Ok(Outcome { effect: format!("would show {} items", items.len()), inverse: None, key: None, state: Json::Null });
-    }
-    let by = p.by.unwrap_or_default();
-    let n = items.len();
-    let (key, old) = crate::wsnotes::set_list(app, p.workspace, &p.title, items, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
-    let inverse = match old {
-        Some(l) => json!({ "title": l.title, "items": l.items, "workspace": key, "by": l.by }),
-        None => json!({ "items": [], "workspace": key }),
-    };
-    Ok(Outcome {
-        effect: if n == 0 { format!("list removed from {key}") } else { format!("list of {n} on {key}") },
-        inverse: Some(call("workspace.list", inverse)),
-        key: Some(format!("workspace.list:{key}")),
-        state: Json::Null,
-    })
-}
-
-fn ws_map(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
-    let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
-    let open = app.core.wm.map;
-    if !dry {
-        // 2 = toggle: open shows the map, an open map closes (back to the workspace).
-        wm.map(2);
-    }
-    let effect = if open { "close the map" } else { "open the map" };
-    Ok(Outcome { effect: if dry { format!("would {effect}") } else { effect.into() }, inverse: None, key: None, state: Json::Null })
-}
-
-/// The workspace name of a folder as given (`~`, a path): the root of its repository in `~`
-/// form. `#` alone passes as no name (the undo of a binding takes the name away again).
-fn folder_name(dir: &str) -> Result<String, Error> {
-    let dir = dir.trim();
-    if dir == "#" {
-        return Ok(String::new());
-    }
-    let d = match dir {
-        "" => return Err(Error::new(code::INVALID_PARAMS, "dir: a folder")),
-        "home" | "~" => return Ok(crate::wsdir::HOME.into()),
-        d => crate::wsdir::expand(d),
-    };
-    if !d.is_absolute() || !d.is_dir() {
-        return Err(failed(format!("no folder {dir}")));
-    }
-    Ok(crate::wsdir::tilde(&crate::wsdir::root(&d)))
-}
-
-/// A workspace as people know it: its folder's name, else its key on its monitor.
-/// [`ws_shown`] with its monitor ("LUNEO-2 1").
-fn ws_on(st: &crate::wmc::State, id: u32) -> String {
-    match st.workspaces.iter().find(|w| w.id == id) {
-        Some(w) if w.name.is_empty() => format!("{} {}", w.output, w.slot),
-        Some(w) => format!("{} on {}", ws_shown(st, id), w.output),
-        None => ws_shown(st, id),
-    }
-}
-
-fn ws_shown(st: &crate::wmc::State, id: u32) -> String {
-    let w = st.workspaces.iter().find(|w| w.id == id);
-    let name = w.map(|w| crate::wsdir::label(&w.name)).unwrap_or_default();
-    if name.is_empty() { format!("workspace {}", crate::wmc::ws_key(st, id)) } else { name }
-}
-
-fn ws_dir(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsDirParams = params(p)?;
-    let st = &app.core.wm;
-    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
-    let id = p.workspace.unwrap_or(st.focus.1);
-    let ws = st.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed(format!("no workspace {id}")))?;
-    let to = folder_name(&p.dir)?;
-    let shown = ws_shown(st, id);
-    if ws.name == to {
-        return Ok(Outcome { effect: format!("{shown} is on {to} already"), inverse: None, key: None, state: Json::Null });
-    }
-    if let Some(other) = st.workspaces.iter().find(|w| w.name == to && !to.is_empty()).map(|w| w.id) {
-        // Same folder: this workspace's windows join that one (their notes are that folder's).
-        let wins: Vec<u32> = st.windows.iter().filter(|w| w.workspace == id && !w.floating).map(|w| w.id).collect();
-        if !dry {
-            for w in &wins {
-                wm.move_window_to(*w, other, 0);
-            }
-        }
-        return Ok(Outcome { effect: format!("{shown} joins {to} ({} windows)", wins.len()), inverse: None, key: None, state: json!({ "merged": to }) });
-    }
-    if !dry {
-        wm.name_workspace(id, to.clone());
-    }
-    let back = if ws.name.is_empty() { "#".to_string() } else { ws.name.clone() };
-    Ok(Outcome {
-        effect: format!("{shown} → {}", if to.is_empty() { "no folder" } else { &to }),
-        inverse: Some(call("workspace.dir", json!({ "dir": back, "workspace": id }))),
-        key: Some(format!("workspace.dir:{id}")),
-        state: Json::Null,
-    })
-}
-
-fn ws_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsLayoutParams = params(p)?;
-    let st = &app.core.wm;
-    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
-    let id = p.workspace.unwrap_or(st.focus.1);
-    let ws = st.workspaces.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed(format!("no workspace {id}")))?;
-    let shown = ws_shown(st, id);
-    let layout = p.layout.trim();
-    if layout == "reset" {
-        if !dry {
-            wm.reset_layout(id);
-        }
-        return Ok(Outcome { effect: format!("{shown}: dividers reset"), inverse: None, key: None, state: Json::Null });
-    }
-    let all = luneo_wmconf::LAYOUTS;
-    let to = match layout {
-        l if all.contains(&l) => l.to_string(),
-        "next" | "toggle" => {
-            let at = all.iter().position(|l| *l == ws.layout).unwrap_or(all.len() - 1);
-            all[(at + 1) % all.len()].to_string()
-        }
-        _ => return Err(Error::new(code::INVALID_PARAMS, "layout: master, grid, dwindle, columns, next or reset")),
-    };
-    if !dry && to != ws.layout {
-        wm.set_layout(id, to.clone());
-    }
-    Ok(Outcome {
-        effect: format!("{shown}: layout {to}"),
-        inverse: (to != ws.layout && !ws.layout.is_empty()).then(|| call("workspace.layout", json!({ "layout": ws.layout, "workspace": id }))),
-        key: Some(format!("workspace.layout:{id}")),
-        state: Json::Null,
-    })
-}
-
-fn ws_go(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WsGoParams = params(p)?;
-    let to = p.to.as_str().map(str::to_string).unwrap_or_else(|| p.to.to_string());
-    let wm = app.core.wm.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "no luneo-wm connection"))?;
-    let cur = app.core.wm.focus.1;
-    let effect = match to.as_str() {
-        "next" | "prev" => format!("go to the {to} workspace"),
-        d @ ("l" | "r" | "u" | "d" | "left" | "right" | "up" | "down") => {
-            let d = &d[..1];
-            if !dry {
-                wm.go(d.to_string());
-            }
-            return Ok(Outcome { effect: format!("focus {d}"), inverse: None, key: None, state: Json::Null });
-        }
-        k if k.len() == 1 && k.chars().all(|c| ('1'..='9').contains(&c)) => {
-            if !dry {
-                wm.go(k.to_string());
-            }
-            return Ok(Outcome {
-                effect: format!("go to workspace {k}"),
-                inverse: (cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
-                key: Some("workspace.focus".into()),
-                state: Json::Null,
-            });
-        }
-        k if k.starts_with("0x") && k.len() > 2 && k[2..].chars().all(|c| c.is_ascii_hexdigit()) => {
-            let id = wm_id(app, k)?;
-            if !dry {
-                crate::wmc::focus_window_for(app, id);
-            }
-            format!("go to {}", wm_label(app, id))
-        }
-        _ => return Err(Error::new(code::INVALID_PARAMS, "to: next, prev, left|right|up|down (a window of this workspace), 1-9 or a window address (0x…)")),
-    };
-    if !dry && (to == "next" || to == "prev") {
-        wm.go(to.clone());
-    }
-    Ok(Outcome {
-        effect: if dry { format!("would {effect}") } else { effect },
-        inverse: (cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
-        key: Some("workspace.focus".into()),
-        state: Json::Null,
-    })
-}
-
-fn workspace_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WorkspaceParams = params(p)?;
-    wm_ws_focus(app, p.id, dry)
-}
-
 fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowParams = params(p)?;
     // A window on a test monitor (B-194) closes like the others.
@@ -3088,32 +2748,6 @@ fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::launch::Done::Started(None) => format!("start {}", p.command),
     };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn window_minimize(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowParams = params(p)?;
-    let addr = match &p.address {
-        Some(a) => Some(hex_addr(a)?),
-        None => crate::wmc::focused_address(app),
-    };
-    let (class, title, from) = crate::minimize::minimize(app, addr.as_deref(), dry).map_err(failed)?;
-    Ok(Outcome {
-        effect: format!("minimize {class} \"{title}\" (from workspace {from})"),
-        inverse: addr.map(|a| call("window.restore", json!({ "address": a }))),
-        key: None,
-        state: Json::Null,
-    })
-}
-
-fn window_restore(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowParams = params(p)?;
-    let (addr, class, title, to) = crate::minimize::restore(app, p.address.as_deref(), dry).map_err(failed)?;
-    Ok(Outcome {
-        effect: format!("restore {class} \"{title}\" to workspace {to}"),
-        inverse: Some(call("window.minimize", json!({ "address": addr }))),
-        key: None,
-        state: Json::Null,
-    })
 }
 
 fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -3151,7 +2785,7 @@ fn window_folder(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
         Some(crate::wsdir::tilde(&crate::wsdir::root(&full)))
     };
-    let old = app.ui.header.folders.manual.get(&id).cloned().unwrap_or_default();
+    let old = app.ui.appinfo.folders.manual.get(&id).cloned().unwrap_or_default();
     let label = wm_label(app, id);
     let effect = match &to {
         Some(d) => format!("{label} works in {d}"),
@@ -3162,13 +2796,13 @@ fn window_folder(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     }
     match &to {
         Some(d) => {
-            app.ui.header.folders.manual.insert(id, d.clone());
+            app.ui.appinfo.folders.manual.insert(id, d.clone());
         }
         None => {
-            app.ui.header.folders.manual.remove(&id);
+            app.ui.appinfo.folders.manual.remove(&id);
         }
     }
-    crate::header::changed(app);
+    crate::appinfo::changed(app);
     Ok(Outcome {
         effect,
         inverse: Some(call("window.folder", json!({ "address": p.address, "dir": old }))),
@@ -3190,31 +2824,6 @@ fn wm_label(app: &App, id: u32) -> String {
     app.core.wm.windows.iter().find(|w| w.id == id).map_or(format!("0x{id:x}"), |w| format!("{} \"{}\"", w.app_id, w.title))
 }
 
-/// Workspace `id` (luneo-wm's): its monitor shows it.
-fn wm_ws_focus(app: &mut App, id: i64, dry: bool) -> Result<Outcome, Error> {
-    let st = &app.core.wm;
-    let ws = st.workspaces.iter().find(|w| w.id as i64 == id).ok_or_else(|| failed(format!("no workspace {id}")))?;
-    let cur = st.focus.1;
-    let changed = cur as i64 != id;
-    if !dry && changed && let Some(wm) = &st.wm {
-        wm.show_workspace(ws.id);
-    }
-    Ok(Outcome {
-        effect: ws_shown(st, ws.id),
-        inverse: (changed && cur != 0).then(|| call("workspace.focus", json!({ "id": cur }))),
-        key: Some("workspace.focus".into()),
-        state: json!({ "workspace": id }),
-    })
-}
-
-fn hex_addr(address: &str) -> Result<String, Error> {
-    let hex = address.strip_prefix("0x").unwrap_or(address);
-    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(Error::new(code::INVALID_PARAMS, format!("invalid window address {address:?}")));
-    }
-    Ok(format!("0x{hex}"))
-}
-
 fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowAddrParams = params(p)?;
     let id = wm_id(app, &p.address)?;
@@ -3226,147 +2835,6 @@ fn window_focus(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         effect: format!("focus {}", wm_label(app, id)),
         inverse: prev.map(|a| call("window.focus", json!({ "address": format!("0x{a:x}") }))),
         key: Some("window.focus".into()),
-        state: Json::Null,
-    })
-}
-
-fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowMoveParams = params(p)?;
-    let id = wm_id(app, &p.address)?;
-    let st = &app.core.wm;
-    let from = st.windows.iter().find(|w| w.id == id).map(|w| w.workspace).unwrap_or(0);
-    // The target: a workspace by id or name; a folder no workspace has: the lowest free one of
-    // the focused monitor, which takes the folder's name (luneo-wm's move_window).
-    enum To {
-        Id(u32),
-        Name(String),
-    }
-    if p.monitor.is_some() && p.workspace.is_some() {
-        return Err(Error::new(code::INVALID_PARAMS, "give workspace or monitor, not both"));
-    }
-    if let Some(m) = p.monitor.as_deref().map(str::trim) {
-        let here = st.workspaces.iter().find(|x| x.id == from).map(|x| x.output.clone()).unwrap_or_default();
-        let to = match st.workspaces.iter().find(|x| x.output == m && x.shown) {
-            Some(x) => Some(x.id),
-            None => crate::wmc::neighbour_ws(app, &here, m),
-        };
-        let to = to.ok_or_else(|| failed(format!("no monitor {m:?} (a name from desktop_state, or left, right, up, down of {here})")))?;
-        let st = &app.core.wm;
-        let changed = to != from;
-        if !dry && changed && let Some(wm) = &st.wm {
-            wm.move_window_to(id, to, 0);
-        }
-        return Ok(Outcome {
-            effect: format!("move {}: {} → {}", wm_label(app, id), ws_on(st, from), ws_on(st, to)),
-            inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from.to_string() }))),
-            key: Some(format!("window.move:0x{id:x}")),
-            state: Json::Null,
-        });
-    }
-    let target = match p.workspace {
-        None => To::Id(st.focus.1),
-        Some(w) => match crate::wmc::ws_by(st, w.trim()) {
-            Some(id) => To::Id(id),
-            None if crate::wsdir::is_dir(w.trim()) => match folder_name(&w)? {
-                n if st.workspaces.iter().any(|x| x.name == n) => To::Id(crate::wmc::ws_by(st, &n).unwrap_or(0)),
-                n => To::Name(n),
-            },
-            // A name of its own (no folder): the lowest free workspace takes it.
-            None if w.trim().parse::<u32>().is_err() && !w.trim().is_empty() => To::Name(w.trim().to_string()),
-            None => return Err(failed(format!("no workspace {w}"))),
-        },
-    };
-    let (changed, shown) = match &target {
-        To::Id(t) => (*t != from && *t != 0, ws_shown(st, *t)),
-        To::Name(n) => (true, n.clone()),
-    };
-    if !dry && changed && let Some(wm) = &st.wm {
-        match &target {
-            To::Id(t) => wm.move_window_to(id, *t, 0),
-            To::Name(n) => wm.move_window(id, n.clone()),
-        }
-    }
-    Ok(Outcome {
-        effect: format!("move {}: {} → {shown}", wm_label(app, id), ws_shown(st, from)),
-        inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from.to_string() }))),
-        key: Some(format!("window.move:0x{id:x}")),
-        state: Json::Null,
-    })
-}
-
-fn window_swap(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowSwapParams = params(p)?;
-    wm_swap(app, p, dry)
-}
-
-/// luneo-wm's swap moves the focused window one place in a direction (luneo_wm_v1 `swap`).
-fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Error> {
-    let st = &app.core.wm;
-    let focused = Some(st.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?;
-    if let Some(a) = &p.address
-        && wm_id(app, a)? != focused
-    {
-        return Err(failed("on luneo-wm only the focused window swaps places (focus it first)"));
-    }
-    let (d, back) = match (p.with.as_deref(), p.direction.as_deref()) {
-        (None, Some("left" | "l")) => ("l", "right"),
-        (None, Some("right" | "r")) => ("r", "left"),
-        (None, Some("up" | "u")) => ("u", "down"),
-        (None, Some("down" | "d")) => ("d", "up"),
-        (Some(_), _) => return Err(failed("on luneo-wm windows swap by direction (left, right, up, down), not `with`")),
-        (None, Some(d)) => return Err(Error::new(code::INVALID_PARAMS, format!("direction {d:?}: left, right, up or down"))),
-        (None, None) => return Err(Error::new(code::INVALID_PARAMS, "give with or direction")),
-    };
-    let w = st.windows.iter().find(|w| w.id == focused);
-    if w.is_some_and(|w| w.floating || w.workspace == 0) {
-        return Err(failed(format!("{} floats: only tiled windows swap places", wm_label(app, focused))));
-    }
-    if w.is_some_and(|w| w.fullscreen) {
-        return Err(failed(format!("{} is fullscreen: leave fullscreen to swap places", wm_label(app, focused))));
-    }
-    // Only a neighbour to trade with counts; nothing moved = an error, no journal step.
-    let Some(other) = crate::wmc::neighbour(st, focused, d) else {
-        return Err(failed(format!("{}: no window to swap with in that direction", wm_label(app, focused))));
-    };
-    if !dry && let Some(wm) = &st.wm {
-        wm.swap(d.into());
-    }
-    Ok(Outcome {
-        effect: format!("swapped {} with {}", wm_label(app, focused), wm_label(app, other)),
-        inverse: Some(call("window.swap", json!({ "address": format!("0x{focused:x}"), "direction": back }))),
-        key: None,
-        state: Json::Null,
-    })
-}
-
-fn window_grow(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: WindowGrowParams = params(p)?;
-    let st = &app.core.wm;
-    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "luneo-wm is not connected"))?;
-    if wayland_client::Proxy::version(&wm) < 27 {
-        return Err(failed("this luneo-wm can't size tiles (needs luneo_wm_v1 v27: luneo restart-wm)"));
-    }
-    let id = match &p.address {
-        Some(a) => wm_id(app, a)?,
-        None => Some(st.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
-    };
-    let w = st.windows.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed("window gone"))?;
-    if w.floating || w.workspace == 0 {
-        return Err(failed("the window floats: window.set gives it a size"));
-    }
-    let (dw, dh) = (p.width.unwrap_or(0) as i32, p.height.unwrap_or(0) as i32);
-    if dw == 0 && dh == 0 {
-        return Err(Error::new(code::INVALID_PARAMS, "give width and/or height (px, negative: smaller)"));
-    }
-    if !dry {
-        wm.grow_window(id, dw, dh);
-        app.flush_wayland();
-    }
-    let addr = format!("0x{id:x}");
-    Ok(Outcome {
-        effect: format!("{} {dw:+} x {dh:+} px (was {}x{}; an edge without a neighbour stays)", wm_label(app, id), w.place.2, w.place.3),
-        inverse: Some(call("window.grow", json!({ "address": addr, "width": -dw, "height": -dh }))),
-        key: None,
         state: Json::Null,
     })
 }
@@ -3642,13 +3110,12 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if p.page.is_some() && mode != palette::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
-    if (p.workspace.is_some() || p.window.is_some()) && mode != palette::Mode::Folder {
-        return Err(Error::new(code::INVALID_PARAMS, "workspace and window need mode folder"));
+    if p.window.is_some() && mode != palette::Mode::Folder {
+        return Err(Error::new(code::INVALID_PARAMS, "window needs mode folder"));
     }
-    let dir_for = match (&p.window, p.workspace) {
-        (Some(w), _) => Some(palette::DirFor::Window(wm_id(app, w)?)),
-        (None, Some(i)) => Some(palette::DirFor::Ws(i)),
-        (None, None) => None,
+    let dir_for = match &p.window {
+        Some(w) => Some(palette::DirFor::WinFolder(wm_id(app, w)?)),
+        None => None,
     };
     let page = p.page.clone().unwrap_or_else(|| "desktop".into());
     if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
@@ -3662,7 +3129,7 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
         crate::corners::explicit_open(app);
         if mode == palette::Mode::Folder {
-            let t = dir_for.unwrap_or(palette::DirFor::Ws(app.core.wm.focus.1));
+            let t = dir_for.unwrap_or(palette::DirFor::WinFolder(app.core.wm.focus.0));
             palette::open_folders(app, p.output, t);
         } else {
             palette::open_mode(app, p.output, mode);

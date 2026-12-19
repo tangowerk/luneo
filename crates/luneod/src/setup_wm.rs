@@ -1,11 +1,11 @@
-//! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): the
-//! layout new workspaces start with (R2), gaps, rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
+//! Setup → luneo-wm → Look (W8, C-10): luneo-wm's own `[look]` section (crates/wmconf): a lone
+//! app's shape on wide screens, gaps, rounded corners, dimming behind modal dialogs and fading. Written through `config.set` /
 //! `config.unset` (journal, `luneo undo`); a value equal to luneo's default is unset.
 
 use std::cell::Cell;
 
 use luneo_render::Canvas;
-use luneo_wmconf::{FULLSCREEN_MODES, HEADER_MODES, LAYOUTS, Look, MAX_GAP};
+use luneo_wmconf::{FULLSCREEN_MODES, Look, MAX_GAP};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
@@ -17,24 +17,21 @@ use crate::theme::Theme;
 /// The luneo-wm pages: Look here, Window rules in `setup_wmrules`, Input in `setup_wminput`.
 pub const PAGES: [&str; 3] = ["wmlook", "wmrules", "wminput"];
 
-const R_LAYOUT: usize = 0;
-const R_SINGLE: usize = 1;
-const R_SINGLE_ASPECT: usize = 2;
-const R_SINGLE_MARGIN: usize = 3;
-const R_GAP: usize = 4;
-const R_GAP_OUT: usize = 5;
-const R_ROUNDING: usize = 6;
-const R_FULLSCREEN: usize = 7;
-const R_DIM: usize = 8;
-const R_DIM_STRENGTH: usize = 9;
-const R_HEADER: usize = 10;
-const R_FADE: usize = 11;
-const R_FADE_MS: usize = 12;
-const ROWS: usize = 13;
+const R_SINGLE: usize = 0;
+const R_SINGLE_ASPECT: usize = 1;
+const R_SINGLE_MARGIN: usize = 2;
+const R_GAP: usize = 3;
+const R_GAP_OUT: usize = 4;
+const R_ROUNDING: usize = 5;
+const R_FULLSCREEN: usize = 6;
+const R_DIM: usize = 7;
+const R_DIM_STRENGTH: usize = 8;
+const R_FADE: usize = 9;
+const R_FADE_MS: usize = 10;
+const ROWS: usize = 11;
 
 /// The `[look]` key of each row.
 const KEYS: [&str; ROWS] = [
-    "layout",
     "single",
     "single_min_aspect",
     "single_margin",
@@ -44,12 +41,10 @@ const KEYS: [&str; ROWS] = [
     "fullscreen",
     "dim_modal",
     "dim_strength",
-    "header",
     "fade",
     "fade_ms",
 ];
 const LABELS: [&str; ROWS] = [
-    "Default layout",
     "One window on a wide screen",
     "Wide screen from",
     "Margin above and below",
@@ -59,14 +54,12 @@ const LABELS: [&str; ROWS] = [
     "When an app goes fullscreen",
     "Dim behind dialogs",
     "Dim strength",
-    "Window header",
     "Fade windows",
     "Fade duration",
 ];
 
 fn what_of(row: usize) -> &'static str {
     match row {
-        R_LAYOUT => "the layout a workspace starts with (Super+L changes one workspace's)",
         R_SINGLE => "a window alone on its workspace stays centred in this shape instead of filling an ultrawide",
         R_SINGLE_ASPECT => "screens at least this much wider than high count as wide (21:9 = 2.39, 16:9 = 1.78)",
         R_SINGLE_MARGIN => "space above and below that window",
@@ -76,7 +69,6 @@ fn what_of(row: usize) -> &'static str {
         R_FULLSCREEN => "the app lays itself out fullscreen; its window keeps its place, or covers the screen",
         R_DIM => "a window darkens while its modal dialog is open",
         R_DIM_STRENGTH => "how dark that window gets",
-        R_HEADER => "the bar with folder, git, notes and agent: on every window but the focused one, hidden until asked for, or always above the window",
         R_FADE => "windows fade in when they open and out when they close",
         _ => "how long a fade takes",
     }
@@ -136,7 +128,6 @@ fn look(app: &App) -> &Look {
 
 fn value(l: &Look, row: usize) -> Json {
     match row {
-        R_LAYOUT => json!(l.layout),
         R_SINGLE => json!(l.single),
         R_SINGLE_ASPECT => json!(l.single_min_aspect),
         R_SINGLE_MARGIN => json!(l.single_margin),
@@ -146,7 +137,6 @@ fn value(l: &Look, row: usize) -> Json {
         R_FULLSCREEN => json!(l.fullscreen),
         R_DIM => json!(l.dim_modal),
         R_DIM_STRENGTH => json!(l.dim_strength),
-        R_HEADER => json!(l.header),
         R_FADE => json!(l.fade),
         _ => json!(l.fade_ms),
     }
@@ -195,10 +185,6 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
         json!((cur as i64 + s * d).clamp(0, max.max(cur) as i64))
     };
     match row {
-        R_LAYOUT => {
-            let at = LAYOUTS.iter().position(|x| *x == l.layout).unwrap_or(0) as i64;
-            json!(LAYOUTS[(at + d).rem_euclid(LAYOUTS.len() as i64) as usize])
-        }
         R_SINGLE => {
             let at = SINGLES.iter().position(|x| *x == l.single.trim()).map_or(if d > 0 { -1 } else { 0 }, |i| i as i64);
             json!(SINGLES[(at + d).rem_euclid(SINGLES.len() as i64) as usize])
@@ -219,10 +205,6 @@ fn stepped(l: &Look, row: usize, d: i64, big: bool) -> Json {
         R_FULLSCREEN => {
             let at = FULLSCREEN_MODES.iter().position(|x| *x == l.fullscreen).unwrap_or(0) as i64;
             json!(FULLSCREEN_MODES[(at + d).rem_euclid(FULLSCREEN_MODES.len() as i64) as usize])
-        }
-        R_HEADER => {
-            let at = HEADER_MODES.iter().position(|x| *x == l.header).unwrap_or(0) as i64;
-            json!(HEADER_MODES[(at + d).rem_euclid(HEADER_MODES.len() as i64) as usize])
         }
         R_FADE => json!(!l.fade),
         _ => int(l.fade_ms, 10, 50, MAX_FADE_MS),
@@ -366,7 +348,7 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
     if nav == "wmrules" {
         return crate::setup_wmrules::snapshot_state(app, edit);
     }
-    app.ui.setup.wm.sel = if edit { R_DIM_STRENGTH } else { R_LAYOUT };
+    app.ui.setup.wm.sel = if edit { R_DIM_STRENGTH } else { R_SINGLE };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -374,7 +356,6 @@ pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
 
 fn shown(l: &Look, row: usize) -> String {
     match row {
-        R_LAYOUT => crate::palette::layout_label(&l.layout).to_string(),
         R_SINGLE if l.single_ratio().is_none() => "off · fills the screen".into(),
         R_SINGLE => format!("{} centred", l.single.trim()),
         R_SINGLE_ASPECT => format!("{:.2} : 1", l.single_min_aspect),
@@ -383,9 +364,6 @@ fn shown(l: &Look, row: usize) -> String {
         R_FADE_MS => format!("{} ms", l.fade_ms),
         R_FULLSCREEN if l.fullscreen == "pseudo" => "keeps its place".into(),
         R_FULLSCREEN => "covers the screen".into(),
-        R_HEADER if l.header == "always" => "always above".into(),
-        R_HEADER if l.header == "unfocused" => "on unfocused windows".into(),
-        R_HEADER => "hidden · grip, Super+H".into(),
         _ => String::new(),
     }
 }
@@ -412,10 +390,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let mut ry = y + 6.0;
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
-            R_LAYOUT => Some("Workspaces"),
-            R_GAP => Some("Spacing · tiles"),
+            R_SINGLE => Some("Apps"),
+            R_GAP => Some("Spacing · dual view"),
             R_ROUNDING => Some("Windows"),
-            R_HEADER => Some("Header"),
             R_FADE => Some("Motion"),
             _ => None,
         };
@@ -461,23 +438,15 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let dy = y + h - DETAIL_H;
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
-        R_LAYOUT => (
-            "Master and stack, grid, dwindle or scrolling columns; an emptied workspace goes back to it.",
-            "←→ change · Super+L steps one workspace through them",
-        ),
         R_SINGLE | R_SINGLE_ASPECT | R_SINGLE_MARGIN => (
-            "Alone on a workspace of an ultrawide, a window keeps this shape, as high as the screen allows, centred.",
+            "Alone on an ultrawide, an app keeps this shape, as high as the screen allows, centred.",
             "Laptop and 16:9 screens stay as they are · two windows tile as usual",
         ),
-        R_GAP | R_GAP_OUT => ("Space between the tiles of every layout; the outer gap lies along the screen's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
+        R_GAP | R_GAP_OUT => ("Space between the two apps of a dual view; the outer gap lies along the card area's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
         R_FULLSCREEN => (
-            "Keeps its place: alone on a workspace the single window's size, else its tile. Games, X windows and rules cover the screen.",
-            "Super+F covers the screen · Super+Shift+F keeps the place",
-        ),
-        R_HEADER => (
-            "Hidden: a click on the small grip at a window's top shows its bar over the window; Super+H shows all. Always: above the window.",
-            "Esc, the bar's ˄ button or a click elsewhere hides it · Setup → Desktop turns the bars off",
+            "Keeps its place: alone the single app's size, else its half of the dual view. Games, X windows and rules cover the screen.",
+            "Super+F covers the screen",
         ),
         R_DIM | R_DIM_STRENGTH => ("GTK 4 apps tell luneo-wm when a dialog is modal; the window behind it darkens.", "0 % keeps it as it is, 100 % makes it black"),
         _ => ("Windows fade in when placed and out when they close; fullscreen windows don't fade.", "Shift+←→ in steps of 50 ms"),
@@ -497,8 +466,6 @@ mod tests {
         let l = Look::default();
         assert_eq!(stepped(&l, R_GAP, -1, false), json!(0));
         assert_eq!(stepped(&l, R_GAP, 1, true), json!(10));
-        assert_eq!(stepped(&l, R_LAYOUT, 1, false), json!("grid"));
-        assert_eq!(stepped(&l, R_LAYOUT, -1, false), json!("columns"));
         let l = Look { gap: 195, ..Look::default() };
         assert_eq!(stepped(&l, R_GAP, 1, true), json!(200));
         assert_eq!(stepped(&l, R_DIM_STRENGTH, 1, false), json!(0.55));
@@ -509,8 +476,6 @@ mod tests {
         assert_eq!(stepped(&l, R_SINGLE, -1, false), json!("off"));
         assert_eq!(stepped(&l, R_SINGLE_ASPECT, 1, false), json!(2.1));
         assert_eq!(stepped(&Look { single: "5:4".into(), ..Look::default() }, R_SINGLE, 1, false), json!("off"));
-        assert_eq!(stepped(&l, R_HEADER, 1, false), json!("hidden"));
-        assert_eq!(stepped(&Look { header: "always".into(), ..Look::default() }, R_HEADER, 1, false), json!("unfocused"));
         // A hand-edited radius above the offered maximum only goes down.
         let l = Look { rounding: 60, ..Look::default() };
         assert_eq!(stepped(&l, R_ROUNDING, 1, false), json!(60));

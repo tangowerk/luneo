@@ -448,11 +448,17 @@ fn places(app: &App, app_id: &str) -> Vec<Place> {
         seen.push(path.clone());
         v.push(Place { label, path, glyph, workspace, recent: false, block: None });
     };
-    let mut spaces: Vec<&crate::wmc::Workspace> =
-        app.core.wm.workspaces.iter().filter(|i| crate::wsdir::is_dir(&i.name) && i.name != crate::wsdir::HOME).collect();
-    spaces.sort_by_key(|i| (i.output.clone(), i.slot));
-    for i in spaces {
-        push(&mut v, crate::wsdir::label(&i.name), crate::wsdir::expand(&i.name), "◆", true);
+    // The project folders open apps work in (B-199: terminals by their identity).
+    let dirs: Vec<String> = app
+        .core
+        .wm
+        .apps
+        .iter()
+        .filter_map(|id| crate::frame::told_key(app, *id)?.strip_prefix("dir:").map(str::to_string))
+        .filter(|d| crate::wsdir::is_dir(d) && d != crate::wsdir::HOME)
+        .collect();
+    for d in dirs {
+        push(&mut v, crate::wsdir::label(&d), crate::wsdir::expand(&d), "◆", true);
     }
     let n = v.len();
     push(&mut v, "Home".into(), home.clone(), "⌂", false);
@@ -470,7 +476,7 @@ fn places(app: &App, app_id: &str) -> Vec<Place> {
     }
     push(&mut v, "Root".into(), PathBuf::from("/"), "/", false);
     if n > 0 {
-        v[0].block = Some("Workspaces");
+        v[0].block = Some("Projects");
     }
     if let Some(p) = v.get_mut(n) {
         p.block = Some("Places");

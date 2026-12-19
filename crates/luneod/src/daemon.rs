@@ -107,7 +107,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     crate::spawn::set_terminal(&cfg.desktop.terminal);
     let old = std::mem::replace(&mut app.core.config, cfg);
-    crate::header::changed(app);
     crate::wmc::config_changed(app);
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
@@ -350,9 +349,7 @@ pub fn introspect(app: &App) -> Json {
         "actions": actions::list(),
     });
     v["digest"] = crate::notify::digest::state(app);
-    v["notes"] = crate::wsnotes::state(app);
-    v["header"] = crate::header::state(app);
-    v["map"] = crate::mapview::state(app);
+    v["notes"] = crate::appinfo::notes::state(app);
     v["frame"] = crate::frame::state(app);
     v["file_chooser"] = crate::filechooser::state(app);
     v["wm"] = crate::wmc::state(app);

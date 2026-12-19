@@ -631,9 +631,8 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         }
         return text("internal error: no timer for waiting on the app's sound", true);
     }
-    // Going to a window or workspace: the panel would stay on top of it, and Hyprland refuses
-    // focus while the panel holds the keyboard. Close it first, focus a moment later.
-    if matches!(info.name.as_str(), "window.focus" | "workspace.focus") && crate::card::is_open(app) {
+    // Going to a window or an app: the panel would stay on top of it and hold the keyboard. Close it first, focus a moment later.
+    if matches!(info.name.as_str(), "window.focus" | "app.show") && crate::card::is_open(app) {
         crate::card::close(app);
         let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150));
         let mut pending = Some((call, agent, info.class == Class::Irreversible));
