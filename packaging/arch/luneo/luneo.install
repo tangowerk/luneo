@@ -18,5 +18,5 @@ post_upgrade() {
 }
 
 pre_remove() {
-  echo 'luneo: run `luneo uninstall` as your user first (theme includes, GTK, Claude Code hook).'
+  echo 'luneo: if you have not yet: run `luneo uninstall` as your user (theme includes, GTK, Claude Code hook).'
 }

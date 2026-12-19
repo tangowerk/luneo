@@ -392,8 +392,8 @@ fn source_checkout(exe: Option<&Path>) -> Option<std::path::PathBuf> {
 /// The last line of an uninstall (B-132 N6): the install script exists only in a source tree.
 fn back_line(repo: Option<&Path>) -> String {
     match repo {
-        Some(r) => format!("Done. `systemctl --user enable --now luneod` (or {}) brings luneo back.", r.join("scripts/install-user.sh").display()),
-        None => "Done. `systemctl --user enable --now luneod` brings luneo back.".into(),
+        Some(r) => format!("Done: you can remove the package now (sudo pacman -R luneo). To keep luneo instead: `systemctl --user enable --now luneod` (or {}).", r.join("scripts/install-user.sh").display()),
+        None => "Done: you can remove the package now (sudo pacman -R luneo). To keep luneo instead: `systemctl --user enable --now luneod`.".into(),
     }
 }
 
@@ -409,7 +409,7 @@ mod tests {
 
     #[test]
     fn back_line_names_the_script_only_in_a_checkout() {
-        assert_eq!(back_line(None), "Done. `systemctl --user enable --now luneod` brings luneo back.");
+        assert!(back_line(None).starts_with("Done: you can remove the package now"));
         assert!(back_line(Some(Path::new("/home/user/luneo"))).contains("/home/user/luneo/scripts/install-user.sh"));
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(source_checkout(Some(&repo.join("target/release/luneo"))).is_some());

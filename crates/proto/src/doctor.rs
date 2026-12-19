@@ -467,8 +467,8 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     }
     // Printing (B-125): CUPS in place, else the helper that sets it up from Setup → Printers.
     let ps = crate::helper("printing-setup").is_file() && crate::polkit_action("org.luneo.printing-setup").is_some();
-    let printing = if has("lpstat") { (Level::Ok, String::new()) } else if ps { (Level::Optional, "Setup → Printers sets it up".into()) } else { (Level::Optional, "install cups avahi nss-mdns, or the package's printing-setup helper (sudo scripts/install-printing-helper.sh)".into()) };
-    push("printing", "Root helpers", "Printing", "network printers through CUPS (Setup → Printers)", printing.0, printing.1, None);
+    let printing = if has("lpstat") { (Level::Ok, String::new()) } else if ps { (Level::Optional, "not set up yet: Setup → Printers".into()) } else { (Level::Optional, "install cups avahi nss-mdns, or the package's printing-setup helper (sudo scripts/install-printing-helper.sh)".into()) };
+    push("printing", "Root helpers", "Printing", "network printers through CUPS", printing.0, printing.1, None);
     if has("tailscale") {
         let sock = Path::new("/run/tailscale/tailscaled.sock");
         let up = sock.exists();
