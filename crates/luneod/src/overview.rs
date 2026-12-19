@@ -205,6 +205,22 @@ pub fn closed(app: &mut App) {
     st.sel = None;
 }
 
+/// A still start page (crate::card::shadow) paints while the card is closed: the apps for one
+/// paint (no window grabs). True when it built them (`still_done` drops them again).
+pub fn still_paint(app: &mut App) -> bool {
+    if app.ui.ov.open {
+        return false;
+    }
+    app.ui.ov.open = true;
+    refresh_wm(app);
+    true
+}
+
+pub fn still_done(app: &mut App) {
+    app.ui.ov.open = false;
+    release(app);
+}
+
 /// The card is gone: drop the snapshots (memory goes back to the closed budget).
 pub fn release(app: &mut App) {
     let st = &mut app.ui.ov;

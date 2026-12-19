@@ -354,6 +354,8 @@ pub struct Palette {
     /// Cursor in the query (byte offset on a char boundary).
     pub cursor: usize,
     pub area: Area,
+    /// A still start page's copy (crate::card::shadow): no caret, nothing selected.
+    pub still: bool,
     /// Selected quick setting tile.
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
@@ -416,6 +418,7 @@ impl Palette {
             query: String::new(),
             cursor: 0,
             area: Area::Main,
+            still: false,
             left_sel: 0,
             rows: Cell::new(ROWS),
             back: false,
@@ -2454,6 +2457,7 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
             if p.mode != mode {
                 switch_mode(app, mode, false);
             }
+            crate::card::wake_if_quiet(app);
             return;
         }
         // Another output: close here, open there.
@@ -2689,7 +2693,7 @@ pub fn toggle(app: &mut App, output: Option<String>) {
     if crate::card::wants_keyboard(app) {
         // Shared mode, a window has the keyboard: the hotkey brings the panel back into focus.
         crate::card::take_keyboard(app);
-    } else if is_open(app) {
+    } else if is_open(app) && !crate::card::quiet(app) {
         close(app)
     } else {
         open(app, output)

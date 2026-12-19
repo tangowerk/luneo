@@ -25,6 +25,8 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::app::{App, KeyIn, Role, Spec};
 use crate::osd::Phase;
 use crate::palette::{self, Area, Palette};
+
+pub mod shadow;
 use crate::panel::{self, Hit, Hits, RowUi};
 use crate::status::{self, Load};
 use crate::theme::Theme;
@@ -86,11 +88,10 @@ pub struct State {
     /// event without it is the one from before).
     pub start: bool,
     start_seen: bool,
-    /// A start page on a monitor that was left empty (an app was fetched from it, KC
-    /// 2026-12-19): it takes no keyboard and doesn't make its monitor the active one until it
-    /// is clicked. `quiet_next`: the next open is such a one.
+    /// The start page stays on its monitor while another one is active (a click there): it
+    /// takes no keyboard until it is clicked or Super+Space asks for it there. Empty monitors
+    /// show still copies of it (`shadow`).
     pub quiet: bool,
-    quiet_next: bool,
 }
 
 /// Layout of the card inside its surface (logical px).
@@ -242,14 +243,17 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.card.fading = None;
     app.ui.card.aside = false;
     let start = wants_start(app, output.as_deref());
-    let quiet = start && std::mem::take(&mut app.ui.card.quiet_next);
     let here = app.is_mapped(&Role::Card) && app.ui.card.output == output && app.ui.card.start == start;
+    if here && start && app.ui.card.quiet {
+        // Asked for on its own monitor: the quiet start page takes the keyboard.
+        return wake(app);
+    }
     if app.ui.card.start && !here {
         // The start page moves (another monitor) or becomes a picker card: its apps come back.
         leave_start(app);
     }
     app.ui.card.start = start;
-    app.ui.card.quiet = quiet;
+    app.ui.card.quiet = false;
     if !here {
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -277,11 +281,13 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.place(Role::Card, s);
     let o = app.ui.card.output.clone();
     keep_out_of_frame(app, Role::Card, o.as_deref());
+    // Its monitor's still copy goes, another monitor left empty gets one.
+    shadow::sync(app);
     // Shared mode needs no catcher: clicks beside the on-demand card reach the windows; the
     // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
     if start {
         app.unmap(&Role::Catcher);
-        if !here && !quiet {
+        if !here {
             // A view that is already the start page (luneod restarted) sends no new event.
             let o = output.clone().unwrap_or_default();
             app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
@@ -406,6 +412,20 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         frame(app);
     }
     ipc::broadcast(app, "panel", json!({ "open": false }));
+    shadow::sync(app);
+}
+
+/// The start page is open but quiet (another monitor is the active one): a toggle asks for it
+/// on the active monitor instead of closing it.
+pub fn quiet(app: &App) -> bool {
+    is_open(app) && app.ui.card.start && app.ui.card.quiet
+}
+
+/// A quiet start page asked for on its own monitor takes the keyboard.
+pub fn wake_if_quiet(app: &mut App) {
+    if quiet(app) {
+        wake(app);
+    }
 }
 
 /// A quiet start page is clicked: it takes the keyboard, and luneo-wm makes its view the start
@@ -424,10 +444,7 @@ fn wake(app: &mut App) {
 /// The start page goes: luneo-wm brings back the apps it hid (unless it ended it itself, by
 /// showing an app there).
 fn leave_start(app: &mut App) {
-    // A quiet one never told luneo-wm (its view was empty anyway).
-    if std::mem::take(&mut app.ui.card.quiet) {
-        return;
-    }
+    app.ui.card.quiet = false;
     let Some(out) = app.ui.card.output.clone() else { return };
     if crate::wmc::view_on(&app.core.wm, &out).is_none_or(|v| v.layout == "start") || !app.ui.card.start_seen {
         crate::wmc::set_start(app, &out, 0);
@@ -436,11 +453,16 @@ fn leave_start(app: &mut App) {
 }
 
 /// luneo-wm's views changed (B-199 step 2): the start page closes when luneo-wm ended it (an app
-/// was shown on its monitor); an active monitor left without apps shows the start page.
+/// was shown on its monitor); an active monitor left without apps shows the start page; every
+/// other monitor without apps shows a still copy (`shadow`).
 pub fn stage_changed(app: &mut App) {
+    views_changed(app);
+    shadow::sync(app);
+}
+
+fn views_changed(app: &mut App) {
     if is_open(app) && app.ui.card.start && app.ui.card.quiet {
-        // A quiet start page goes when its monitor shows an app again, and gives way to the
-        // active monitor when that one is left empty.
+        // A quiet start page gives way to the active monitor when that one is left empty.
         let Some(out) = app.ui.card.output.clone() else { return };
         let st = &app.core.wm;
         let has_app = |o: &str| {
@@ -449,9 +471,13 @@ pub fn stage_changed(app: &mut App) {
             })
         };
         let active_empty = st.workspaces.iter().find(|w| w.shown && w.active && w.output != out).map(|v| v.output.clone()).filter(|o| !has_app(o));
-        if has_app(&out) {
+        // luneo-wm ended it (an app was shown on its monitor).
+        let ended = crate::wmc::view_on(st, &out).is_some_and(|v| v.layout != "start") && app.ui.card.start_seen;
+        if ended {
+            app.ui.card.start = false;
+            app.ui.card.start_seen = false;
             close(app);
-            return stage_changed(app);
+            return views_changed(app);
         }
         if let Some(o) = active_empty.filter(|o| app.frame_zone(Some(o)) != (0.0, 0.0)) {
             palette::open(app, Some(o));
@@ -494,17 +520,6 @@ pub fn stage_changed(app: &mut App) {
     let out = v.output.clone();
     if empty && !out.is_empty() && app.frame_zone(Some(&out)) != (0.0, 0.0) {
         palette::open(app, Some(out));
-        return;
-    }
-    // Another monitor left without apps (one was fetched from it): a quiet start page there.
-    let st = &app.core.wm;
-    let left = st.workspaces.iter().filter(|w| w.shown && !w.active && !w.output.is_empty()).find(|v| {
-        !st.windows.iter().any(|w| w.workspace == v.id && !w.hidden && crate::pages::is_app_window(w))
-    });
-    if let Some(out) = left.map(|v| v.output.clone()).filter(|o| app.frame_zone(Some(o)) != (0.0, 0.0)) {
-        app.ui.card.quiet_next = true;
-        palette::open(app, Some(out));
-        app.ui.card.quiet_next = false;
     }
 }
 
@@ -870,8 +885,8 @@ fn paint_start(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &
     let (sx, sy) = (g.x + ((g.w - sw) / 2.0).round(), g.y + pad);
     let sr = (t.radius * 1.1).min(16.0);
     c.rrect(sx, sy, sw, START_SEARCH_H, sr, t.surface_2);
-    c.border(sx, sy, sw, START_SEARCH_H, sr, t.border.max(1.0), if p.area == Area::Main { t.accent } else { t.line_strong });
-    palette::paint_input(c, t, p, sx, sy, sw, START_SEARCH_H, crate::dictate::mic(app));
+    c.border(sx, sy, sw, START_SEARCH_H, sr, t.border.max(1.0), if p.area == Area::Main && !p.still { t.accent } else { t.line_strong });
+    palette::paint_input_caret(c, t, p, sx, sy, sw, START_SEARCH_H, crate::dictate::mic(app), !p.still);
     hits.push(sx, sy, sw, START_SEARCH_H, Hit::Search);
     if crate::dictate::mic(app).is_some() {
         hits.push(sx + sw - palette::MIC_W, sy + 4.0, palette::MIC_W, START_SEARCH_H - 8.0, Hit::Mic);

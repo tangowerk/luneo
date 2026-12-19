@@ -177,6 +177,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::FrameTop(_) | Role::FrameList(_) => crate::frame::redraw(app, role),
         Role::Page(_) => crate::pages::redraw(app, role),
         Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
+        Role::StartShadow(_) => crate::card::shadow::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -857,6 +858,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::frame::input(app, &ev) {
+        return;
+    }
+    if crate::card::shadow::input(app, &ev) {
         return;
     }
     // A luneo app's events run the card's handlers with the page as their host.

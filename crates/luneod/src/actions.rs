@@ -3078,7 +3078,9 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         let effect = format!("{} {}", crate::pages::title(mode), if close { "closed" } else { "opened" });
         return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "open": !close }) });
     }
-    let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
+    // A quiet start page (another monitor is active) counts as closed: the toggle opens the
+    // start page where it is asked for, it never closes another monitor's.
+    let open = !palette::is_open(app) || crate::card::quiet(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
     // Shared mode with a window holding the keyboard: the toggle focuses the panel instead.
     if !open && crate::card::wants_keyboard(app) {
         if !dry {

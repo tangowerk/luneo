@@ -1249,11 +1249,21 @@ impl Wm {
     /// B-199 step 2). On, that monitor's apps are hidden and the keyboard leaves the windows
     /// (luneod's start page takes it); off, they come back and the front one gets the keyboard.
     pub fn set_start(&mut self, output: Option<&str>, state: u32) {
-        if let Some(name) = output.filter(|n| !n.is_empty()) {
-            let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };
-            crate::screens::set_active(self, i);
-        }
-        let Some(v) = self.active_ws() else { return };
+        // A named monitor's own view: `active_ws` may still be the monitor active before (a start
+        // page left on there, KC 2026-12-19). Turning one off leaves the active monitor as it is.
+        let named = match output.filter(|n| !n.is_empty()) {
+            Some(name) => {
+                let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };
+                if state != 0 {
+                    crate::screens::set_active(self, i);
+                }
+                let key = crate::screens::key_of(&self.screens[i].output);
+                Some(self.stage.view_on(&key).map(|v| v.id))
+            }
+            None => None,
+        };
+        let Some(v) = named.unwrap_or_else(|| self.active_ws()) else { return };
+        let active = self.active_ws() == Some(v);
         let on = match state {
             0 => Some(false),
             1 => Some(true),
@@ -1264,7 +1274,11 @@ impl Wm {
         }
         self.ws_dirty = true;
         self.relayout();
-        self.show_ws(v);
+        // Off on another monitor (the start page moved to the active one): its apps come back
+        // there, the keyboard and the pointer stay.
+        if on != Some(false) || active {
+            self.show_ws(v);
+        }
     }
 
     /// Shows app `id` in view `target` (its monitor's); `follow`: the focus goes with it.

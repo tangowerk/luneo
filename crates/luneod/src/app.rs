@@ -118,6 +118,8 @@ pub enum Role {
     DualTag(String),
     /// The drop zone of an app dragged from the frame's list, over an output's app area.
     DualDrop(String),
+    /// A still start page on an output without apps that the card isn't on (crate::card::shadow).
+    StartShadow(String),
 }
 
 /// The shell role object of a surface.
