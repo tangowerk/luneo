@@ -195,12 +195,6 @@ keys = "SUPER + H"
 desc = "Window headers: show or hide the bars of all windows"
 dsp = "window.headers"
 
-[[bind]]
-keys = "SUPER + P"
-desc = "Pseudo full screen (same as Super + Shift + F)"
-dsp = "window.fullscreen"
-args = { mode = "pseudo" }
-
 # Tile sizes (B-194): the key right of 0 (minus) and the one next to it (plus / equals).
 [[bind]]
 keys = "SUPER + code:20"
