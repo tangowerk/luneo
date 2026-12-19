@@ -124,13 +124,16 @@ AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only 
 
 ## Agent lanes (B-196)
 Type `agent <task>` (or `agent: <task>`) in the palette to hand a task to Claude Code in a lane
-of its own. The entry names the place it will work in; Tab lists the others:
+of its own. Where it works:
 
-- a project named in the task: a direct subfolder of `[agents] project_root` (default
-  `~/projects`), the longest matching name first;
-- the folder of the focused window or workspace;
-- a task folder `<tasks_root>/<date>-<words>` (`[agents] tasks_root`, default `~/tasks`);
-- a new project (`new project <name>` in the task, or Tab): the folder is made and `git init` runs.
+- `agent <project>: <task>`: that project (a direct subfolder of `[agents] project_root`, default
+  `~/projects`); Enter starts at once.
+- `agent aufgabe: <task>` (or `task:`): a task folder `<tasks_root>/<date>-<words>` (`[agents]
+  tasks_root`, default `~/tasks`), no project; Enter starts at once.
+- `agent new project <name>: <task>` (or `neues Projekt <name>`): the folder is made and `git init` runs.
+- Anything else is a guess (a project named somewhere in the task, the longest name first; else the
+  project of the focused window, only below the project root; else a task folder): Enter first asks
+  where, with the guess selected, and a second Enter starts it. Tab lists the places in every case.
 
 Claude Code runs headless (`claude -p`) in that folder with the user's own Claude Code setup and
 luneo's MCP server with scope `testmonitor`: starting the lane was the permission for that, so

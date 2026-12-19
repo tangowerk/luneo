@@ -1821,7 +1821,11 @@ fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Ent
         crate::lanes::PlaceKind::NewProject => "newproject",
         crate::lanes::PlaceKind::Task => "task",
     };
-    let params = json!({ "task": task, "dir": crate::wsdir::tilde(&pl.dir), "kind": kind });
+    let mut params = json!({ "task": task, "dir": crate::wsdir::tilde(&pl.dir), "kind": kind });
+    // A guessed place: Enter opens the place list first (the palette asks).
+    if !sub && !pl.sure {
+        params["ask"] = json!(true);
+    }
     let where_ = match pl.kind {
         crate::lanes::PlaceKind::NewProject => format!("new project {}", crate::wsdir::tilde(&pl.dir)),
         _ => crate::wsdir::tilde(&pl.dir),
@@ -1843,8 +1847,12 @@ fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Ent
     let mut e = Entry::new(
         Kind::Ai,
         "lane:start",
-        format!("Agent in {}: {}", pl.name(), crate::lanes::strip_project(task, &pl.dir)),
-        if waits { format!("{state} · {where_} ({}) · tab: other place", pl.why) } else { format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why) },
+        if pl.sure { format!("Agent in {}: {}", pl.name(), crate::lanes::clean_task(task, &pl.dir)) } else { format!("Agent: {} (where?)", crate::lanes::clean_task(task, &pl.dir)) },
+        match (waits, pl.sure) {
+            (true, _) => format!("{state} · {where_} ({}) · tab: other place", pl.why),
+            (false, true) => format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why),
+            (false, false) => format!("enter: pick the place · guess {} ({}) · {state} · tip: project: … or aufgabe: …", pl.name(), pl.why),
+        },
         call("lane.start", params),
     );
     if open >= max {
@@ -2916,6 +2924,18 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             }
             // An agent lane: the panel stays open with an empty search, so the new lane's card shows
             // and the next task can be typed right away.
+            if c.name == "lane.start" && c.params["ask"] == true {
+                // The place was only guessed: the list of places, the guess selected.
+                let items = sub_actions(&e, app);
+                if let Some(p) = app.ui.pal.open.as_mut()
+                    && !items.is_empty()
+                {
+                    p.sub = Some(Sub { title: "Where should the agent work?".into(), items, sel: 0, scroll: 0 });
+                    p.confirm = None;
+                    p.note = None;
+                }
+                return false;
+            }
             if c.name == "lane.start" {
                 match actions::run(app, c, false, true, true) {
                     Ok(r) => {

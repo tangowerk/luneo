@@ -83,6 +83,9 @@ pub struct Place {
     pub kind: PlaceKind,
     /// Why it is offered ("named in the task", "focused workspace" …).
     pub why: &'static str,
+    /// The task says where (`aufgabe:`, `<project>:`, `new project <name>`): Enter starts at once;
+    /// otherwise the palette asks first (KC 2026-12-19: "im Zweifelsfall nachfragen").
+    pub sure: bool,
 }
 
 impl Place {
@@ -170,7 +173,7 @@ pub struct Lane {
 
 impl Lane {
     pub fn name(&self) -> String {
-        Place { dir: self.dir.clone(), kind: self.kind, why: "" }.name()
+        Place { dir: self.dir.clone(), kind: self.kind, why: "", sure: true }.name()
     }
 
     pub fn pid(&self) -> Option<u32> {
@@ -267,8 +270,26 @@ fn new_project_name(task: &str) -> Option<String> {
     (!word.is_empty() && s != "task").then_some(s)
 }
 
-/// The places a task can run in, the default first: the project(s) the task names, the project
-/// of the focused workspace (`bound`), a new project, a task folder.
+/// `aufgabe: …` / `task: …`: the text after it (the task wants a task folder, no project).
+fn task_prefix(task: &str) -> Option<&str> {
+    let (head, rest) = task.split_once(':')?;
+    matches!(head.trim().to_lowercase().as_str(), "aufgabe" | "task").then(|| rest.trim()).filter(|r| !r.is_empty())
+}
+
+/// The project a task starts with (`luneo-beam: …`), if `head` is one.
+fn prefix_project<'a>(task: &str, projects: &'a [String]) -> Option<&'a String> {
+    let (head, rest) = task.split_once(':')?;
+    let head = head.trim();
+    if head.is_empty() || head.contains(char::is_whitespace) || rest.trim().is_empty() {
+        return None;
+    }
+    projects.iter().find(|p| p.eq_ignore_ascii_case(head))
+}
+
+/// The places a task can run in, the default first. Sure (Enter starts): `aufgabe:`/`task:` (a task
+/// folder), `<project>:` and `new project <name>`. A guess (the palette asks): a project named
+/// somewhere in the task (the longest name first), the project of the focused folder (`bound`,
+/// only under `root`), else a task folder. A new project is always offered last.
 pub fn places(task: &str, root: &Path, tasks: &Path, projects: &[String], bound: Option<&Path>, date: &str) -> Vec<Place> {
     let mut out: Vec<Place> = Vec::new();
     let push = |out: &mut Vec<Place>, p: Place| {
@@ -276,13 +297,19 @@ pub fn places(task: &str, root: &Path, tasks: &Path, projects: &[String], bound:
             out.push(p);
         }
     };
+    let task_dir = |t: &str| tasks.join(format!("{date}-{}", slug(t, 4)));
+    if let Some(rest) = task_prefix(task) {
+        push(&mut out, Place { dir: task_dir(rest), kind: PlaceKind::Task, why: "aufgabe: in the task", sure: true });
+    }
+    if let Some(p) = prefix_project(task, projects) {
+        push(&mut out, Place { dir: root.join(p), kind: PlaceKind::Project, why: "project named first", sure: true });
+    }
     if let Some(name) = new_project_name(task) {
         let dir = root.join(&name);
         let kind = if projects.contains(&name) { PlaceKind::Project } else { PlaceKind::NewProject };
-        push(&mut out, Place { dir, kind, why: "new project in the task" });
+        push(&mut out, Place { dir, kind, why: "new project in the task", sure: true });
     }
-    // Projects named in the task: whole words, case ignored, the longest name first (luneo-beam
-    // before luneo).
+    // Projects named somewhere in the task: whole words, case ignored, the longest first.
     let words: Vec<String> = task
         .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_' && c != '.')
         .map(|w| w.trim_matches('.').to_lowercase())
@@ -291,16 +318,28 @@ pub fn places(task: &str, root: &Path, tasks: &Path, projects: &[String], bound:
     let mut named: Vec<&String> = projects.iter().filter(|p| words.iter().any(|w| *w == p.to_lowercase())).collect();
     named.sort_by_key(|p| std::cmp::Reverse(p.len()));
     for p in named {
-        push(&mut out, Place { dir: root.join(p), kind: PlaceKind::Project, why: "named in the task" });
+        push(&mut out, Place { dir: root.join(p), kind: PlaceKind::Project, why: "named in the task", sure: false });
     }
-    if let Some(b) = bound.filter(|b| b.is_dir() || b.starts_with(root)) {
-        push(&mut out, Place { dir: b.to_path_buf(), kind: PlaceKind::Project, why: "focused workspace" });
+    // The focused folder's project: only below the project root (its direct subfolder).
+    if let Some(b) = bound.and_then(|b| b.strip_prefix(root).ok()).and_then(|r| r.components().next())
+        && let Some(name) = b.as_os_str().to_str().filter(|n| projects.iter().any(|p| p == n))
+    {
+        push(&mut out, Place { dir: root.join(name), kind: PlaceKind::Project, why: "focused window's project", sure: false });
     }
-    push(&mut out, Place { dir: tasks.join(format!("{date}-{}", slug(task, 4))), kind: PlaceKind::Task, why: "a task, no project" });
+    push(&mut out, Place { dir: task_dir(task), kind: PlaceKind::Task, why: "a task, no project", sure: false });
     if !out.iter().any(|p| p.kind == PlaceKind::NewProject) {
-        push(&mut out, Place { dir: root.join(slug(task, 3)), kind: PlaceKind::NewProject, why: "a new project" });
+        push(&mut out, Place { dir: root.join(slug(task, 3)), kind: PlaceKind::NewProject, why: "a new project", sure: false });
+    }
+    // Only the first place can be sure.
+    for p in out.iter_mut().skip(1) {
+        p.sure = false;
     }
     out
+}
+
+/// The task without what only says where it runs: `aufgabe:` / `task:`, or `<project>:` of `dir`.
+pub fn clean_task<'a>(task: &'a str, dir: &Path) -> &'a str {
+    strip_project(task_prefix(task).unwrap_or(task), dir)
 }
 
 /// The project folders under the root (not hidden), sorted.
@@ -412,14 +451,14 @@ pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<Place
         return Err("the task is empty".into());
     }
     let task = match &dir {
-        Some(d) => strip_project(task, d),
-        None => task,
+        Some(d) => clean_task(task, d),
+        None => task_prefix(task).unwrap_or(task),
     };
     let place = match dir {
         Some(d) => {
             let d = if d.is_absolute() { d } else { crate::wsdir::expand(&d.to_string_lossy()) };
             let kind = kind.unwrap_or(if d.is_dir() { PlaceKind::Project } else { PlaceKind::NewProject });
-            Place { dir: d, kind, why: "" }
+            Place { dir: d, kind, why: "", sure: true }
         }
         None => places_for(app, task).into_iter().next().ok_or("no place for the task")?,
     };
@@ -1278,34 +1317,37 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn named_project_first_longest_name_wins() {
-        let v = ps("Empfangsring in luneo-beam fixen", None);
-        assert_eq!(v[0], ("/home/user/projects/luneo-beam".into(), PlaceKind::Project));
-        let v = ps("Fehlermeldungen im Druckdialog von luneo prüfen", None);
-        assert_eq!(v[0], ("/home/user/projects/luneo".into(), PlaceKind::Project));
-        assert_eq!(v[1], ("/home/user/tasks/2026-12-19-fehlermeldungen-im-druckdialog-von".into(), PlaceKind::Task));
-        assert_eq!(v[2].1, PlaceKind::NewProject);
-        // "luneod" is no project name.
-        assert_eq!(ps("luneod logs ansehen", None)[0].1, PlaceKind::Task);
+    fn first(task: &str, bound: Option<&str>) -> (String, PlaceKind, bool) {
+        let projects: Vec<String> = ["luneo", "luneo-beam", "spark-gateway"].iter().map(|s| s.to_string()).collect();
+        let p = places(task, Path::new("/home/user/projects"), Path::new("/home/user/tasks"), &projects, bound.map(Path::new), "2026-12-19");
+        (p[0].dir.display().to_string(), p[0].kind, p[0].sure)
     }
 
     #[test]
-    fn focused_workspace_then_task() {
-        let v = ps("README kürzen", Some("/home/user/projects/spark-gateway"));
-        assert_eq!(v[0], ("/home/user/projects/spark-gateway".into(), PlaceKind::Project));
-        assert_eq!(v[1].1, PlaceKind::Task);
-        let v = ps("Wetter-Widget für den Desktop bauen", None);
-        assert_eq!(v[0], ("/home/user/tasks/2026-12-19-wetter-widget-fuer-den-desktop".into(), PlaceKind::Task));
+    fn sure_places() {
+        assert_eq!(first("luneo-beam: Empfangsring fixen", None), ("/home/user/projects/luneo-beam".into(), PlaceKind::Project, true));
+        assert_eq!(first("Aufgabe: Wetter-Widget bauen", Some("/home/user/projects/luneo")), ("/home/user/tasks/2026-12-19-wetter-widget-bauen".into(), PlaceKind::Task, true));
+        assert_eq!(first("new project wetterstation: ein Widget", None), ("/home/user/projects/wetterstation".into(), PlaceKind::NewProject, true));
+        assert_eq!(first("neues Projekt luneo", None), ("/home/user/projects/luneo".into(), PlaceKind::Project, true));
+        assert_eq!(clean_task("aufgabe: x y", Path::new("/t/a")), "x y");
+        assert_eq!(clean_task("luneo: x y", Path::new("/p/luneo")), "x y");
     }
 
     #[test]
-    fn new_project() {
-        let v = ps("new project wetterstation: ein Widget bauen", None);
-        assert_eq!(v[0], ("/home/user/projects/wetterstation".into(), PlaceKind::NewProject));
-        assert_eq!(v.iter().filter(|p| p.1 == PlaceKind::NewProject).count(), 1);
-        // An existing one is just the project.
-        assert_eq!(ps("neues Projekt luneo", None)[0], ("/home/user/projects/luneo".into(), PlaceKind::Project));
+    fn guesses_ask() {
+        // Named somewhere: the longest name first, but not sure.
+        assert_eq!(first("Empfangsring in luneo-beam fixen", None), ("/home/user/projects/luneo-beam".into(), PlaceKind::Project, false));
+        assert_eq!(first("vergleiche mit luneo", None).2, false);
+        // "luneod" is no project.
+        assert_eq!(first("luneod logs ansehen", None), ("/home/user/tasks/2026-12-19-luneod-logs-ansehen".into(), PlaceKind::Task, false));
+        // The focused folder's project (a subfolder counts as its project), never one outside the root.
+        assert_eq!(first("README kürzen", Some("/home/user/projects/spark-gateway/docs")), ("/home/user/projects/spark-gateway".into(), PlaceKind::Project, false));
+        assert_eq!(first("README kürzen", Some("/home/user/Downloads")).1, PlaceKind::Task);
+        assert_eq!(first("Wetter-Widget für den Desktop bauen", None), ("/home/user/tasks/2026-12-19-wetter-widget-fuer-den-desktop".into(), PlaceKind::Task, false));
+        // A new project is always offered, once.
+        let projects = vec!["luneo".to_string()];
+        let v = places("x", Path::new("/r"), Path::new("/t"), &projects, None, "d");
+        assert_eq!(v.iter().filter(|p| p.kind == PlaceKind::NewProject).count(), 1);
     }
 
     #[test]
@@ -1337,7 +1379,7 @@ mod tests {
         assert_eq!(slug("Größe ändern!", 4), "groesse-aendern");
         assert_eq!(slug("  ", 3), "task");
         assert_eq!(slug("a b c d e", 3), "a-b-c");
-        let p = Place { dir: PathBuf::from("/home/user/tasks/2026-12-19-weather-widget"), kind: PlaceKind::Task, why: "" };
+        let p = Place { dir: PathBuf::from("/home/user/tasks/2026-12-19-weather-widget"), kind: PlaceKind::Task, why: "", sure: true };
         assert_eq!(p.name(), "tasks/weather-widget");
         assert_eq!(strip_project("lanetest: do x", Path::new("/p/lanetest")), "do x");
         assert_eq!(strip_project("note: do x", Path::new("/p/lanetest")), "note: do x");
