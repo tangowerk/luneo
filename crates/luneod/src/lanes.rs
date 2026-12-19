@@ -286,6 +286,44 @@ fn prefix_project<'a>(task: &str, projects: &'a [String]) -> Option<&'a String> 
     projects.iter().find(|p| p.eq_ignore_ascii_case(head))
 }
 
+/// A dictated agent request as the palette's `agent …` query, if `text` starts with "Agent",
+/// "Agent-Auftrag", "Agentauftrag" … (speech has no `agent ` prefix and no colons). A first word
+/// "Aufgabe"/"task" or a project name followed by `.`, `,` or `:` becomes `aufgabe:` / `<project>:`.
+pub fn from_speech(text: &str, projects: &[String]) -> Option<String> {
+    let t = text.trim();
+    let lower = t.to_lowercase();
+    let heads = ["agentenauftrag", "agent-auftrag", "agentauftrag", "agent auftrag", "agent task", "agent"];
+    let head = heads.iter().find(|h| lower.starts_with(*h))?;
+    let rest = &t[head.len()..];
+    // "Agenten…" or "Agentur" is no request.
+    if rest.chars().next().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | ':' | ';' | '-'));
+    if rest.is_empty() {
+        return None;
+    }
+    let (first, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let word = first.trim_end_matches(['.', ',', ':', ';']);
+    let marked = word.len() < first.len();
+    let where_ = if !marked || after.trim().is_empty() {
+        None
+    } else if matches!(word.to_lowercase().as_str(), "aufgabe" | "task") {
+        Some("aufgabe".to_string())
+    } else {
+        projects.iter().find(|p| p.eq_ignore_ascii_case(word)).cloned()
+    };
+    Some(match where_ {
+        Some(w) => format!("agent {w}: {}", after.trim()),
+        None => format!("agent {rest}"),
+    })
+}
+
+/// The project folders under the configured root (palette, dictation).
+pub fn project_names(app: &App) -> Vec<String> {
+    projects(&roots(app).0)
+}
+
 /// The places a task can run in, the default first. Sure (Enter starts): `aufgabe:`/`task:` (a task
 /// folder), `<project>:` and `new project <name>`. A guess (the palette asks): a project named
 /// somewhere in the task (the longest name first), the project of the focused folder (`bound`,
@@ -1348,6 +1386,18 @@ mod tests {
         let projects = vec!["luneo".to_string()];
         let v = places("x", Path::new("/r"), Path::new("/t"), &projects, None, "d");
         assert_eq!(v.iter().filter(|p| p.kind == PlaceKind::NewProject).count(), 1);
+    }
+
+    #[test]
+    fn speech() {
+        let p: Vec<String> = vec!["lanetest".into(), "luneo".into()];
+        assert_eq!(from_speech("Agent Auftrag. Berechne die ersten 10 Primzahlen.", &p).as_deref(), Some("agent Berechne die ersten 10 Primzahlen."));
+        assert_eq!(from_speech("Agentauftrag berechne mir Primzahlen in einem Projekt", &p).as_deref(), Some("agent berechne mir Primzahlen in einem Projekt"));
+        assert_eq!(from_speech("Agent, Aufgabe. Wetter-Widget bauen", &p).as_deref(), Some("agent aufgabe: Wetter-Widget bauen"));
+        assert_eq!(from_speech("Agent Lanetest, ergänze eine Strophe", &p).as_deref(), Some("agent lanetest: ergänze eine Strophe"));
+        assert_eq!(from_speech("Agent luneo prüfen", &p).as_deref(), Some("agent luneo prüfen"));
+        assert_eq!(from_speech("Agentur anrufen", &p), None);
+        assert_eq!(from_speech("Wie spät ist es?", &p), None);
     }
 
     #[test]

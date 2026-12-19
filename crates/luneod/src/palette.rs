@@ -3176,7 +3176,11 @@ pub fn dictate_into(app: &mut App, text: &str) {
         t = dictation_search_term(&t);
     }
     if ai_start {
-        t = format!("< {t}");
+        // "Agent …" spoken: an agent lane, not the panel's AI (B-196).
+        t = match crate::lanes::from_speech(&t, &crate::lanes::project_names(app)) {
+            Some(q) => q,
+            None => format!("< {t}"),
+        };
     }
     insert_text(app, &t);
 }
@@ -3198,6 +3202,15 @@ pub fn dictation_send(app: &mut App) -> Option<&'static str> {
                 None
             }
         };
+    }
+    // An agent lane: like Enter (a sure place starts it, a guessed one opens the place list).
+    if lane_task(q).is_some_and(|t| !t.is_empty()) {
+        let Some(i) = p.results.iter().position(|e| matches!(&e.run, Run::Call(c) if c.name == "lane.start")) else { return None };
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.sel = i;
+        }
+        key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
+        return Some("agent lane");
     }
     if q.starts_with('@') {
         let replies: Vec<usize> = p
