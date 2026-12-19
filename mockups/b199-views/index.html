@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – B-199 Doppelansicht, Startseite, Chrome</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+/* app area */
+.app { position: absolute; overflow: hidden; border-radius: 10px; }
+.app.focus { box-shadow: 0 0 0 1px var(--accent); }
+.app.flat { border-radius: 0; }
+.divider { position: absolute; width: 8px; display: flex; align-items: center; justify-content: center; }
+.divider::after { content: ""; width: 3px; height: 44px; border-radius: 2px; background: var(--line2); }
+
+/* fake apps */
+.term { background: #0b0b0b; font: 13px/1.5 var(--mono); color: #cfc8ba; padding: 14px 16px; }
+.term .p { color: var(--accent); } .term .g { color: #7fb069; } .term .d { color: #6d685f; }
+.mail { background: #f6f8fc; color: #202124; font: 14px "Adwaita Sans", sans-serif; }
+.mail .top { height: 56px; display: flex; align-items: center; padding: 0 20px; gap: 16px; border-bottom: 1px solid #e3e6eb; }
+.mail .sbox { flex: 0 1 620px; height: 40px; border-radius: 20px; background: #e9eef6; display: flex; align-items: center; padding: 0 16px; color: #5f6368; }
+.mail .row { display: grid; grid-template-columns: 200px 1fr 70px; gap: 14px; padding: 11px 20px; border-bottom: 1px solid #eceff3; background: #fff; }
+.mail .row.u { font-weight: 700; } .mail .row span:last-child { text-align: right; color: #5f6368; font-size: 12px; }
+.sheet { background: #fff; color: #222; font: 12px sans-serif; }
+.sheet .bar { height: 44px; border-bottom: 1px solid #ddd; display: flex; align-items: center; padding: 0 14px; color: #555; gap: 14px; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet td { border: 1px solid #e2e2e2; padding: 4px 6px; white-space: nowrap; overflow: hidden; max-width: 340px; }
+.sheet tr:first-child td { background: #f3f3f3; font-weight: 600; }
+
+/* glyph tiles: one style for web and local apps */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.mono { font: 700 14px var(--ui); }
+.tile.sm.mono { font-size: 12px; }
+
+/* frame pieces */
+.fr { position: absolute; color: var(--text); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent.vis.other::before { background: var(--line2); }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.needs .s { color: var(--warn); }
+.clock { font: 600 22px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.music { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .a { font-size: 11px; color: var(--muted); }
+.music .pp { font: 14px var(--mono); color: var(--accent); margin-left: 2px; }
+.sec { font-size: 11px; color: var(--muted); margin: 12px 8px 6px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.chipx { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 4px; border-radius: 9px; position: relative; max-width: 220px; }
+.chipx .n { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .tx { min-width: 0; line-height: 1.2; }
+.chipx.vis { background: var(--s3); }
+.chipx.vis::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chipx.vis.other::after { background: var(--line2); }
+.chipx.needs .s { color: var(--warn); }
+.sep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.ann { position: absolute; z-index: 30; font: 11px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+</style><style>
+.card { position: absolute; border-radius: 12px; overflow: hidden; }
+.card.focus { box-shadow: 0 0 0 1.5px var(--accent); }
+.card.dim { opacity: .55; }
+.wbar { height: 34px; display: flex; align-items: center; gap: 10px; padding: 0 12px; background: var(--s2); border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.wbar i { font: normal 13px var(--mono); color: var(--muted); }
+.wbar .dom { color: var(--text); }
+.wbar .r { margin-left: auto; display: flex; gap: 12px; }
+.drop { position: absolute; border: 2px dashed var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, transparent); display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 18px; }
+.ghost { position: absolute; display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 6px; border-radius: 9px; background: var(--s3); border: 1px solid var(--accent); box-shadow: 0 8px 24px rgba(0,0,0,.6); font-size: 13px; }
+.ratio { position: absolute; font: 12px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 6px; padding: 2px 8px; }
+.divider.act::after { background: var(--accent); height: 80px; }
+/* start page */
+.start { position: absolute; border-radius: 14px; overflow: hidden; background:
+  radial-gradient(ellipse at 70% 110%, rgba(230,142,13,.28), transparent 55%),
+  radial-gradient(ellipse at 15% -10%, rgba(120,40,110,.35), transparent 50%), #070707; }
+.big { display: flex; align-items: center; gap: 14px; height: 64px; border-radius: 16px; background: rgba(0,0,0,.6); border: 1px solid var(--line2); padding: 0 22px; font-size: 24px; color: var(--muted); }
+.big .caret { width: 2px; height: 30px; background: var(--accent); }
+.big .k { margin-left: auto; font: 12px var(--mono); color: var(--faint); }
+.hint { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.hint span { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 14px; padding: 3px 10px; background: rgba(0,0,0,.4); }
+.sh { font-size: 12px; color: var(--muted); margin: 0 0 10px; display: flex; gap: 8px; }
+.sh .r { margin-left: auto; color: var(--faint); }
+.grid { display: grid; gap: 12px; }
+.run { background: rgba(14,14,14,.85); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.run .pv { height: var(--pvh, 118px); position: relative; overflow: hidden; }
+.run .meta { display: flex; align-items: center; gap: 9px; padding: 8px 10px; }
+.run .meta .n { font-size: 13px; } .run .meta .s { font-size: 11px; color: var(--muted); }
+.run .meta .no { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.box2 { background: rgba(14,14,14,.85); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.ev { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.ev:last-child { border-bottom: 0; }
+.ev .t { font: 12px var(--mono); color: var(--accent); }
+.ev .s { font-size: 11px; color: var(--muted); }
+.meter { display: grid; grid-template-columns: 70px 1fr 50px; gap: 10px; align-items: center; font-size: 12px; color: var(--muted); margin: 7px 0; }
+.meter .b { height: 5px; border-radius: 3px; background: var(--line); position: relative; overflow: hidden; }
+.meter .b i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--accent); }
+/* palette as address bar */
+.pal { position: absolute; background: var(--bg); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.7); overflow: hidden; }
+.pal .in { display: flex; align-items: center; gap: 10px; height: 54px; padding: 0 18px; border-bottom: 1px solid var(--line); font-size: 19px; }
+.pal .in .caret { width: 2px; height: 24px; background: var(--accent); }
+.pal .grp { font-size: 11px; color: var(--muted); padding: 10px 18px 4px; }
+.pal .it { display: flex; align-items: center; gap: 12px; padding: 7px 18px; font-size: 13.5px; }
+.pal .it.sel { background: var(--s3); box-shadow: inset 3px 0 0 var(--accent); }
+.pal .it .u { color: var(--muted); font-size: 12px; margin-left: 6px; }
+.pal .it .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.pal .foot { border-top: 1px solid var(--line); padding: 7px 18px; font-size: 12px; color: var(--muted); }
+.gh { background: #0d1117; color: #e6edf3; font: 14px sans-serif; }
+.gh .h { height: 56px; background: #010409; border-bottom: 1px solid #30363d; display: flex; align-items: center; padding: 0 20px; gap: 14px; }
+.gh .rp { padding: 20px 28px; }
+.gh .tabs { display: flex; gap: 22px; border-bottom: 1px solid #30363d; padding: 0 28px; font-size: 14px; color: #9198a1; }
+.gh .tabs span { padding: 12px 0; } .gh .tabs span.on { color: #e6edf3; border-bottom: 2px solid #f78166; }
+.gh .file { display: grid; grid-template-columns: 240px 1fr 120px; padding: 9px 16px; border-top: 1px solid #30363d; font-size: 13.5px; color: #9198a1; }
+.gh .file b { color: #e6edf3; font-weight: 400; }
+.dl { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.dl .bar { width: 70px; height: 4px; border-radius: 2px; background: var(--line); position: relative; }
+.dl .bar i { position: absolute; left: 0; top: 0; bottom: 0; width: 62%; background: var(--accent); border-radius: 2px; }
+</style>
+
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl" style="margin-left:0">Ansicht</span>
+  <button data-v="dual" class="on">1 Doppelansicht</button>
+  <button data-v="start">2 Startseite</button>
+  <button data-v="chrome">3 Chrome in luneo</button>
+  <span class="lbl">Zustand</span><span id="states"></span>
+  <span class="lbl">Monitor</span>
+  <button data-m="wide" class="on">Breitbild 3440×1440</button>
+  <button data-m="int">Intern 1280×800</button>
+  <span class="lbl">Größe</span>
+  <button data-z="fit" class="on">einpassen</button>
+  <button data-z="1">1:1</button>
+</header>
+<div class="intro"><b>B-199 Folge-Mockups auf Rahmen D</b> (Statuszeile oben, App-Liste links, App als Karte). Jede Ansicht hat Zustände (oben „Zustand“).</div>
+<div class="wrap">
+  <p class="note" id="note"></p>
+  <div class="vp" id="vp"><div class="screen" id="screen"></div></div>
+</div>
+<script>
+const APPS = [
+  { n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e68e0d", mono: "L" },
+  { n: "Gmail", s: "Posteingang (3)", g: "\uf0e0", c: "#ea4335", badge: 3 },
+  { n: "Backlog", s: "Google Sheets · B-199", g: "\uf0ce", c: "#34a853" },
+  { n: "spark-gateway", s: "kitty · nvim gateway.rs", g: "\uf121", c: "#8ab4f8" },
+  { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
+  { n: "GitHub", s: "tangowerk/luneo · Actions", g: "\uf09b", c: "#d0d0d0" },
+  { n: "Dateien", s: "~/Downloads", g: "\uf07b", c: "#e0b84f" },
+  { n: "Kalender", s: "heute 2 Termine", g: "\uf073", c: "#4f8ff7" },
+  { n: "wetterstation", s: "kitty · cargo run", mono: "W", c: "#b48ead" },
+];
+const LANES = [
+  { n: "lanetest", s: "braucht dich · Allow Edit", needs: true },
+  { n: "tasks/primzahlen", s: "arbeitet · 2 min" },
+];
+const tile = (a, sm) => a.g
+  ? `<div class="tile${sm ? " sm" : ""}" style="--c:${a.c}">${a.g}</div>`
+  : `<div class="tile mono${sm ? " sm" : ""}" style="--c:${a.c}">${a.mono}</div>`;
+const vis = (i) => (D === 0 ? "" : i === 0 ? "vis" : (D === 2 && i === 1 ? "vis other" : ""));
+const clock = () => `<div style="display:flex;align-items:center;gap:10px"><div class="clock">12:41</div><div class="date">Samstag<br>19. Dezember</div></div>`;
+const pills = (few) => `<div class="pills">
+  <span class="pill"><i>\uf028</i>80 %</span>
+  ${few ? "" : `<span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf293</i>on</span>`}
+  <span class="pill"><i>\uf240</i>72 %</span>
+  <span class="pill"><i>\uf0f3</i>3</span>
+</div>`;
+const music = (w) => `<div class="music" style="max-width:${w}px"><div class="art"></div><div style="min-width:0"><div class="t">1994 Hacked successfully</div><div class="a">Synthwave Mix</div></div><span class="pp">\uf04b</span></div>`;
+const laneRows = () => LANES.map(l => `<div class="ent${l.needs ? " needs" : ""}"><div class="tile sm" style="--c:${l.needs ? "#e0a030" : "#8a8477"}">\uf085</div><div class="tx"><div class="n">${l.n}</div><div class="s">${l.s}</div></div></div>`).join("");
+const entries = (sm) => APPS.map((a, i) => `<div class="ent ${vis(i)}"><span class="no">${i + 1}</span>${tile(a, sm)}<div class="tx"><div class="n">${a.n}</div>${sm === "nos" ? "" : `<div class="s">${a.s}</div>`}</div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>`).join("");
+const chips = (count, compact) => APPS.slice(0, count).map((a, i) => `<div class="chipx ${vis(i)}">${tile(a, true)}${compact ? `<div class="tx"><div class="n">${a.n}</div></div>` : `<div class="tx"><div class="n">${a.n}</div><div class="s">${a.s}</div></div>`}</div>`).join("");
+const laneChips = () => LANES.map(l => `<div class="chipx${l.needs ? " needs" : ""}"><div class="tile sm" style="--c:${l.needs ? "#e0a030" : "#8a8477"}">\uf085</div><div class="tx"><div class="n">${l.n}</div><div class="s">${l.s}</div></div></div>`).join("");
+
+let V = "dual", M = "wide", D = 2, Z = "fit", ST = {dual: "normal", start: "leer", chrome: "karte"};
+const STATES = {
+  dual: [["normal", "Zwei Apps"], ["ziehen", "App an den Rand ziehen"], ["trenner", "Trenner verschieben"]],
+  start: [["leer", "Startseite"], ["tippen", "Tippen"]],
+  chrome: [["karte", "Web-Leiste in der Karte"], ["zeile", "Web-Steuerung in der Statuszeile"], ["adresse", "Palette als Adresszeile"]],
+};
+const NOTE = {
+  dual: {
+    normal: "<b>Doppelansicht.</b> Zwei Karten nebeneinander, die fokussierte hat den Akzentrand. In der Liste sind beide markiert, die zweite schwächer. Super+D holt die zuletzt benutzte App daneben, Super+←/→ wechselt den Fokus.",
+    ziehen: "<b>Ziehen.</b> Eine App aus der Liste an den rechten (oder linken) Rand der Karte ziehen; die Hälfte wird als Ablagezone gezeigt. In eine bestehende Doppelansicht gezogen, ersetzt sie die Hälfte, über der sie fallen gelassen wird.",
+    trenner: "<b>Trenner.</b> Der Griff zwischen den Karten verschiebt die Teilung; das Verhältnis steht dabei am Griff, rastet bei 50:50, 60:40 und 70:30 ein und wird je Monitor gemerkt. Doppelklick: zurück auf 50:50.",
+  },
+  start: {
+    leer: "<b>Startseite.</b> Sie ersetzt die App-Karte (Super allein, oder wenn keine App offen ist). Oben die große Suche, darunter »Was läuft« als Live-Kacheln (Apps, Agenten, Downloads, Aufnahmen) und rechts das Tages-Cockpit (Termine, Benachrichtigungen, Musik, System). Hier darf ein Bildmotiv liegen (hier Verlauf als Platzhalter). Kontexte kommen später als eigene Zeile über »Was läuft«.",
+    tippen: "<b>Tippen.</b> Die Ergebnisse ersetzen die Kacheln: Apps, offene Apps, Websites (Lesezeichen, Verlauf), Dateien, Aktionen, Einstellungen, KI. Ein und dieselbe Liste wie in der Suche der App-Liste.",
+  },
+  chrome: {
+    karte: "<b>Web-Leiste in der Karte.</b> Chrome ohne eigene Oberfläche; luneo zeichnet über der Seite eine schmale Leiste: zurück, vor, neu laden, Domain mit Schloss, Lesezeichen-Stern, Teilen, Menü. Gleich hoch wie eine Kopfleiste, nur bei Web-Apps. Downloads laufen in der Statuszeile.",
+    zeile: "<b>Web-Steuerung in der Statuszeile.</b> Keine Leiste in der Karte: Die Seite bekommt die volle Karte. Zurück/vor/neu laden und die Adresse der fokussierten Web-App stehen links in der Statuszeile neben der Uhr. Lokale Apps zeigen dort ihren Titel.",
+    adresse: "<b>Palette als Adresszeile.</b> Super+L (oder Klick auf die Adresse) öffnet die Suche mit der URL. Treffer: offene Apps (wechseln statt neu öffnen), Lesezeichen, Verlauf, »in dieser App öffnen« oder »als neue App«. Enter auf einer URL öffnet eine neue App vorn (eigener Eintrag in der Liste).",
+  },
+};
+
+const term = (st, cls) => `<div class="card term ${cls || ""}" style="${st}">
+<div><span class="p">~/projects/luneo</span> <span class="d">main</span> ❯ claude</div>
+<div class="d">╭──────────────────────────────────────────────╮</div>
+<div class="d">│ ✻ Claude Code · Opus 5.5 · ~/projects/luneo  │</div>
+<div class="d">╰──────────────────────────────────────────────╯</div>
+<div>&gt; Folge-Mockups bauen</div>
+<div class="g">● Write(mockups/b199-views/index.html)</div>
+<div class="d">  ⎿ Wrote 380 lines</div>
+<div>Doppelansicht, Startseite und Chrome sind fertig.</div>
+<div style="margin-top:8px"><span class="p">❯</span> <span style="background:#cfc8ba;color:#000"> </span></div></div>`;
+const mailRows = [["Tailscale", "Neues Gerät in deinem Netz", "12:31", 1], ["GitHub", "[tangowerk/luneo] CI: all jobs passed", "12:20", 1], ["DHL", "Ihre Sendung kommt heute", "11:02", 1], ["Spark Gateway", "Wöchentlicher Bericht", "09:40"], ["Arch Linux News", "mesa 26.3 erfordert Eingriff", "gestern"], ["Bandcamp", "Neue Veröffentlichung von Kavinsky", "gestern"], ["Hetzner", "Rechnung Dezember", "17. Dez."], ["Lenovo", "BIOS-Update für ThinkPad X13", "16. Dez."], ["Steam", "Wunschliste: im Angebot", "15. Dez."]];
+const mail = (st, cls, bar) => `<div class="card mail ${cls || ""}" style="${st}">${bar || ""}<div class="top"><b style="font-size:20px;color:#5f6368">Posteingang</b><div class="sbox">In E-Mails suchen</div></div>
+${mailRows.map(r => `<div class="row${r[3] ? " u" : ""}"><span>${r[0]}</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${r[1]}</span><span>${r[2]}</span></div>`).join("")}</div>`;
+const webbar = (dom, path) => `<div class="wbar"><i>\uf060</i><i style="opacity:.4">\uf061</i><i>\uf021</i><span style="margin-left:6px"><i style="color:var(--ok)">\uf023</i> <span class="dom">${dom}</span>${path}</span><span class="r"><i style="color:var(--accent)">\uf005</i><i>\uf1e0</i><i>\uf142</i></span></div>`;
+const github = (st, cls, bar) => `<div class="card gh ${cls || ""}" style="${st}">${bar || ""}<div class="h"><span style="font:22px var(--mono)">\uf09b</span><b>tangowerk / luneo</b><span style="margin-left:auto;color:#9198a1">Public</span></div>
+<div class="tabs"><span class="on">Code</span><span>Issues</span><span>Pull requests</span><span>Actions</span><span>Releases</span></div>
+<div class="rp"><div style="border:1px solid #30363d;border-radius:6px;overflow:hidden">
+<div style="padding:12px 16px;background:#151b23;font-size:13px;color:#9198a1"><b style="color:#e6edf3">tangowerk</b> Mockup B-199: frame variants … · 02ac300 · now</div>
+${[["crates", "Lanes: always_rules test …", "1 hour ago"], ["docs", "Dictation: a spoken 'Agent …'", "1 hour ago"], ["mockups", "Mockup B-199: frame variants", "now"], ["scripts", "wm-guest: named guests", "yesterday"], ["contrib", "NVIDIA application profile", "2 days ago"], ["README.md", "README: luneo-wm daily", "2 days ago"], ["Cargo.toml", "v0.5.0 prepared", "yesterday"]].map(f => `<div class="file"><b>${f[0]}</b><span>${f[1]}</span><span style="text-align:right">${f[2]}</span></div>`).join("")}
+</div></div></div>`;
+
+function frame(W, H, small, opts) {
+  const th = 40, lw = small ? 170 : 244;
+  const left = opts.webctl ? `<span style="display:flex;align-items:center;gap:10px;margin-left:18px;font-size:12.5px;color:var(--muted)"><i style="font:normal 13px var(--mono)">\uf060</i><i style="font:normal 13px var(--mono);opacity:.4">\uf061</i><i style="font:normal 13px var(--mono)">\uf021</i><span style="border:1px solid var(--line2);border-radius:7px;padding:3px 10px;min-width:${small ? 160 : 380}px"><i style="font:normal 12px var(--mono);color:var(--ok)">\uf023</i> <span style="color:var(--text)">github.com</span>/tangowerk/luneo</span><i style="font:normal 13px var(--mono);color:var(--accent)">\uf005</i></span>` : "";
+  const dl = opts.download && !small ? `<div class="dl"><div class="tile sm" style="--c:#7fb069">\uf019</div><div><div>luneo-0.5.0.tar.zst</div><div class="bar"><i></i></div></div></div><div class="sep"></div>` : "";
+  return `<div class="fr" style="left:0;top:0;width:${W}px;height:${th}px;display:flex;align-items:center;gap:10px;padding:0 14px">
+      <div class="clock" style="font-size:17px">12:41</div><div class="date">Sa 19. Dez</div>${left}
+      <div style="margin-left:auto"></div>${dl}
+      ${small ? `<div class="tile sm" style="--c:#e0a030">\uf085</div>` : laneChips() + `<div class="sep"></div>` + music(260) + `<div class="sep"></div>`}
+      ${pills(small)}</div>
+      <div class="fr" style="left:0;top:${th}px;width:${lw}px;height:${H - th}px;padding:6px 10px;display:flex;flex-direction:column;gap:2px">
+      <div class="srch">\uf002 Suche<span class="k">␣</span></div><div class="sec">Apps</div>${entries(small ? "nos" : false)}</div>`
+    + `<!--area ${lw + 6} ${th + 6} ${W - lw - 20} ${H - th - 20}-->`;
+}
+
+function layout() {
+  const W = M === "wide" ? 3440 : 1280, H = M === "wide" ? 1440 : 800, small = M !== "wide";
+  const th = 40, lw = small ? 170 : 244;
+  const A = { x: lw + 6, y: th + 6, w: W - lw - 20, h: H - th - 20 };
+  const st = ST[V];
+  const pos = (x, y, w, h) => `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+  let html = "";
+  if (V === "dual") {
+    D = 2;
+    const gap = 8, frac = st === "trenner" ? 0.62 : 0.5;
+    const w1 = Math.floor((A.w - gap) * frac);
+    html += frame(W, H, small, {});
+    html += term(pos(A.x, A.y, w1, A.h), "focus");
+    html += `<div class="divider${st === "trenner" ? " act" : ""}" style="left:${A.x + w1}px;top:${A.y}px;height:${A.h}px"></div>`;
+    if (st === "ziehen") {
+      html += mail(pos(A.x + w1 + gap, A.y, A.w - w1 - gap, A.h), "dim");
+      html += `<div class="drop" style="${pos(A.x + w1 + gap, A.y, A.w - w1 - gap, A.h)}">YouTube hier ablegen: ersetzt Gmail</div>`;
+      html += `<div class="ghost" style="left:${A.x + w1 + 120}px;top:${A.y + A.h / 2 + 40}px">${tile(APPS[4], true)}YouTube</div>`;
+    } else {
+      html += mail(pos(A.x + w1 + gap, A.y, A.w - w1 - gap, A.h));
+    }
+    if (st === "trenner") html += `<div class="ratio" style="left:${A.x + w1 - 26}px;top:${A.y + A.h / 2 + 50}px">62 : 38</div>`;
+  } else if (V === "start") {
+    D = 0;
+    html += frame(W, H, small, {});
+    const pad = small ? 24 : 60, cw = Math.min(A.w - 2 * pad, 2400);
+    const x0 = A.x + (A.w - cw) / 2;
+    let inner = `<div style="position:absolute;left:${x0 - A.x}px;top:${small ? 24 : 70}px;width:${cw}px">
+      <div class="big">\uf002 ${st === "tippen" ? `<span style="color:var(--text)">wett</span><span class="caret"></span>` : `<span class="caret"></span>Suchen, starten, fragen …`}<span class="k">Apps · Web · Dateien · Aktionen · KI</span></div>
+      ${st === "tippen" ? "" : `<div class="hint"><span>agent …</span><span>&lt; frag die KI</span><span>@ Sitzung</span><span>github.com/…</span><span>~/projects/…</span></div>`}</div>`;
+    const top = (small ? 24 : 70) + 64 + (st === "tippen" ? 20 : 56);
+    if (st === "tippen") {
+      inner += `<div class="pal" style="position:absolute;left:${x0 - A.x}px;top:${top}px;width:${cw}px;box-shadow:none">
+        <div class="grp">Apps</div>
+        <div class="it sel">${tile(APPS[8], true)}wetterstation<span class="u">kitty · cargo run · läuft</span><span class="k">Platz 9 · enter wechseln</span></div>
+        <div class="grp">Web</div>
+        <div class="it"><div class="tile sm" style="--c:#4f8ff7">\uf0c2</div>Wetter Berlin<span class="u">wetter.com/deutschland/berlin · Verlauf</span><span class="k">neue App</span></div>
+        <div class="it"><div class="tile sm mono" style="--c:#8ab4f8">D</div>DWD Warnungen<span class="u">dwd.de/warnungen · Lesezeichen</span><span class="k">neue App</span></div>
+        <div class="grp">Dateien</div>
+        <div class="it"><div class="tile sm" style="--c:#e0b84f">\uf07b</div>wetterstation<span class="u">~/projects/wetterstation</span></div>
+        <div class="grp">KI</div>
+        <div class="it"><div class="tile sm" style="--c:#e68e0d">\uf0eb</div>&lt; wett…  fragen<span class="u">Claude</span></div>
+        <div class="foot">↑↓ wählen · enter öffnen · tab Aktionen · esc zurück</div></div>`;
+    } else {
+      const cols = small ? 3 : 5;
+      const run = [
+        [APPS[0], "term"], [APPS[1], "mail"], [APPS[2], "sheet"], [APPS[3], "term"], [APPS[4], "yt"], [APPS[5], "gh"], [APPS[6], "files"], [APPS[7], "cal"], [APPS[8], "term"],
+      ];
+      const lanes = [["lanetest", "braucht dich · Allow Edit", 1], ["tasks/primzahlen", "arbeitet · 2 min", 0]];
+      const pv = (k) => k === "term" ? `<div class="term" style="position:absolute;inset:0;font-size:9px;padding:8px">❯ claude<br><span class="g">● Write(…)</span><br><span class="d">⎿ Wrote 380 lines</span></div>`
+        : k === "mail" ? `<div style="position:absolute;inset:0;background:#f6f8fc">${[1,2,3,4,5,6].map(i => `<div style="height:14px;margin:6px 8px;background:${i < 4 ? "#dfe3ea" : "#eceff3"};border-radius:3px"></div>`).join("")}</div>`
+        : k === "sheet" ? `<div style="position:absolute;inset:0;background:#fff;background-image:linear-gradient(#e2e2e2 1px,transparent 1px),linear-gradient(90deg,#e2e2e2 1px,transparent 1px);background-size:40px 14px"></div>`
+        : k === "yt" ? `<div style="position:absolute;inset:0;background:linear-gradient(180deg,#2a0f3a,#7a1f5a 60%,#f6a623)"></div>`
+        : k === "files" ? `<div style="position:absolute;inset:0;background:#111;display:grid;grid-template-columns:repeat(5,1fr);gap:10px;padding:14px">${Array(10).fill('<div style="font:22px var(--mono);color:#e0b84f">\uf07b</div>').join("")}</div>`
+        : k === "cal" ? `<div style="position:absolute;inset:0;background:#fff;background-image:linear-gradient(#e6e6e6 1px,transparent 1px),linear-gradient(90deg,#e6e6e6 1px,transparent 1px);background-size:14.28% 33%"><div style="position:absolute;left:30%;top:40%;width:13%;height:14%;background:#4f8ff7;border-radius:3px"></div></div>`
+        : `<div style="position:absolute;inset:0;background:#0d1117">${[1,2,3,4,5].map(i => `<div style="height:8px;margin:8px 10px;width:${40 + i * 9}%;background:#30363d;border-radius:3px"></div>`).join("")}</div>`;
+      const gw = cw * (small ? 1 : 0.68);
+      inner += `<div style="position:absolute;left:${x0 - A.x}px;top:${top}px;width:${gw}px">
+        <div class="sh">Was läuft<span class="r">9 Apps · 2 Agenten · 1 Download</span></div>
+        <div class="grid" style="grid-template-columns:repeat(${cols},1fr);--pvh:${small ? 96 : 210}px">${run.slice(0, small ? 3 : 9).map(([a, k], i) => `<div class="run"${i === 0 ? ' style="border-color:var(--accent)"' : ""}><div class="pv">${pv(k)}</div><div class="meta">${tile(a, true)}<div style="min-width:0"><div class="n">${a.n}</div><div class="s">${a.s}</div></div><span class="no">${i + 1}</span></div></div>`).join("")}</div>
+        <div class="grid" style="grid-template-columns:repeat(${small ? 2 : 4},1fr);margin-top:12px">
+          ${lanes.map(l => `<div class="box2" style="display:flex;gap:10px;align-items:center${l[2] ? ";border-color:var(--warn)" : ""}"><div class="tile sm" style="--c:${l[2] ? "#e0a030" : "#8a8477"}">\uf085</div><div><div style="font-size:13px">${l[0]}</div><div style="font-size:11px;color:${l[2] ? "var(--warn)" : "var(--muted)"}">${l[1]}</div></div></div>`).join("")}
+          ${small ? "" : `<div class="box2" style="display:flex;gap:10px;align-items:center"><div class="tile sm" style="--c:#7fb069">\uf019</div><div style="flex:1"><div style="font-size:13px">luneo-0.5.0.tar.zst</div><div class="dl"><div class="bar" style="width:100%"><i></i></div></div></div></div>
+          <div class="box2" style="display:flex;gap:10px;align-items:center"><div class="tile sm" style="--c:#d35f5f">\uf03d</div><div><div style="font-size:13px">Aufnahme</div><div style="font-size:11px;color:var(--muted)">keine aktiv · Super+Shift+R</div></div></div>`}
+        </div></div>`;
+      if (!small) {
+        const cx = x0 - A.x + gw + 24, cwid = cw - gw - 24;
+        inner += `<div style="position:absolute;left:${cx}px;top:${top}px;width:${cwid}px;display:flex;flex-direction:column;gap:12px">
+          <div class="sh" style="margin:0">Heute<span class="r">Samstag, 19. Dezember</span></div>
+          <div class="box2"><div class="ev"><span class="t">14:00</span><div>Pi 4 abholen<div class="s">Packstation 112</div></div></div><div class="ev"><span class="t">19:30</span><div>Abendessen<div class="s">bei Jana</div></div></div></div>
+          <div class="box2"><div class="sh">Benachrichtigungen<span class="r">3</span></div>
+            <div class="ev"><span class="t">12:31</span><div>Tailscale<div class="s">Neues Gerät in deinem Netz</div></div></div>
+            <div class="ev"><span class="t">12:20</span><div>GitHub<div class="s">CI: all jobs passed</div></div></div></div>
+          <div class="box2">${music(cwid - 30)}</div>
+          <div class="box2"><div class="meter">CPU<div class="b"><i style="width:13%"></i></div>13 %</div><div class="meter">RAM<div class="b"><i style="width:29%"></i></div>9/30 GB</div><div class="meter">GPU<div class="b"><i style="width:15%"></i></div>15 %</div><div class="meter">Woche<div class="b"><i style="width:14%"></i></div>14 %</div></div>
+        </div>`;
+      }
+    }
+    html += `<div class="start focus" style="${pos(A.x, A.y, A.w, A.h)}">${inner}</div>`;
+  } else {
+    D = 1;
+    const ctl = st === "zeile";
+    html += frame(W, H, small, { webctl: ctl, download: true });
+    // GitHub is entry 6 in the list: mark it visible instead of luneo
+    html = html.replace('class="ent vis"', 'class="ent "');
+    let i = 0; html = html.replace(/class="ent "/g, m => (++i === 6 ? 'class="ent vis"' : m));
+    html += github(pos(A.x, A.y, A.w, A.h), "focus", ctl ? "" : webbar("github.com", "/tangowerk/luneo"));
+    if (st === "adresse") {
+      const pw = Math.min(900, A.w - 80);
+      html += `<div style="position:absolute;${pos(A.x, A.y, A.w, A.h)};background:rgba(0,0,0,.45);border-radius:12px"></div>`;
+      html += `<div class="pal" style="left:${A.x + (A.w - pw) / 2}px;top:${A.y + 60}px;width:${pw}px">
+        <div class="in"><span style="font:16px var(--mono);color:var(--muted)">\uf0ac</span><span>github.com/tang</span><span class="caret"></span></div>
+        <div class="grp">Offen: wechseln</div>
+        <div class="it sel">${tile(APPS[5], true)}GitHub<span class="u">github.com/tangowerk/luneo · Platz 6</span><span class="k">enter wechseln</span></div>
+        <div class="grp">Lesezeichen</div>
+        <div class="it">${tile(APPS[5], true)}luneo Actions<span class="u">github.com/tangowerk/luneo/actions</span><span class="k">in dieser App · neue App</span></div>
+        <div class="it">${tile(APPS[5], true)}luneo-beam<span class="u">github.com/tangowerk/luneo-beam</span></div>
+        <div class="grp">Verlauf</div>
+        <div class="it">${tile(APPS[5], true)}Releases · tangowerk/luneo<span class="u">github.com/tangowerk/luneo/releases · gestern</span></div>
+        <div class="it"><div class="tile sm" style="--c:#8a8477">\uf0ac</div>github.com/tang<span class="u">öffnen</span><span class="k">ctrl+enter neue App</span></div>
+        <div class="foot">enter: in der fokussierten App öffnen · ctrl+enter: als neue App · tab: Aktionen</div></div>`;
+    }
+  }
+  return { html, W, H };
+}
+
+function render() {
+  const { html, W, H } = layout();
+  const sc = document.getElementById("screen"), vp = document.getElementById("vp");
+  sc.style.width = W + "px"; sc.style.height = H + "px";
+  const s = Z === "1" ? 1 : Math.min(1, (document.body.clientWidth - 40) / W);
+  sc.style.transform = `scale(${s})`;
+  vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+  sc.innerHTML = html;
+  document.getElementById("note").innerHTML = NOTE[V][ST[V]];
+  document.getElementById("states").innerHTML = STATES[V].map(([k, t]) => `<button data-s="${k}" class="${ST[V] === k ? "on" : ""}">${t}</button>`).join(" ");
+  document.querySelectorAll("#states button").forEach(b => b.onclick = () => { ST[V] = b.dataset.s; render(); });
+}
+document.querySelectorAll("header > button").forEach(b => b.onclick = () => {
+  const d = b.dataset, grp = Object.keys(d)[0];
+  document.querySelectorAll(`header > button[data-${grp}]`).forEach(x => x.classList.toggle("on", x === b));
+  if (grp === "v") V = d.v; if (grp === "m") M = d.m; if (grp === "z") Z = d.z;
+  render();
+});
+addEventListener("resize", render);
+render();
+</script>
+</body>
+</html>
