@@ -11,7 +11,9 @@ cd "$(dirname "$0")/.."
 deps=(base-devel git rust shaderc clang pkgconf dbus libpipewire libxkbcommon openssl pam
       systemd-libs opus vulkan-icd-loader adwaita-fonts ttf-jetbrains-mono-nerd
       # luneo-wm (smithay: DRM/GBM, libinput, libseat, system libwayland, EGL/GLES).
-      seatd libinput libdrm mesa wayland pixman)
+      seatd libinput libdrm mesa wayland pixman
+      # Frame audit on the headless backend (B-197).
+      foot jq)
 pacman -Syu --noconfirm --needed "${deps[@]}" >/dev/null
 git config --system --add safe.directory '*'
 
@@ -23,6 +25,8 @@ test)
   scripts/check-lock-release.sh target/release/luneo-lock target/release/luneo-wm
   # No guest-only switch that opens capture, clipboard, lock or virtual input to every client.
   scripts/check-test-switches-release.sh target/release/luneo-wm target/release/luneod
+  # Every layout change shows in one frame (B-195/B-197): luneo-wm headless, software rendering.
+  LUNEO_WM_HEADLESS_SOFTWARE=1 scripts/frame-audit-ci.sh target/release/luneo-wm
   ;;
 package)
   tag=${2:?tag like v0.1.0}

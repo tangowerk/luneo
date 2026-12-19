@@ -1,11 +1,11 @@
-//! The nested backend (W1): luneo-wm draws into a window of the host compositor (winit, GLES).
-//! DRM/KMS comes with W5.
+//! The nested backend (W1): luneo-wm draws into a window of the host compositor (winit, GLES),
+//! or into an offscreen texture (`--backend headless`, headless.rs). DRM/KMS is udev.rs (W5).
 
 use std::time::Duration;
 
 use smithay::backend::egl::EGLDevice;
 use smithay::backend::renderer::damage::OutputDamageTracker;
-use smithay::backend::renderer::gles::GlesRenderer;
+use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget};
 use smithay::backend::renderer::ImportDma;
 use smithay::backend::winit::{self, WinitEvent, WinitGraphicsBackend};
 use smithay::reexports::winit::platform::wayland::WindowAttributesExtWayland;
@@ -34,8 +34,47 @@ pub const OUTPUT_NAME: &str = "LUNEO-1";
 const REFRESH: Duration = Duration::from_micros(16_667);
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
 
+/// What the nested backend draws into.
+enum Surface {
+    Winit(WinitGraphicsBackend<GlesRenderer>),
+    Headless(crate::headless::Target),
+}
+
+impl Surface {
+    fn renderer(&mut self) -> &mut GlesRenderer {
+        match self {
+            Surface::Winit(g) => g.renderer(),
+            Surface::Headless(t) => t.renderer(),
+        }
+    }
+
+    fn buffer_age(&self) -> Option<usize> {
+        match self {
+            Surface::Winit(g) => g.buffer_age(),
+            Surface::Headless(t) => Some(t.buffer_age()),
+        }
+    }
+
+    fn bind(&mut self) -> Result<(&mut GlesRenderer, GlesTarget<'_>), String> {
+        match self {
+            Surface::Winit(g) => g.bind().map_err(|e| e.to_string()),
+            Surface::Headless(t) => t.bind(),
+        }
+    }
+
+    fn submit(&mut self, damage: &[Rectangle<i32, Physical>]) -> Result<(), String> {
+        match self {
+            Surface::Winit(g) => g.submit(Some(damage)).map_err(|e| e.to_string()),
+            Surface::Headless(t) => {
+                t.submit();
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct Backend {
-    gfx: WinitGraphicsBackend<GlesRenderer>,
+    gfx: Surface,
     damage: OutputDamageTracker,
     /// The last frame failed: the next one repaints everything (buffer age 0).
     full_redraw: bool,
@@ -62,26 +101,38 @@ pub fn renderer(wm: &mut Wm) -> Option<crate::gfx::AnyRenderer<'_>> {
     wm.backend.as_mut().map(|b| crate::gfx::AnyRenderer::Gles(b.renderer()))
 }
 
-/// Opens the host window, creates the output and the dmabuf global, and feeds winit's events
-/// into the loop.
-pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), String> {
-    // app_id luneo-wm (LUNEO_WM_APP_ID overrides it): test scripts place the window by it.
-    let app_id = std::env::var("LUNEO_WM_APP_ID").unwrap_or_else(|_| "luneo-wm".into());
-    let attrs = smithay::reexports::winit::window::Window::default_attributes()
-        .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(1280.0, 800.0))
-        .with_title("luneo-wm")
-        .with_name(app_id, "");
-    let (mut gfx, events) = winit::init_from_attributes::<GlesRenderer>(attrs).map_err(|e| format!("winit: {e}"))?;
-    let size = gfx.window_size();
-    let scale = gfx.scale_factor();
+/// Opens the host window (or the headless target), creates the output and the dmabuf global, and
+/// feeds winit's events into the loop.
+pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>, headless: bool) -> Result<(), String> {
+    let (mut gfx, events, size, scale) = if headless {
+        let size = crate::headless::size();
+        (Surface::Headless(crate::headless::Target::new(size)?), None, size, 1.0)
+    } else {
+        // app_id luneo-wm (LUNEO_WM_APP_ID overrides it): test scripts place the window by it.
+        let app_id = std::env::var("LUNEO_WM_APP_ID").unwrap_or_else(|_| "luneo-wm".into());
+        let attrs = smithay::reexports::winit::window::Window::default_attributes()
+            .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(1280.0, 800.0))
+            .with_title("luneo-wm")
+            .with_name(app_id, "");
+        let (gfx, events) = winit::init_from_attributes::<GlesRenderer>(attrs).map_err(|e| format!("winit: {e}"))?;
+        let (size, scale) = (gfx.window_size(), gfx.scale_factor());
+        (Surface::Winit(gfx), Some(events), size, scale)
+    };
 
     let output = Output::new(
         OUTPUT_NAME.into(),
-        PhysicalProperties { size: (0, 0).into(), subpixel: Subpixel::Unknown, make: "luneo".into(), model: "nested".into() },
+        PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: Subpixel::Unknown,
+            make: "luneo".into(),
+            model: if headless { "headless" } else { "nested" }.into(),
+        },
     );
     let _global = output.create_global::<Wm>(&wm.dh);
     let mode = Mode { size, refresh: 60_000 };
-    output.change_current_state(Some(mode), Some(Transform::Flipped180), Some(Scale::Fractional(scale)), Some((0, 0).into()));
+    // GL draws upside down into the host's EGL surface; the headless texture is read as it is.
+    let transform = if headless { Transform::Normal } else { Transform::Flipped180 };
+    output.change_current_state(Some(mode), Some(transform), Some(Scale::Fractional(scale)), Some((0, 0).into()));
     output.set_preferred(mode);
     crate::screens::add(wm, output.clone());
 
@@ -114,6 +165,7 @@ pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>) -> Result<(), 
     });
     crate::split::apply(wm);
 
+    let Some(events) = events else { return Ok(()) };
     event_loop
         .handle()
         .insert_source(events, |event, _, wm| match event {
@@ -278,7 +330,7 @@ pub fn render(wm: &mut Wm) {
         }
     };
     let outcome = match &damage {
-        Some(damage) => match b.gfx.submit(Some(damage)) {
+        Some(damage) => match b.gfx.submit(damage) {
             Ok(()) => crate::lock::Frame::Queued,
             Err(e) => {
                 eprintln!("luneo-wm: submit failed: {e}");
@@ -648,7 +700,8 @@ pub fn apply_cursor(wm: &mut Wm) {
         return;
     }
     let Some(b) = wm.backend.as_ref() else { return };
-    let window = b.gfx.window();
+    let Surface::Winit(gfx) = &b.gfx else { return };
+    let window = gfx.window();
     match &wm.cursor {
         CursorImageStatus::Hidden => window.set_cursor_visible(false),
         CursorImageStatus::Named(icon) => {

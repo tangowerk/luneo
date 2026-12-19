@@ -13,6 +13,7 @@ mod backend;
 mod cursor;
 mod grab;
 mod headers;
+mod headless;
 mod camera;
 mod ctm;
 mod edid;
@@ -76,14 +77,15 @@ use smithay::wayland::socket::ListeningSocketSource;
 
 use state::Wm;
 
-const USAGE: &str = "usage: luneo-wm [--socket NAME] [--exec CMD]… [--backend drm|winit] [--session]
+const USAGE: &str = "usage: luneo-wm [--socket NAME] [--exec CMD]… [--backend drm|winit|headless] [--session]
        luneo-wm msg …   talk to a running luneo-wm (luneo-wm msg help)
 
   --socket NAME   Wayland socket name (default: the first free wayland-N)
   --exec CMD      start CMD (sh -c) inside luneo-wm once it listens; repeatable
   --backend B     drm: the session on a TTY (libseat, KMS, libinput); winit: nested in a
                   window of the running compositor. Default: winit inside a graphical
-                  session (WAYLAND_DISPLAY or DISPLAY set), else drm.
+                  session (WAYLAND_DISPLAY or DISPLAY set), else drm. headless: an offscreen
+                  output nobody sees, no input devices (CI, scripted tests; LUNEO_WM_HEADLESS_SIZE)
   --session       run as the luneo session: export the display to systemd/D-Bus and report
                   ready to systemd (luneo-wm.service, contrib/session); implies --backend drm
 
@@ -95,6 +97,7 @@ fn main() {
     let mut socket_name = None;
     let mut execs = Vec::new();
     let mut drm = std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();
+    let mut headless = false;
     let mut session = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -102,8 +105,9 @@ fn main() {
             "--socket" => socket_name = args.next(),
             "--exec" => execs.extend(args.next()),
             "--backend" => match args.next().as_deref() {
-                Some("drm") => drm = true,
-                Some("winit") => drm = false,
+                Some("drm") => (drm, headless) = (true, false),
+                Some("winit") => (drm, headless) = (false, false),
+                Some("headless") => (drm, headless) = (false, true),
                 _ => {
                     eprintln!("{USAGE}");
                     std::process::exit(2);
@@ -111,7 +115,7 @@ fn main() {
             },
             "--session" => {
                 session = true;
-                drm = true;
+                (drm, headless) = (true, false);
             }
             "msg" => std::process::exit(msg::main(args.collect())),
             "--version" | "-V" => {
@@ -125,7 +129,7 @@ fn main() {
         }
     }
     privileged::set_nested(!drm);
-    let res = run(socket_name, execs, drm, session);
+    let res = run(socket_name, execs, drm, headless, session);
     xwayland::cleanup();
     if session {
         session::unexport();
@@ -136,7 +140,7 @@ fn main() {
     }
 }
 
-fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool) -> Result<(), String> {
+fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, headless: bool, session: bool) -> Result<(), String> {
     let mut event_loop: EventLoop<'static, Wm> = EventLoop::try_new().map_err(|e| e.to_string())?;
     // SIGTERM/SIGINT/SIGHUP end the loop like Super+Shift+Escape: the X display's lock file and
     // socket go, the session's variables are unset (W6). Blocked here before any thread starts;
@@ -190,7 +194,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, session: bool
     if drm {
         udev::init(&mut wm, &mut event_loop)?;
     } else {
-        backend::init(&mut wm, &mut event_loop)?;
+        backend::init(&mut wm, &mut event_loop, headless)?;
     }
 
     // The socket name on stdout, for scripts that start luneo-wm and talk to it.
