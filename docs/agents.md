@@ -141,9 +141,10 @@ At most `[agents] max_test_monitors` (4) lanes are open.
 The panel's Agents column shows the lanes above the user's own Claude Code sessions: project,
 task, state, the current step or question, its test monitor, tokens and cost (as Claude Code
 reports them). Claude Code's permission questions wait on the card (Allow / Deny; a toast and
-sound as for sessions), Stop ends the process (Resume continues the session), Close removes the
-lane. Lanes are kept in `$XDG_STATE_HOME/luneo/lanes.json`; a luneod restart ends their
-processes and they come back as interrupted. Actions `lane.start|stop|close|resume|answer`
+sound as for sessions; Always allows it for the rest of this lane only, as Claude Code proposes the
+rule), Pause ends the process (Resume continues the session), Close removes the lane (a lane with a
+result asks for a second click). Lanes are kept in `$XDG_STATE_HOME/luneo/lanes.json`; a luneod restart ends their
+processes and they come back paused. Actions `lane.start|pause|close|resume|answer`
 (CLI `luneo run …`, not offered to agents), state in `luneo --json introspect | jq .lanes`.
 
 ## Reading window contents (AT-SPI)

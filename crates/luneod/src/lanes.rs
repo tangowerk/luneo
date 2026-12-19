@@ -12,7 +12,7 @@
 //! The process gets the task on stdin, stdin closes after its result (the process ends); a later
 //! message resumes the Claude Code session (`--resume`). Lanes are kept in
 //! `$XDG_STATE_HOME/luneo/lanes.json`: a luneod restart ends their processes, they come back as
-//! "interrupted" and can be resumed.
+//! paused and can be resumed.
 
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsRawFd;
@@ -55,7 +55,7 @@ impl Phase {
             Phase::NeedsYou => "needs you",
             Phase::Done => "done",
             Phase::Failed => "failed",
-            Phase::Interrupted => "interrupted",
+            Phase::Interrupted => "paused",
         }
     }
 
@@ -106,6 +106,9 @@ impl Place {
 pub struct Ask {
     request_id: String,
     input: Json,
+    /// Claude Code's tool name (`Bash`, `mcp__x__y`) and its rule proposals for "don't ask again".
+    raw_tool: String,
+    suggestions: Json,
     pub tool: String,
     pub target: String,
     /// What exactly would run (Bash: the command).
@@ -151,6 +154,13 @@ pub struct Lane {
     pub error: String,
     #[serde(skip)]
     pub ask: Option<Ask>,
+    /// Allowed with Always on this lane (B-196, KC: only this lane): Claude Code rules
+    /// (`Bash(git commit:*)`), passed again with --allowedTools when the session continues.
+    #[serde(default)]
+    pub always: Vec<String>,
+    /// Always on an edit: Claude Code's acceptEdits mode for this lane.
+    #[serde(default)]
+    pub accept_edits: bool,
     /// luneo MCP connections of its process (they hold its test monitor).
     #[serde(skip)]
     pub clients: Vec<u64>,
@@ -446,6 +456,8 @@ pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<Place
         last: String::new(),
         error: String::new(),
         ask: None,
+        always: Vec::new(),
+        accept_edits: false,
         clients: Vec::new(),
         run: None,
     });
@@ -509,9 +521,9 @@ fn claude_bin() -> PathBuf {
 
 /// Starts the lane's process and sends `msg`; `resume`: Claude Code's session to continue.
 fn launch(app: &mut App, id: u64, resume: Option<String>, msg: &str) -> Result<(), String> {
-    let (dir, kind) = {
+    let (dir, kind, always, accept_edits) = {
         let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or("no such lane")?;
-        (l.dir.clone(), l.kind)
+        (l.dir.clone(), l.kind, l.always.clone(), l.accept_edits)
     };
     prepare(&dir, kind)?;
     let mcp = json!({ "mcpServers": { "luneo": {
@@ -522,10 +534,14 @@ fn launch(app: &mut App, id: u64, resume: Option<String>, msg: &str) -> Result<(
     let mut cmd = crate::spawn::command(claude_bin());
     cmd.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"])
         .args(["--mcp-config", &mcp.to_string()])
-        .args(["--permission-mode", "default", "--permission-prompt-tool", "stdio"])
+        .args(["--permission-mode", if accept_edits { "acceptEdits" } else { "default" }, "--permission-prompt-tool", "stdio"])
         .args(["--append-system-prompt", PROMPT]);
     if let Some(r) = &resume {
         cmd.args(["--resume", r]);
+    }
+    // What the user allowed with Always in this lane (last: --allowedTools takes every argument after it).
+    if !always.is_empty() {
+        cmd.arg("--allowedTools").args(&always);
     }
     cmd.current_dir(&dir);
     // A luneod started from inside a Claude Code session must not look like a nested one.
@@ -676,7 +692,8 @@ fn message(app: &mut App, id: u64, seq: u64, v: Json) {
             if let Some(old) = l.ask.take() {
                 control_reply(l, &old.request_id, json!({ "behavior": "deny", "message": "superseded" }));
             }
-            l.ask = Some(Ask { request_id: rid, input, tool: crate::agents::short_tool(&tool), target, exact });
+            let suggestions = r["permission_suggestions"].clone();
+            l.ask = Some(Ask { request_id: rid, input, raw_tool: tool.clone(), suggestions, tool: crate::agents::short_tool(&tool), target, exact });
             l.phase = Phase::NeedsYou;
             l.since = now_ms();
             let title = format!("{} needs you", l.name());
@@ -757,7 +774,7 @@ fn end_run(app: &mut App, mut r: Run) {
     let _ = crate::spawn::watch(app, r.child, None);
 }
 
-/// Stops a lane's process (it can be resumed); a queued lane leaves the queue.
+/// Pauses a lane: its process ends, Resume continues the session; a queued lane leaves the queue.
 pub fn stop(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
     let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
     let name = l.name();
@@ -768,7 +785,7 @@ pub fn stop(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
         return Err(format!("lane {name} isn't running"));
     }
     if dry {
-        return Ok(format!("would stop lane {name}"));
+        return Ok(format!("would pause lane {name}"));
     }
     let l = lane_mut(app, id).expect("found");
     let run = l.run.take();
@@ -782,7 +799,7 @@ pub fn stop(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
     }
     changed(app);
     pump(app);
-    Ok(format!("stopped lane {name}"))
+    Ok(format!("paused lane {name} (Resume continues it)"))
 }
 
 /// Removes a lane (its process ends; Claude Code's session stays resumable there).
@@ -825,20 +842,100 @@ pub fn resume(app: &mut App, id: u64, text: Option<&str>, dry: bool) -> Result<S
     Ok(format!("resumed lane {name}"))
 }
 
+/// The permission updates for "Always" on this lane: Claude Code's own proposals, kept to the
+/// session (never written to a settings file); without one, the tool (Bash: this exact command).
+fn always_updates(a: &Ask) -> Vec<Json> {
+    let mut v: Vec<Json> = a
+        .suggestions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|u| matches!(u["type"].as_str(), Some("addRules" | "setMode")))
+        .map(|u| {
+            let mut u = u.clone();
+            u["destination"] = json!("session");
+            u
+        })
+        .collect();
+    if v.is_empty() {
+        let rule = match a.raw_tool.as_str() {
+            "Bash" => json!({ "toolName": "Bash", "ruleContent": a.input["command"].as_str().unwrap_or("") }),
+            t => json!({ "toolName": t }),
+        };
+        v.push(json!({ "type": "addRules", "rules": [rule], "behavior": "allow", "destination": "session" }));
+    }
+    v
+}
+
+/// Rule strings for --allowedTools from permission updates, and whether one sets acceptEdits.
+fn rules_of(updates: &[Json]) -> (Vec<String>, bool) {
+    let mut rules = Vec::new();
+    let mut edits = false;
+    for u in updates {
+        match u["type"].as_str() {
+            Some("setMode") if u["mode"] == "acceptEdits" => edits = true,
+            Some("addRules") if u["behavior"].as_str().is_none_or(|b| b == "allow") => {
+                for r in u["rules"].as_array().into_iter().flatten() {
+                    let Some(t) = r["toolName"].as_str() else { continue };
+                    rules.push(match r["ruleContent"].as_str().filter(|c| !c.is_empty()) {
+                        Some(c) => format!("{t}({c})"),
+                        None => t.to_string(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    (rules, edits)
+}
+
+/// How the user answered a lane's question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    /// Allow, and don't ask again for this in this lane.
+    Always,
+    Deny,
+}
+
 /// Answers the lane's open permission question.
-pub fn answer(app: &mut App, id: u64, allow: bool, dry: bool) -> Result<String, String> {
+pub fn answer(app: &mut App, id: u64, how: Answer, dry: bool) -> Result<String, String> {
     let l = lane_mut(app, id).ok_or_else(|| format!("no lane {id}"))?;
     let name = l.name();
     let a = l.ask.clone().ok_or_else(|| format!("lane {name} has no open question"))?;
-    let effect = format!("{} {name}: {} {}", if allow { "allowed" } else { "denied" }, a.tool, a.target);
+    let updates = if how == Answer::Always { always_updates(&a) } else { Vec::new() };
+    let (rules, edits) = rules_of(&updates);
+    let mut effect = format!(
+        "{} {name}: {} {}",
+        match how {
+            Answer::Allow => "allowed",
+            Answer::Always => "always allowed",
+            Answer::Deny => "denied",
+        },
+        a.tool,
+        a.target
+    );
+    if how == Answer::Always {
+        let mut what = rules.clone();
+        if edits {
+            what.insert(0, "all edits".into());
+        }
+        effect = format!("{effect} (in this lane: {})", what.join(", "));
+    }
     if dry {
         return Ok(effect);
     }
     l.ask = None;
-    let r = if allow {
-        json!({ "behavior": "allow", "updatedInput": a.input })
-    } else {
-        json!({ "behavior": "deny", "message": "The user denied this in luneo's panel." })
+    for r in rules {
+        if !l.always.contains(&r) {
+            l.always.push(r);
+        }
+    }
+    l.accept_edits |= edits;
+    let r = match how {
+        Answer::Deny => json!({ "behavior": "deny", "message": "The user denied this in luneo's panel." }),
+        Answer::Allow => json!({ "behavior": "allow", "updatedInput": a.input }),
+        Answer::Always => json!({ "behavior": "allow", "updatedInput": a.input, "updatedPermissions": updates }),
     };
     control_reply(l, &a.request_id, r);
     l.phase = Phase::Working;
@@ -930,6 +1027,8 @@ pub fn state(app: &App) -> Json {
                 "last": l.last,
                 "error": l.error,
                 "test_monitor": monitor(app, l),
+                "always": l.always,
+                "accept_edits": l.accept_edits,
                 "clients": l.clients,
             })
         })
@@ -943,8 +1042,9 @@ pub fn state(app: &App) -> Json {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Btn {
     Allow,
+    Always,
     Deny,
-    Stop,
+    Pause,
     Resume,
     Close,
 }
@@ -953,8 +1053,9 @@ impl Btn {
     pub fn label(self) -> &'static str {
         match self {
             Btn::Allow => "Allow",
+            Btn::Always => "Always",
             Btn::Deny => "Deny",
-            Btn::Stop => "Stop",
+            Btn::Pause => "Pause",
             Btn::Resume => "Resume",
             Btn::Close => "Close",
         }
@@ -963,8 +1064,8 @@ impl Btn {
 
 pub fn buttons(l: &Lane) -> Vec<Btn> {
     match l.phase {
-        Phase::NeedsYou if l.ask.is_some() => vec![Btn::Allow, Btn::Deny, Btn::Stop],
-        Phase::Working | Phase::NeedsYou => vec![Btn::Stop],
+        Phase::NeedsYou if l.ask.is_some() => vec![Btn::Allow, Btn::Always, Btn::Deny, Btn::Pause],
+        Phase::Working | Phase::NeedsYou => vec![Btn::Pause],
         Phase::Queued => vec![Btn::Close],
         Phase::Done => vec![Btn::Close],
         Phase::Failed | Phase::Interrupted => vec![Btn::Resume, Btn::Close],
@@ -1009,10 +1110,11 @@ fn close_armed(app: &App, id: u64) -> bool {
 pub fn press(app: &mut App, id: u64, b: Btn) {
     let r = match b {
         // A click right after an agent's input is the agent's: it never approves a question.
-        Btn::Allow if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
-        Btn::Allow => answer(app, id, true, false),
-        Btn::Deny => answer(app, id, false, false),
-        Btn::Stop => stop(app, id, false),
+        Btn::Allow | Btn::Always if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
+        Btn::Allow => answer(app, id, Answer::Allow, false),
+        Btn::Always => answer(app, id, Answer::Always, false),
+        Btn::Deny => answer(app, id, Answer::Deny, false),
+        Btn::Pause => stop(app, id, false),
         Btn::Resume => resume(app, id, None, false),
         Btn::Close => close_click(app, id),
     };
@@ -1132,13 +1234,19 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
         let cw = c.measure(chip, mf) + 12.0;
         c.border(tx, l3 - 9.0, cw, 18.0, 4.0, 1.0, t.line_strong);
         c.text(tx + 6.0, l3, chip, mf, t.muted);
-        let info = format!("{} · ${:.2} · {} min", tokens(l.tokens), l.cost, now_ms().saturating_sub(l.created) / 60_000);
-        c.text(tx + cw + 10.0, l3, &info, mf, t.faint);
+        let mut info = format!("{} · ${:.2} · {} min", tokens(l.tokens), l.cost, now_ms().saturating_sub(l.created) / 60_000);
+        let n_always = l.always.len() + usize::from(l.accept_edits);
+        if n_always > 0 {
+            info.push_str(&format!(" · {n_always} always"));
+        }
         let bf = panel::ui(t, t.fs_small, false);
         let btns = buttons(l);
         let label = |b: &Btn| if *b == Btn::Close && close_armed(app, l.id) { "Close?" } else { b.label() };
         let widths: Vec<f32> = btns.iter().map(|b| c.measure(label(b), bf) + 16.0).collect();
         let mut bx3 = right_x - widths.iter().sum::<f32>() - 5.0 * (btns.len() as f32 - 1.0);
+        // The info gives way to the buttons.
+        let info = panel::fit(c, &info, mf, bx3 - 10.0 - (tx + cw + 10.0));
+        c.text(tx + cw + 10.0, l3, &info, mf, t.faint);
         let byy = l3 - BTN_H / 2.0;
         for (k, b) in btns.iter().enumerate() {
             let lw = widths[k];
@@ -1198,6 +1306,30 @@ mod tests {
         assert_eq!(v.iter().filter(|p| p.1 == PlaceKind::NewProject).count(), 1);
         // An existing one is just the project.
         assert_eq!(ps("neues Projekt luneo", None)[0], ("/home/user/projects/luneo".into(), PlaceKind::Project));
+    }
+
+    #[test]
+    fn always_rules() {
+        let ask = |tool: &str, input: Json, sug: Json| Ask {
+            request_id: "r".into(),
+            input,
+            raw_tool: tool.into(),
+            suggestions: sug,
+            tool: tool.into(),
+            target: String::new(),
+            exact: String::new(),
+        };
+        // Claude Code's proposal, kept to the session.
+        let a = ask("Write", json!({}), json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));
+        assert_eq!(rules_of(&always_updates(&a)), (vec![], true));
+        let a = ask("Bash", json!({ "command": "git commit -m x" }), json!([{ "type": "addRules", "rules": [{ "toolName": "Bash", "ruleContent": "git commit:*" }], "behavior": "allow", "destination": "localSettings" }]));
+        let u = always_updates(&a);
+        assert_eq!(u[0]["destination"], "session");
+        assert_eq!(rules_of(&u), (vec!["Bash(git commit:*)".to_string()], false));
+        // No proposal: the exact command, or the tool.
+        let a = ask("Bash", json!({ "command": "wc -w hallo.txt" }), Json::Null);
+        assert_eq!(rules_of(&always_updates(&a)).0, vec!["Bash(wc -w hallo.txt)".to_string()]);
+        assert_eq!(rules_of(&always_updates(&ask("WebFetch", json!({}), json!([])))).0, vec!["WebFetch".to_string()]);
     }
 
     #[test]

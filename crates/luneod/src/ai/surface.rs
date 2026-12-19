@@ -27,7 +27,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
     ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),
     ("lane_start", "the user starts agent lanes (B-196); agents don't start other agents"),
-    ("lane_stop", "the user's control over agent lanes"),
+    ("lane_pause", "the user's control over agent lanes"),
     ("lane_close", "the user's control over agent lanes"),
     ("lane_resume", "the user's control over agent lanes"),
     ("lane_answer", "only the user answers an agent lane's permission questions"),

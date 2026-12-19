@@ -204,11 +204,11 @@ pub const ACTIONS: &[Def] = &[
         run: lane_start,
     },
     Def {
-        name: "lane.stop",
+        name: "lane.pause",
         class: Class::ReadOnly,
-        summary: "Stop an agent lane's Claude Code (it can be resumed); a queued lane leaves the queue",
+        summary: "Pause an agent lane: its Claude Code ends, lane.resume continues the session; a queued lane leaves the queue",
         schema: schema::<LaneIdParams>,
-        run: lane_stop,
+        run: lane_pause,
     },
     Def {
         name: "lane.close",
@@ -227,7 +227,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "lane.answer",
         class: Class::ReadOnly,
-        summary: "Answer an agent lane's open permission question (allow true/false)",
+        summary: "Answer an agent lane's open permission question (allow true/false; always: allow and don't ask again for it in this lane)",
         schema: schema::<LaneAnswerParams>,
         run: lane_answer,
     },
@@ -1787,6 +1787,9 @@ struct LaneResumeParams {
 struct LaneAnswerParams {
     id: u64,
     allow: bool,
+    /// With allow: don't ask again for this in this lane (Claude Code's own proposal, session only).
+    #[serde(default)]
+    always: bool,
 }
 
 fn lane_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -1803,7 +1806,7 @@ fn lane_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
-fn lane_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+fn lane_pause(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: LaneIdParams = params(p)?;
     let effect = crate::lanes::stop(app, p.id, dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
@@ -1823,7 +1826,12 @@ fn lane_resume(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn lane_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: LaneAnswerParams = params(p)?;
-    let effect = crate::lanes::answer(app, p.id, p.allow, dry).map_err(failed)?;
+    let how = match (p.allow, p.always) {
+        (false, _) => crate::lanes::Answer::Deny,
+        (true, false) => crate::lanes::Answer::Allow,
+        (true, true) => crate::lanes::Answer::Always,
+    };
+    let effect = crate::lanes::answer(app, p.id, how, dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
@@ -4133,7 +4141,7 @@ mod tests {
         "session.reply",
         "session.interrupt",
         "lane.start", // a fake Claude Code with LUNEO_LANE_CLAUDE
-        "lane.stop",
+        "lane.pause",
         "lane.close",
         "lane.resume",
         "lane.answer",
