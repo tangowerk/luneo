@@ -1,0 +1,1067 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – start page v2 proposals</title>
+<style>
+:root {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", "JetBrainsMono NFM", monospace;
+  --bg: #000; --s1: #070707; --s2: #0d0d0d; --s3: #141414; --s4: #1b1b1b; --line: #232323; --line2: #343434;
+  --text: #e6e0d4; --text2: #bdb7ab; --muted: #8a8477; --faint: #57534c;
+  --accent: #e8a33d; --accent-d: #3a2810; --on-accent: #120b02;
+  --warn: #e8a33d; --bad: #d96a5f; --ok: #86b46f; --info: #8ab4f8;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #17181b; color: #ddd; font: 13px var(--ui); }
+body.shot { background: #000; overflow: hidden; }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #0f0f10; border-bottom: 1px solid #2c2c2c; flex-wrap: wrap; }
+header.ctl button { background: #1f1f21; color: #ccc; border: 1px solid #3a3a3d; border-radius: 5px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 14px; }
+header.ctl .lbl:first-child { margin-left: 0; }
+header.ctl kbd { font: 11px var(--mono); color: #777; margin-left: auto; }
+.cap { padding: 14px 18px 0; max-width: 1500px; color: #b9b9b9; line-height: 1.55; display: grid; grid-template-columns: 1.1fr 1fr 1fr; gap: 22px; }
+.cap h2 { grid-column: 1 / -1; margin: 0; font: 600 18px var(--ui); color: #f1ece2; }
+.cap h2 small { font-weight: 400; color: #8a8a8a; font-size: 13px; margin-left: 8px; }
+.cap b { display: block; color: #e8a33d; font-weight: 600; font-size: 11px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 3px; }
+.wrap { padding: 14px 18px 40px; }
+.vp { position: relative; overflow: hidden; border: 1px solid #2d2d2d; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; font: 13px var(--ui); }
+body.shot .screen { position: fixed; transform: none !important; }
+
+/* ---------- shared pieces ---------- */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 15%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.xs { width: 20px; height: 20px; border-radius: 6px; font-size: 11px; }
+.tile.lg { width: 40px; height: 40px; border-radius: 11px; font-size: 20px; }
+.g { font-family: var(--mono); font-style: normal; }
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); min-width: 14px; margin-right: 2px; text-align: center; }
+.pill.warn { border-color: color-mix(in srgb, var(--warn) 70%, #000); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.pill.q { border-color: transparent; color: var(--text2); }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--line2); color: var(--text); font-size: 12.5px; white-space: nowrap; background: transparent; }
+.btn.pri { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+.btn.ghost { border-color: transparent; color: var(--muted); }
+.btn i { font: normal 12px var(--mono); }
+.key { display: inline-flex; align-items: center; height: 19px; padding: 0 6px; border: 1px solid var(--line2); border-bottom-width: 2px; border-radius: 5px; font: 10.5px var(--mono); color: var(--muted); white-space: nowrap; }
+.lbl { font-size: 11.5px; color: var(--muted); letter-spacing: .02em; display: flex; align-items: center; gap: 8px; }
+.lbl .n { color: var(--faint); font-family: var(--mono); font-size: 11px; }
+.lbl .r { margin-left: auto; color: var(--faint); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.dot.warn { background: var(--warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent); }
+.dot.idle { background: var(--faint); }
+.ell { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.art { border-radius: 6px; flex: none; background: radial-gradient(circle at 50% 62%, #f6a623 0 26%, #c2365f 27% 46%, #3b1450 47% 70%, #12081e 71%); }
+.bar { height: 3px; border-radius: 2px; background: var(--line2); overflow: hidden; }
+.bar > span { display: block; height: 100%; background: var(--accent); }
+.caret { display: inline-block; width: 2px; height: 1.05em; background: var(--accent); vertical-align: -0.15em; margin-right: 3px; }
+
+/* thumbnails: fake app rendered at 1440x900, scaled by JS to cover */
+.th { position: relative; overflow: hidden; background: #0a0a0a; }
+.th > .fv { position: absolute; left: 0; top: 0; width: 1440px; height: 900px; transform-origin: 0 0; }
+
+/* ---------- luneo frame (identical in all variants) ---------- */
+.sl { position: absolute; left: 0; top: 0; right: 0; height: 40px; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px; }
+.sl .clk { font: 600 17px var(--ui); color: var(--accent); letter-spacing: .3px; }
+.sl .dt { font-size: 12px; color: var(--muted); margin-left: 4px; }
+.sl .sp { flex: 1; }
+.sl .sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; }
+.al { position: absolute; left: 0; top: 40px; bottom: 0; width: 244px; padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; }
+.al .srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; margin-bottom: 6px; }
+.al .srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.al .sec { font-size: 11px; color: var(--muted); margin: 8px 8px 4px; display: flex; }
+.al .sec .r { margin-left: auto; color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.other::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--line2); }
+.area { position: absolute; left: 244px; top: 40px; right: 0; bottom: 0; container-type: size; container-name: area; overflow: hidden; }
+
+/* ---------- fake app views (1440x900) ---------- */
+.fv { font: 15px var(--ui); }
+.fv.term { overflow: hidden; background: #0b0b0b; font: 17px/1.6 var(--mono); color: #cfc8ba; padding: 22px 26px; }
+.fv.term .p { color: #e8a33d; } .fv.term .gg { color: #86b46f; } .fv.term .d { color: #6d685f; } .fv.term .r { color: #d96a5f; }
+.fv.mail { background: #f6f8fc; color: #202124; display: grid; grid-template-columns: 240px 1fr; grid-template-rows: 64px 1fr; }
+.fv.mail .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 20px; padding: 0 22px; }
+.fv.mail .logo { font: 600 22px var(--ui); color: #5f6368; width: 200px; }
+.fv.mail .sbox { flex: 0 1 720px; height: 46px; border-radius: 23px; background: #e9eef6; display: flex; align-items: center; padding: 0 20px; color: #5f6368; }
+.fv.mail .nav { padding: 8px 12px; } .fv.mail .nav div { padding: 9px 16px; border-radius: 18px; color: #3c4043; }
+.fv.mail .nav div.on { background: #d3e3fd; font-weight: 700; }
+.fv.mail .list { background: #fff; border-radius: 16px 0 0 0; }
+.fv.mail .row { display: grid; grid-template-columns: 220px 1fr 80px; gap: 16px; padding: 13px 22px; border-bottom: 1px solid #eceff3; }
+.fv.mail .row.u { font-weight: 700; } .fv.mail .row span:last-child { text-align: right; color: #5f6368; font-size: 13px; }
+.fv.sheet { background: #fff; color: #222; font: 14px var(--ui); }
+.fv.sheet .bar1 { height: 58px; display: flex; align-items: center; gap: 14px; padding: 0 18px; border-bottom: 1px solid #e0e0e0; font-size: 18px; }
+.fv.sheet .bar1 span { width: 30px; height: 36px; background: #1e8e3e; border-radius: 3px; }
+.fv.sheet table { border-collapse: collapse; width: 100%; }
+.fv.sheet td { border: 1px solid #e2e2e2; padding: 6px 8px; white-space: nowrap; }
+.fv.sheet tr:first-child td { background: #f1f3f4; font-weight: 600; }
+.fv.sheet .st { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; }
+.fv.gh { background: #0d1117; color: #e6edf3; }
+.fv.gh .top { height: 64px; background: #010409; display: flex; align-items: center; gap: 14px; padding: 0 22px; border-bottom: 1px solid #30363d; font-size: 16px; }
+.fv.gh .tabs { display: flex; gap: 26px; padding: 0 22px; height: 48px; align-items: center; border-bottom: 1px solid #30363d; color: #9198a1; }
+.fv.gh .tabs .on { color: #e6edf3; border-bottom: 2px solid #f78166; padding: 12px 0; }
+.fv.gh .run { display: flex; gap: 14px; align-items: center; padding: 16px 22px; border-bottom: 1px solid #21262d; }
+.fv.gh .run .ok { color: #3fb950; font-family: var(--mono); } .fv.gh .run .ip { color: #d29922; font-family: var(--mono); }
+.fv.gh .run small { color: #9198a1; display: block; margin-top: 3px; }
+.fv.spot { background: #121212; color: #fff; display: grid; grid-template-columns: 300px 1fr; grid-template-rows: 1fr 92px; gap: 8px; padding: 8px; }
+.fv.spot .side { background: #000; border-radius: 8px; padding: 18px; color: #b3b3b3; }
+.fv.spot .side div { padding: 9px 0; }
+.fv.spot .main { border-radius: 8px; background: linear-gradient(#5a1f46 0, #241226 300px, #121212 520px); padding: 28px; overflow: hidden; }
+.fv.spot .hd { display: flex; gap: 26px; align-items: flex-end; }
+.fv.spot .hd .art { width: 220px; height: 220px; border-radius: 4px; box-shadow: 0 8px 30px #0008; }
+.fv.spot h1 { font-size: 64px; margin: 6px 0; }
+.fv.spot .tr { display: grid; grid-template-columns: 40px 1fr 200px 60px; padding: 10px 0; color: #b3b3b3; }
+.fv.spot .tr.on { color: #1ed760; }
+.fv.spot .pl { grid-column: 1 / -1; background: #000; display: flex; align-items: center; gap: 16px; padding: 0 18px; }
+.fv.files { background: #161616; color: #ddd; display: grid; grid-template-columns: 230px 1fr; }
+.fv.files .side { background: #101010; padding: 18px 12px; color: #aaa; } .fv.files .side div { padding: 9px 12px; border-radius: 8px; }
+.fv.files .side div.on { background: #262626; color: #fff; }
+.fv.files .row { display: grid; grid-template-columns: 32px 1fr 120px 160px; gap: 10px; padding: 11px 20px; border-bottom: 1px solid #222; }
+.fv.files .row i { font: normal 16px var(--mono); color: #e0b84f; }
+.fv.term > div, .fv.nvim > div { white-space: pre; }
+.fv.nvim { overflow: hidden; background: #0f1115; font: 16px/1.62 var(--mono); color: #c9d1d9; padding: 16px 0; }
+.fv.nvim .ln { color: #3d4450; display: inline-block; width: 52px; text-align: right; margin-right: 18px; }
+.fv.nvim .k { color: #ff7b72; } .fv.nvim .f { color: #d2a8ff; } .fv.nvim .s { color: #a5d6ff; } .fv.nvim .c { color: #6e7681; } .fv.nvim .t { color: #ffa657; }
+.fv.guest { background: #000; color: #e6e0d4; }
+.fv.guest .gs { height: 44px; display: flex; align-items: center; gap: 12px; padding: 0 18px; }
+.fv.guest .gl { position: absolute; left: 0; top: 44px; width: 250px; bottom: 0; padding: 8px 14px; }
+.fv.guest .gl div { height: 38px; border-radius: 8px; margin-bottom: 6px; background: #111; }
+.fv.guest .ga { position: absolute; left: 260px; top: 52px; right: 14px; bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 18px; padding: 30px; }
+.fv.guest .gc { border: 1px solid #2c2c2c; border-radius: 14px; background: #0d0d0d; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.fv.guest .gc .gt { flex: 1; border-radius: 8px; background: linear-gradient(135deg, #191919, #0e0e0e); }
+.fv.guest .gc .gb { display: flex; gap: 8px; } .fv.guest .gc .gb span { height: 30px; flex: 1; border-radius: 7px; border: 1px solid #333; }
+.fv.guest .gc .gb span:first-child { background: #e8a33d; border-color: #e8a33d; }
+
+/* =====================================================================
+   V1 FOCUS – the start page is the palette at rest
+   ===================================================================== */
+.v1 { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; }
+.v1 .col { width: min(900px, calc(100% - 80px)); margin-top: clamp(28px, 22cqh - 140px, 230px); }
+.v1 .hello { font-size: 13px; color: var(--muted); margin: 0 0 14px 4px; display: flex; gap: 10px; }
+.v1 .hello b { color: var(--text2); font-weight: 500; }
+.v1 .search { height: 64px; border-radius: 16px; border: 1px solid color-mix(in srgb, var(--accent) 75%, #000); background: var(--s2); display: flex; align-items: center; gap: 14px; padding: 0 20px; font-size: 22px; color: var(--muted); box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 7%, transparent); }
+.v1 .search > i { font: normal 20px var(--mono); color: var(--accent); }
+.v1 .search .r { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.v1 .pre { display: flex; gap: 18px; margin: 12px 6px 0; font-size: 12px; color: var(--faint); flex-wrap: wrap; }
+.v1 .pre span { display: inline-flex; gap: 6px; align-items: center; }
+.v1 .pre code { font: 11.5px var(--mono); color: var(--accent); background: var(--accent-d); border-radius: 4px; padding: 1px 6px; }
+.v1 .grp { margin-top: 26px; }
+.v1 .grp .lbl { margin: 0 12px 6px; }
+.v1 .row { display: flex; align-items: center; gap: 14px; height: 50px; padding: 0 12px; border-radius: 11px; }
+.v1 .row.sel { background: var(--s3); box-shadow: inset 0 0 0 1px var(--line); }
+.v1 .row .tx { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 12px; }
+.v1 .row .n { font-size: 15px; white-space: nowrap; }
+.v1 .row .s { font-size: 13px; color: var(--muted); }
+.v1 .row .meta { font-size: 12px; color: var(--faint); white-space: nowrap; }
+.v1 .row .meta.on { color: var(--text2); }
+.v1 .row.need { background: color-mix(in srgb, var(--warn) 7%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 30%, transparent); }
+.v1 .row.need .s { color: var(--warn); }
+.v1 .more { font-size: 12px; color: var(--faint); margin: 6px 12px 0; }
+.v1 .foot { position: absolute; left: 0; right: 0; bottom: 22px; display: flex; justify-content: center; align-items: center; gap: 22px; color: var(--muted); font-size: 12.5px; }
+.v1 .foot .grpb { display: flex; gap: 4px; }
+.v1 .foot .ib { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font: 14px var(--mono); color: var(--muted); }
+.v1 .foot .ib.on { color: var(--accent); background: var(--accent-d); }
+.v1 .foot .vsep { width: 1px; height: 20px; background: var(--line); }
+.v1 .foot .mus { display: flex; align-items: center; gap: 10px; }
+.v1 .foot .mus .art { width: 26px; height: 26px; }
+@container area (max-height: 900px) { .v1 .grp { margin-top: 16px; } .v1 .row { height: 44px; } .v1 .foot { bottom: 12px; } }
+
+/* =====================================================================
+   V2 TODAY – a day timeline with everything on it
+   ===================================================================== */
+.v2 { position: absolute; inset: 0; padding: 22px 28px 22px 20px; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 22px; }
+.v2 .hd { display: flex; align-items: flex-end; gap: 40px; }
+.v2 .day { flex: none; }
+.v2 .day .d1 { font: 300 46px/1 var(--ui); color: var(--text); letter-spacing: -.5px; }
+.v2 .day .d2 { font-size: 13px; color: var(--muted); margin-top: 8px; }
+.v2 .day .d2 b { color: var(--accent); font-weight: 500; }
+.v2 .search { flex: 1; max-width: 1200px; margin-left: auto; height: 52px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--accent) 70%, #000); background: var(--s2); display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 18px; color: var(--muted); }
+.v2 .search > i { font: normal 17px var(--mono); color: var(--accent); }
+.v2 .search .r { margin-left: auto; display: flex; gap: 6px; }
+.v2 .tl { display: flex; flex-direction: column; min-height: 0; position: relative; border: 1px solid var(--line); border-radius: 14px; background: var(--s1); padding: 14px 18px 12px 130px; }
+.v2 .tl .hrs { position: relative; height: 18px; font: 11px var(--mono); color: var(--faint); }
+.v2 .tl .hrs span { position: absolute; transform: translateX(-50%); }
+.v2 .tl .trk { position: relative; flex: 1 1 0; min-height: 30px; max-height: 120px; border-top: 1px solid var(--line); }
+.v2 .tl .trk .nm { position: absolute; left: -112px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; }
+.v2 .tl .trk .nm i { font: normal 12px var(--mono); color: var(--faint); width: 14px; }
+.v2 .tl .ev { position: absolute; top: 50%; margin-top: -11px; height: 22px; border-radius: 6px; font-size: 11.5px; line-height: 22px; padding: 0 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--s4); color: var(--text2); border: 1px solid var(--line2); }
+.v2 .tl .ev.cal { background: #13203a; border-color: #24406e; color: #b5ccf5; }
+.v2 .tl .ev.ag { background: #1b1b1b; border-color: #333; }
+.v2 .tl .ev.ag.run { background: repeating-linear-gradient(-45deg, #1d1a14 0 6px, #17140f 6px 12px); border-color: #4a3a1e; color: var(--text); }
+.v2 .tl .ev.ag.need { border-color: var(--warn); color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, #000); }
+.v2 .tl .ev.use { height: 8px; margin-top: -4px; padding: 0; border: 0; border-radius: 4px; background: color-mix(in srgb, var(--c) 55%, #000); }
+.v2 .tl .ev.fut { border-style: dashed; background: transparent; }
+.v2 .tl .pin { position: absolute; top: 50%; margin-top: -9px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font: 9px var(--mono); background: var(--s4); border: 1px solid var(--line2); color: var(--c); }
+.v2 .tl .lab { position: absolute; top: 50%; transform: translateY(-50%); font-size: 11.5px; white-space: nowrap; color: var(--text2); padding-left: 8px; }
+.v2 .tl .lab.w { color: var(--warn); }
+.v2 .tl .now { position: absolute; top: 4px; bottom: 6px; width: 2px; background: var(--accent); }
+.v2 .tl .now::before { content: "20:16"; position: absolute; top: 4px; left: 50%; transform: translateX(-50%); font: 600 10.5px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 4px; padding: 1px 5px; }
+.v2 .tl .past { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(255,255,255,.012); pointer-events: none; }
+.v2 .tl .grid { position: absolute; top: 32px; bottom: 12px; width: 1px; background: var(--line); opacity: .5; }
+.v2 .cols { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 22px; align-items: start; }
+.v2 .c { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.v2 .c > .lbl { margin: 0 4px 2px; }
+.v2 .card { border: 1px solid var(--line); background: var(--s2); border-radius: 12px; padding: 14px; }
+.v2 .ask { border-color: color-mix(in srgb, var(--warn) 55%, #000); background: color-mix(in srgb, var(--warn) 6%, var(--s2)); }
+.v2 .ask .t { display: flex; gap: 10px; align-items: center; font-size: 14px; }
+.v2 .ask .w { color: var(--warn); font-size: 12.5px; margin: 8px 0 12px; font-family: var(--mono); }
+.v2 .ask .bb { display: flex; gap: 8px; }
+.v2 .nt { display: flex; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--line); align-items: flex-start; }
+.v2 .nt:last-child { border-bottom: 0; }
+.v2 .nt .tx { flex: 1; min-width: 0; } .v2 .nt .h { font-size: 13px; } .v2 .nt .b { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.v2 .nt .tm { font: 11px var(--mono); color: var(--faint); }
+.v2 .run { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.v2 .rt { display: flex; flex-direction: column; border-radius: 11px; overflow: hidden; border: 1px solid var(--line); background: var(--s2); min-height: 0; }
+.v2 .rt .th { aspect-ratio: 16 / 9; }
+.v2 .rt .cap2 { display: flex; align-items: center; gap: 9px; padding: 8px 10px; }
+.v2 .rt .cap2 .n { font-size: 12.5px; } .v2 .rt .cap2 .s { font-size: 11px; color: var(--muted); }
+.v2 .rt .cap2 .no { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.v2 .lt { display: flex; gap: 12px; align-items: center; padding: 9px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.v2 .lt:last-child { border-bottom: 0; }
+.v2 .lt .tm { font: 12px var(--mono); color: var(--info); width: 44px; }
+.v2 .lt .s { color: var(--muted); font-size: 12px; margin-left: auto; }
+.v2 .mus { display: flex; gap: 12px; align-items: center; }
+.v2 .mus .art { width: 46px; height: 46px; }
+.v2 .sys { display: flex; flex-wrap: wrap; gap: 6px; }
+.v2 .sys .ib { height: 32px; min-width: 32px; padding: 0 9px; border-radius: 8px; border: 1px solid var(--line2); display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text2); }
+.v2 .sys .ib i { font: normal 13px var(--mono); color: var(--muted); }
+.v2 .sys .ib.on { border-color: color-mix(in srgb, var(--accent) 60%, #000); color: var(--accent); } .v2 .sys .ib.on i { color: var(--accent); }
+@container area (max-width: 1800px) { .v2 .cols { grid-template-columns: 1fr 1.25fr 0.95fr; } .v2 .day .d1 { font-size: 38px; } }
+@container area (max-height: 900px) { .v2 { gap: 14px; padding-top: 14px; padding-bottom: 14px; } .v2 .day .d1 { font-size: 34px; } .v2 .rt .th { aspect-ratio: 16 / 7; } .v2 .run { gap: 8px; } .v2 .hide-s { display: none; } }
+
+/* =====================================================================
+   V3 STAGE – bento grid of live apps and agents
+   ===================================================================== */
+.v3 { position: absolute; inset: 0; padding: 14px 20px 0 12px; display: grid; grid-template-rows: 48px 1fr 58px; gap: 14px; }
+.v3 .top { display: flex; align-items: center; gap: 16px; }
+.v3 .search { width: min(760px, 46%); height: 46px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--accent) 70%, #000); background: var(--s2); display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 16px; color: var(--muted); margin: 0 auto; }
+.v3 .search > i { font: normal 15px var(--mono); color: var(--accent); }
+.v3 .search .r { margin-left: auto; display: flex; gap: 6px; }
+.v3 .grid { display: grid; gap: 14px; min-height: 0;
+  grid-template-columns: repeat(6, 1fr); grid-template-rows: repeat(3, 1fr);
+  grid-template-areas: "a a a b b c" "a a a d d e" "f g h i j k"; }
+.v3 .t { position: relative; border-radius: 13px; overflow: hidden; background: var(--s2); border: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.v3 .t .th { flex: 1; min-height: 0; }
+.v3 .t .cb { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; flex: none; border-top: 1px solid var(--line); }
+.v3 .t .cb .n { font-size: 13.5px; } .v3 .t .cb .s { font-size: 11.5px; color: var(--muted); }
+.v3 .t .cb .tx { min-width: 0; flex: 1; line-height: 1.25; }
+.v3 .t .num { position: absolute; left: 10px; top: 10px; min-width: 26px; height: 26px; border-radius: 8px; background: rgba(0,0,0,.72); border: 1px solid rgba(255,255,255,.12); font: 600 13px var(--mono); color: var(--text); display: flex; align-items: center; justify-content: center; padding: 0 6px; }
+.v3 .t .where { position: absolute; right: 10px; top: 10px; height: 24px; border-radius: 7px; background: rgba(0,0,0,.72); font-size: 11px; color: var(--text2); padding: 0 8px; display: flex; align-items: center; gap: 6px; }
+.v3 .t.big .cb { height: 54px; } .v3 .t.big .cb .n { font-size: 16px; }
+.v3 .t.sel { border-color: color-mix(in srgb, var(--accent) 75%, #000); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
+.v3 .t.need { border-color: var(--warn); }
+.v3 .t.need .cb { background: color-mix(in srgb, var(--warn) 9%, var(--s2)); }
+.v3 .t.need .cb .s { color: var(--warn); }
+.v3 .t.add { border-style: dashed; border-color: var(--line2); background: transparent; align-items: center; justify-content: center; color: var(--muted); gap: 8px; font-size: 13px; }
+.v3 .t.add i { font: normal 22px var(--mono); color: var(--faint); }
+.v3 .t.dl .dlb { flex: 1; display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 0 18px; }
+.v3 .t.dl .dlb .big { font: 300 34px var(--ui); color: var(--text); }
+.v3 .dock { display: flex; align-items: center; gap: 10px; border-top: 1px solid var(--line); margin: 0 -20px 0 -12px; padding: 0 20px 0 14px; }
+.v3 .dock .nc { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); font-size: 12.5px; max-width: 340px; }
+.v3 .dock .nc .b { color: var(--muted); }
+.v3 .dock .sp { flex: 1; }
+.v3 .dock .mus { display: flex; align-items: center; gap: 10px; font-size: 12.5px; }
+.v3 .dock .mus .art { width: 32px; height: 32px; }
+.v3 .dock .ib { width: 34px; height: 34px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font: 14px var(--mono); color: var(--muted); }
+.v3 .dock .ib.on { color: var(--accent); background: var(--accent-d); }
+.v3 .dock .vsep { width: 1px; height: 22px; background: var(--line); margin: 0 4px; }
+@container area (max-width: 1800px) {
+  .v3 .grid { grid-template-columns: repeat(4, 1fr); grid-template-rows: 1.15fr 1.15fr 1fr 1fr;
+    grid-template-areas: "a a b b" "a a d d" "c e f g" "h i j k"; }
+  .v3 .dock .nc:nth-child(n+3) { display: none; }
+}
+@container area (max-height: 900px) { .v3 { gap: 10px; padding-top: 10px; grid-template-rows: 44px 1fr 52px; } .v3 .grid { gap: 10px; } .v3 .t .cb { height: 38px; } .v3 .t.big .cb { height: 44px; } }
+
+/* =====================================================================
+   V4 TRIAGE – sorted by attention, not by kind
+   ===================================================================== */
+.v4 { position: absolute; inset: 0; padding: 22px 24px 20px 16px; display: grid; grid-template-rows: auto 1fr; gap: 24px; }
+.v4 .search { width: min(1100px, 70%); margin: 0 auto; height: 56px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent) 70%, #000); background: var(--s2); display: flex; align-items: center; gap: 12px; padding: 0 18px; font-size: 19px; color: var(--muted); }
+.v4 .search > i { font: normal 18px var(--mono); color: var(--accent); }
+.v4 .search .r { margin-left: auto; display: flex; gap: 6px; }
+.v4 .cols { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 0; min-height: 0; }
+.v4 .col { display: flex; flex-direction: column; gap: 10px; padding: 0 20px; border-left: 1px solid var(--line); min-height: 0; overflow: hidden; }
+.v4 .col:first-child { border-left: 0; padding-left: 4px; }
+.v4 .ch { display: flex; align-items: baseline; gap: 10px; padding: 0 2px 6px; }
+.v4 .ch h3 { margin: 0; font: 500 20px var(--ui); color: var(--text); }
+.v4 .ch .c { font: 13px var(--mono); color: var(--faint); }
+.v4 .ch .h { margin-left: auto; font-size: 12px; color: var(--faint); }
+.v4 .col.hot .ch h3 { color: var(--accent); }
+.v4 .k { border-radius: 12px; border: 1px solid var(--line); background: var(--s2); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.v4 .k .r1 { display: flex; align-items: center; gap: 11px; }
+.v4 .k .r1 .tx { flex: 1; min-width: 0; line-height: 1.3; }
+.v4 .k .n { font-size: 14px; } .v4 .k .s { font-size: 12px; color: var(--muted); }
+.v4 .k .tm { font: 11px var(--mono); color: var(--faint); align-self: flex-start; margin-top: 3px; }
+.v4 .k .kind { font: 10.5px var(--mono); color: var(--faint); text-transform: uppercase; letter-spacing: .08em; }
+.v4 .k .bb { display: flex; gap: 8px; }
+.v4 .k.hot { border-color: color-mix(in srgb, var(--warn) 55%, #000); background: color-mix(in srgb, var(--warn) 6%, var(--s2)); }
+.v4 .k .diff { font: 12px/1.55 var(--mono); background: #070707; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; color: var(--text2); white-space: pre; overflow: hidden; }
+.v4 .k .diff .a { color: var(--ok); } .v4 .k .diff .d { color: var(--bad); } .v4 .k .diff .c { color: var(--faint); }
+.v4 .k .th { height: 150px; border-radius: 8px; border: 1px solid var(--line); }
+.v4 .k.split { flex-direction: row; gap: 14px; align-items: stretch; }
+.v4 .k.split .th { width: 210px; height: 120px; flex: none; }
+.v4 .k.split .rt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.v4 .k .mus { display: flex; align-items: center; gap: 14px; }
+.v4 .k .mus .art { width: 64px; height: 64px; border-radius: 8px; }
+.v4 .k .mus .ctl { margin-left: auto; display: flex; gap: 14px; font: 15px var(--mono); color: var(--text2); }
+.v4 .k .mus .ctl .pp { color: var(--accent); }
+.v4 .q { display: flex; align-items: center; gap: 11px; padding: 7px 6px; border-radius: 9px; }
+.v4 .q .tx { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; }
+.v4 .q .n { font-size: 13.5px; white-space: nowrap; } .v4 .q .s { font-size: 12px; color: var(--muted); }
+.v4 .q .no { font: 11px var(--mono); color: var(--faint); }
+.v4 .q .th { width: 62px; height: 38px; border-radius: 5px; border: 1px solid var(--line); flex: none; }
+.v4 .sub { font-size: 11.5px; color: var(--faint); margin: 10px 6px 2px; }
+.v4 .sys { margin-top: auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding-top: 10px; }
+.v4 .sys .pw { height: 54px; border-radius: 10px; border: 1px solid var(--line); background: var(--s2); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 11.5px; color: var(--muted); }
+.v4 .sys .pw i { font: normal 15px var(--mono); color: var(--text2); }
+.v4 .tg { display: flex; gap: 6px; flex-wrap: wrap; }
+.v4 .k .diff { font-size: 12.5px; }
+@container area (min-width: 2600px) { .v4 .k.split .th { width: 300px; height: 180px; } .v4 .q .th { width: 96px; height: 58px; } .v4 .k { padding: 16px 18px; } .v4 .k .n { font-size: 15px; } }
+@container area (max-width: 1800px) { .v4 .cols { grid-template-columns: 1fr 1fr 0.9fr; } .v4 .k.split .th { width: 150px; height: 94px; } .v4 .k .th { height: 120px; } .v4 .search { width: 100%; } }
+@container area (max-height: 900px) { .v4 { gap: 16px; padding-top: 14px; } .v4 .search { height: 48px; } .v4 .k .th { display: none; } .v4 .k.split .th { display: block; height: 84px; width: 136px; } .v4 .hide-s { display: none; } .v4 .sys .pw { height: 44px; } }
+
+/* =====================================================================
+   V5 BRIEF – editorial, written as a short text
+   ===================================================================== */
+.v5 { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 520px; gap: 7cqw; align-items: center; padding: clamp(28px, 8cqh, 120px) 6cqw 30px 6cqw; }
+.v5 .mast { display: flex; align-items: center; gap: 16px; font: 12px var(--mono); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; }
+.v5 .mast::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.v5 .main { display: flex; flex-direction: column; justify-content: center; padding-bottom: 6cqh; }
+.v5 h1 { font: 250 clamp(54px, 5.6cqw, 150px)/1.02 var(--ui); margin: clamp(18px, 3cqh, 40px) 0 clamp(16px, 2.4cqh, 34px); letter-spacing: -2px; color: var(--text); }
+.v5 h1 em { font-style: normal; color: var(--accent); }
+.v5 .p { font: 300 clamp(21px, 1.25cqw, 40px)/1.5 var(--ui); color: var(--text2); max-width: 1500px; }
+.v5 .p a { color: var(--text); text-decoration: none; border-bottom: 1.5px solid color-mix(in srgb, var(--accent) 70%, #000); font-weight: 400; }
+.v5 .p a.w { color: var(--accent); border-bottom-color: var(--accent); }
+.v5 .p code { font: 0.8em var(--mono); color: var(--text); background: var(--s3); padding: 1px 6px; border-radius: 5px; }
+.v5 .act { display: flex; gap: 10px; margin-top: 18px; align-items: center; }
+.v5 .act .h { font-size: 12px; color: var(--faint); margin-left: 8px; }
+.v5 .ask { margin-top: clamp(30px, 6cqh, 90px); display: flex; align-items: center; gap: 16px; border-bottom: 1.5px solid var(--accent); padding-bottom: 14px; max-width: 1500px; }
+.v5 .ask .ch { font: 300 clamp(26px, 2cqw, 38px) var(--ui); color: var(--accent); }
+.v5 .ask .ph { font: 300 clamp(24px, 1.8cqw, 34px) var(--ui); color: var(--faint); }
+.v5 .ask .r { margin-left: auto; display: flex; gap: 6px; }
+.v5 .hints { display: flex; gap: 22px; margin-top: 12px; font-size: 12.5px; color: var(--faint); }
+.v5 .hints code { font: 12px var(--mono); color: var(--text2); margin-right: 4px; }
+.v5 .side { display: flex; flex-direction: column; gap: 34px; padding-top: 4px; min-height: 0; }
+.v5 .disp .it { display: grid; grid-template-columns: 52px 1fr; gap: 12px; padding: 9px 0; border-bottom: 1px solid #161616; align-items: baseline; }
+.v5 .disp .tm { font: 12.5px var(--mono); color: var(--faint); }
+.v5 .disp .n { font-size: 15px; } .v5 .disp .n small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.v5 .ix .hd { font: 12px var(--mono); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; border-bottom: 1px solid var(--line); padding-bottom: 10px; margin-bottom: 4px; display: flex; }
+.v5 .ix .hd span:last-child { margin-left: auto; letter-spacing: 0; color: var(--faint); }
+.v5 .ix .it { display: grid; grid-template-columns: 34px 1fr auto; gap: 12px; align-items: baseline; padding: 9px 0; border-bottom: 1px solid #161616; }
+.v5 .ix .it .no { font: 13px var(--mono); color: var(--faint); }
+.v5 .ix .it .n { font-size: 16px; color: var(--text); } .v5 .ix .it .n small { font-size: 12.5px; color: var(--muted); margin-left: 8px; }
+.v5 .ix .it .w { font-size: 11.5px; color: var(--faint); }
+.v5 .ix .it .w.on { color: var(--accent); }
+.v5 .ix .it.ag .no { color: var(--warn); }
+.v5 .colo { margin-top: 0; font-size: 12.5px; color: var(--faint); line-height: 2; }
+.v5 .colo a { color: var(--text2); text-decoration: none; margin-right: 14px; }
+.v5 .colo a.on { color: var(--accent); }
+@container area (max-width: 1800px) { .v5 { grid-template-columns: minmax(0, 1fr) 380px; gap: 56px; padding: 6cqh 44px 24px 48px; } .v5 h1 { font-size: 62px; } .v5 .p { font-size: 21px; } .v5 .ix .it { padding: 7px 0; } .v5 .ix .it .n { font-size: 14.5px; } }
+@container area (max-height: 900px) { .v5 { padding-top: 30px; } .v5 h1 { font-size: 56px; margin: 16px 0 14px; } .v5 .p { font-size: 20px; } .v5 .ask { margin-top: 26px; } .v5 .ix .it { padding: 6px 0; } .v5 .side { gap: 18px; } .v5 .disp { display: none; } }
+
+/* =====================================================================
+   V6 AGENTS FIRST – lanes are the stage, apps go to a rail
+   ===================================================================== */
+.v6 { position: absolute; inset: 0; padding: 18px 20px 18px 14px; display: grid; grid-template-columns: minmax(0, 1fr) 360px; grid-template-rows: 50px 1fr; gap: 18px 22px; }
+.v6 .search { height: 50px; border-radius: 13px; border: 1px solid color-mix(in srgb, var(--accent) 70%, #000); background: var(--s2); display: flex; align-items: center; gap: 12px; padding: 0 16px; font-size: 17px; color: var(--muted); }
+.v6 .search > i { font: normal 16px var(--mono); color: var(--accent); }
+.v6 .search code { font: 15px var(--mono); color: var(--accent); }
+.v6 .search .r { margin-left: auto; display: flex; gap: 6px; }
+.v6 .sum { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); }
+.v6 .sum b { color: var(--text); font-weight: 500; }
+.v6 .lanes { display: grid; grid-template-columns: 1fr 1fr 200px; gap: 18px; min-height: 0; }
+.v6 .ln { border: 1px solid var(--line); border-radius: 14px; background: var(--s1); display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+.v6 .ln.need { border-color: color-mix(in srgb, var(--warn) 60%, #000); }
+.v6 .ln .hd { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
+.v6 .ln .hd .n { font: 500 16px var(--ui); } .v6 .ln .hd .br { font: 12px var(--mono); color: var(--faint); }
+.v6 .ln .hd .st { font-size: 12px; color: var(--ok); } .v6 .ln.need .hd .st { color: var(--warn); }
+.v6 .ln .hd .r { margin-left: auto; display: flex; gap: 4px; }
+.v6 .ln .hd .r .ib { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font: 13px var(--mono); color: var(--muted); }
+.v6 .ln .mon { position: relative; flex: none; aspect-ratio: 16 / 10; max-height: 46cqh; margin: 0 14px; border-radius: 10px; border: 1px solid var(--line); }
+.v6 .ln .mon .th { position: absolute; inset: 0; border-radius: 10px; }
+.v6 .ln .mon .tag { position: absolute; left: 10px; bottom: 10px; font: 11px var(--mono); color: var(--text2); background: rgba(0,0,0,.75); border-radius: 6px; padding: 3px 8px; }
+.v6 .ln .task { padding: 12px 14px 0; font-size: 14px; color: var(--text); }
+.v6 .ln .task small { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+.v6 .ln .bot { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+.v6 .ln .bot .log { flex: 1; min-height: 60px; }
+.v6 .apv { border-radius: 10px; background: color-mix(in srgb, var(--warn) 7%, #050505); border: 1px solid color-mix(in srgb, var(--warn) 40%, #000); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.v6 .apv .t { font-size: 13px; color: var(--warn); display: flex; gap: 8px; align-items: center; }
+.v6 .apv .t code { font: 12px var(--mono); color: var(--text); }
+.v6 .apv .diff { font: 12px/1.55 var(--mono); color: var(--text2); white-space: pre; overflow: hidden; }
+.v6 .apv .diff .a { color: var(--ok); } .v6 .apv .diff .d { color: var(--bad); } .v6 .apv .diff .c { color: var(--faint); }
+.v6 .apv .bb { display: flex; gap: 8px; } .v6 .apv .bb .h { margin-left: auto; font-size: 11.5px; color: var(--faint); align-self: center; }
+.v6 .steps { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
+.v6 .steps div { display: flex; gap: 9px; align-items: center; color: var(--muted); }
+.v6 .steps i { font: normal 11px var(--mono); width: 14px; text-align: center; }
+.v6 .steps .dn i { color: var(--ok); } .v6 .steps .cur { color: var(--text); } .v6 .steps .cur i { color: var(--accent); }
+.v6 .log { font: 11.5px/1.6 var(--mono); color: var(--faint); background: #050505; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre; overflow: hidden; }
+.v6 .log b { color: var(--ok); font-weight: 400; }
+.v6 .new { border: 1px dashed var(--line2); border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); text-align: center; padding: 20px; font-size: 13px; }
+.v6 .new i { font: normal 22px var(--mono); color: var(--faint); }
+.v6 .new code { font: 12px var(--mono); color: var(--accent); }
+.v6 .new .done { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; font-size: 12px; color: var(--faint); width: 100%; text-align: left; line-height: 1.8; }
+.v6 .new .done b { color: var(--ok); font-weight: 400; font-family: var(--mono); margin-right: 6px; }
+.v6 .rail { display: flex; flex-direction: column; gap: 18px; min-height: 0; grid-row: 1 / 3; grid-column: 2; }
+.v6 .rail .lbl { margin: 0 6px 4px; }
+.v6 .ra { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 8px; }
+.v6 .ra .tx { flex: 1; min-width: 0; line-height: 1.25; } .v6 .ra .n { font-size: 13px; } .v6 .ra .s { font-size: 11px; color: var(--muted); }
+.v6 .ra .no { font: 11px var(--mono); color: var(--faint); width: 10px; }
+.v6 .ra .th { width: 54px; height: 34px; border-radius: 5px; border: 1px solid var(--line); flex: none; }
+.v6 .nt { display: flex; gap: 10px; padding: 8px 6px; font-size: 12.5px; align-items: flex-start; }
+.v6 .nt .tx { flex: 1; min-width: 0; } .v6 .nt .b { color: var(--muted); font-size: 11.5px; }
+.v6 .nt .tm { font: 10.5px var(--mono); color: var(--faint); }
+.v6 .rail .mus { display: flex; align-items: center; gap: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--s2); }
+.v6 .rail .mus .art { width: 42px; height: 42px; }
+.v6 .rail .sys { margin-top: auto; display: flex; gap: 4px; justify-content: space-between; border-top: 1px solid var(--line); padding-top: 12px; }
+.v6 .rail .sys .ib { width: 36px; height: 36px; border-radius: 9px; display: flex; align-items: center; justify-content: center; font: 14px var(--mono); color: var(--muted); }
+.v6 .rail .sys .ib.on { color: var(--accent); background: var(--accent-d); }
+@container area (max-width: 1800px) { .v6 { grid-template-columns: minmax(0, 1fr) 300px; } .v6 .lanes { grid-template-columns: 1fr 1fr; } .v6 .new { display: none; } .v6 .ra .th { display: none; } }
+@container area (max-height: 900px) { .v6 { padding-top: 12px; padding-bottom: 12px; gap: 12px 20px; grid-template-rows: 44px 1fr; } .v6 .search { height: 44px; } .v6 .ln .task small { display: none; } .v6 .apv .diff { display: none; } .v6 .hide-s { display: none; } .v6 .ra { padding: 3px 6px; } .v6 .rail { gap: 10px; } }
+
+/* ---------- shared editorial bits for 7–9 ---------- */
+.ed-mast { display: flex; align-items: center; gap: 16px; font: 12px var(--mono); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; }
+.ed-mast::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.ed-mast b { color: var(--accent); font-weight: 400; }
+.ed-p { font: 300 clamp(19px, 1.12cqw, 34px)/1.5 var(--ui); color: var(--text2); }
+.ed-p a { color: var(--text); text-decoration: none; border-bottom: 1.5px solid color-mix(in srgb, var(--accent) 70%, #000); font-weight: 400; }
+.ed-p a.w { color: var(--accent); border-bottom-color: var(--accent); }
+.ed-p code, .ed-c code { font: 0.82em var(--mono); color: var(--text); background: var(--s3); padding: 1px 6px; border-radius: 5px; }
+.ed-ask { display: flex; align-items: center; gap: 16px; border-bottom: 1.5px solid var(--accent); padding-bottom: 12px; }
+.ed-ask .ch { font: 300 30px var(--ui); color: var(--accent); }
+.ed-ask .ph { font: 300 26px var(--ui); color: var(--faint); }
+.ed-ask .r { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.ed-sec { font: 12px var(--mono); letter-spacing: .22em; color: var(--muted); text-transform: uppercase; border-bottom: 1px solid var(--line); padding-bottom: 9px; display: flex; gap: 12px; }
+.ed-sec .r { margin-left: auto; letter-spacing: 0; color: var(--faint); }
+.ed-sec.hot { color: var(--accent); border-bottom-color: color-mix(in srgb, var(--accent) 60%, #000); }
+.ed-colo { font-size: 12.5px; color: var(--faint); line-height: 2; }
+.ed-colo a { color: var(--text2); text-decoration: none; margin-right: 14px; }
+.ed-colo a.on { color: var(--accent); }
+/* a picture with a big editorial number (Bühne) */
+.ed-pic { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
+.ed-pic .th { flex: 1; min-height: 0; border-radius: 6px; border: 1px solid var(--line); }
+.ed-pic .no { font: 200 clamp(30px, 2.2cqw, 54px)/0.8 var(--ui); color: var(--text); letter-spacing: -1px; flex: none; }
+.ed-pic .cap { display: flex; align-items: flex-end; gap: 10px; font-size: 14.5px; color: var(--text); min-width: 0; }
+.ed-pic .cap small { font-size: 12.5px; color: var(--muted); }
+.ed-pic .cap .w { margin-left: auto; font-size: 11.5px; color: var(--faint); white-space: nowrap; }
+.ed-pic .cap .w.on { color: var(--accent); }
+.ed-pic.need .th { border-color: var(--warn); box-shadow: 0 0 0 1px var(--warn); }
+.ed-pic.need .no { color: var(--accent); }
+.ed-diff { font: 12.5px/1.6 var(--mono); background: #070707; border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; color: var(--text2); white-space: pre; overflow: hidden; }
+.ed-diff .a { color: var(--ok); } .ed-diff .d { color: var(--bad); } .ed-diff .c { color: var(--faint); }
+
+/* ---------- V7 Brief + Bühne ---------- */
+.v7 { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr); gap: 4cqh 5cqw; padding: clamp(24px, 5cqh, 80px) 4cqw 28px 4cqw; }
+.v7 .lead { display: flex; flex-direction: column; gap: clamp(12px, 2cqh, 26px); }
+.v7 h1 { font: 250 clamp(48px, 4.2cqw, 120px)/1 var(--ui); margin: 0; letter-spacing: -2px; color: var(--text); }
+.v7 h1 em { font-style: normal; color: var(--accent); }
+.v7 .ed-p { max-width: 1600px; }
+.v7 .act { display: flex; gap: 10px; align-items: center; }
+.v7 .act .h { font-size: 12px; color: var(--faint); margin-left: 8px; }
+.v7 .side { grid-row: 1 / 3; grid-column: 2; display: flex; flex-direction: column; gap: 30px; min-height: 0; padding-top: 4px; }
+.v7 .disp .it { display: grid; grid-template-columns: 52px 1fr; gap: 12px; padding: 9px 0; border-bottom: 1px solid #161616; }
+.v7 .disp .tm { font: 12.5px var(--mono); color: var(--faint); }
+.v7 .disp .n { font-size: 15px; } .v7 .disp .n small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.v7 .stage { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.v7 .sheet { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.6fr repeat(4, 1fr); grid-template-rows: 1fr 1fr; gap: 22px 18px; }
+.v7 .sheet .ed-pic:first-child { grid-row: 1 / 3; }
+.v7 .sheet .ed-pic:first-child .no { font-size: clamp(40px, 3.2cqw, 80px); }
+.v7 .ed-ask { margin-top: 4px; }
+@container area (max-width: 1800px) { .v7 { grid-template-columns: minmax(0, 1fr) 300px; gap: 28px 40px; padding: 30px 36px 22px 40px; } .v7 h1 { font-size: 52px; } .v7 .sheet { grid-template-columns: 1.4fr repeat(3, 1fr); } .v7 .sheet .ed-pic:nth-child(n+8) { display: none; } .v7 .ed-p { font-size: 19px; } }
+@container area (max-height: 900px) { .v7 { padding-top: 22px; gap: 20px 40px; } .v7 h1 { font-size: 46px; } .v7 .ed-p { font-size: 18px; } .v7 .disp { display: none; } .v7 .sheet { gap: 12px 14px; } .v7 .ed-pic .cap small { display: none; } }
+
+/* ---------- V8 Brief + Triage (front page in three columns) ---------- */
+.v8 { position: absolute; inset: 0; display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; gap: clamp(14px, 2.4cqh, 34px); padding: clamp(22px, 4.5cqh, 70px) 4.5cqw 26px 4.5cqw; }
+.v8 .hd { display: flex; align-items: baseline; gap: 28px; }
+.v8 h1 { font: 250 clamp(46px, 3.6cqw, 104px)/1 var(--ui); margin: 0; letter-spacing: -2px; }
+.v8 h1 em { font-style: normal; color: var(--accent); }
+.v8 .hd .sum { font: 300 clamp(18px, 1.05cqw, 28px)/1.4 var(--ui); color: var(--text2); }
+.v8 .hd .sum b { color: var(--accent); font-weight: 400; }
+.v8 .cols { display: grid; grid-template-columns: 1.35fr 1.1fr 0.85fr; gap: 0; min-height: 0; }
+.v8 .col { display: flex; flex-direction: column; gap: 16px; padding: 0 2.2cqw; border-left: 1px solid var(--line); min-height: 0; overflow: hidden; }
+.v8 .col:first-child { border-left: 0; padding-left: 0; }
+.v8 .col:last-child { padding-right: 0; }
+.v8 .story h2 { font: 300 clamp(26px, 1.75cqw, 46px)/1.2 var(--ui); margin: 0 0 8px; color: var(--text); }
+.v8 .story h2 em { font-style: normal; color: var(--accent); }
+.v8 .story .by { font: 11.5px var(--mono); color: var(--faint); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 8px; }
+.v8 .story .ed-p { font-size: clamp(17px, 0.98cqw, 26px); }
+.v8 .story .bb { display: flex; gap: 8px; margin-top: 12px; align-items: center; }
+.v8 .story .bb .h { font-size: 12px; color: var(--faint); margin-left: 6px; }
+.v8 .brief { border-top: 1px solid #161616; padding-top: 12px; }
+.v8 .brief .by { margin-bottom: 4px; }
+.v8 .brief .t { font-size: 16px; color: var(--text); } .v8 .brief .t small { font-size: 13px; color: var(--muted); margin-left: 6px; }
+.v8 .run { display: grid; grid-template-columns: 200px 1fr; gap: 14px; align-items: start; padding-bottom: 14px; border-bottom: 1px solid #161616; }
+.v8 .run .th { height: 120px; border-radius: 5px; border: 1px solid var(--line); }
+.v8 .run .t { font-size: 16px; color: var(--text); margin-bottom: 4px; } .v8 .run .s { font-size: 13.5px; color: var(--text2); line-height: 1.45; }
+.v8 .run .s code { font: 12px var(--mono); color: var(--text); }
+.v8 .run .m { font: 11.5px var(--mono); color: var(--faint); margin-top: 8px; display: flex; gap: 12px; align-items: center; }
+.v8 .ix .it { display: grid; grid-template-columns: 30px 1fr auto; gap: 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid #161616; }
+.v8 .ix .no { font: 13px var(--mono); color: var(--faint); }
+.v8 .ix .n { font-size: 15px; } .v8 .ix .n small { font-size: 12.5px; color: var(--muted); margin-left: 8px; }
+.v8 .ix .w { font-size: 11.5px; color: var(--faint); }
+.v8 .foot { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 40px; align-items: end; }
+@container area (max-width: 1800px) { .v8 { padding: 26px 36px 20px 40px; } .v8 .cols { grid-template-columns: 1.2fr 1fr 0.8fr; } .v8 .run { grid-template-columns: 140px 1fr; } .v8 .run .th { height: 86px; } .v8 .hd .sum { display: none; } .v8 .hide-n { display: none; } }
+@container area (max-height: 900px) { .v8 { padding-top: 20px; gap: 14px; } .v8 h1 { font-size: 44px; } .v8 .ed-diff { display: none; } .v8 .run .th { height: 80px; } .v8 .run { grid-template-columns: 136px 1fr; } .v8 .hide-s { display: none; } .v8 .ix .it { padding: 6px 0; } }
+
+/* ---------- V9 Front page: lead story, picture strip, index ---------- */
+.v9 { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(0, 1fr) 380px; grid-template-rows: auto minmax(0, 1.25fr) minmax(0, 1fr) auto; gap: clamp(14px, 2.6cqh, 34px) 4cqw; padding: clamp(22px, 4cqh, 60px) 4cqw 24px 4cqw; }
+.v9 .ed-mast { grid-column: 1 / 3; }
+.v9 .lead { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 3cqw; min-height: 0; }
+.v9 .lead .tx { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+.v9 .lead .kick { font: 12px var(--mono); letter-spacing: .18em; color: var(--accent); text-transform: uppercase; display: flex; align-items: center; gap: 10px; }
+.v9 h1 { font: 250 clamp(42px, 3.3cqw, 96px)/1.05 var(--ui); margin: 0; letter-spacing: -1.5px; color: var(--text); }
+.v9 h1 em { font-style: normal; color: var(--accent); }
+.v9 .lead .bb { display: flex; gap: 8px; align-items: center; }
+.v9 .lead .bb .h { font-size: 12px; color: var(--faint); margin-left: 6px; }
+.v9 .lead .ed-pic .th { border-color: color-mix(in srgb, var(--warn) 70%, #000); }
+.v9 .lead .ed-pic .cap { font-size: 13px; color: var(--muted); }
+.v9 .strip { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.v9 .strip .row { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 18px; }
+.v9 .side { grid-column: 2; grid-row: 2 / 4; display: flex; flex-direction: column; gap: 26px; min-height: 0; overflow: hidden; }
+.v9 .side .it { display: grid; grid-template-columns: 46px 1fr auto; gap: 10px; align-items: baseline; padding: 8px 0; border-bottom: 1px solid #161616; }
+.v9 .side .it .no { font: 13px var(--mono); color: var(--faint); }
+.v9 .side .it .n { font-size: 15px; } .v9 .side .it .n small { display: block; font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.v9 .side .it .w { font-size: 11.5px; color: var(--faint); }
+.v9 .foot { grid-column: 1 / 3; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 40px; align-items: end; }
+@container area (max-width: 1800px) { .v9 { grid-template-columns: minmax(0, 1fr) 280px; padding: 24px 32px 18px 36px; gap: 18px 32px; } .v9 .strip .row { grid-template-columns: repeat(3, minmax(0, 1fr)); } .v9 .strip .ed-pic:nth-child(n+4) { display: none; } .v9 h1 { font-size: 40px; } .v9 .hide-n { display: none; } }
+@container area (max-height: 900px) { .v9 { padding-top: 18px; gap: 14px 40px; grid-template-rows: auto minmax(0, 1.4fr) minmax(0, 1fr) auto; } .v9 h1 { font-size: 38px; } .v9 .ed-diff { display: none; } .v9 .hide-s { display: none; } .v9 .side .it { padding: 5px 0; } .v9 .side .it .n small { display: none; } .v9 .ed-ask .ph { font-size: 22px; } }
+.v9 .queue { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; font: 300 17px var(--ui); color: var(--text2); }
+.v9 .queue b { font-weight: 400; color: var(--accent); }
+.v9 .queue a { color: var(--text); border-bottom: 1.5px solid color-mix(in srgb, var(--accent) 70%, #000); }
+.v9 .queue code { font: 13px var(--mono); color: var(--text); background: var(--s3); padding: 1px 6px; border-radius: 5px; }
+.v9 .queue .r { margin-left: auto; font-size: 12px; color: var(--faint); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+.v9.calm { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+.v9.calm .lead { display: flex; align-items: baseline; gap: 3cqw; }
+.v9.calm .lead .ed-p { max-width: 1300px; }
+.v9.calm h1 { font-size: clamp(48px, 4cqw, 110px); flex: none; }
+.v9.calm .stage { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.v9.calm .sheet { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.7fr repeat(3, 1fr); grid-template-rows: 1fr 1fr; gap: 20px 18px; }
+.v9.calm .sheet .ed-pic:first-child { grid-row: 1 / 3; }
+.v9.calm .sheet .ed-pic:first-child .no { font-size: clamp(40px, 3.2cqw, 80px); }
+.v9.calm .side { grid-row: 2 / 4; }
+@container area (max-width: 1800px) { .v9.calm .lead { flex-direction: column; gap: 10px; } .v9.calm .sheet { grid-template-columns: 1.4fr 1fr 1fr; } .v9.calm .sheet .ed-pic:nth-child(n+6) { display: none; } .v9 .queue .r { display: none; } }
+@container area (max-height: 900px) { .v9.calm h1 { font-size: 44px; } .v9.calm .sheet { gap: 10px 14px; } .v9 .ed-pic .cap small { display: none; } .v9 .queue { font-size: 15px; padding-top: 8px; } }
+</style>
+</head>
+<body>
+<header class="ctl" id="ctl">
+  <span class="lbl">Variante</span>
+  <button data-v="1">1 Fokus</button>
+  <button data-v="2">2 Heute</button>
+  <button data-v="3">3 Bühne</button>
+  <button data-v="4">4 Triage</button>
+  <button data-v="5">5 Brief</button>
+  <button data-v="6">6 Agenten zuerst</button>
+  <button data-v="7">7 Brief · Bühne</button>
+  <button data-v="8">8 Brief · Triage</button>
+  <button data-v="9">9 Titelseite</button>
+  <span class="lbl">Zustand (9)</span>
+  <button data-s="calm">ruhig</button>
+  <button data-s="need1">1 wartet</button>
+  <button data-s="need2">2 warten</button>
+  <span class="lbl">Monitor</span>
+  <button data-m="wide">3440×1440</button>
+  <button data-m="fhd">1920×1080</button>
+  <button data-m="mid">2400×900</button>
+  <span class="lbl">Größe</span>
+  <button data-z="fit">einpassen</button>
+  <button data-z="1">1:1</button>
+  <kbd>Tasten 1–9 · S Zustand · M Monitor · Z Größe</kbd>
+</header>
+<div class="cap" id="cap"></div>
+<div class="wrap"><div class="vp" id="vp"><div class="screen" id="screen"></div></div></div>
+<script>
+const MON = { wide: [3440, 1440], fhd: [1920, 1080], mid: [2400, 900] };
+const APPS = [
+  { k: "term", n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e8a33d", w: "DP-2", used: "2 min" },
+  { k: "mail", n: "Gmail", s: "Inbox (3)", g: "\uf0e0", c: "#ea4335", badge: 3, w: "HDMI-1", used: "6 min" },
+  { k: "sheet", n: "Backlog", s: "Sheets · B-196", g: "\uf0ce", c: "#34a853", used: "14 min" },
+  { k: "gh", n: "GitHub", s: "tangowerk/luneo · Actions", g: "\uf09b", c: "#d0d0d0", used: "21 min" },
+  { k: "spot", n: "Spotify", s: "Nightcall · Kavinsky", g: "\uf1bc", c: "#1ed760", used: "38 min" },
+  { k: "files", n: "Files", s: "~/Downloads", g: "\uf07b", c: "#e0b84f", used: "1 h" },
+  { k: "nvim", n: "spark-gateway", s: "kitty · nvim gateway.rs", g: "\uf121", c: "#8ab4f8", used: "2 h" },
+];
+const LANES = [
+  { k: "guest", n: "b196-lanes", br: "lane/b196", task: "Lane cards with live test-monitor thumbnails", t: "38 min", need: true,
+    ask: "Edit", file: "crates/luneod/src/lanes/card.rs" },
+  { k: "cargo", n: "b187-docs", br: "lane/b187", task: "Sweep the docs for B-199 wording", t: "12 min", step: "cargo test --release -p luneod" },
+];
+const NOTES = [
+  { g: "\uf09b", c: "#d0d0d0", h: "GitHub", b: "CI: all jobs passed · tangowerk/luneo", tm: "20:09" },
+  { g: "\uf1eb", c: "#8ab4f8", h: "Tailscale", b: "A new device joined your tailnet", tm: "19:42" },
+  { g: "\uf0d1", c: "#e0b84f", h: "DHL", b: "Your parcel arrives today, 18–21 h", tm: "14:05" },
+];
+const I = { search: "\uf002", mic: "\uf130", bell: "\uf0f3", vol: "\uf028", eth: "\uf6ff", bt: "\uf293", bat: "\uf240", dl: "\uf019",
+  play: "\uf04b", pause: "\uf04c", next: "\uf051", prev: "\uf048", lock: "\uf023", out: "\uf08b", rst: "\uf01e", pow: "\uf011",
+  dnd: "\uf1f6", awake: "\uf0f4", night: "\uf186", cog: "\uf085", check: "\uf00c", plus: "\uf067", warn: "\uf071", cal: "\uf073",
+  eye: "\uf06e", stop: "\uf04d", arrow: "\uf061", clock: "\uf017", bolt: "\uf0e7", spot: "\uf1bc", circ: "\uf111", circo: "\uf10c" };
+
+let V = "1", M = "wide", Z = "fit", S = "need1";
+const qs = new URLSearchParams(location.search);
+if (qs.get("v")) V = qs.get("v"); if (qs.get("s")) S = qs.get("s"); if (qs.get("m")) M = qs.get("m");
+const SHOT = qs.has("shot");
+if (SHOT) { document.body.classList.add("shot"); document.getElementById("ctl").remove(); document.getElementById("cap").remove(); }
+
+const tile = (a, cls = "") => `<div class="tile ${cls}" style="--c:${a.c}">${a.g}</div>`;
+const laneTile = (l, cls = "sm") => `<div class="tile ${cls}" style="--c:${l.need ? "#e8a33d" : "#8a8477"}">${I.cog}</div>`;
+const th = (k, cls = "", st = "") => `<div class="th ${cls}" style="${st}">${FV[k]()}</div>`;
+const keys = (...ks) => ks.map(k => `<span class="key">${k}</span>`).join("");
+const art = (px) => `<div class="art" style="width:${px}px;height:${px}px"></div>`;
+
+/* ---------- fake app views ---------- */
+const FV = {
+  term: () => `<div class="fv term">
+<div><span class="p">~/projects/luneo</span> <span class="d">main</span> ❯ claude</div>
+<div class="d">╭──────────────────────────────────────────────────╮</div>
+<div class="d">│ ✻ Claude Code · ~/projects/luneo                 │</div>
+<div class="d">╰──────────────────────────────────────────────────╯</div>
+<div>&gt; start page proposals, several variants</div>
+<div class="gg">● Read(mockups/b199-views/index.html)</div>
+<div class="d">  ⎿ Read 640 lines</div>
+<div class="gg">● Write(mockups/startpage-v2/index.html)</div>
+<div class="d">  ⎿ Wrote 702 lines</div>
+<div class="gg">● Bash(google-chrome-stable --headless --screenshot …)</div>
+<div class="d">  ⎿ 18 screenshots written</div>
+<div>Six variants are ready: Focus, Today, Stage, Triage, Brief and Agents first.</div>
+<div style="margin-top:10px"><span class="p">❯</span> <span style="background:#cfc8ba;color:#000"> </span></div></div>`,
+  mail: () => {
+    const rows = [["Tailscale", "New device joined your tailnet", "19:42", 1], ["GitHub", "[tangowerk/luneo] CI: all jobs passed", "20:09", 1], ["DHL", "Your parcel arrives today", "14:05", 1], ["Spark Gateway", "Weekly report", "09:40"], ["Arch Linux News", "mesa 26.3 needs manual intervention", "Fri"], ["Bandcamp", "New release from Kavinsky", "Fri"], ["Hetzner", "Invoice December", "17 Dec"], ["Steam", "Wishlist item on sale", "15 Dec"], ["Kickstarter", "Project update #12", "14 Dec"], ["Raspberry Pi", "Your order has shipped", "12 Dec"], ["Lenovo", "BIOS update available", "11 Dec"], ["Framework", "Marketplace restock", "10 Dec"]];
+    return `<div class="fv mail"><div class="top"><div class="logo">Gmail</div><div class="sbox">Search mail</div></div>
+<div class="nav"><div class="on">Inbox · 3</div><div>Starred</div><div>Snoozed</div><div>Sent</div><div>Drafts</div><div>More</div></div>
+<div class="list">${rows.map(r => `<div class="row${r[3] ? " u" : ""}"><span>${r[0]}</span><span style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">${r[1]}</span><span>${r[2]}</span></div>`).join("")}</div></div>`;
+  },
+  sheet: () => {
+    const R = [["ID", "Title", "Status", "Milestone", "Prio"], ["B-187", "Docs sweep for B-199 wording", "in progress", "M-31", "2"], ["B-196", "Lane cards: live test-monitor thumbnails", "in progress", "M-31", "1"], ["B-197", "Latency budget for the frame", "done", "M-30", "2"], ["B-198", "Popups over the focused app", "done", "M-30", "2"], ["B-199", "luneo is the desktop: stage", "review", "M-31", "1"], ["B-200", "Contexts: groups of apps", "idea", "", "3"], ["B-201", "Themes rework", "idea", "", "3"], ["B-202", "Start page v2", "open", "M-32", "1"], ["B-203", "Messenger: Signal", "idea", "", "3"], ["B-204", "Provider: local model on Spark", "open", "M-32", "2"], ["B-205", "Dictation on the NPU", "idea", "", "3"], ["B-206", "Screen recorder: region", "open", "", "2"], ["B-207", "Downloads in the status line", "done", "M-31", "2"], ["B-208", "Notes per app", "done", "M-30", "2"], ["B-209", "Popups: emoji picker", "done", "M-30", "3"]];
+    const col = { "in progress": "#fde9c8", done: "#d4f0d9", review: "#dbe7fd", idea: "#eee", open: "#fbe0de" };
+    return `<div class="fv sheet"><div class="bar1"><span></span>luneo Backlog</div><table>${R.map((r, i) => `<tr><td style="width:40px;color:#888;background:#f8f8f8">${i + 1}</td>${r.map((c, j) => `<td>${i && j === 2 ? `<span class="st" style="background:${col[c]}">${c}</span>` : c}</td>`).join("")}</tr>`).join("")}</table></div>`;
+  },
+  gh: () => `<div class="fv gh"><div class="top"><span style="font:24px var(--mono)">\uf09b</span> tangowerk / <b>luneo</b></div>
+<div class="tabs"><span>Code</span><span>Issues</span><span>Pull requests</span><span class="on">Actions</span><span>Releases</span></div>
+${[["ok", "\uf00c", "docs: B-199 Chrome extension stays in developer mode", "CI #412 · main · 4m 12s"], ["ip", "\uf111", "Chrome (B-199 step 4b): bookmarks and history in the search", "CI #411 · main · running"], ["ok", "\uf00c", "Chrome (B-199 step 4b): tab groups stay in their window", "CI #410 · main · 4m 03s"], ["ok", "\uf00c", "Chrome (B-199 step 4b): back, forward, reload", "CI #409 · main · 4m 20s"], ["ok", "\uf00c", "stage: dialogs centred over their app", "CI #408 · main · 3m 58s"], ["ok", "\uf00c", "frame: app list with fixed places", "CI #407 · main · 4m 01s"], ["ok", "\uf00c", "start page: system box", "CI #406 · main · 4m 10s"]].map(r => `<div class="run"><span class="${r[0]}">${r[1]}</span><div>${r[2]}<small>${r[3]}</small></div></div>`).join("")}</div>`,
+  spot: () => `<div class="fv spot"><div class="side"><div style="color:#fff;font-weight:700">Home</div><div>Search</div><div style="margin-top:20px;color:#fff;font-weight:700">Your Library</div><div>Outrun Essentials</div><div>Night Drive</div><div>Coding Focus</div><div>Kavinsky</div><div>Perturbator</div></div>
+<div class="main"><div class="hd"><div class="art"></div><div><div style="font-size:14px">Album</div><h1>OutRun</h1><div style="color:#ddd">Kavinsky · 2013 · 13 songs</div></div></div>
+<div style="margin-top:30px">${[["1", "Prelude"], ["2", "Blizzard"], ["3", "ProtoVision"], ["4", "Rampage"], ["5", "Nightcall", 1], ["6", "Odd Look"], ["7", "Testarossa Autodrive"]].map(r => `<div class="tr${r[2] ? " on" : ""}"><span>${r[0]}</span><span>${r[1]}</span><span>Kavinsky</span><span>4:18</span></div>`).join("")}</div></div>
+<div class="pl"><div class="art" style="width:56px;height:56px"></div><div><div>Nightcall</div><div style="color:#b3b3b3;font-size:13px">Kavinsky</div></div><div style="flex:1;margin:0 60px;height:4px;background:#4d4d4d;border-radius:2px"><div style="width:62%;height:100%;background:#fff;border-radius:2px"></div></div></div></div>`,
+  files: () => `<div class="fv files"><div class="side"><div>Recent</div><div>Home</div><div class="on">Downloads</div><div>Documents</div><div>Pictures</div><div>Music</div><div style="margin-top:16px">pool1</div><div>Trash</div></div>
+<div>${[["\uf1c6", "archlinux-2026.12.01-x86_64.iso.part", "1.2 GB", "downloading"], ["\uf1c1", "thinkpad-bios-notes.pdf", "2.4 MB", "today 18:02"], ["\uf1c5", "screenshot-frame-d.png", "1.1 MB", "today 16:40"], ["\uf1c6", "kitty-0.44.tar.xz", "6.8 MB", "yesterday"], ["\uf07b", "spark-models", "—", "yesterday"], ["\uf1c1", "invoice-december.pdf", "88 kB", "17 Dec"], ["\uf1c8", "nightcall-cover.mp4", "48 MB", "15 Dec"], ["\uf1c3", "budget-2027.ods", "34 kB", "14 Dec"], ["\uf1c6", "fonts-adwaita.zip", "3.1 MB", "12 Dec"]].map(r => `<div class="row"><i>${r[0]}</i><span>${r[1]}</span><span style="color:#888">${r[2]}</span><span style="color:#888">${r[3]}</span></div>`).join("")}</div></div>`,
+  nvim: () => `<div class="fv nvim">${[
+    `<span class="c">// Routes one request to the least busy Spark node.</span>`,
+    `<span class="k">pub async fn</span> <span class="f">route</span>(&amp;<span class="k">self</span>, req: <span class="t">Request</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">Response</span>&gt; {`,
+    `    <span class="k">let</span> node = <span class="k">self</span>.nodes.<span class="f">least_busy</span>().<span class="f">ok_or</span>(<span class="t">Error</span>::NoNode)?;`,
+    `    <span class="k">let</span> permit = node.slots.<span class="f">acquire</span>().<span class="k">await</span>?;`,
+    `    <span class="k">let</span> started = <span class="t">Instant</span>::<span class="f">now</span>();`,
+    `    <span class="k">let</span> resp = node.client.<span class="f">post</span>(<span class="s">"/v1/generate"</span>).<span class="f">json</span>(&amp;req).<span class="f">send</span>().<span class="k">await</span>?;`,
+    `    <span class="k">self</span>.metrics.<span class="f">observe</span>(node.id, started.<span class="f">elapsed</span>());`,
+    `    <span class="f">drop</span>(permit);`,
+    `    <span class="t">Ok</span>(resp.<span class="f">json</span>().<span class="k">await</span>?)`,
+    `}`, ``,
+    `<span class="k">impl</span> <span class="t">Nodes</span> {`,
+    `    <span class="k">fn</span> <span class="f">least_busy</span>(&amp;<span class="k">self</span>) -&gt; <span class="t">Option</span>&lt;&amp;<span class="t">Node</span>&gt; {`,
+    `        <span class="k">self</span>.<span class="f">iter</span>().<span class="f">filter</span>(|n| n.healthy).<span class="f">min_by_key</span>(|n| n.slots.<span class="f">in_use</span>())`,
+    `    }`, `}`].map((l, i) => `<div><span class="ln">${i + 40}</span>${l}</div>`).join("")}</div>`,
+  guest: () => `<div class="fv guest"><div class="gs"><span style="color:#e8a33d;font-weight:600;font-size:20px">20:16</span><span style="color:#777">Sat 19 Dec</span></div>
+<div class="gl"><div></div><div style="background:#1a1a1a"></div><div></div><div></div></div>
+<div class="ga"><div class="gc"><div style="display:flex;gap:10px;align-items:center"><span style="width:12px;height:12px;border-radius:50%;background:#e8a33d"></span><span style="font-size:18px">tasks/primes</span></div><div class="gt" style="padding:16px;font:15px/1.7 var(--mono);color:#8a8477">fn is_prime(n: u64) -&gt; bool<br>&nbsp;&nbsp;(2..).take_while(|d| d * d &lt;= n)<br>&nbsp;&nbsp;&nbsp;&nbsp;.all(|d| n % d != 0)<br><span style="color:#86b46f">test primes::small ... ok</span></div><div class="gb"><span></span><span></span><span></span></div></div>
+<div class="gc"><div style="display:flex;gap:10px;align-items:center"><span style="width:12px;height:12px;border-radius:50%;background:#86b46f"></span><span style="font-size:18px">docs-check</span></div><div class="gt" style="padding:16px;font:15px/1.7 var(--mono);color:#8a8477">checking 42 files<br><span style="color:#86b46f">✓ docs/b199-stage.md</span><br><span style="color:#86b46f">✓ docs/b199-chrome.md</span><br>… docs/b199-dual.md</div><div class="gb"><span></span><span></span><span></span></div></div></div></div>`,
+  cargo: () => `<div class="fv term" style="font-size:16px">
+<div><span class="p">~/projects/luneo</span> <span class="d">lane/b187</span> ❯ cargo test --release -p luneod</div>
+<div class="d">   Compiling luneod v0.31.0</div>
+<div class="d">    Finished \`release\` profile [optimized] in 41.2s</div>
+<div>     Running unittests src/main.rs</div>
+<div>running 612 tests</div>
+${["frame::list::places_survive_restart", "frame::status::chips_on_narrow", "start::search::prefix_hints", "start::cockpit::system_box", "lanes::card::thumbnail_refresh", "lanes::card::approval_buttons", "chrome::tabs::group_stays", "chrome::search::history_parts", "notes::app::unfold_three", "stage::dual::ratio_snaps"].map(t => `<div>test ${t} ... <span class="gg">ok</span></div>`).join("")}
+<div class="d">test chrome::ext::reload_newer ... </div></div>`,
+};
+
+/* ---------- the frame ---------- */
+function frame() {
+  const nar = MON[M][0] < 2000;
+  return `<div class="sl"><span class="clk">20:16</span><span class="dt">Sat 19 Dec</span><span class="sp"></span>
+  ${V === "9" && S === "calm" ? "" : `<span class="pill warn"><i>${I.cog}</i>b196-lanes · needs you</span>`}${nar ? "" : `<span class="pill"><i>${I.cog}</i>b187-docs</span>`}
+  <span class="sep"></span><span class="pill q"><i style="color:#1ed760">${I.spot}</i>Nightcall</span><span class="pill"><i>${I.dl}</i>64 %</span>
+  <span class="sep"></span><span class="pill"><i>${I.vol}</i>50 %</span>${nar ? "" : `<span class="pill"><i>${I.eth}</i>Ethernet</span><span class="pill"><i>${I.bt}</i>AirPods</span>`}
+  <span class="pill"><i>${I.bat}</i>72 %</span><span class="pill"><i>${I.bell}</i>3</span></div>
+  <div class="al"><div class="srch"><span class="g">${I.search}</span>Search<span class="k">␣</span></div>
+  <div class="sec">Apps<span class="r">${APPS.length}</span></div>
+  ${APPS.map((a, i) => `<div class="ent${i === 0 ? " other" : ""}"><span class="no">${i + 1}</span>${tile(a)}<div class="tx"><div class="n">${a.n}</div><div class="s">${a.s}</div></div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>`).join("")}
+  </div>`;
+}
+
+/* ---------- V1 Focus ---------- */
+function v1() {
+  const rows = APPS.slice(0, 6).map((a, i) => `<div class="row${i === 0 ? " sel" : ""}">${tile(a)}<div class="tx"><span class="n">${a.n}</span><span class="s ell">${a.s}</span></div>
+    <span class="meta${a.w ? " on" : ""}">${a.w ? "on " + a.w : "hidden · " + a.used}</span>${keys("Super " + (i + 1))}</div>`).join("");
+  return `<div class="v1"><div class="col">
+  <div class="hello"><b>Good evening.</b><span>Type to search everything, or pick up where you left off.</span></div>
+  <div class="search"><i>${I.search}</i><span><span class="caret"></span>Search apps, windows, actions, settings …</span><span class="r">${keys("F1 keys")}<span class="g" style="font-size:16px;color:var(--faint)">${I.mic}</span></span></div>
+  <div class="pre"><span><code>=</code>calculate</span><span><code>&gt;</code>shell</span><span><code>&lt;</code>ask AI</span><span><code>agent:</code>start an agent</span><span><code>+</code>note</span><span><code>/</code>files</span></div>
+  <div class="grp"><div class="lbl">Needs you</div>
+    <div class="row need">${laneTile(LANES[0], "")}<div class="tx"><span class="n">b196-lanes</span><span class="s ell">wants to edit lanes/card.rs</span></div><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span></div>
+    <div class="row">${laneTile(LANES[1], "")}<div class="tx"><span class="n">b187-docs</span><span class="s ell">working · cargo test · 12 min</span></div><span class="meta">Pause ${keys("Tab")}</span></div>
+    <div class="row"><div class="tile" style="--c:#bdb7ab">${I.bell}</div><div class="tx"><span class="n">3 notifications</span><span class="s ell">GitHub CI passed · Tailscale new device · DHL parcel today</span></div><span class="meta">open ${keys("N")}</span></div>
+  </div>
+  <div class="grp"><div class="lbl">Continue<span class="r">by last use</span></div>${rows}
+  <div class="more">+1 more · spark-gateway</div></div>
+  </div>
+  <div class="foot">
+    <div class="mus">${art(26)}<span><span style="color:var(--text)">Nightcall</span> · Kavinsky</span><span class="g" style="color:var(--accent)">${I.pause}</span></div>
+    <span class="vsep"></span>
+    <div class="grpb"><span class="ib" title="Do not disturb">${I.dnd}</span><span class="ib" title="Stay awake">${I.awake}</span><span class="ib on" title="Night light">${I.night}</span></div>
+    <span class="vsep"></span>
+    <div class="grpb"><span class="ib">${I.lock}</span><span class="ib">${I.out}</span><span class="ib">${I.rst}</span><span class="ib">${I.pow}</span></div>
+    <span class="vsep"></span><span style="color:var(--faint)">↑↓ move · Enter open · Tab actions · Esc back to luneo</span>
+  </div></div>`;
+}
+
+/* ---------- V2 Today ---------- */
+function v2() {
+  const H0 = 8, H1 = 24, x = (h) => ((h - H0) / (H1 - H0) * 100).toFixed(2) + "%";
+  const span = (a, b) => `left:${x(a)};width:calc(${((b - a) / (H1 - H0) * 100).toFixed(2)}% - 2px)`;
+  const now = 20 + 16 / 60;
+  let hrs = ""; for (let h = H0; h <= H1; h += 1) if (h % 2 === 0) hrs += `<span style="left:${x(h)}">${String(h % 24).padStart(2, "0")}</span>`;
+  let grid = ""; for (let h = H0; h <= H1; h += 1) grid += `<div class="grid" style="left:calc(130px + (100% - 148px) * ${(h - H0) / (H1 - H0)})"></div>`;
+  const trk = (icon, name, inner) => `<div class="trk"><span class="nm"><i>${icon}</i>${name}</span>${inner}</div>`;
+  const cal = trk(I.cal, "Calendar", `<div class="ev cal" style="${span(9.5, 10)}">Gym</div><div class="ev cal" style="${span(12.5, 13.5)}">Lunch</div><div class="ev cal" style="${span(19, 19.6)}">Spark call</div><div class="ev cal fut" style="${span(21.5, 22.5)}">NAS backup</div>`);
+  const ag = trk(I.cog, "Agents", `<div class="ev ag" style="${span(10.2, 12.3)}">✓ b199 step 4a</div><div class="ev ag" style="${span(13.6, 16.7)}">✓ b199 step 4b · 3 commits</div><div class="ev ag run" style="${span(19.63, 20.12)}"></div><div class="ev ag need" style="${span(20.12, now)}"></div><span class="lab w" style="left:${x(now)}">b196-lanes · waiting 4 min</span>`);
+  const ag2 = trk("", "", `<div class="ev ag run" style="${span(20.07, now)}"></div><span class="lab" style="left:${x(now)}">b187-docs · working</span>`);
+  const use = trk(I.bolt, "Apps", `<div class="ev use" style="--c:#e8a33d;${span(9.0, 9.5)}"></div><div class="ev use" style="--c:#e8a33d;${span(10, 12.4)}"></div><div class="ev use" style="--c:#34a853;${span(12.4, 12.5)}"></div><div class="ev use" style="--c:#e8a33d;${span(13.5, 17.2)}"></div><div class="ev use" style="--c:#ea4335;${span(17.2, 17.6)}"></div><div class="ev use" style="--c:#8ab4f8;${span(17.6, 19.4)}"></div><div class="ev use" style="--c:#e8a33d;${span(19.5, now)}"></div>`);
+  const inbox = trk(I.bell, "Inbox", NOTES.map(n => { const [h, m] = n.tm.split(":"); return `<div class="pin" style="left:${x(+h + m / 60)};--c:${n.c}">${n.g}</div>`; }).join("") + `<div class="pin" style="left:${x(16.7)};--c:#86b46f">${I.check}</div><div class="pin" style="left:${x(12.3)};--c:#86b46f">${I.check}</div>`);
+  const runApps = [APPS[0], APPS[1], APPS[2], APPS[3], APPS[4], APPS[5]];
+  return `<div class="v2">
+  <div class="hd"><div class="day"><div class="d1">Saturday, 19 December</div><div class="d2"><b>Evening</b> · week 51 · 3 things need you · sunset was 16:24</div></div>
+    <div class="search"><i>${I.search}</i><span><span class="caret"></span>Search, or type a time like “tomorrow 9:00 …” to plan</span><span class="r">${keys("F1 keys")}</span></div></div>
+  <div class="tl"><div class="past" style="width:calc(130px + (100% - 148px) * ${(now - H0) / (H1 - H0)})"></div>${grid}
+    <div class="hrs">${hrs}</div>${cal}${ag}${ag2}${use}${inbox}
+    <div class="now" style="left:calc(130px + (100% - 148px) * ${(now - H0) / (H1 - H0)})"></div></div>
+  <div class="cols">
+    <div class="c"><div class="lbl">Now<span class="n">4</span></div>
+      <div class="card ask"><div class="t">${laneTile(LANES[0])}<b style="font-weight:500">b196-lanes</b><span style="color:var(--muted);font-size:12px;margin-left:auto">38 min</span></div>
+        <div class="w">Edit crates/luneod/src/lanes/card.rs</div><div class="bb"><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span><span class="btn ghost">Pause</span></div></div>
+      <div class="card" style="padding:4px 12px">${NOTES.map(n => `<div class="nt"><div class="tile sm" style="--c:${n.c}">${n.g}</div><div class="tx"><div class="h">${n.h}</div><div class="b ell">${n.b}</div></div><span class="tm">${n.tm}</span></div>`).join("")}</div>
+    </div>
+    <div class="c"><div class="lbl">Running<span class="n">7 apps · 2 agents</span><span class="r">Super 1–9</span></div>
+      <div class="run">${runApps.map((a, i) => `<div class="rt">${th(a.k)}<div class="cap2">${tile(a, "xs")}<div class="ell"><span class="n">${a.n}</span> <span class="s">${a.s}</span></div><span class="no">${i + 1}</span></div></div>`).join("")}</div>
+    </div>
+    <div class="c"><div class="lbl">Tonight</div>
+      <div class="card" style="padding:4px 12px"><div class="lt"><span class="tm">21:00</span>Parcel window ends<span class="s">DHL</span></div><div class="lt"><span class="tm">21:30</span>NAS backup<span class="s">calendar</span></div><div class="lt hide-s"><span class="tm">~20:30</span>ISO download done<span class="s">64 %</span></div></div>
+      <div class="card"><div class="mus">${art(46)}<div style="flex:1;min-width:0"><div>Nightcall</div><div style="color:var(--muted);font-size:12px">Kavinsky · OutRun</div><div class="bar" style="margin-top:8px"><span style="width:62%"></span></div></div><span class="g" style="font-size:16px;color:var(--accent)">${I.pause}</span></div></div>
+      <div class="card"><div class="sys"><span class="ib"><i>${I.dnd}</i></span><span class="ib"><i>${I.awake}</i></span><span class="ib on"><i>${I.night}</i>Night</span><span class="ib"><i>${I.vol}</i>50 %</span><span class="ib"><i>${I.lock}</i></span><span class="ib"><i>${I.out}</i></span><span class="ib"><i>${I.rst}</i></span><span class="ib"><i>${I.pow}</i></span></div></div>
+    </div>
+  </div></div>`;
+}
+
+/* ---------- V3 Stage ---------- */
+function v3() {
+  const t = (a, i, area, big) => `<div class="t${big ? " big sel" : ""}" style="grid-area:${area}">${th(a.k)}<span class="num">${i + 1}</span>${a.w ? `<span class="where"><span class="dot"></span>on ${a.w}</span>` : ""}
+    <div class="cb">${tile(a, big ? "" : "sm")}<div class="tx ell"><div class="n ell">${a.n}</div><div class="s ell">${a.s}</div></div>${a.badge ? `<span class="pill" style="height:22px;border-color:var(--accent);color:var(--accent)">${a.badge}</span>` : ""}</div></div>`;
+  const lane = (l, area) => `<div class="t${l.need ? " need" : ""}" style="grid-area:${area}">${th(l.k)}<span class="where"><span class="dot ${l.need ? "warn" : ""}"></span>test monitor</span>
+    <div class="cb">${laneTile(l)}<div class="tx ell"><div class="n">${l.n}</div><div class="s ell">${l.need ? "wants to edit lanes/card.rs" : "working · " + l.step}</div></div>
+    ${l.need ? `<span class="btn pri">Allow</span><span class="btn">Deny</span>` : `<span class="btn ghost">${l.t}</span>`}</div></div>`;
+  const ar = ["a", "c", "e", "f", "g", "h", "i"];
+  return `<div class="v3"><div class="top"><div class="search"><i>${I.search}</i><span><span class="caret"></span>Search apps, windows, actions …</span><span class="r">${keys("1–9 show", "Tab dual")}</span></div></div>
+  <div class="grid">${APPS.map((a, i) => t(a, i, ar[i], i === 0)).join("")}${lane(LANES[0], "b")}${lane(LANES[1], "d")}
+    <div class="t dl" style="grid-area:j"><div class="dlb"><div class="lbl"><span class="g" style="color:var(--accent)">${I.dl}</span>Downloading</div><div class="big">64 %</div><div class="bar"><span style="width:64%"></span></div><div class="ell" style="font-size:12px;color:var(--muted)">archlinux-2026.12.01-x86_64.iso · 3 min left</div></div></div>
+    <div class="t add" style="grid-area:k"><i>${I.plus}</i>New app or agent<span>${keys("Super ␣")}</span></div>
+  </div>
+  <div class="dock">${NOTES.map(n => `<div class="nc"><span class="g" style="color:${n.c}">${n.g}</span><span>${n.h}</span><span class="b ell">${n.b}</span></div>`).join("")}
+    <span class="sp"></span><div class="mus">${art(32)}<div><div>Nightcall</div><div style="color:var(--muted);font-size:11.5px">Kavinsky</div></div><span class="g" style="color:var(--text2)">${I.prev}</span><span class="g" style="color:var(--accent)">${I.pause}</span><span class="g" style="color:var(--text2)">${I.next}</span></div>
+    <span class="vsep"></span><span class="ib">${I.dnd}</span><span class="ib">${I.awake}</span><span class="ib on">${I.night}</span><span class="vsep"></span><span class="ib">${I.lock}</span><span class="ib">${I.out}</span><span class="ib">${I.rst}</span><span class="ib">${I.pow}</span></div></div>`;
+}
+
+/* ---------- V4 Triage ---------- */
+function v4() {
+  const q = (a, i, meta) => `<div class="q">${th(a.k)}${tile(a, "sm")}<div class="tx"><span class="n">${a.n}</span><span class="s ell">${a.s}</span></div><span class="s" style="font-size:11.5px;color:var(--faint)">${meta}</span><span class="no">${i + 1}</span></div>`;
+  return `<div class="v4"><div class="search"><i>${I.search}</i><span><span class="caret"></span>Search apps, windows, actions, settings …</span><span class="r">${keys("F1 keys")}</span></div>
+  <div class="cols">
+    <div class="col hot"><div class="ch"><h3>Needs you</h3><span class="c">4</span><span class="h">oldest first</span></div>
+      <div class="k hot"><div class="r1">${laneTile(LANES[0], "")}<div class="tx"><div class="kind">agent · approval</div><div class="n">b196-lanes wants to edit <span style="font-family:var(--mono);font-size:12.5px">lanes/card.rs</span></div></div><span class="tm">4 min</span></div>
+        <div class="diff hide-s"><span class="c">@@ fn draw_card @@</span>
+<span class="d">-    let thumb = None;</span>
+<span class="a">+    let thumb = self.monitors.last_frame(lane.monitor);</span>
+<span class="a">+    card.set_thumbnail(thumb, Fit::Cover);</span></div>
+        <div class="bb"><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span><span class="btn ghost">Look first</span></div></div>
+      <div class="k"><div class="r1"><div class="tile" style="--c:#8ab4f8">\uf1eb</div><div class="tx"><div class="kind">notification · security</div><div class="n">A new device joined your tailnet</div><div class="s">Tailscale · “pixel-9” · 100.x.y.z</div></div><span class="tm">19:42</span></div><div class="bb"><span class="btn">Open admin</span><span class="btn ghost">Dismiss</span></div></div>
+      <div class="k"><div class="r1"><div class="tile" style="--c:#ea4335">${I.check.replace("\uf00c", "\uf0e0")}</div><div class="tx"><div class="kind">app · unread</div><div class="n">Gmail has 3 unread</div><div class="s">Tailscale, GitHub, DHL</div></div><span class="tm">20:09</span></div></div>
+      <div class="k"><div class="r1"><div class="tile" style="--c:#e0b84f">\uf0d1</div><div class="tx"><div class="kind">notification</div><div class="n">Your parcel arrives today, 18–21 h</div><div class="s">DHL</div></div><span class="tm">14:05</span></div></div>
+    </div>
+    <div class="col"><div class="ch"><h3>In progress</h3><span class="c">5</span><span class="h">live</span></div>
+      <div class="k split">${th("cargo")}<div class="rt"><div class="r1">${laneTile(LANES[1])}<div class="tx"><div class="n">b187-docs</div><div class="s">Sweep the docs for B-199 wording</div></div><span class="tm">12 min</span></div>
+        <div class="s" style="font-family:var(--mono);font-size:12px;color:var(--text2)">● cargo test --release -p luneod</div><div class="bar"><span style="width:70%"></span></div><div class="bb"><span class="btn">Open lane</span><span class="btn ghost">Pause</span></div></div></div>
+      <div class="k split">${th("term")}<div class="rt"><div class="r1">${tile(APPS[0], "sm")}<div class="tx"><div class="n">luneo</div><div class="s">kitty · claude · writing mockups</div></div><span class="tm">on DP-2</span></div><div class="s" style="font-size:12px;color:var(--muted)">Last used 2 min ago · place 1</div></div></div>
+      <div class="k split">${th("mail")}<div class="rt"><div class="r1">${tile(APPS[1], "sm")}<div class="tx"><div class="n">Gmail</div><div class="s">Inbox (3)</div></div><span class="tm">on HDMI-1</span></div><div class="s" style="font-size:12px;color:var(--muted)">Visible on the other monitor · place 2</div></div></div>
+      <div class="k"><div class="r1"><div class="tile" style="--c:#e8a33d">${I.dl}</div><div class="tx"><div class="n">archlinux-2026.12.01-x86_64.iso</div><div class="s">1.2 of 1.9 GB · 3 min left</div></div><span class="tm">64 %</span></div><div class="bar"><span style="width:64%"></span></div></div>
+      <div class="k"><div class="mus">${art(64)}<div><div class="kind">playing · Spotify</div><div style="font-size:15px;margin-top:2px">Nightcall</div><div class="s">Kavinsky · OutRun · 2:41 / 4:18</div></div><div class="ctl"><span>${I.prev}</span><span class="pp">${I.pause}</span><span>${I.next}</span></div></div></div>
+    </div>
+    <div class="col"><div class="ch"><h3>Quiet</h3><span class="c">5</span><span class="h">hidden, done</span></div>
+      ${q(APPS[2], 2, "14 min")}${q(APPS[3], 3, "21 min")}${q(APPS[4], 4, "38 min")}${q(APPS[5], 5, "1 h")}${q(APPS[6], 6, "2 h")}
+      <div class="sub">Done today</div>
+      <div class="q"><div class="tile sm" style="--c:#86b46f">${I.check}</div><div class="tx"><span class="n">b199 step 4b</span><span class="s ell">3 commits · 16:40</span></div></div>
+      <div class="q hide-s"><div class="tile sm" style="--c:#86b46f">${I.check}</div><div class="tx"><span class="n">GitHub CI</span><span class="s ell">all jobs passed · 20:09</span></div></div>
+      <div class="sub">System</div>
+      <div class="tg"><span class="pill"><i>${I.dnd}</i>Do not disturb</span><span class="pill"><i>${I.awake}</i>Stay awake</span><span class="pill warn"><i>${I.night}</i>Night light</span></div>
+      <div class="sys"><div class="pw"><i>${I.lock}</i>Lock</div><div class="pw"><i>${I.out}</i>Log out</div><div class="pw"><i>${I.rst}</i>Restart</div><div class="pw"><i>${I.pow}</i>Shut down</div></div>
+    </div>
+  </div></div>`;
+}
+
+/* ---------- V5 Brief ---------- */
+function v5() {
+  return `<div class="v5"><div class="main">
+  <div class="mast">Saturday · 19 December 2026 · week 51</div>
+  <h1>Good evening<em>.</em></h1>
+  <div class="p"><a class="w">b196-lanes</a> is waiting for you: it wants to edit <code>lanes/card.rs</code>.
+  <a>b187-docs</a> has been at work for 12 minutes and is running the tests.
+  Since you were last here, <a>3 notifications</a> came in; the newest says GitHub CI passed.
+  <a>Spotify</a> plays <i>Nightcall</i> by Kavinsky, and the <a>Arch ISO</a> is 64 % down.
+  Later: the NAS backup at 21:30.</div>
+  <div class="act"><span class="btn pri">Allow the edit</span><span class="btn">Show the diff</span><span class="btn">Deny</span><span class="h">Enter allows · Tab next link</span></div>
+  <div class="ask"><span class="ch">›</span><span class="ph"><span class="caret"></span>What next?</span><span class="r">${keys("F1 keys")}<span class="g" style="font-size:18px;color:var(--faint);margin-left:6px">${I.mic}</span></span></div>
+  <div class="hints"><span><code>=</code>calculate</span><span><code>&gt;</code>shell</span><span><code>&lt;</code>ask</span><span><code>agent:</code>delegate</span><span><code>+</code>note</span></div>
+  </div>
+  <div class="side">
+    <div class="ix"><div class="hd"><span>Index</span><span>Super 1–9</span></div>
+      ${APPS.map((a, i) => `<div class="it"><span class="no">0${i + 1}</span><span class="n ell">${a.n}<small>${a.s}</small></span><span class="w${a.w ? " on" : ""}">${a.w ? a.w : a.used}</span></div>`).join("")}
+      ${LANES.map((l, i) => `<div class="it ag"><span class="no">A${i + 1}</span><span class="n ell">${l.n}<small>${l.need ? "needs you" : "working"}</small></span><span class="w">${l.t}</span></div>`).join("")}
+    </div>
+    <div class="ix disp"><div class="hd"><span>Dispatches</span><span>3 new</span></div>
+      ${NOTES.map(n => `<div class="it"><span class="tm">${n.tm}</span><span class="n">${n.h}<small>${n.b}</small></span></div>`).join("")}</div>
+    <div class="colo"><a>Lock</a><a>Log out</a><a>Restart</a><a>Shut down</a><br><a>Do not disturb: off</a><a class="on">Night light: on</a><a>Stay awake: off</a></div>
+  </div></div>`;
+}
+
+/* ---------- V6 Agents first ---------- */
+function v6() {
+  const L0 = LANES[0], L1 = LANES[1];
+  return `<div class="v6">
+  <div class="search"><i>${I.search}</i><span><span class="caret"></span>Search, or give work away with <code>agent:</code> …</span><span class="r">${keys("F1 keys")}</span></div>
+  <div class="rail">
+    <div class="sum" style="height:50px;padding:0 6px"><span class="dot warn"></span><b>1 waiting</b><span class="dot"></span><b>1 working</b><span style="margin-left:auto">2 done today</span></div>
+    <div><div class="lbl">Apps<span class="r">${APPS.length}</span></div>
+      ${APPS.map((a, i) => `<div class="ra"><span class="no">${i + 1}</span>${th(a.k)}${tile(a, "sm")}<div class="tx"><div class="n ell">${a.n}</div><div class="s ell">${a.w ? "on " + a.w : a.s}</div></div></div>`).join("")}</div>
+    <div><div class="lbl">Notifications<span class="r">3</span></div>
+      ${NOTES.map(n => `<div class="nt"><div class="tile xs" style="--c:${n.c}">${n.g}</div><div class="tx"><div>${n.h}</div><div class="b ell">${n.b}</div></div><span class="tm">${n.tm}</span></div>`).join("")}</div>
+    <div class="mus">${art(42)}<div style="flex:1;min-width:0"><div>Nightcall</div><div style="color:var(--muted);font-size:12px">Kavinsky</div></div><span class="g" style="color:var(--accent);font-size:15px">${I.pause}</span></div>
+    <div class="sys"><span class="ib">${I.dnd}</span><span class="ib">${I.awake}</span><span class="ib on">${I.night}</span><span class="ib">${I.lock}</span><span class="ib">${I.out}</span><span class="ib">${I.rst}</span><span class="ib">${I.pow}</span></div>
+  </div>
+  <div class="lanes">
+    <div class="ln need"><div class="hd"><span class="dot warn"></span><span class="n">${L0.n}</span><span class="br">${L0.br}</span><span class="st">needs you · ${L0.t}</span><span class="r"><span class="ib">${I.pause}</span><span class="ib">${I.stop}</span><span class="ib">${I.arrow}</span></span></div>
+      <div class="mon">${th(L0.k)}<span class="tag">test monitor · 1920×1080 · live</span></div>
+      <div class="task">${L0.task}<small>Plan 3 of 5 · 2 commits on lane/b196 · tests green</small></div>
+      <div class="bot"><div class="apv"><div class="t"><span class="g">${I.warn}</span>Wants to edit <code>${L0.file}</code></div>
+        <div class="diff"><span class="c">@@ fn draw_card @@</span>
+<span class="d">-    let thumb = None;</span>
+<span class="a">+    let thumb = self.monitors.last_frame(lane.monitor);</span>
+<span class="a">+    card.set_thumbnail(thumb, Fit::Cover);</span></div>
+        <div class="bb"><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span><span class="h">A · Shift+A · D</span></div></div>
+        <div class="log">  Read crates/luneod/src/lanes/card.rs
+  Grep "last_frame" crates/luneod  <b>4 hits</b>
+  Bash cargo build --release  <b>ok</b>
+  Read crates/wm/src/stage.rs:410-470
+  Edit crates/luneod/src/lanes/mod.rs  <b>ok</b>
+  Bash cargo test --release -p luneod lanes  <b>48 passed</b>
+  Read crates/luneod/src/lanes/card.rs:120-188
+  Grep "set_thumbnail" crates  <b>2 hits</b>
+  Edit crates/luneod/src/lanes/card.rs  <span style="color:var(--warn)">waiting for you</span></div></div></div>
+    <div class="ln"><div class="hd"><span class="dot"></span><span class="n">${L1.n}</span><span class="br">${L1.br}</span><span class="st">working · ${L1.t}</span><span class="r"><span class="ib">${I.pause}</span><span class="ib">${I.stop}</span><span class="ib">${I.arrow}</span></span></div>
+      <div class="mon">${th(L1.k)}<span class="tag">kitty · lane/b187</span></div>
+      <div class="task">${L1.task}<small>Plan 3 of 4 · 14 files touched</small></div>
+      <div class="bot"><div class="steps"><div class="dn"><i>${I.check}</i>Collect old wording (workspace, card, panel)</div><div class="dn"><i>${I.check}</i>Rewrite docs/ and the MCP hints</div><div class="cur"><i>${I.circ}</i>cargo test --release -p luneod</div><div><i>${I.circo}</i>Commit on lane/b187</div></div>
+        <div class="log">  test lanes::card::approval_buttons ... <b>ok</b>
+  test chrome::tabs::group_stays ... <b>ok</b>
+  test notes::app::unfold_three ... <b>ok</b></div></div></div>
+    <div class="new"><i>${I.plus}</i>New lane<code>agent: …</code><span style="font-size:12px;color:var(--faint)">gets its own test monitor</span>
+      <div class="done"><b>${I.check}</b>b199 step 4b · 16:40<br><b>${I.check}</b>b199 step 4a · 12:20</div></div>
+  </div></div>`;
+}
+
+
+/* ---------- 7–9: Brief mixed with Bühne and Triage ---------- */
+const DIFF = `<div class="ed-diff"><span class="c">@@ fn draw_card @@</span>
+<span class="d">-    let thumb = None;</span>
+<span class="a">+    let thumb = self.monitors.last_frame(lane.monitor);</span>
+<span class="a">+    card.set_thumbnail(thumb, Fit::Cover);</span></div>`;
+const edAsk = (ph = "What next?") => `<div class="ed-ask"><span class="ch">›</span><span class="ph"><span class="caret"></span>${ph}</span><span class="r">${keys("F1 keys")}<span class="g" style="font-size:18px;color:var(--faint);margin-left:6px">${I.mic}</span></span></div>`;
+const edColo = () => `<div class="ed-colo"><a>Lock</a><a>Log out</a><a>Restart</a><a>Shut down</a><br><a>Do not disturb: off</a><a class="on">Night light: on</a><a>Stay awake: off</a></div>`;
+const edPic = (k, no, name, sub, where, cls = "") => `<div class="ed-pic ${cls}">${th(k)}<div class="cap"><span class="no">${no}</span><span class="ell">${name} <small>${sub}</small></span>${where ? `<span class="w${where.on ? " on" : ""}">${where.t}</span>` : ""}</div></div>`;
+const appPic = (a, i) => edPic(a.k, String(i + 1).padStart(2, "0"), a.n, a.s, { t: a.w || a.used, on: !!a.w });
+
+function v7() {
+  const pics = [edPic("guest", "A1", "b196-lanes", "wants to edit lanes/card.rs", { t: "waiting 4 min", on: true }, "need"),
+    edPic("cargo", "A2", "b187-docs", "running the tests", { t: "12 min" }), ...APPS.slice(0, 7).map(appPic)];
+  return `<div class="v7"><div class="lead">
+  <div class="ed-mast">Saturday · 19 December 2026 · week 51</div>
+  <h1>Good evening<em>.</em></h1>
+  <div class="ed-p"><a class="w">b196-lanes</a> is waiting for you: it wants to edit <code>lanes/card.rs</code>.
+  <a>b187-docs</a> is running the tests. <a>3 notifications</a> came in; GitHub CI passed.
+  <a>Spotify</a> plays <i>Nightcall</i>, the <a>Arch ISO</a> is 64 % down. Later: the NAS backup at 21:30.</div>
+  <div class="act"><span class="btn pri">Allow the edit</span><span class="btn">Show the diff</span><span class="btn">Deny</span><span class="h">Enter allows · Tab next link · 1–9 open a picture</span></div>
+  </div>
+  <div class="side">
+    <div class="disp"><div class="ed-sec"><span>Dispatches</span><span class="r">3 new</span></div>
+      ${NOTES.map(n => `<div class="it"><span class="tm">${n.tm}</span><span class="n">${n.h}<small>${n.b}</small></span></div>`).join("")}</div>
+    <div class="disp"><div class="ed-sec"><span>Tonight</span></div>
+      <div class="it"><span class="tm">21:00</span><span class="n">Parcel window ends<small>DHL</small></span></div>
+      <div class="it"><span class="tm">21:30</span><span class="n">NAS backup<small>calendar</small></span></div></div>
+    <div style="margin-top:auto">${edColo()}</div>
+  </div>
+  <div class="stage"><div class="ed-sec"><span>On stage</span><span class="r">2 agents · 7 apps · Super 1–9</span></div>
+    <div class="sheet">${pics.join("")}</div>
+    ${edAsk()}
+  </div></div>`;
+}
+
+function v8() {
+  return `<div class="v8">
+  <div class="ed-mast">Saturday · 19 December 2026 · week 51 · <b>1 needs you</b></div>
+  <div class="hd"><h1>Good evening<em>.</em></h1><div class="sum">One thing needs you, <b>two are under way</b>, everything else is quiet.</div></div>
+  <div class="cols">
+    <div class="col">
+      <div class="ed-sec hot"><span>Needs you</span><span class="r">oldest first</span></div>
+      <div class="story"><div class="by">agent · approval · 4 min ago</div>
+        <h2><em>b196-lanes</em> wants to edit <span style="font-family:var(--mono);font-size:.7em">lanes/card.rs</span></h2>
+        <div class="ed-p">It has the thumbnail drawn; the card still shows none. The change is three lines:</div>
+        <div style="margin-top:10px">${DIFF}</div>
+        <div class="bb"><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span><span class="btn ghost">Look first</span><span class="h">Enter · Shift+Enter · D</span></div></div>
+      <div class="brief"><div class="by" style="font:11.5px var(--mono);color:var(--faint);letter-spacing:.08em;text-transform:uppercase">security · 19:42</div><div class="t">A new device joined your tailnet <small>Tailscale</small></div></div>
+      <div class="brief hide-s"><div class="by" style="font:11.5px var(--mono);color:var(--faint);letter-spacing:.08em;text-transform:uppercase">mail · 20:09</div><div class="t">Gmail has 3 unread <small>Tailscale, GitHub, DHL</small></div></div>
+    </div>
+    <div class="col">
+      <div class="ed-sec"><span>Under way</span><span class="r">live</span></div>
+      <div class="run">${th("cargo")}<div><div class="t">b187-docs</div><div class="s">Sweeping the docs for B-199 wording; now running <code>cargo test</code>.</div><div class="m"><span class="dot"></span>12 min · test monitor 2</div></div></div>
+      <div class="run">${th("term")}<div><div class="t">luneo <span style="color:var(--muted);font-size:13px">kitty · claude</span></div><div class="s">Writing start page mockups. Last used 2 minutes ago.</div><div class="m">01 · on DP-2</div></div></div>
+      <div class="run hide-s">${th("files")}<div><div class="t">Arch ISO</div><div class="s">1.2 of 1.9 GB, three minutes left.</div><div class="bar" style="margin-top:10px"><span style="width:64%"></span></div></div></div>
+      <div class="run" style="border:0">${art(120)}<div><div class="t">Nightcall</div><div class="s">Kavinsky · OutRun · 2:41 of 4:18</div><div class="m"><span>${I.prev}</span><span style="color:var(--accent)">${I.pause}</span><span>${I.next}</span></div></div></div>
+    </div>
+    <div class="col">
+      <div class="ed-sec"><span>Quiet</span><span class="r">Super 1–9</span></div>
+      <div class="ix">${APPS.slice(1).map((a, i) => `<div class="it"><span class="no">0${i + 2}</span><span class="n ell">${a.n}<small>${a.s}</small></span><span class="w">${a.w || a.used}</span></div>`).join("")}</div>
+      <div class="ed-sec hide-s" style="margin-top:8px"><span>Done today</span></div>
+      <div class="ix hide-s"><div class="it"><span class="no" style="color:var(--ok)">${I.check}</span><span class="n">b199 step 4b<small>3 commits</small></span><span class="w">16:40</span></div>
+        <div class="it"><span class="no" style="color:var(--ok)">${I.check}</span><span class="n">GitHub CI<small>all jobs passed</small></span><span class="w">20:09</span></div></div>
+    </div>
+  </div>
+  <div class="foot">${edAsk()}${edColo()}</div></div>`;
+}
+
+function v9() {
+  const need = S !== "calm", two = S === "need2";
+  const mast = `<div class="ed-mast">Saturday · 19 December 2026 · 20:16 · ${need ? `<b>${two ? 2 : 1} need${two ? "" : "s"} you</b> · ` : ""}${two ? 1 : 2} under way · 7 open</div>`;
+  const side = `<div class="side">
+    <div><div class="ed-sec"><span>Dispatches</span><span class="r">3 new</span></div>
+      ${NOTES.map(n => `<div class="it"><span class="no" style="color:${n.c};font-family:var(--mono)">${n.g}</span><span class="n">${n.h}<small>${n.b}</small></span><span class="w">${n.tm}</span></div>`).join("")}</div>
+    <div><div class="ed-sec"><span>Quiet</span><span class="r">hidden</span></div>
+      ${APPS.slice(need ? 4 : 6).map((a, i) => `<div class="it"><span class="no">0${i + (need ? 5 : 7)}</span><span class="n">${a.n}<small>${a.s}</small></span><span class="w">${a.used}</span></div>`).join("")}</div>
+    <div class="hide-s"><div class="ed-sec"><span>Tonight</span></div>
+      <div class="it"><span class="no">21:00</span><span class="n">Parcel window ends<small>DHL</small></span><span class="w"></span></div>
+      <div class="it"><span class="no">21:30</span><span class="n">NAS backup<small>calendar</small></span><span class="w"></span></div></div>
+  </div>`;
+  const foot = `<div class="foot">${edAsk("What next?  — or agent: to give work away")}${edColo()}</div>`;
+  const b187 = edPic("cargo", "A2", "b187-docs", "running the tests", { t: "12 min" });
+  if (!need) {
+    const pics = [edPic("term", "01", "luneo", "kitty · claude · last used", { t: "DP-2", on: true }), b187, ...APPS.slice(1, 6).map((a, i) => appPic(a, i + 1))];
+    return `<div class="v9 calm">${mast}
+  <div class="lead"><h1>Good evening<em>.</em></h1>
+    <div class="ed-p">Nothing needs you. <a>b187-docs</a> has been testing for 12 minutes. The <a>Arch ISO</a> is 64 % down, three minutes left; the NAS backup runs at 21:30.</div></div>
+  <div class="stage"><div class="ed-sec"><span>On stage</span><span class="r">1 agent · 7 apps · Super 1–9 · Tab dual</span></div>
+    <div class="sheet">${pics.join("")}</div></div>
+  ${side}${foot}</div>`;
+  }
+  const strip = (two ? APPS.slice(0, 5).map(appPic) : [b187, ...APPS.slice(0, 4).map(appPic)]);
+  const queue = two ? `<div class="queue"><span class="dot warn"></span><span class="t"><b>+1 waiting</b> · <a>b187-docs</a> asks to run <code>cargo publish --dry-run</code></span><span class="r">${keys("Tab")} next · arrived 1 min ago</span></div>` : "";
+  return `<div class="v9">${mast}
+  <div class="lead"><div class="tx">
+    <div class="kick"><span class="dot warn"></span>Needs you · 4 min</div>
+    <h1><em>b196-lanes</em> wants to edit the lane card.</h1>
+    <div class="ed-p hide-n">The change to <code>lanes/card.rs</code> shows the picture the card already draws. Also: the <a>Arch ISO</a> is 64 % down.</div>
+    ${DIFF}
+    <div class="bb"><span class="btn pri">Allow</span><span class="btn">Always</span><span class="btn">Deny</span><span class="btn ghost">Take over</span><span class="h">Enter · Shift+Enter · D</span></div>
+    ${queue}
+  </div>
+  ${edPic("guest", "A1", "test monitor of b196-lanes", "live", { t: "click to take over", on: true }, "need")}</div>
+  <div class="strip"><div class="ed-sec"><span>Under way &amp; open</span><span class="r">Super 1–9 · Tab dual</span></div>
+    <div class="row">${strip.join("")}</div></div>
+  ${side}${foot}</div>`;
+}
+
+const VARIANTS = {
+  1: { f: v1, t: "1 Fokus", sub: "Die Startseite ist die Palette im Ruhezustand",
+    idea: "Suche dominiert, alles andere ist eine Trefferliste ohne Suchbegriff: „Braucht dich“ (Agent-Freigabe, Benachrichtigungen) und „Weitermachen“ (Apps nach letzter Nutzung, mit Platz-Taste). Unten eine leise Fußzeile mit Musik, Schaltern und Power. Viel ruhige Fläche.",
+    better: "Pfeiltasten + Enter funktionieren sofort, ohne Fokuswechsel zwischen Kacheln und Kasten. Keine leeren Kästen oder graue Vorschaubilder mehr. Freigaben sind eine Zeile mit Allow/Deny statt eine Karte irgendwo.",
+    cost: "Keine Live-Vorschaubilder: wer sich Apps über ihr Aussehen merkt, verliert das. Auf dem Ultrawide bleibt bewusst sehr viel Fläche leer." },
+  2: { f: v2, t: "2 Heute", sub: "Ein Tagesstrahl mit allem darauf",
+    idea: "Oben Datum und Suche, darunter ein Zeitstrahl 08–24 Uhr mit Spuren: Kalender, Agenten-Läufe (fertig, läuft, wartet), App-Nutzung, eingegangene Benachrichtigungen; die Jetzt-Linie bei 20:16. Darunter drei Spalten: Jetzt · Läuft · Heute Abend.",
+    better: "Beantwortet „was ist heute passiert und was kommt noch“ auf einen Blick. Agenten bekommen Zeit: man sieht, wie lange einer schon wartet. Der Tagescockpit-Gedanke aus SPEC wird wirklich ein Tag.",
+    cost: "Braucht eine Kalenderquelle (gibt es noch nicht) und App-Nutzungszeiten. Am dichtesten von allen; an 2400×900 wird es eng." },
+  3: { f: v3, t: "3 Bühne", sub: "Mission Control: alles Laufende als Bento-Raster",
+    idea: "Ein festes Raster füllt die ganze Fläche: zuletzt genutzte App groß, Agenten breit mit ihrem Testmonitor, Download und „Neu“ als eigene Kacheln. Große Platznummern 1–9. Benachrichtigungen, Musik und System wandern in eine flache Leiste unten.",
+    better: "Räumliches Gedächtnis: jede App sieht aus wie sie selbst und steht an festem Ort. Keine leere rechte Hälfte wie heute; der Platz ist genutzt.",
+    cost: "Bei vielen Apps müssen Kacheln schrumpfen oder blättern. Vorschaubilder kosten GPU-Speicher (2–8 MB je App, T5). Suche ist kleiner als heute." },
+  4: { f: v4, t: "4 Triage", sub: "Nach Aufmerksamkeit sortiert, nicht nach Art",
+    idea: "Drei Spalten: Braucht dich · Läuft · Ruhig. Jede Sache (Agent, Benachrichtigung, App, Download, Musik) landet als Karte dort, wo sie Aufmerksamkeit braucht. Freigaben mit Diff direkt in der Karte. Versteckte Apps und Erledigtes sind kompakte Zeilen.",
+    better: "Links steht immer genau das, was jetzt zu tun ist; ist die Spalte leer, ist alles gut. Agenten, Mails und Downloads konkurrieren nicht mehr in getrennten Kästen.",
+    cost: "Dinge wandern zwischen Spalten, wenn sich ihr Zustand ändert (weniger feste Orte). Braucht klare Regeln, was „braucht dich“ ist." },
+  5: { f: v5, t: "5 Brief", sub: "Editorial: der Zustand als kurzer Text",
+    idea: "Große ruhige Typografie. Eine Überschrift und ein Absatz fassen zusammen, was los ist; jedes Wort in Orange-Unterstreichung ist ein Link (Tab springt). Darunter eine randlose Eingabe „What next?“. Rechts ein Register aller Apps mit Nummern wie ein Inhaltsverzeichnis.",
+    better: "Sehr ruhig und eigenständig, sieht nicht aus wie ein Dashboard. Lesbar aus Distanz; der Absatz priorisiert von selbst (Wartendes zuerst).",
+    cost: "Text muss gut generiert werden (Vorlagen, kein AI nötig, aber Sonderfälle). Bei vielen Ereignissen wird der Absatz lang. Wenig zum Klicken auf einen Blick." },
+  6: { f: v6, t: "6 Agenten zuerst", sub: "Die Spuren sind die Bühne, Apps gehen an den Rand",
+    idea: "Jede Agenten-Spur ist eine hohe Spalte: Kopf mit Zustand und Steuerung, großer Live-Testmonitor, Aufgabe, Plan-Schritte, Log, Freigabe mit Diff und Tasten (A / Shift+A / D). Daneben „Neue Spur“ mit agent:. Apps, Benachrichtigungen, Musik und System in einer schmalen Schiene rechts.",
+    better: "Für Tage, an denen Agenten arbeiten, ist das die Leitstelle: sehen, was sie tun, und freigeben, ohne die Lane-App zu öffnen.",
+    cost: "Ohne laufende Agenten ist die Bühne leer (bräuchte einen Rückfall, z. B. Variante 1). Apps doppeln sich mit der App-Liste links." },
+  7: { f: v7, t: "7 Brief · Bühne", sub: "Der Brief oben, darunter die Bühne als Kontaktbogen",
+    idea: "Oben der Brief: Datum, „Good evening.“, ein Absatz mit Links, die Freigabe-Knöpfe. Darunter „On stage“: alle Agenten und Apps als Bilder mit großen, dünnen Nummern (A1, 01, 02 …) wie ein Kontaktbogen; der wartende Agent groß und orange. Ganz unten die Eingabe. Rechts Dispatches, Heute Abend und das Kolophon (Power, Schalter).",
+    better: "Behält die Ruhe und Typografie des Briefs, gibt aber das räumliche Gedächtnis der Bühne zurück: man erkennt Apps am Bild und an der Nummer, die auch die Super-Taste ist.",
+    cost: "Vorschaubilder kosten GPU-Speicher wie bei der Bühne. Der Absatz und die Bilder sagen teils dasselbe zweimal." },
+  8: { f: v8, t: "8 Brief · Triage", sub: "Titelseite in drei Spalten: Braucht dich · Unterwegs · Ruhig",
+    idea: "Typografie des Briefs, Ordnung der Triage. Eine Zeile fasst zusammen („One thing needs you, two are under way …“). Die linke Spalte ist der Aufmacher: die Freigabe als kleine Meldung mit Überschrift, Satz, Diff und Knöpfen; darunter kurze Meldungen. Mitte laufende Dinge mit kleinem Bild und einem Satz. Rechts ein ruhiges Register mit Nummern, „Done today“.",
+    better: "Links steht immer, was zu tun ist, aber als lesbarer Text statt als Kartenstapel. Ist „Needs you“ leer, rückt die Überschrift auf „Nothing needs you.“ und die Seite wird noch ruhiger.",
+    cost: "Sätze pro Ding müssen aus Vorlagen kommen. Drei Spalten auf 1920 werden schmal (Zusammenfassung fällt weg)." },
+  9: { f: v9, t: "9 Titelseite", sub: "Aufmacher, Bildleiste, Register – mit ruhigem Zustand (Taste S)",
+    idea: "Wartet etwas, ist es der Aufmacher: Überschrift, ein kurzer Satz, Diff, Knöpfe, daneben groß der Live-Testmonitor (Klick übernimmt). Darunter die Bildleiste mit Nummern für Laufendes. Wartet nichts (ruhig), wird es der Brief: „Good evening.“ und ein Satz, darunter die Bühne groß als Kontaktbogen. Rechts immer das Register: Dispatches, Ruhiges, Heute Abend.",
+    better: "Die Überschrift springt nicht: Kommt eine zweite Freigabe, erscheint sie als Zeile „+1 waiting“ unter den Knöpfen (Tab wechselt), der Aufmacher bleibt. Der Absatz nennt nur, was kein Bild hat (Download, Termine), nicht doppelt.",
+    cost: "Bilder nur für die ersten 5–6 Apps (GPU-Speicher 2–8 MB je App); Lanes haben ihre schon. Regeln: der Älteste wartende ist Aufmacher; die zuletzt genutzte App ist das große Bild im ruhigen Zustand." },
+};
+
+function fitThumbs(root) {
+  root.querySelectorAll(".th").forEach(t => {
+    const w = t.clientWidth, h = t.clientHeight, fv = t.firstElementChild;
+    if (!w || !h || !fv) return;
+    fv.style.transform = `scale(${Math.max(w / 1440, h / 900)})`;
+  });
+}
+function render() {
+  const [W, H] = MON[M];
+  const sc = document.getElementById("screen"), vp = document.getElementById("vp");
+  sc.style.width = W + "px"; sc.style.height = H + "px";
+  sc.innerHTML = frame() + `<div class="area">${VARIANTS[V].f()}</div>`;
+  fitThumbs(sc);
+  if (!SHOT) {
+    const s = Z === "1" ? 1 : Math.min(1, (document.body.clientWidth - 40) / W);
+    sc.style.transform = `scale(${s})`; vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+    const v = VARIANTS[V];
+    document.getElementById("cap").innerHTML = `<h2>${v.t}<small>${v.sub}</small></h2><div><b>Idee</b>${v.idea}</div><div><b>Besser als heute</b>${v.better}</div><div><b>Preis</b>${v.cost}</div>`;
+    document.querySelectorAll("header button").forEach(b => {
+      const d = b.dataset; b.classList.toggle("on", d.v === V || d.m === M || d.z === Z || d.s === S);
+    });
+    history.replaceState(null, "", `?v=${V}&m=${M}&s=${S}`);
+  }
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  const d = b.dataset; if (d.s) { S = d.s; V = "9"; } if (d.v) V = d.v; if (d.m) M = d.m; if (d.z) Z = d.z; render();
+});
+addEventListener("keydown", e => {
+  if (e.key >= "1" && e.key <= "9") { V = e.key; render(); }
+  if (e.key === "m") { const k = Object.keys(MON); M = k[(k.indexOf(M) + 1) % k.length]; render(); }
+  if (e.key === "s") { const k = ["calm", "need1", "need2"]; S = k[(k.indexOf(S) + 1) % 3]; V = "9"; render(); }
+  if (e.key === "z") { Z = Z === "fit" ? "1" : "fit"; render(); }
+});
+addEventListener("resize", render);
+document.fonts.ready.then(render);
+render();
+</script>
+</body>
+</html>
