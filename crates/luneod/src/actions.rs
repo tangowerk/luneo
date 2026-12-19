@@ -472,16 +472,23 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "window.folder",
         class: Class::Reversible,
-        summary: "The folder a window's header shows (its notes, git), picked by hand: dir a path (~/…; inside a git checkout its root), empty: found by luneo again (agent, terminal, title, open files)",
+        summary: "Set the folder a window's header shows (notes, git): dir a path (~/…; in a git checkout its root), empty: found automatically again",
         schema: schema::<WindowFolderParams>,
         run: window_folder,
     },
     Def {
         name: "window.move",
         class: Class::Reversible,
-        summary: "Move a window to a workspace (by id, name or folder: a folder without one takes the lowest free workspace of the focused monitor) without following it",
+        summary: "Move a window to a workspace (id, name or folder) or a monitor without following it",
         schema: schema::<WindowMoveParams>,
         run: window_move,
+    },
+    Def {
+        name: "window.grow",
+        class: Class::Reversible,
+        summary: "Resize a tiled window's tile by width, height px (negative: smaller) through a divider it shares",
+        schema: schema::<WindowGrowParams>,
+        run: window_grow,
     },
     Def {
         name: "window.swap",
@@ -927,6 +934,7 @@ const GUEST_SAFE: &[&str] = &[
     "window.move",
     "window.folder",
     "window.swap",
+    "window.grow",
     "window.set",
     "window.close",
     "window.minimize",
@@ -1320,7 +1328,7 @@ struct ConfigKeyParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowAddrParams {
-    /// Hyprland window address (0x…).
+    /// Window address (0x…).
     address: String,
 }
 
@@ -1329,16 +1337,25 @@ struct WindowAddrParams {
 struct WindowMoveParams {
     /// Window address (0x…).
     address: String,
-    /// Workspace: its id (desktop_state shows it), monitor and number ("DP-2 3"), its name, or a
-    /// folder ("~/projects/x": that folder's workspace, the lowest free one when none has it);
-    /// default the focused monitor's.
+    /// Workspace: id, monitor and number ("DP-2 3"), name, or folder ("~/projects/x": its
+    /// workspace, else the lowest free one); default the focused monitor's.
     workspace: Option<String>,
+    /// Instead of workspace: a monitor (name, or left/right/up/down).
+    monitor: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WindowGrowParams {
+    address: Option<String>,
+    width: Option<i64>,
+    height: Option<i64>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowSwapParams {
-    /// Hyprland window address (0x…); default: the active window.
+    /// Window address (0x…); default: the active window.
     address: Option<String>,
     /// The other window's address.
     with: Option<String>,
@@ -1349,7 +1366,7 @@ struct WindowSwapParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowSetParams {
-    /// Hyprland window address (0x…); default: the active window.
+    /// Window address (0x…); default: the active window.
     address: Option<String>,
     /// Left edge in global logical pixels (desktop_state lists monitor positions).
     x: Option<i64>,
@@ -1361,8 +1378,10 @@ struct WindowSetParams {
     height: Option<i64>,
     /// true: floating, false: back into the tiling layout.
     floating: Option<bool>,
-    /// off, maximized (keeps bars and gaps) or fullscreen.
+    /// off, maximized, fullscreen, or pseudo (app fullscreen in its tile).
     fullscreen: Option<String>,
+    /// Show or hide its header.
+    header: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1829,7 +1848,7 @@ struct WorkspaceParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WindowParams {
-    /// Hyprland window address (0x…); default: the active window.
+    /// Window address (0x…); default: the active window.
     address: Option<String>,
 }
 
@@ -2786,6 +2805,15 @@ fn folder_name(dir: &str) -> Result<String, Error> {
 }
 
 /// A workspace as people know it: its folder's name, else its key on its monitor.
+/// [`ws_shown`] with its monitor ("LUNEO-2 1").
+fn ws_on(st: &crate::wmc::State, id: u32) -> String {
+    match st.workspaces.iter().find(|w| w.id == id) {
+        Some(w) if w.name.is_empty() => format!("{} {}", w.output, w.slot),
+        Some(w) => format!("{} on {}", ws_shown(st, id), w.output),
+        None => ws_shown(st, id),
+    }
+}
+
 fn ws_shown(st: &crate::wmc::State, id: u32) -> String {
     let w = st.workspaces.iter().find(|w| w.id == id);
     let name = w.map(|w| crate::wsdir::label(&w.name)).unwrap_or_default();
@@ -3096,6 +3124,28 @@ fn window_move(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         Id(u32),
         Name(String),
     }
+    if p.monitor.is_some() && p.workspace.is_some() {
+        return Err(Error::new(code::INVALID_PARAMS, "give workspace or monitor, not both"));
+    }
+    if let Some(m) = p.monitor.as_deref().map(str::trim) {
+        let here = st.workspaces.iter().find(|x| x.id == from).map(|x| x.output.clone()).unwrap_or_default();
+        let to = match st.workspaces.iter().find(|x| x.output == m && x.shown) {
+            Some(x) => Some(x.id),
+            None => crate::wmc::neighbour_ws(app, &here, m),
+        };
+        let to = to.ok_or_else(|| failed(format!("no monitor {m:?} (a name from desktop_state, or left, right, up, down of {here})")))?;
+        let st = &app.core.wm;
+        let changed = to != from;
+        if !dry && changed && let Some(wm) = &st.wm {
+            wm.move_window_to(id, to, 0);
+        }
+        return Ok(Outcome {
+            effect: format!("move {}: {} → {}", wm_label(app, id), ws_on(st, from), ws_on(st, to)),
+            inverse: changed.then(|| call("window.move", json!({ "address": format!("0x{id:x}"), "workspace": from.to_string() }))),
+            key: Some(format!("window.move:0x{id:x}")),
+            state: Json::Null,
+        });
+    }
     let target = match p.workspace {
         None => To::Id(st.focus.1),
         Some(w) => match crate::wmc::ws_by(st, w.trim()) {
@@ -3172,6 +3222,38 @@ fn wm_swap(app: &mut App, p: WindowSwapParams, dry: bool) -> Result<Outcome, Err
     })
 }
 
+fn window_grow(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowGrowParams = params(p)?;
+    let st = &app.core.wm;
+    let wm = st.wm.clone().ok_or_else(|| Error::new(code::UNAVAILABLE, "luneo-wm is not connected"))?;
+    if wayland_client::Proxy::version(&wm) < 27 {
+        return Err(failed("this luneo-wm can't size tiles (needs luneo_wm_v1 v27: luneo restart-wm)"));
+    }
+    let id = match &p.address {
+        Some(a) => wm_id(app, a)?,
+        None => Some(st.focus.0).filter(|f| *f != 0).ok_or_else(|| failed("no active window"))?,
+    };
+    let w = st.windows.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed("window gone"))?;
+    if w.floating || w.workspace == 0 {
+        return Err(failed("the window floats: window.set gives it a size"));
+    }
+    let (dw, dh) = (p.width.unwrap_or(0) as i32, p.height.unwrap_or(0) as i32);
+    if dw == 0 && dh == 0 {
+        return Err(Error::new(code::INVALID_PARAMS, "give width and/or height (px, negative: smaller)"));
+    }
+    if !dry {
+        wm.grow_window(id, dw, dh);
+        app.flush_wayland();
+    }
+    let addr = format!("0x{id:x}");
+    Ok(Outcome {
+        effect: format!("{} {dw:+} x {dh:+} px (was {}x{}; an edge without a neighbour stays)", wm_label(app, id), w.place.2, w.place.3),
+        inverse: Some(call("window.grow", json!({ "address": addr, "width": -dw, "height": -dh }))),
+        key: None,
+        state: Json::Null,
+    })
+}
+
 fn window_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WindowSetParams = params(p)?;
     wm_window_set(app, p, dry)
@@ -3195,11 +3277,19 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     };
     let w = st.windows.iter().find(|w| w.id == id).cloned().ok_or_else(|| failed("window gone"))?;
     let addr = format!("0x{id:x}");
-    let old_fs = if w.fullscreen { "fullscreen" } else if w.maximized { "maximized" } else { "off" };
+    let old_fs = if w.fullscreen {
+        "fullscreen"
+    } else if w.maximized {
+        "maximized"
+    } else if w.pseudo {
+        "pseudo"
+    } else {
+        "off"
+    };
     let want_fs = match p.fullscreen.as_deref() {
         None => None,
-        Some(m @ ("off" | "maximized" | "fullscreen")) => Some(m),
-        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("fullscreen {m:?}: off, maximized or fullscreen"))),
+        Some(m @ ("off" | "maximized" | "fullscreen" | "pseudo")) => Some(m),
+        Some(m) => return Err(Error::new(code::INVALID_PARAMS, format!("fullscreen {m:?}: off, maximized, fullscreen or pseudo"))),
     };
     if [p.width, p.height].iter().flatten().any(|v| *v < 20) {
         return Err(Error::new(code::INVALID_PARAMS, "width and height must be at least 20"));
@@ -3212,7 +3302,7 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
             "the window is tiled on its workspace: only a floating window takes a position and size (add floating: true to float it)",
         ));
     }
-    if geometry && matches!(want_fs, Some("maximized" | "fullscreen")) {
+    if geometry && matches!(want_fs, Some("maximized" | "fullscreen" | "pseudo")) {
         return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen or maximized window"));
     }
     let float_change = p.floating.is_some_and(|f| f != w.floating);
@@ -3229,6 +3319,12 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     }
     if geometry {
         need(7, "move or size windows")?;
+    }
+    if want_fs == Some("pseudo") || (leave_fs && old_fs == "pseudo") {
+        need(21, "set pseudo fullscreen")?;
+    }
+    if p.header.is_some() {
+        need(22, "show headers on demand")?;
     }
     // Where the window is on screen now (layout coordinates) and the world point of a layout one.
     let now = crate::capture::wmlayout::client(app, &addr).filter(|c| !c.hidden);
@@ -3265,7 +3361,11 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
     if !dry {
         // Leaving fullscreen or maximized first: floating and geometry apply to the normal window.
         if leave_fs {
-            if old_fs == "fullscreen" { wm.set_fullscreen(id, 0) } else { wm.set_maximized(id, 0) }
+            match old_fs {
+                "fullscreen" => wm.set_fullscreen(id, 0),
+                "pseudo" => wm.set_pseudo_fullscreen(id, 0),
+                _ => wm.set_maximized(id, 0),
+            }
         }
         if let Some(f) = p.floating.filter(|f| *f != w.floating) {
             wm.set_floating(id, f as u32);
@@ -3277,7 +3377,11 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
         match want_fs {
             Some("fullscreen") if old_fs != "fullscreen" => wm.set_fullscreen(id, 1),
             Some("maximized") if old_fs != "maximized" => wm.set_maximized(id, 1),
+            Some("pseudo") if old_fs != "pseudo" => wm.set_pseudo_fullscreen(id, 1),
             _ => {}
+        }
+        if let Some(h) = p.header {
+            wm.show_headers(id, h as u32);
         }
         app.flush_wayland();
     }
@@ -3300,6 +3404,10 @@ fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Result<Outcome
         // Left for the floating change or geometry: said, and undone with the rest.
         parts.push("fullscreen off".into());
         changed = true;
+    }
+    if let Some(h) = p.header {
+        // On demand only: hidden again by Esc or a click elsewhere, so nothing to undo.
+        parts.push(if h { "header shown".to_string() } else { "header hidden".to_string() });
     }
     // The way back: the old floating state, its place on screen (floating only) and fullscreen mode.
     let mut back = json!({ "address": addr, "floating": w.floating, "fullscreen": old_fs });

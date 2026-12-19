@@ -549,6 +549,8 @@ fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> b
             flags.push("fullscreen".into());
         } else if w.maximized {
             flags.push("maximized".into());
+        } else if w.pseudo {
+            flags.push("pseudo fullscreen".into());
         }
         if !flags.is_empty() {
             s.push_str(&format!(" ({})", flags.join(", ")));

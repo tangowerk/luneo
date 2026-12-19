@@ -1448,6 +1448,10 @@ const MODS: [(&str, u32, u32, u32); 4] = [
     ("super", 0xffeb, 125, 64),
 ];
 
+/// luneo_wm_v1 bind modifier bits by [`mod_index`] (shift, ctrl, alt, super).
+const BIND_MODS: [u32; 4] =
+    [luneo_wmconf::binds::MOD_SHIFT, luneo_wmconf::binds::MOD_CTRL, luneo_wmconf::binds::MOD_ALT, luneo_wmconf::binds::MOD_SUPER];
+
 fn mod_index(name: &str) -> Option<usize> {
     match name.to_ascii_lowercase().as_str() {
         "shift" => Some(0),
@@ -1730,6 +1734,16 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
     if let Some(o) = app.cap.ctl.kb_to.clone() {
         send_keys(app, &seq)?;
         return Ok((format!("pressed {spec} on test monitor {o} (its window with the keyboard focus)"), After::Output(o)));
+    }
+    // One combination that is a luneo key bind (Super+2, Super+F …): it runs as if typed on the
+    // person's keyboard; the virtual keyboard would hand it to the focused app (B-194).
+    if a.window.is_none() && seq.len() == 1 && !seq[0].0.is_empty() {
+        let (mods, sym) = (&seq[0].0, seq[0].1);
+        let bits = mods.iter().fold(0, |b, m| b | BIND_MODS[*m]);
+        let code = user_keymap(app).ok().and_then(|k| k.syms.get(&sym.raw()).map(|c| c.0)).unwrap_or(0);
+        if crate::wmc::binds::bound(app, bits, sym.raw(), code) && crate::wmc::binds::test_key(app, bits, sym.raw(), code) {
+            return Ok((format!("pressed {spec}: ran luneo's key bind on it"), After::Focused));
+        }
     }
     if let Some(w) = &a.window
         && !focus_for_keys(app, w)?

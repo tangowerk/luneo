@@ -96,6 +96,7 @@ pub const GROUPS: &[Group] = &[
             ("focus", "window_focus"),
             ("move", "window_move"),
             ("swap", "window_swap"),
+            ("grow", "window_grow"),
             ("set", "window_set"),
             ("close", "window_close"),
             ("close_all", "window_close_all"),

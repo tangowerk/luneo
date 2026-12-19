@@ -196,6 +196,65 @@ desc = "Window headers: show or hide the bars of all windows"
 dsp = "window.headers"
 
 [[bind]]
+keys = "SUPER + P"
+desc = "Pseudo full screen (same as Super + Shift + F)"
+dsp = "window.fullscreen"
+args = { mode = "pseudo" }
+
+# Tile sizes (B-194): the key right of 0 (minus) and the one next to it (plus / equals).
+[[bind]]
+keys = "SUPER + code:20"
+desc = "Window narrower"
+dsp = "window.resize"
+args = { x = -80, y = 0, relative = true }
+repeating = true
+
+[[bind]]
+keys = "SUPER + code:21"
+desc = "Window wider"
+dsp = "window.resize"
+args = { x = 80, y = 0, relative = true }
+repeating = true
+
+[[bind]]
+keys = "SUPER + SHIFT + code:20"
+desc = "Window lower"
+dsp = "window.resize"
+args = { x = 0, y = -60, relative = true }
+repeating = true
+
+[[bind]]
+keys = "SUPER + SHIFT + code:21"
+desc = "Window taller"
+dsp = "window.resize"
+args = { x = 0, y = 60, relative = true }
+repeating = true
+
+[[bind]]
+keys = "SUPER + SHIFT + CTRL + LEFT"
+desc = "Move window to the monitor on the left"
+dsp = "window.move"
+args = { monitor = "l" }
+
+[[bind]]
+keys = "SUPER + SHIFT + CTRL + RIGHT"
+desc = "Move window to the monitor on the right"
+dsp = "window.move"
+args = { monitor = "r" }
+
+[[bind]]
+keys = "SUPER + SHIFT + CTRL + UP"
+desc = "Move window to the monitor above"
+dsp = "window.move"
+args = { monitor = "u" }
+
+[[bind]]
+keys = "SUPER + SHIFT + CTRL + DOWN"
+desc = "Move window to the monitor below"
+dsp = "window.move"
+args = { monitor = "d" }
+
+[[bind]]
 keys = "SUPER + LEFT"
 desc = "Focus on left window"
 dsp = "focus"

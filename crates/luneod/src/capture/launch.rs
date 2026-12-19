@@ -89,7 +89,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": WINDOW_WAIT,
-            "description": "Wait until a window matching all given criteria is open and return its address and geometry: class (exact, case-insensitive), title (regular expression), pid (the process or one of its children), new_only (ignore windows open at the time of the call). With gone: true wait until no such window is open any more (e.g. after window:close or a click on \"Don't Save\"); address names one window. timeout in seconds (default 10, at most 60).",
+            "description": "Wait until a window matching all criteria is open; returns its address and geometry: class (exact, any case), title (regex), pid (the process or a child), new_only (ignore windows open now). gone: true waits until none is open (e.g. after window:close or \"Don't Save\"); address names one window. timeout s (default 10, max 60).",
             "inputSchema": { "type": "object", "properties": {
                 "address": { "type": "string", "description": "with gone: the window that should close" },
                 "gone": { "type": "boolean" },

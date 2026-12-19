@@ -33,6 +33,10 @@ pub(super) enum Cmd {
     Dictate { hold: String, ai: bool },
     /// The focused window trades places with its neighbour in a direction (l r u d).
     Swap(String),
+    /// The focused window's tile grows by dx, dy px (grow_window, v27, B-194).
+    Grow(i32, i32),
+    /// The focused window to the monitor in a direction (l r u d), the focus along (B-194).
+    ToMonitor(String),
     /// A pointer binding luneo-wm runs itself (nothing to run here).
     Mouse,
 }
@@ -87,6 +91,15 @@ fn dsp_cmd(dsp: &str, args: Option<&toml::Value>) -> Option<Cmd> {
         "window.headers" => Cmd::Headers(2),
         "window.swap" => match s("direction") {
             Some(d @ ("l" | "r" | "u" | "d")) => Cmd::Swap(d.into()),
+            _ => return None,
+        },
+        // A key bind's relative resize (Super ± minus/plus): the tile grows or shrinks.
+        "window.resize" if arg("relative").and_then(toml::Value::as_bool) == Some(true) => {
+            let n = |k: &str| arg(k).and_then(toml::Value::as_integer).unwrap_or(0) as i32;
+            Cmd::Grow(n("x"), n("y"))
+        }
+        "window.move" => match s("monitor") {
+            Some(d @ ("l" | "r" | "u" | "d")) => Cmd::ToMonitor(d.into()),
             _ => return None,
         },
         "window.cycle_next" => {
@@ -384,6 +397,17 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
             }
         }
         Cmd::Swap(d) => wm.swap(d),
+        Cmd::Grow(dx, dy) if wm.version() >= 27 => wm.grow_window(0, dx, dy),
+        Cmd::Grow(..) => {}
+        Cmd::ToMonitor(d) => {
+            if st.focus.0 == 0 {
+                return;
+            }
+            let from = st.windows.iter().find(|w| w.id == st.focus.0).and_then(|w| st.workspaces.iter().find(|x| x.id == w.workspace));
+            if let Some(to) = from.and_then(|f| crate::wmc::neighbour_ws(app, &f.output, &d)) {
+                wm.move_window_to(st.focus.0, to, 1);
+            }
+        }
         Cmd::MoveTo(slot) => {
             if st.focus.0 == 0 {
                 return;
@@ -394,6 +418,25 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
             }
         }
     }
+}
+
+/// Whether one of luneo's key binds is on this combination (mods as bind bits; keysym compared
+/// without case, or the bind's key code). Agents' keys come from a virtual keyboard, which
+/// luneo-wm's key filter never sees (B-194): such a combination goes as test_key instead.
+pub fn bound(app: &App, mods: u32, keysym: u32, code: u32) -> bool {
+    let low = |k: u32| char::from_u32(xkbcommon::xkb::keysym_to_utf32(xkbcommon::xkb::Keysym::new(k))).map(|c| c.to_lowercase().next());
+    app.core.wm.keys.values().any(|&(m, sym, kc)| {
+        m == mods && ((sym != 0 && (sym == keysym || (low(sym).flatten().is_some() && low(sym) == low(keysym)))) || (kc != 0 && kc == code))
+    })
+}
+
+/// Runs a combination the way a key press on the person's keyboard would (luneo-wm's test_key):
+/// luneo's binds and luneo-wm's own keys.
+pub fn test_key(app: &mut App, mods: u32, keysym: u32, code: u32) -> bool {
+    let Some(wm) = app.core.wm.wm.clone() else { return false };
+    wm.test_key(mods, keysym, code);
+    app.flush_wayland();
+    true
 }
 
 #[cfg(test)]

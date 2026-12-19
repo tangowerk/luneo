@@ -19,7 +19,7 @@ use wayland_client::{Connection, Proxy, QueueHandle};
 
 use crate::app::{App, GlobalData};
 
-mod binds;
+pub mod binds;
 pub mod pointer;
 
 use binds::Cmd;
@@ -396,6 +396,37 @@ pub fn clients(app: &App) -> Vec<crate::wintypes::Client> {
 }
 
 /// Window id → luneod's address of it (`0x<id>`).
+/// The workspace shown on the monitor next to `from` in direction `dir` (l r u d, or left,
+/// right, up, down), by the monitors' places in the screen layout: the nearest one whose centre
+/// lies that way (B-194). None at the edge.
+pub fn neighbour_ws(app: &App, from: &str, dir: &str) -> Option<u32> {
+    let outs = crate::capture::user_outputs(app);
+    let me = outs.iter().find(|o| o.name == from)?;
+    let c = |o: &crate::capture::Out| (o.x + o.w / 2.0, o.y + o.h / 2.0);
+    let (mx, my) = c(me);
+    let way: (f64, f64) = match dir {
+        "l" | "left" => (-1.0, 0.0),
+        "r" | "right" => (1.0, 0.0),
+        "u" | "up" => (0.0, -1.0),
+        "d" | "down" => (0.0, 1.0),
+        _ => return None,
+    };
+    let to = outs
+        .iter()
+        .filter(|o| o.name != me.name)
+        .filter_map(|o| {
+            let (x, y) = c(o);
+            let (dx, dy) = (x - mx, y - my);
+            // Mostly that way: further along the direction than across it.
+            let along = dx * way.0 + dy * way.1;
+            let across = (dx * way.1 - dy * way.0).abs();
+            (along > 0.0 && along >= across).then_some((o, along + across))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))?
+        .0;
+    app.core.wm.workspaces.iter().find(|w| w.output == to.name && w.shown).map(|w| w.id)
+}
+
 pub fn addr(id: u32) -> String {
     format!("0x{id:x}")
 }
