@@ -78,11 +78,28 @@ pub struct Group {
     pub ws: Vec<Ws>,
 }
 
+/// An app as the start page's "Running" grid shows it (B-199 step 2), in place order.
+#[derive(Clone, Debug)]
+pub struct Run {
+    pub address: String,
+    /// Name, title / folder and glyph as the app list shows them.
+    pub name: String,
+    pub sub: String,
+    pub glyph: Option<String>,
+    /// Its place (1-based).
+    pub place: usize,
+    /// The monitor showing it (empty: hidden).
+    pub monitor: String,
+    pub focused: bool,
+    pub snap: Option<u64>,
+}
+
 /// What the overview shows (copied into the card's view).
 #[derive(Clone, Debug, Default)]
 pub struct Ov {
     pub groups: Vec<Group>,
     pub min: Vec<Win>,
+    pub run: Vec<Run>,
 }
 
 impl Ov {
@@ -92,6 +109,10 @@ impl Ov {
 
     fn win(&self, addr: &str) -> Option<&Win> {
         self.groups.iter().flat_map(|g| g.ws.iter()).flat_map(|w| w.wins.iter()).chain(self.min.iter()).find(|w| w.address == addr)
+    }
+
+    fn has(&self, addr: &str) -> bool {
+        self.win(addr).is_some() || self.run.iter().any(|r| r.address == addr)
     }
 
     /// Workspace boxes without windows (selectable as such).
@@ -155,8 +176,9 @@ pub fn opened(app: &mut App) {
         app.gc_raw_images();
     }
     refresh(app);
-    // The list view shows icons only: no window grabs (cheaper, nothing to wait for).
-    if !app.core.config.panel.window_previews {
+    // The list view shows icons only: no window grabs (cheaper, nothing to wait for); the start
+    // page's tiles always show pictures (B-199 step 2).
+    if !app.core.config.panel.window_previews && !app.ui.card.start {
         return;
     }
     // Every window (luneo-wm renders hidden ones too, from their surfaces).
@@ -164,8 +186,8 @@ pub fn opened(app: &mut App) {
     // The most recently focused first: they are what the user looks at.
     let mut order: Vec<(i64, String, String)> = clients
         .into_iter()
-        // A hidden app isn't drawn: no grab.
-        .filter(|c| !app.core.wm.windows.iter().any(|w| crate::wmc::addr(w.id) == c.address && w.hidden))
+        // A hidden app is grabbed too: luneo-wm draws its last frame from its surface (B-199
+        // step 2: the start page hides the apps it covers and shows them as tiles).
         .filter(|c| !c.stable_id.is_empty())
         .map(|c| (c.focus_history.max(0), c.address, c.stable_id))
         .collect();
@@ -237,6 +259,36 @@ pub fn refresh(app: &mut App) {
 /// On luneo-wm (B-133): a group per monitor, a box per workspace with windows (and the shown
 /// one), windows placed as they lie there.
 fn refresh_wm(app: &mut App) {
+    let own = std::process::id() as i32;
+    let wins: Vec<crate::wmc::Window> = app
+        .core
+        .wm
+        .apps
+        .iter()
+        .filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && w.pid != own))
+        .cloned()
+        .collect();
+    let mut run = Vec::new();
+    for (i, w) in wins.iter().enumerate() {
+        let (name, sub, glyph) = crate::frame::identity(app, w);
+        let st = &app.core.wm;
+        let view = st.workspaces.iter().find(|s| s.id == w.workspace && s.shown);
+        let monitor = match view {
+            Some(v) if !w.hidden && w.workspace != 0 => v.output.clone(),
+            _ => String::new(),
+        };
+        let address = crate::wmc::addr(w.id);
+        run.push(Run {
+            snap: app.ui.ov.snaps.get(&address).copied(),
+            address,
+            name,
+            sub,
+            glyph,
+            place: i + 1,
+            monitor,
+            focused: st.focus.0 == w.id && !w.hidden,
+        });
+    }
     let st = &app.core.wm;
     let new_terms: Vec<(String, i64)> = st
         .windows
@@ -345,10 +397,10 @@ fn refresh_wm(app: &mut App) {
             }
         })
         .collect();
-    let ov = Ov { groups, min };
+    let ov = Ov { groups, min, run };
     let st = &mut app.ui.ov;
     if let Some(Target::Win(a) | Target::Min(a)) = &st.sel
-        && ov.win(a).is_none()
+        && !ov.has(a)
     {
         st.sel = None;
     }
@@ -580,6 +632,77 @@ pub fn paint(c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, drag: Opt
 
 // ---------------------------------------------------------------------------------------------
 // List view (default since 2026-12-11): one line per workspace, its windows as icon + title chips
+
+/// A tile of the start page's "Running" grid: picture area over a line with glyph, name, place.
+const RUN_META: f32 = 44.0;
+const RUN_MIN_W: f32 = 230.0;
+
+/// The start page's "Running" grid (B-199 step 2): every app in place order as a tile with its
+/// last picture (snapshot), glyph, name, what it shows and its place. Shown apps are `OvWin`,
+/// hidden ones `OvMin` (both bring the app here). Returns the height used.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_grid(app: &App, c: &mut Canvas, t: &Theme, ov: &Ov, sel: Option<&Target>, x: f32, y: f32, w: f32, max_h: f32, hits: &mut Hits) -> f32 {
+    if ov.run.is_empty() {
+        let f = panel::ui(t, t.fs_small, false);
+        c.text(x, y + 14.0, "Nothing running · type to start something", f, t.faint);
+        return 28.0;
+    }
+    let cols = ((w + GAP) / (RUN_MIN_W + GAP)).floor().clamp(1.0, 4.0);
+    let tw = ((w - (cols - 1.0) * GAP) / cols).floor();
+    let pic_h = (tw * 0.56).round();
+    let th = pic_h + RUN_META;
+    let rows_fit = ((max_h + GAP) / (th + GAP)).floor().max(1.0) as usize;
+    let per = cols as usize;
+    let room = rows_fit * per;
+    let shown = if ov.run.len() > room { room.saturating_sub(1) } else { ov.run.len() };
+    let r = (t.radius * 0.8).clamp(4.0, 12.0);
+    let nf = panel::ui(t, t.fs_body, true);
+    let sf = panel::ui(t, t.fs_small, false);
+    let pf = panel::num(t, t.fs_small, false);
+    let mut bottom = y;
+    for (i, a) in ov.run.iter().take(shown).enumerate() {
+        let (cx, cy) = (x + (i % per) as f32 * (tw + GAP), y + (i / per) as f32 * (th + GAP));
+        let target = if a.monitor.is_empty() { Target::Min(a.address.clone()) } else { Target::Win(a.address.clone()) };
+        let is_sel = sel == Some(&target);
+        c.rrect(cx, cy, tw, th, r, t.surface_2);
+        let edge = if is_sel { t.accent } else if a.focused { t.line_strong } else { t.line };
+        c.border(cx, cy, tw, th, r, if is_sel { 2.0 } else { t.border.max(1.0) }, edge);
+        // Picture: the snapshot, else the glyph large on a calm field.
+        let (px, py, pw, ph) = (cx + 4.0, cy + 4.0, tw - 8.0, pic_h - 4.0);
+        c.rrect(px, py, pw, ph, (r - 3.0).max(2.0), t.surface_hi);
+        if !a.snap.is_some_and(|k| c.image(px, py, pw, ph, (r - 3.0).max(2.0), k)) {
+            let g = (ph * 0.36).clamp(24.0, 64.0);
+            crate::frame::tile(app, c, t, px + (pw - g) / 2.0, py + (ph - g) / 2.0, g, a.glyph.as_deref(), &a.name);
+        }
+        // Meta line: glyph, name over what it shows / where, the place.
+        let my = cy + pic_h + RUN_META / 2.0;
+        crate::frame::tile(app, c, t, cx + 10.0, my - 12.0, 24.0, a.glyph.as_deref(), &a.name);
+        let place = if a.place <= 9 { a.place.to_string() } else { String::new() };
+        let plw = if place.is_empty() { 0.0 } else { c.measure(&place, pf) + 14.0 };
+        let tx = cx + 44.0;
+        let tmax = (tw - 44.0 - plw - 8.0).max(20.0);
+        let name = panel::fit(c, &a.name, nf, tmax);
+        c.text(tx, my - 8.0, &name, nf, t.text);
+        let sub = if a.monitor.is_empty() { a.sub.clone() } else if a.sub.is_empty() { format!("on {}", a.monitor) } else { format!("on {} · {}", a.monitor, a.sub) };
+        let sub = panel::fit(c, &sub, sf, tmax);
+        c.text(tx, my + 9.0, &sub, sf, t.muted);
+        if !place.is_empty() {
+            c.text(cx + tw - plw + 2.0, my, &place, pf, t.faint);
+        }
+        hits.push(cx, cy, tw, th, if a.monitor.is_empty() { Hit::OvMin(a.address.clone()) } else { Hit::OvWin(a.address.clone()) });
+        bottom = cy + th;
+    }
+    if shown < ov.run.len() {
+        let i = shown;
+        let (cx, cy) = (x + (i % per) as f32 * (tw + GAP), y + (i / per) as f32 * (th + GAP));
+        c.border(cx, cy, tw, th, r, t.border.max(1.0), t.line);
+        let more = format!("+ {} more · type to find", ov.run.len() - shown);
+        let mw = c.measure(&more, sf);
+        c.text(cx + (tw - mw) / 2.0, cy + th / 2.0, &more, sf, t.muted);
+        bottom = cy + th;
+    }
+    bottom - y
+}
 
 const LIST_ROW: f32 = 32.0;
 const CHIP_H: f32 = 26.0;
@@ -1070,6 +1193,7 @@ mod tests {
         let ov = Ov {
             groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: vec![ws(6, 3)] }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: vec![ws(1, 2)] }],
             min: Vec::new(),
+            run: Vec::new(),
         };
         let p = place(&ov, 0.0, 0.0, 970.0, 500.0);
         assert_eq!(p.labels.len(), 2);
@@ -1078,7 +1202,7 @@ mod tests {
         let last = p.boxes.last().unwrap();
         assert!(last.2 + last.4 <= 970.0);
         // Many workspaces: stacked, everything inside the height.
-        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new() };
+        let many = Ov { groups: vec![Group { monitor: "DP-2".into(), aspect: 2.39, ws: (6..=10).map(|i| ws(i, 1)).collect() }, Group { monitor: "eDP-1".into(), aspect: 1.6, ws: (1..=5).map(|i| ws(i, 1)).collect() }], min: Vec::new(), run: Vec::new() };
         let p = place(&many, 0.0, 0.0, 970.0, 500.0);
         assert!(p.labels[1].1 > p.labels[0].1, "stacked");
         assert!(p.end <= 500.0 + 1.0, "{}", p.end);

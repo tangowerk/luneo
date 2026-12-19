@@ -91,6 +91,8 @@ pub struct View {
     pub view: (i32, i32),
     pub gaps: Gaps,
     pub single: Single,
+    /// The start page shows here (B-199 step 2): the apps it hid, to bring back when it closes.
+    pub start: Option<Vec<u32>>,
 }
 
 impl View {
@@ -105,6 +107,7 @@ impl View {
             view: (0, 0),
             gaps: Gaps::default(),
             single: Single::default(),
+            start: None,
         }
     }
 
@@ -391,9 +394,10 @@ impl Stage {
         }
     }
 
-    /// An empty view shows the most recently used hidden app (not `but`).
+    /// An empty view shows the most recently used hidden app (not `but`); one with the start
+    /// page stays empty.
     fn fill(&mut self, vid: u32, but: Option<u32>) {
-        if self.view(vid).is_none_or(|v| !v.tiles.is_empty()) {
+        if self.view(vid).is_none_or(|v| !v.tiles.is_empty() || v.start.is_some()) {
             return;
         }
         if let Some(next) = self.recent_hidden(but, true) {
@@ -405,7 +409,9 @@ impl Stage {
     /// dual view, or (`beside`) as the second app next to the focused one.
     fn put(&mut self, win: u32, vid: u32, beside: bool) {
         let float = self.app(win).and_then(|a| a.float);
-        let Some(v) = self.view(vid) else { return };
+        let Some(v) = self.view_mut(vid) else { return };
+        // An app shown here ends the start page; the apps it hid stay hidden.
+        v.start = None;
         let home = v.home.clone();
         let mut out = Vec::new();
         if float.is_none() {
@@ -457,6 +463,51 @@ impl Stage {
         if let Some(f) = from.filter(|f| *f != vid) {
             self.fill(f, Some(win));
         }
+    }
+
+    /// The start page on (`Some(true)`), off or toggled (`None`) in view `vid`. On, the view's
+    /// apps (tiles and floating) are hidden and remembered; off, those still hidden come back
+    /// (none left: the most recent hidden app). Returns whether anything changed.
+    pub fn set_start(&mut self, vid: u32, on: Option<bool>) -> bool {
+        let Some(v) = self.view(vid) else { return false };
+        let on = on.unwrap_or(v.start.is_none());
+        if on == v.start.is_some() {
+            return false;
+        }
+        if on {
+            let mut hid: Vec<u32> = v.tiles.clone();
+            hid.extend(self.apps.iter().filter(|a| a.view == Some(vid) && a.float.is_some()).map(|a| a.win));
+            let last = v.last;
+            for w in &hid {
+                if let Some(a) = self.app_mut(*w) {
+                    a.view = None;
+                }
+            }
+            let v = self.view_mut(vid).expect("view");
+            v.tiles.clear();
+            v.start = Some(hid);
+            v.last = last;
+            return true;
+        }
+        let v = self.view_mut(vid).expect("view");
+        let saved = v.start.take().unwrap_or_default();
+        let last = v.last;
+        let back: Vec<u32> = saved.into_iter().filter(|w| self.app(*w).is_some_and(|a| a.view.is_none())).collect();
+        let (tiles, floats): (Vec<u32>, Vec<u32>) =
+            back.into_iter().partition(|w| self.app(*w).is_some_and(|a| a.float.is_none()));
+        for (k, w) in tiles.iter().enumerate() {
+            self.put(*w, vid, k > 0);
+        }
+        for w in floats {
+            self.put(w, vid, false);
+        }
+        if let Some(v) = self.view_mut(vid) {
+            if last.is_some_and(|l| v.tiles.contains(&l)) {
+                v.last = last;
+            }
+        }
+        self.fill(vid, None);
+        true
     }
 
     /// Hides `win` (minimize, an app's own request); its view shows the most recent hidden app.
@@ -692,6 +743,44 @@ mod tests {
         s.show(3, a, false);
         assert_eq!(s.view(a).unwrap().tiles, vec![3, 2]);
         assert!(!s.shown(1));
+    }
+
+    #[test]
+    fn the_start_page_hides_the_view_and_brings_it_back() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=3 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.show(2, a, true);
+        assert!(s.set_start(a, Some(true)));
+        assert!(!s.set_start(a, Some(true)));
+        assert!(s.view(a).unwrap().tiles.is_empty());
+        assert!(!s.shown(1) && !s.shown(2));
+        // An app closing elsewhere does not refill a view with the start page.
+        s.remove(3);
+        assert!(s.view(a).unwrap().tiles.is_empty());
+        assert!(s.set_start(a, None));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1, 2]);
+        assert!(s.view(a).unwrap().start.is_none());
+    }
+
+    #[test]
+    fn showing_an_app_ends_the_start_page() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=2 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.set_start(a, Some(true));
+        s.show(2, a, false);
+        assert!(s.view(a).unwrap().start.is_none());
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        assert!(!s.shown(1));
+        // Nothing to bring back: off with no saved apps changes nothing.
+        assert!(!s.set_start(a, Some(false)));
     }
 
     #[test]

@@ -91,6 +91,11 @@ pub struct State {
     /// Clickable region under the pointer (hand cursor, highlight).
     hover: Option<[f32; 4]>,
     pub first_frame_ms: Option<f64>,
+    /// The card is the start page (B-199 step 2): it fills the app area of its monitor, whose
+    /// apps luneo-wm hid; `start_seen`: luneo-wm reported the start view (until then a view
+    /// event without it is the one from before).
+    pub start: bool,
+    start_seen: bool,
 }
 
 /// Layout of the card inside its surface (logical px).
@@ -102,6 +107,8 @@ pub struct Geo {
     pub h: f32,
     /// Room under the card (shadow, enter motion), clipped like x / y to what the output has.
     pub below: f32,
+    /// The start page: the whole surface, no card around it.
+    pub start: bool,
 }
 
 impl Geo {
@@ -141,7 +148,28 @@ pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
     let side = side.min(((ow - w) / 2.0).max(0.0));
     let free_v = (oh - h).max(0.0);
     let (top, below) = if top + below > free_v { (top.min(free_v / 2.0), below.min(free_v / 2.0)) } else { (top, below) };
-    Geo { x: side, y: top, w, h, below }
+    Geo { x: side, y: top, w, h, below, start: false }
+}
+
+/// Pickers that type into the focused app stay a small card over it (B-199 2c: popups).
+fn picker(mode: palette::Mode) -> bool {
+    matches!(mode, palette::Mode::Emoji | palette::Mode::Clipboard | palette::Mode::Folder)
+}
+
+/// Whether the panel opening on `output` is the start page: luneo's frame is there and the
+/// palette isn't a picker.
+fn wants_start(app: &App, output: Option<&str>) -> bool {
+    app.frame_zone(output) != (0.0, 0.0) && app.ui.pal.open.as_ref().is_some_and(|p| !picker(p.mode))
+}
+
+/// The open card's layout: the start page fills its surface (the app area).
+fn card_geo(app: &App) -> Geo {
+    let out = app.ui.card.output.clone();
+    let (ow, oh) = out_size(app, out.as_deref());
+    if app.ui.card.start {
+        return Geo { x: 0.0, y: 0.0, w: ow, h: oh, below: 0.0, start: true };
+    }
+    geo(&app.theme, ow, oh)
 }
 
 /// Surface size for `g`: the card plus shadow room.
@@ -165,6 +193,20 @@ fn keep_out_of_frame(app: &mut App, role: Role, output: Option<&str>) {
 }
 
 fn spec(app: &App, output: Option<String>) -> Spec {
+    if app.ui.card.start {
+        // The app area: anchored to every edge, inside the frame's zones.
+        return Spec {
+            layer: Layer::Top,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            size: (0, 0),
+            margin: [0; 4],
+            keyboard: KeyboardInteractivity::Exclusive,
+            input: true,
+            namespace: "luneo-start",
+            output,
+            tiny: false,
+        };
+    }
     let (ow, oh) = out_size(app, output.as_deref());
     let g = geo(&app.theme, ow, oh);
     Spec {
@@ -213,7 +255,13 @@ pub fn open(app: &mut App, output: Option<String>) {
     }
     app.ui.card.fading = None;
     app.ui.card.aside = false;
-    let here = app.is_mapped(&Role::Card) && app.ui.card.output == output;
+    let start = wants_start(app, output.as_deref());
+    let here = app.is_mapped(&Role::Card) && app.ui.card.output == output && app.ui.card.start == start;
+    if app.ui.card.start && !here {
+        // The start page moves (another monitor) or becomes a picker card: its apps come back.
+        leave_start(app);
+    }
+    app.ui.card.start = start;
     if !here {
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -241,8 +289,17 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.place(Role::Card, s);
     let o = app.ui.card.output.clone();
     keep_out_of_frame(app, Role::Card, o.as_deref());
-    // Shared mode needs no catcher: clicks beside the on-demand card reach the windows.
-    if app.core.config.panel.shared {
+    // Shared mode needs no catcher: clicks beside the on-demand card reach the windows; the
+    // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
+    if start {
+        app.unmap(&Role::Catcher);
+        if !here {
+            // A view that is already the start page (luneod restarted) sends no new event.
+            let o = output.clone().unwrap_or_default();
+            app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
+            crate::wmc::set_start(app, &o, 1);
+        }
+    } else if app.core.config.panel.shared {
         app.unmap(&Role::Catcher);
     } else {
         app.place(Role::Catcher, catcher_spec(output.clone()));
@@ -304,7 +361,7 @@ pub fn come_back(app: &mut App) {
     let out = app.ui.card.output.clone();
     app.place(Role::Card, spec(app, out.clone()));
     keep_out_of_frame(app, Role::Card, out.as_deref());
-    if !app.core.config.panel.shared {
+    if !app.core.config.panel.shared && !app.ui.card.start {
         app.place(Role::Catcher, catcher_spec(out.clone()));
         keep_out_of_frame(app, Role::Catcher, out.as_deref());
         app.ui.card.catcher_dirty = true;
@@ -341,7 +398,11 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         app.handle().remove(tk);
     }
     // Shared mode unmaps at once too: an on-demand card waiting for its fade would keep focus.
-    if matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) || app.core.config.panel.shared {
+    let start = std::mem::take(&mut app.ui.card.start);
+    if start {
+        leave_start(app);
+    }
+    if start || matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) || app.core.config.panel.shared {
         app.ui.card.phase = Phase::Hidden;
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -359,6 +420,49 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
         frame(app);
     }
     ipc::broadcast(app, "panel", json!({ "open": false }));
+}
+
+/// The start page goes: luneo-wm brings back the apps it hid (unless it ended it itself, by
+/// showing an app there).
+fn leave_start(app: &mut App) {
+    let Some(out) = app.ui.card.output.clone() else { return };
+    if crate::wmc::view_on(&app.core.wm, &out).is_none_or(|v| v.layout == "start") || !app.ui.card.start_seen {
+        crate::wmc::set_start(app, &out, 0);
+    }
+    app.ui.card.start_seen = false;
+}
+
+/// luneo-wm's views changed (B-199 step 2): the start page closes when luneo-wm ended it (an app
+/// was shown on its monitor); an active monitor left without apps shows the start page.
+pub fn stage_changed(app: &mut App) {
+    if is_open(app) {
+        if !app.ui.card.start || app.ui.card.aside {
+            return;
+        }
+        let Some(out) = app.ui.card.output.clone() else { return };
+        let layout = crate::wmc::view_on(&app.core.wm, &out).map(|v| v.layout.clone());
+        match layout.as_deref() {
+            Some("start") => app.ui.card.start_seen = true,
+            Some(_) if app.ui.card.start_seen => {
+                app.ui.card.start = false;
+                app.ui.card.start_seen = false;
+                close(app);
+            }
+            _ => {}
+        }
+        return;
+    }
+    if !app.core.config.desktop.frame || crate::lock::is_locked(app) {
+        return;
+    }
+    let st = &app.core.wm;
+    let Some(v) = st.workspaces.iter().find(|w| w.shown && w.active) else { return };
+    let own = std::process::id() as i32;
+    let empty = !st.windows.iter().any(|w| w.workspace == v.id && !w.hidden && w.pid != own);
+    let out = v.output.clone();
+    if empty && !out.is_empty() && app.frame_zone(Some(&out)) != (0.0, 0.0) {
+        palette::open(app, Some(out));
+    }
 }
 
 /// Closes the card (and everything the palette previewed).
@@ -389,6 +493,11 @@ fn start_ticks(app: &mut App) {
     stop_ticks(app);
     let (clock, sec) = clock_now();
     app.ui.card.clock = clock;
+    // The start page shows no meters: the 1 s tick only keeps agent details live (it may stay
+    // open for hours on a monitor without apps).
+    if app.ui.card.start && app.core.agents.list.is_empty() {
+        return;
+    }
     app.ui.card.load_timer = app
         .handle()
         .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
@@ -503,9 +612,7 @@ pub fn refresh(app: &mut App) -> bool {
 /// Paints card and catcher at `v`. Returns whether the card drew.
 fn paint_now(app: &mut App, v: f32) -> bool {
     let t = app.theme;
-    let out = app.ui.card.output.clone();
-    let (ow, oh) = out_size(app, out.as_deref());
-    let g = geo(&t, ow, oh);
+    let g = card_geo(app);
     if !matches!(app.ui.card.phase, Phase::Shown) || app.ui.card.catcher_dirty {
         if paint_dim(app) {
             app.ui.card.catcher_dirty = false;
@@ -674,6 +781,10 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         card_box(c, t, g, start, &mut hits);
         panel::leave(c);
         return hits;
+    }
+
+    if g.start {
+        return paint_start(c, t, g, p, v, app, start, ai.as_ref());
     }
 
     // Top: the search, then a status line (clock + date, meters/network/battery).
@@ -889,6 +1000,181 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     hits
 }
 
+/// Start page sizes (B-199 step 2, mockups/b199-views "Startseite").
+const START_SEARCH_H: f32 = 64.0;
+const START_SEARCH_W: f32 = 920.0;
+const COCKPIT_W: f32 = 380.0;
+const POWER_H: f32 = 52.0;
+/// The System box's power buttons: icon, label, action.
+const POWER: [(&str, &str, &str); 4] = [
+    ("\u{f033e}", "Lock", "lock"),
+    ("\u{f0343}", "Log out", "system.logout"),
+    ("\u{f0709}", "Restart", "system.reboot"),
+    ("\u{f0425}", "Shut down", "system.shutdown"),
+];
+
+/// The start page (B-199 step 2): the big search on top; left "Running" (every app as a tile)
+/// with the agents under it, or the results while typing; right the day cockpit (System with
+/// switches and power, music, notifications); the footer with hints.
+#[allow(clippy::too_many_arguments)]
+fn paint_start(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
+    let mut hits = Hits::default();
+    let small = g.w < 1300.0;
+    let pad = if small { 16.0 } else { 28.0 };
+    let gap = Geo::gap(t);
+    // Search.
+    let sw = (g.w - 2.0 * pad).min(START_SEARCH_W);
+    let (sx, sy) = (g.x + ((g.w - sw) / 2.0).round(), g.y + pad);
+    let sr = (t.radius * 1.1).min(16.0);
+    c.rrect(sx, sy, sw, START_SEARCH_H, sr, t.surface_2);
+    c.border(sx, sy, sw, START_SEARCH_H, sr, t.border.max(1.0), if p.area == Area::Main { t.accent } else { t.line_strong });
+    palette::paint_input(c, t, p, sx, sy, sw, START_SEARCH_H, crate::dictate::mic(app));
+    hits.push(sx, sy, sw, START_SEARCH_H, Hit::Search);
+    if crate::dictate::mic(app).is_some() {
+        hits.push(sx + sw - palette::MIC_W, sy + 4.0, palette::MIC_W, START_SEARCH_H - 8.0, Hit::Mic);
+    }
+    // Columns.
+    let by = sy + START_SEARCH_H + pad * 0.75;
+    let fy = g.y + g.h - FOOT_H;
+    let bh = fy - by - pad * 0.5;
+    let rw = if small { (g.w * 0.32).clamp(260.0, 340.0) } else { COCKPIT_W };
+    let rx = g.x + g.w - pad - rw;
+    let (mx, mw) = (g.x + pad, rx - gap - (g.x + pad));
+    let area = p.area;
+
+    // Left: Running + agents on the dashboard, else the results.
+    if palette::dashboard(app, p) {
+        let lanes_n = app.core.lanes.list.len();
+        let agents = &app.core.agents.list;
+        let with_agents = lanes_n > 0 || !agents.is_empty();
+        let ty = palette::main_section(c, t, mx, by, "Running");
+        let grid_max = if with_agents { (bh * 0.62 - (ty - by)).max(120.0) } else { by + bh - ty - 8.0 };
+        let wsel = if area == Area::Ws { app.ui.ov.sel.as_ref() } else { None };
+        let used = crate::overview::paint_grid(app, c, t, &app.ui.ov.ov, wsel, mx, ty + 6.0, mw, grid_max, &mut hits);
+        if with_agents {
+            let ay = ty + 6.0 + used + gap * 2.0;
+            let ah_total = by + bh - ay;
+            block(c, t, mx, ay, mw, ah_total);
+            let sel_a = if area == Area::Right { app.ui.agent_sel } else { None };
+            let ty0 = ay + t.pad + 18.0;
+            let ah = ay + ah_total - ty0 - t.pad * 0.5 - crate::lanes::height(app);
+            let (first, rows) = crate::agents::visible(app, agents, sel_a, ah);
+            let (above, below) = (first, agents.len() - first - rows.len());
+            let mut cnt = agents.len().to_string();
+            if above + below > 0 {
+                cnt.push_str(&format!(" · {}{}scroll", if above > 0 { format!("↑{above} ") } else { String::new() }, if below > 0 { format!("↓{below} ") } else { String::new() }));
+            }
+            if lanes_n > 0 {
+                let l = format!("{lanes_n} {}", if lanes_n == 1 { "lane" } else { "lanes" });
+                cnt = if agents.is_empty() { l } else { format!("{l} · {cnt}") };
+            }
+            let ty = section(c, t, mx, ay, "Agents", Some(&cnt));
+            let lanes_h = crate::lanes::paint(app, c, t, mx, ty, mw, &mut hits);
+            if !agents.is_empty() {
+                app.ui.agent_rect.set([mx, ay + lanes_h, mw, ah_total - lanes_h]);
+                crate::agents::paint(app, c, t, agents, sel_a, &rows, mx, ty + lanes_h, mw, &mut hits);
+            }
+        }
+    } else {
+        block(c, t, mx, by, mw, bh);
+        palette::paint_main(c, t, p, ai, None, mx, by, mw, bh, &mut hits);
+    }
+
+    // Right: the day cockpit. System: switches and chips (wrapping), then the power buttons.
+    let mark = c.mark();
+    let sy0 = section(c, t, rx, by, "System", None);
+    let inner = rw - 2.0 * t.pad;
+    let (x0, mut qx, mut qy) = (rx + t.pad, rx + t.pad, sy0 + 2.0);
+    for (i, e) in v.quick.iter().enumerate() {
+        let sel = area == Area::Left && p.left_sel == i;
+        let chip = palette::quick_opens(e).then(|| quick_chip(app, e)).flatten();
+        let w = match &chip {
+            Some(ch) => chip_width(c, t, ch).min(inner),
+            None => QUICK_W,
+        };
+        if qx + w > x0 + inner && qx > x0 {
+            qx = x0;
+            qy += QUICK_W + 6.0;
+        }
+        match &chip {
+            Some(ch) => paint_chip(c, t, ch, qx, qy, w, sel),
+            None => quick_button(c, t, e, qx, qy, sel),
+        }
+        hits.push(qx, qy, w, QUICK_W, Hit::Quick(i));
+        qx += w + 6.0;
+    }
+    if let Some(b) = v.sys.as_ref().and_then(|s| s.battery.as_ref()) {
+        let ch = Chip { glyph: panel::battery_icon(b.percent, b.charging), text: format!("{} %", b.percent), off: false, bad: !b.plugged && b.percent <= 15, badge: false };
+        let w = chip_width(c, t, &ch);
+        if qx + w > x0 + inner && qx > x0 {
+            qx = x0;
+            qy += QUICK_W + 6.0;
+        }
+        paint_chip(c, t, &ch, qx, qy, w, false);
+    }
+    let py = qy + QUICK_W + 10.0;
+    let pw = ((inner - 3.0 * 6.0) / 4.0).floor();
+    let ifn = panel::icon(16.0);
+    let lf = panel::ui(t, t.fs_small, false);
+    for (k, (icon, label, call)) in POWER.iter().enumerate() {
+        let bx = x0 + k as f32 * (pw + 6.0);
+        let r = (t.radius * 0.6).min(10.0);
+        c.rrect(bx, py, pw, POWER_H, r, t.surface_2);
+        c.border(bx, py, pw, POWER_H, r, t.border.max(1.0), t.line);
+        let iw = c.measure(icon, ifn);
+        c.text(bx + (pw - iw) / 2.0, py + 17.0, icon, ifn, t.text);
+        let l = panel::fit(c, label, lf, pw - 6.0);
+        let lw = c.measure(&l, lf);
+        c.text(bx + (pw - lw) / 2.0, py + POWER_H - 14.0, &l, lf, t.muted);
+        hits.push(bx, py, pw, POWER_H, Hit::Power(call));
+    }
+    let sys_h = py + POWER_H + t.pad - by;
+    c.under(mark, |c| block(c, t, rx, by, rw, sys_h));
+    let mut cy = by + sys_h + gap;
+    // Music.
+    if let Some(m) = &v.ru.media {
+        let mark = c.mark();
+        let mut mh = Hits::default();
+        let h = panel::media_row(c, t, m, rx, cy, rw, &mut mh);
+        c.under(mark, |c| block(c, t, rx, cy, rw, h));
+        hits_extend(&mut hits, mh);
+        cy += h + gap;
+    }
+    // Notifications: the rest of the column.
+    let feed_h = (by + bh - cy).max(0.0);
+    if feed_h > 60.0 {
+        block(c, t, rx, cy, rw, feed_h);
+        let items = ui::feed(app);
+        let sel = if area == Area::Right && app.ui.agent_sel.is_none() { v.sel } else { None };
+        let mut fhits = Hits::default();
+        panel::paint_feed(c, t, &items, sel, rx, cy, rw, feed_h, &v.ru, &app.ui.feed, &mut fhits);
+        hits_extend(&mut hits, fhits);
+        app.ui.feed_rect.set([rx, cy, rw, feed_h]);
+    }
+
+    // Footer: hints and the note.
+    let (mut hint, note, _) = palette::footer(p, ai, area);
+    if area == Area::Ws && app.ui.ov.armed.is_some() {
+        hint = "del again closes the app · any other key keeps it".into();
+    }
+    let ff = panel::ui(t, t.fs_small, false);
+    let cyf = fy + FOOT_H / 2.0;
+    match note {
+        Some((s, err)) => {
+            let s = panel::fit(c, &s, ff, g.w - 2.0 * pad);
+            c.text(g.x + pad, cyf, &s, ff, if err { t.warn } else { t.accent });
+        }
+        None => {
+            let s = panel::fit(c, &hint, ff, g.w - 2.0 * pad);
+            c.text(g.x + pad, cyf, &s, ff, t.faint);
+        }
+    }
+    hover_overlay(c, t, app, &hits);
+    card_box(c, t, g, start, &mut hits);
+    panel::leave(c);
+    hits
+}
+
 /// The search field and, with dictation on, its microphone at the right end.
 fn search_hits(app: &App, g: &Geo, gap: f32, hits: &mut Hits) {
     hits.push(g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, Hit::Search);
@@ -927,6 +1213,13 @@ pub fn hover(app: &mut App, x: f32, y: f32) {
 
 /// The card box beneath everything painted since `start`.
 fn card_box(c: &mut Canvas, t: &Theme, g: &Geo, start: usize, hits: &mut Hits) {
+    if g.start {
+        // The start page: a calm veil over the luneo surface behind it (its picture shows through).
+        let s = t.surface;
+        c.under(start, |c| c.rect(g.x, g.y, g.w, g.h, Rgba(s.0, s.1, s.2, 150)));
+        hits.push_under(g.x, g.y, g.w, g.h, Hit::Open);
+        return;
+    }
     let r = (t.radius * 1.25).min(20.0);
     c.under(start, |c| {
         if let Some(s) = t.shadow {
@@ -1276,6 +1569,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, false);
         }
         Some(Hit::Open) => {}
+        Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
         Some(Hit::Mic) => {
             crate::dictate::mic_toggle(app);
             refresh(app);
@@ -1851,6 +2145,7 @@ pub fn state(app: &App) -> Json {
     let p = app.ui.pal.open.as_deref();
     json!({
         "open": is_open(app),
+        "start": app.ui.card.start,
         "output": app.ui.card.output,
         "phase": format!("{:?}", app.ui.card.phase).split('(').next().unwrap_or("").to_lowercase(),
         "area": p.map(|p| format!("{:?}", p.area).to_lowercase()),

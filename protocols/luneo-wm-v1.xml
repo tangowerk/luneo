@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="28">
+  <interface name="luneo_wm_v1" version="29">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -899,6 +899,15 @@
 
     <request name="set_dual" since="28">
       <description summary="dual view on (1), off (0) or toggled (2) on the active monitor"/>
+      <arg name="state" type="uint"/>
+    </request>
+
+    <request name="set_start" since="29">
+      <description summary="the start page on (1), off (0) or toggled (2) on a monitor (empty: the active one)">
+        On, the monitor's apps are hidden and remembered, the keyboard leaves the windows and the
+        workspace event reports layout "start"; off, they come back. An app shown there ends it.
+      </description>
+      <arg name="output" type="string"/>
       <arg name="state" type="uint"/>
     </request>
 

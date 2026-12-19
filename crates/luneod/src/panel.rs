@@ -82,6 +82,8 @@ pub enum Hit {
     Summarize,
     /// Inside the card where nothing reacts (a click there doesn't close it).
     Open,
+    /// The start page's System box: a power button (its action, B-199 step 2).
+    Power(&'static str),
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

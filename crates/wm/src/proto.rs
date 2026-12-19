@@ -75,7 +75,7 @@ pub struct Bound {
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199).
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -161,7 +161,8 @@ pub type WsSig = (u32, String, String, u32, String, &'static str, u32);
 pub const WS_SHOWN: u32 = 2;
 pub const WS_ACTIVE: u32 = 4;
 
-/// Every monitor's view as its workspace event says it (v28: slot 1, layout "stage" or "dual").
+/// Every monitor's view as its workspace event says it (v28: slot 1, layout "stage" or "dual";
+/// v29: "start" while the start page shows there).
 fn ws_sig(wm: &Wm) -> Vec<WsSig> {
     wm.stage
         .views
@@ -174,7 +175,13 @@ fn ws_sig(wm: &Wm) -> Vec<WsSig> {
             if active {
                 flags |= WS_ACTIVE;
             }
-            (v.id, output, v.home.clone(), 1, String::new(), if v.dual() { "dual" } else { "stage" }, flags)
+            (v.id, output, v.home.clone(), 1, String::new(), if v.start.is_some() {
+                "start"
+            } else if v.dual() {
+                "dual"
+            } else {
+                "stage"
+            }, flags)
         })
         .collect()
 }
@@ -463,6 +470,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 crate::activation::by_user(wm, |wm| wm.show_app(window, Some(&output), beside != 0));
             }
             R::SetDual { state } => wm.set_dual(state),
+            R::SetStart { output, state } => wm.set_start(Some(&output), state),
             R::SetAppKey { window, key } => wm.set_app_key(window, &key),
             R::MovePlace { window, place } => wm.move_place(window, place),
             R::Bind { id, mods, keysym, keycode } => {

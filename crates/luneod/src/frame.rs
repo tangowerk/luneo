@@ -382,7 +382,7 @@ fn top_view(app: &App, output: &str) -> TopView {
 
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
 /// the app's own name; the title goes small below.
-fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<String>) {
+pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String, Option<String>) {
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
@@ -524,7 +524,7 @@ fn mono_colour(name: &str) -> Rgba {
 
 /// An app's tile: its glyph image, or a monogram in the same style while it is missing.
 #[allow(clippy::too_many_arguments)]
-fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
+pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
     let r = (size * 0.27).round();
     if let Some(i) = icon
         && c.image(x, y, size, size, r, app.images.glyph(i))

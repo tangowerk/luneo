@@ -54,7 +54,7 @@ pub struct Workspace {
     pub slot: u32,
     /// Its folder (empty: none).
     pub name: String,
-    /// master, grid, dwindle or columns.
+    /// stage, dual or start (v29: the start page shows there).
     pub layout: String,
     /// Its monitor is gone: it lies on another one for now.
     pub guest: bool,
@@ -71,7 +71,7 @@ const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
 /// the stage: B-199).
-pub const VERSION: u32 = 28;
+pub const VERSION: u32 = 29;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -223,6 +223,18 @@ pub fn show_app(app: &mut App, id: u32, output: &str, beside: bool) {
     if let Some(wm) = &app.core.wm.wm {
         wm.show_app(id, output.to_string(), beside as u32);
     }
+}
+
+/// The start page on (1), off (0) or toggled (2) on `output` (empty: the active monitor; v29).
+pub fn set_start(app: &App, output: &str, state: u32) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_start(output.to_string(), state);
+    }
+}
+
+/// The view `output` shows (B-199: one per monitor).
+pub fn view_on<'a>(st: &'a State, output: &str) -> Option<&'a Workspace> {
+    st.workspaces.iter().find(|w| w.shown && w.output == output)
 }
 
 /// An app's identity (v28 set_app_key): luneo-wm keeps its place by it.
@@ -716,6 +728,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::corners::wm_changed(app);
                 crate::frame::wm_changed(app);
+                crate::card::stage_changed(app);
                 crate::games::sync(app);
                 crate::stream::games_sync(app);
                 app.core.wm.minimized_changed = false;

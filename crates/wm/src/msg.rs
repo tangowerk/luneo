@@ -34,6 +34,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   show-app ID [OUTPUT] [beside]  show an app on OUTPUT ('' or none: the active monitor), beside:
                         as the second app of a dual view
   dual 0|1|2            dual view off / on / toggle on the active monitor
+  start 0|1|2 [OUTPUT]  start page off / on / toggle (hides that monitor's apps until off)
   app-key ID KEY        an app's identity (it takes that identity's place)
   place ID N            move an app to place N
   move-to ID VIEW [follow]  show an app in VIEW (a workspace id of state; ID 0: the focused one)
@@ -670,6 +671,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "map" => wm.map(num(a(1))?),
         "show-app" => wm.show_app(num(a(1))?, a(2).cloned().unwrap_or_default(), a(3).is_some_and(|b| b == "beside") as u32),
         "dual" => wm.set_dual(num(a(1))?),
+        "start" => wm.set_start(a(2).cloned().unwrap_or_default(), num(a(1))?),
         "app-key" => wm.set_app_key(num(a(1))?, a(2).ok_or("missing key")?.clone()),
         "place" => wm.move_place(num(a(1))?, num(a(2))?),
         "float" => wm.set_floating(num(a(1))?, num(a(2))?),

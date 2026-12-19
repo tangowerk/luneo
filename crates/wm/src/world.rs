@@ -1177,6 +1177,28 @@ impl Wm {
         }
     }
 
+    /// The start page on (1), off (0) or toggled (2) on `output` (empty: the active monitor;
+    /// B-199 step 2). On, that monitor's apps are hidden and the keyboard leaves the windows
+    /// (luneod's start page takes it); off, they come back and the front one gets the keyboard.
+    pub fn set_start(&mut self, output: Option<&str>, state: u32) {
+        if let Some(name) = output.filter(|n| !n.is_empty()) {
+            let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };
+            crate::screens::set_active(self, i);
+        }
+        let Some(v) = self.active_ws() else { return };
+        let on = match state {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        };
+        if !self.stage.set_start(v, on) {
+            return;
+        }
+        self.ws_dirty = true;
+        self.relayout();
+        self.show_ws(v);
+    }
+
     /// Shows app `id` in view `target` (its monitor's); `follow`: the focus goes with it.
     pub fn move_to_ws(&mut self, id: u32, target: u32, follow: bool) {
         let Some(app) = self.app_of(id) else { return };
