@@ -369,6 +369,10 @@ fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String
 }
 
 fn main() -> ExitCode {
+    // `luneo … | head`: a closed pipe ends luneo quietly, as it does other shell tools (Rust ignores
+    // SIGPIPE, so println! panicked and the panel reported a crash; os-tester 0.5.0 F1).
+    // SAFETY: before any thread starts; SIG_DFL is a valid disposition.
+    unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     // Before the global flags are taken out: --exec's command keeps all of its arguments.
     if args.first().is_some_and(|a| a == "test-output") {
