@@ -71,6 +71,8 @@ pub enum Hit {
     AgentBtn(i64, crate::agents::Btn),
     /// An agent lane's card (id) and a button on it (B-196).
     Lane(u64),
+    /// A lane card's live picture: opens the test monitor's mirror.
+    LaneMirror(u64),
     LaneBtn(u64, crate::lanes::Btn),
     Item(String),
     Dismiss(String),

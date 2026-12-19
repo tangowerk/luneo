@@ -102,6 +102,13 @@ pub(super) fn go(app: &mut App, client: Option<u64>, tool: &str, a: In, out: Str
     if let Err(e) = ready(app, false) {
         return reply(app, Err(e));
     }
+    // The person took the monitor over in its mirror: reading works, input waits for the hand-back.
+    if super::super::preview::taken(app, &out) {
+        return reply(
+            app,
+            Err(format!("the user has control of test monitor {out} (they took it over in its mirror): wait until they hand it back; screenshots still work")),
+        );
+    }
     app.cap.ctl.actions += 1;
     app.cap.ctl.on_test = true;
     let keys = matches!(tool, KEY | TYPE) || (tool == CLICK && a.mods.as_deref().is_some_and(|m| !m.trim().is_empty()));
@@ -302,4 +309,74 @@ mod tests {
         ptrs.remove("DP-2");
         assert_eq!(release_ptr(&ptrs, "eDP-1", false), None);
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The person's input through a lane's mirror window (B-196 step 2): the same test seat as the
+// agent's tools, raw events instead of whole clicks.
+
+/// Moves test monitor `out`'s pointer to (`fx`, `fy`), fractions of its width and height.
+pub(crate) fn mirror_motion(app: &mut App, out: &str, fx: f64, fy: f64) -> Result<(), String> {
+    let o = super::super::testwm::out(app, out).ok_or_else(|| format!("no test monitor {out}"))?;
+    let p = ptr(app, out)?;
+    let (ew, eh) = ((o.w * o.scale).round().max(1.0) as u32, (o.h * o.scale).round().max(1.0) as u32);
+    let px = ((fx.clamp(0.0, 1.0) * ew as f64) as u32).min(ew - 1);
+    let py = ((fy.clamp(0.0, 1.0) * eh as f64) as u32).min(eh - 1);
+    p.motion_absolute(now_ms(), px, py, ew, eh);
+    p.frame();
+    Ok(())
+}
+
+/// Presses or releases a button (evdev code) on test monitor `out`'s pointer.
+pub(crate) fn mirror_button(app: &mut App, out: &str, button: u32, down: bool) -> Result<(), String> {
+    let p = ptr(app, out)?;
+    press(&p, now_ms(), button, down);
+    Ok(())
+}
+
+/// Scrolls on test monitor `out`: `v120` in wheel notches × 120 (vertical), or touchpad px.
+pub(crate) fn mirror_scroll(app: &mut App, out: &str, vertical: bool, v120: i32, px: f64) -> Result<(), String> {
+    let p = ptr(app, out)?;
+    let axis = if vertical { wl_pointer::Axis::VerticalScroll } else { wl_pointer::Axis::HorizontalScroll };
+    let t = now_ms();
+    if v120 != 0 {
+        p.axis_source(wl_pointer::AxisSource::Wheel);
+        p.axis_discrete(t, axis, 15.0 * v120 as f64 / 120.0, v120 / 120);
+    } else {
+        p.axis_source(wl_pointer::AxisSource::Finger);
+        p.axis(t, axis, px);
+    }
+    p.frame();
+    Ok(())
+}
+
+/// Makes test monitor `out`'s keyboard ready ahead of the person's first key.
+pub(crate) fn mirror_prepare_kb(app: &mut App, out: &str) {
+    ensure_kb(app, out, Box::new(|_, r| {
+        if let Err(e) = r {
+            eprintln!("luneod: mirror keyboard: {e}");
+        }
+    }));
+}
+
+/// A key of the person's keyboard (evdev code, their keymap) on test monitor `out`.
+pub(crate) fn mirror_key(app: &mut App, out: &str, keymap: &str, code: u32, down: bool) -> Result<(), String> {
+    let t = ready_kb(app, out)?;
+    if t.map != keymap {
+        let fd = keymap_fd(keymap)?;
+        t.kb.keymap(1 /* xkb_v1 */, fd.as_fd(), keymap.len() as u32 + 1);
+        t.map = keymap.to_string();
+    }
+    t.kb.key(now_ms(), code, down as u32);
+    Ok(())
+}
+
+/// The person's modifier state on test monitor `out`'s keyboard.
+pub(crate) fn mirror_mods(app: &mut App, out: &str, (dep, lat, lock, group): (u32, u32, u32, u32)) -> Result<(), String> {
+    let t = ready_kb(app, out)?;
+    if t.map.is_empty() {
+        return Ok(());
+    }
+    t.kb.modifiers(dep, lat, lock, group);
+    Ok(())
 }

@@ -286,6 +286,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     // Its monitor's still copy goes, another monitor left empty gets one.
     shadow::sync(app);
     crate::browser::keys::sync(app);
+    crate::lanes::thumb::sync(app);
     // Shared mode needs no catcher: clicks beside the on-demand card reach the windows; the
     // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
     if start {
@@ -417,6 +418,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     ipc::broadcast(app, "panel", json!({ "open": false }));
     shadow::sync(app);
     crate::browser::keys::sync(app);
+    crate::lanes::thumb::sync(app);
 }
 
 /// The start page is open but quiet (another monitor is the active one): a toggle asks for it
@@ -1311,6 +1313,7 @@ pub fn rows(app: &App) -> Vec<Json> {
                     push(format!("panel:lane:{id}"), format!("lane {}: {}", l.name(), l.task), "Agents", json!({ "phase": l.phase.label() }));
                 }
             }
+            Hit::LaneMirror(id) => push(format!("panel:lane:{id}:mirror"), format!("mirror of lane {id}'s test monitor"), "Agents", json!({})),
             Hit::LaneBtn(id, b) => {
                 let l = b.label();
                 push(format!("panel:lane:{id}:{}", l.to_lowercase()), format!("{l} (lane {id})"), "Agents", json!({}));
@@ -1467,6 +1470,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
         Some(Hit::LaneBtn(id, b)) => crate::lanes::press(app, id, b),
+        Some(Hit::LaneMirror(id)) => crate::lanes::mirror(app, id),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;

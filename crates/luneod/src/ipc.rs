@@ -398,12 +398,20 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
         return None;
     }
     if req.method == method::MCP_CALL {
-        let Some(mut r) = crate::ai::mcp::call(app, client, id, req.params) else {
-            app.cap.agent.deferred.insert((client, id));
+        let outer = app.cap.agent.calling.replace(((client, id), false));
+        let r = crate::ai::mcp::call(app, client, id, req.params);
+        let replied = app.cap.agent.calling.is_some_and(|c| c.1);
+        app.cap.agent.calling = outer;
+        let Some(mut r) = r else {
+            // Replied already inside the call: nothing waits any more.
+            if !replied {
+                app.cap.agent.deferred.insert((client, id));
+            }
             return None;
         };
-        if let Ok(v) = &mut r {
-            crate::ai::mcp::with_changes(app, client, v);
+        match &mut r {
+            Ok(v) => crate::ai::mcp::with_changes(app, client, v),
+            Err(_) => crate::ai::mcp::note_taken(app, client),
         }
         return Some(match r {
             Ok(v) => Response::ok(id, v),
@@ -422,10 +430,19 @@ pub fn reply(app: &mut App, client: u64, id: u64, mut r: Result<Json, Error>) {
     if let Some(hook) = crate::ai::seq::take_hook(app, id) {
         return hook(app, r);
     }
-    let mcp = app.cap.agent.deferred.remove(&(client, id));
+    let mut mcp = app.cap.agent.deferred.remove(&(client, id));
+    if let Some((c, done)) = &mut app.cap.agent.calling
+        && *c == (client, id)
+    {
+        *done = true;
+        mcp = true;
+    }
     app.cap.agent.cancelled.remove(&(client, id));
-    if mcp && let Ok(v) = &mut r {
-        crate::ai::mcp::with_changes(app, client, v);
+    if mcp {
+        match &mut r {
+            Ok(v) => crate::ai::mcp::with_changes(app, client, v),
+            Err(_) => crate::ai::mcp::note_taken(app, client),
+        }
     }
     // The first answer after the grant question says so (agents otherwise can't tell whether
     // the user was asked).

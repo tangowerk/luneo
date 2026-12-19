@@ -462,6 +462,12 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     if let Some(id) = crate::pages::identity(w) {
         return id;
     }
+    // A lane's mirror (B-196): named by its lane, the test monitor below.
+    if w.app_id == crate::capture::preview::MIRROR_ID {
+        let (mon, lane) = w.title.split_once(" · lane ").unwrap_or((w.title.as_str(), ""));
+        let name = lane.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Agent lane");
+        return (name.to_string(), format!("mirror of {mon}"), Some("\u{f06a9}".into()));
+    }
     if let Some(id) = crate::browser::identity(app, w) {
         return id;
     }

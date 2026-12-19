@@ -143,6 +143,7 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         pids = m.pids;
     }
     super::testwm::remove_output(app, name);
+    crate::lanes::thumb::sync(app);
     // Start scripts lead their process groups: a group whose script ended may still run the program.
     // SAFETY: kill(2) with signal 0 only checks that the group exists.
     pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists() || unsafe { libc::kill(-(*p as i32), 0) } == 0);

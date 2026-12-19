@@ -44,7 +44,7 @@ use super::agent::{self, Reply, Src};
 use crate::app::{App, GlobalData, Input, Role, Spec};
 use crate::panel::Hits;
 
-mod vout;
+pub(crate) mod vout;
 pub use vout::forget as forget_test_output;
 
 /// Input idle timeout for telling the user's input from ours.

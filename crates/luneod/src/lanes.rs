@@ -31,6 +31,8 @@ use crate::items::{Item, Kind, Urgency};
 use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 
+pub mod thumb;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Phase {
@@ -189,6 +191,8 @@ pub struct State {
     loaded: bool,
     /// Close was clicked once on a lane with a result: a second click within [`ARM`] removes it.
     armed: Option<(u64, std::time::Instant)>,
+    /// Live pictures of the lanes' test monitors (step 2).
+    pub thumbs: thumb::State,
 }
 
 /// How long a first Close click waits for the second.
@@ -471,6 +475,7 @@ fn save(app: &App) {
 /// Something shown changed: save, repaint the panel, tell state subscribers.
 fn changed(app: &mut App) {
     save(app);
+    thumb::sync(app);
     crate::frame::touch(app);
     if crate::card::is_open(app) {
         crate::card::refresh(app);
@@ -1080,6 +1085,15 @@ pub fn monitor(app: &App, l: &Lane) -> Option<String> {
     l.clients.iter().find_map(|c| crate::capture::testmon::of_client(app, *c)).map(|m| m.name.clone())
 }
 
+/// Opens the mirror of lane `id`'s test monitor: a luneo app of its own (luneo-wm shows a new app
+/// in place of the start page, like a luneo page).
+pub fn mirror(app: &mut App, id: u64) {
+    let Some(mon) = app.core.lanes.list.iter().find(|l| l.id == id).and_then(|l| monitor(app, l)) else { return };
+    // Like a page opened from the search: the start page closes first.
+    crate::card::close(app);
+    crate::capture::preview::open_mirror(app, &mon);
+}
+
 /// For introspection and desktop:agents.
 pub fn state(app: &App) -> Json {
     let lanes: Vec<Json> = app
@@ -1249,14 +1263,23 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
         let needs = l.phase == Phase::NeedsYou;
         c.rrect(bx, ry, bw, CARD, rad, t.surface_2);
         c.border(bx, ry, bw, CARD, rad, 1.0, if needs { t.warn } else { t.line });
-        // The test monitor's place (its live picture comes with step 2).
+        // The test monitor's live picture (step 2), else its name.
         let (tx0, ty0, th) = (bx + 8.0, ry + 8.0, CARD - 16.0);
         c.rrect(tx0, ty0, THUMB_W, th, 5.0, Rgba(11, 11, 11, 255));
-        c.border(tx0, ty0, THUMB_W, th, 5.0, 1.0, t.line_strong);
         let mon = monitor(app, l);
-        let lbl = mon.as_deref().map(|m| m.trim_start_matches("LUNEO-")).unwrap_or("no monitor");
-        let lw = c.measure(lbl, mf);
-        c.text(tx0 + (THUMB_W - lw) / 2.0, ty0 + th / 2.0, lbl, mf, if mon.is_some() { t.muted } else { t.faint });
+        let pic = mon.as_deref().and_then(|m| thumb::image(app, m));
+        if let Some((key, pw, ph)) = pic {
+            // Fitted, the monitor's aspect kept.
+            let s = (THUMB_W / pw as f32).min(th / ph as f32);
+            let (iw, ih) = (pw as f32 * s, ph as f32 * s);
+            c.image(tx0 + (THUMB_W - iw) / 2.0, ty0 + (th - ih) / 2.0, iw, ih, 4.0, key);
+            hits.push(tx0, ty0, THUMB_W, th, Hit::LaneMirror(l.id));
+        } else {
+            let lbl = mon.as_deref().map(|m| m.trim_start_matches("LUNEO-")).unwrap_or("no monitor");
+            let lw = c.measure(lbl, mf);
+            c.text(tx0 + (THUMB_W - lw) / 2.0, ty0 + th / 2.0, lbl, mf, if mon.is_some() { t.muted } else { t.faint });
+        }
+        c.border(tx0, ty0, THUMB_W, th, 5.0, 1.0, t.line_strong);
         let tx = tx0 + THUMB_W + 12.0;
         let right_x = bx + bw - 10.0;
         let col = match l.phase {

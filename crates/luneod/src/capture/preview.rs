@@ -5,6 +5,12 @@
 //! opens). Its picture is an output stream (`wl::stream`): a frame when the test monitor changed,
 //! at most five per second, nothing while it is still. Closing the window only hides it; the
 //! agent pill offers it again.
+//!
+//! The same window is a lane's mirror (B-196 step 2): the person's first click or key in its
+//! picture takes the test monitor over. Their pointer and keys then go to the test monitor's own
+//! seat (its windows react as to the agent's input), the agent's input there is refused (reading
+//! still works) and its next tool reply says so. "Hand back" in the header or closing the window
+//! gives it back.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -19,8 +25,17 @@ use crate::panel::Hits;
 
 /// App id of the preview windows (window rules match it).
 pub const APP_ID: &str = "luneo-preview";
+/// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the start page hides
+/// floating apps).
+pub const MIRROR_ID: &str = "luneo-mirror";
 /// Initial width (logical px).
 const WIDTH: u32 = 480;
+/// A lane's mirror opens larger.
+const MIRROR_WIDTH: u32 = 960;
+/// The header strip above the picture (logical px).
+const HEAD: f32 = 30.0;
+/// The "Hand back" button's width at the header's right end.
+const BACK_W: f32 = 104.0;
 
 pub struct Preview {
     pub name: String,
@@ -33,6 +48,10 @@ pub struct Preview {
     /// The user closed the window (the stream is off too).
     pub hidden: bool,
     frames: u64,
+    /// The person has taken the test monitor over (their input goes there, the agent's is refused).
+    pub taken: bool,
+    /// The pointer is over the header's "Hand back" button.
+    over_back: bool,
 }
 
 #[derive(Default)]
@@ -58,9 +77,19 @@ fn title(app: &App, name: &str) -> String {
 
 /// Opens (or shows again) the preview of test monitor `name`.
 pub fn open(app: &mut App, name: &str) {
+    open_sized(app, name, WIDTH, APP_ID);
+}
+
+/// Opens test monitor `name` as a lane's mirror (larger; its keyboard made ready for a takeover).
+pub fn open_mirror(app: &mut App, name: &str) {
+    open_sized(app, name, MIRROR_WIDTH, MIRROR_ID);
+    super::control::vout::mirror_prepare_kb(app, name);
+}
+
+fn open_sized(app: &mut App, name: &str, width: u32, id: &'static str) {
     let geo = app.cap.testmon.mons.iter().find(|m| m.name == name).and_then(|m| m.geo);
     let aspect = geo.map_or(9.0 / 16.0, |g| g.3 as f64 / g.2.max(1) as f64);
-    let size = (WIDTH, ((WIDTH as f64 * aspect).round() as u32).max(90));
+    let size = (width, ((width as f64 * aspect).round() as u32 + HEAD as u32).max(90));
     let has = app.has_surface(&role(name));
     match app.cap.preview.list.iter_mut().find(|p| p.name == name) {
         Some(p) if !p.hidden && has => return,
@@ -73,6 +102,8 @@ pub fn open(app: &mut App, name: &str) {
             uploaded: None,
             hidden: false,
             frames: 0,
+            taken: false,
+            over_back: false,
         }),
     }
     let title = title(app, name);
@@ -81,9 +112,10 @@ pub fn open(app: &mut App, name: &str) {
         anchor: Anchor::empty(),
         size,
         margin: [0; 4],
-        keyboard: KeyboardInteractivity::None,
+        // Keys only matter in a takeover; an xdg toplevel takes the focus when clicked.
+        keyboard: KeyboardInteractivity::OnDemand,
         input: true,
-        namespace: APP_ID,
+        namespace: id,
         output: None,
         tiny: false,
     };
@@ -155,6 +187,7 @@ fn frame(app: &mut App, name: &str, shot: Shot) {
 
 /// Removes the preview (its test monitor is gone).
 pub fn close(app: &mut App, name: &str) {
+    hand_back(app, name);
     stop_stream(app, name);
     let r = role(name);
     if let Some(i) = app.cap.preview.list.iter().position(|p| p.name == name) {
@@ -167,8 +200,9 @@ pub fn close(app: &mut App, name: &str) {
     super::control::previews_changed(app);
 }
 
-/// The user closed the window: hide it until the pill shows it again.
+/// The user closed the window: hide it until the pill shows it again (a takeover ends).
 pub fn closed(app: &mut App, name: &str) {
+    hand_back(app, name);
     stop_stream(app, name);
     if let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) {
         p.hidden = true;
@@ -195,12 +229,26 @@ pub fn show_hidden(app: &mut App) {
     super::control::previews_changed(app);
 }
 
-/// Paints a preview: the latest frame fitted into the window, letterboxed.
+/// The picture's place in a window of `w` × `h` (logical) for a frame of `fw` × `fh` px: below
+/// the header, fitted, letterboxed.
+fn picture_rect(w: f32, h: f32, fw: u32, fh: u32) -> (f32, f32, f32, f32) {
+    let (aw, ah) = (w, (h - HEAD).max(1.0));
+    let s = (aw / fw.max(1) as f32).min(ah / fh.max(1) as f32);
+    let (pw, ph) = (fw as f32 * s, fh as f32 * s);
+    (((aw - pw) / 2.0).floor(), HEAD + ((ah - ph) / 2.0).floor(), pw, ph)
+}
+
+/// Paints a preview: a header (monitor, agent, takeover state), then the latest frame fitted
+/// below it, letterboxed.
 pub fn redraw(app: &mut App, r: &Role) {
     let Role::Preview(name) = r else { return };
     let Some((pw, ph)) = app.surface_px(r) else { return };
+    let lw = app.surface_size(r).map_or(pw, |s| s.0.max(1));
+    let head_px = (HEAD * pw as f32 / lw as f32).round() as u32;
+    let ph = ph.saturating_sub(head_px).max(1);
     let Some(p) = app.cap.preview.list.iter_mut().find(|p| &p.name == name) else { return };
     let key = p.key;
+    let (taken, over_back) = (p.taken, p.over_back);
     let mut img = None;
     if let Some(f) = &p.frame {
         // Fitted into the window, letterboxed; larger than the source too (interpolated).
@@ -221,25 +269,166 @@ pub fn redraw(app: &mut App, r: &Role) {
         }
     }
     let t = app.theme;
+    let title = title(app, name);
     let waiting = img.is_none();
     app.present(r, move |_, c, w, h| {
         c.rrect(0.0, 0.0, w, h, 0.0, t.surface);
+        // Header: what it shows, and who has control.
+        c.rect(0.0, 0.0, w, HEAD, t.surface_2);
+        let f = luneo_render::Font { family: t.font_ui, size: t.fs_small, weight: 400 };
+        let fb = luneo_render::Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
+        let cy = HEAD / 2.0;
+        let tw = c.text(10.0, cy, &title, fb, t.text);
+        let (state, col) = if taken { ("you have control: the agent's input is refused", t.accent) } else { ("click or type in the picture to take over", t.muted) };
+        c.text(10.0 + tw + 12.0, cy, state, f, col);
+        if taken {
+            let bx = w - BACK_W - 6.0;
+            c.rrect(bx, 4.0, BACK_W, HEAD - 8.0, 6.0, if over_back { t.accent } else { t.surface_hi });
+            let label = "Hand back";
+            let lw = c.measure(label, fb);
+            c.text(bx + (BACK_W - lw) / 2.0, cy, label, fb, if over_back { t.surface } else { t.text });
+        }
         if let Some((iw, ih)) = img {
             // Logical size whose physical size is exactly the uploaded one.
             let s = c.scale();
             let (bw, bh) = (iw as f32 / s, ih as f32 / s);
-            c.image(((w - bw) / 2.0).floor(), ((h - bh) / 2.0).floor(), bw, bh, 0.0, key);
+            let (x, y) = (((w - bw) / 2.0).floor(), HEAD + ((h - HEAD - bh) / 2.0).floor());
+            c.image(x, y, bw, bh, 0.0, key);
+            if taken {
+                c.border(x, y, bw, bh, 0.0, 2.0, t.accent);
+            }
         } else if waiting {
-            let f = luneo_render::Font { family: t.font_ui, size: t.fs_small, weight: 400 };
-            c.text(t.pad, h / 2.0, "waiting for the test monitor…", f, t.muted);
+            c.text(t.pad, HEAD + (h - HEAD) / 2.0, "waiting for the test monitor…", f, t.muted);
         }
         Hits::default()
     });
 }
 
+/// Where in the window the picture lies (logical), from the test monitor's size.
+fn picture_in(app: &App, name: &str) -> Option<(f32, f32, f32, f32)> {
+    let r = role(name);
+    let (w, h) = app.surface_size(&r)?;
+    let o = super::testwm::out(app, name)?;
+    Some(picture_rect(w as f32, h as f32, (o.w * o.scale) as u32, (o.h * o.scale) as u32))
+}
+
+fn on_back(app: &App, name: &str, x: f64, y: f64) -> bool {
+    let Some((w, _)) = app.surface_size(&role(name)) else { return false };
+    let bx = w as f64 - BACK_W as f64 - 6.0;
+    (y as f32) < HEAD && x >= bx && x < bx + BACK_W as f64
+}
+
+fn set_taken(app: &mut App, name: &str, taken: bool) {
+    let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) else { return };
+    if p.taken == taken {
+        return;
+    }
+    p.taken = taken;
+    if !taken {
+        p.over_back = false;
+    }
+    if app.is_mapped(&role(name)) {
+        redraw(app, &role(name));
+    }
+    crate::card::refresh_soon(app);
+}
+
+/// Whether the person has taken test monitor `name` over (its agent's input is refused).
+pub fn taken(app: &App, name: &str) -> bool {
+    app.cap.preview.list.iter().any(|p| p.name == name && p.taken)
+}
+
+/// Ends a takeover: the agent has its test monitor again.
+pub fn hand_back(app: &mut App, name: &str) {
+    if !taken(app, name) {
+        return;
+    }
+    // Buttons the person still holds there are let go.
+    for b in [0x110, 0x111, 0x112] {
+        let _ = super::control::vout::mirror_button(app, name, b, false);
+    }
+    set_taken(app, name, false);
+}
+
+/// The person's pointer on a preview window: the header's button, or (taking over) the test
+/// monitor's pointer.
+pub fn pointer(app: &mut App, name: &str, e: &smithay_client_toolkit::seat::pointer::PointerEvent) {
+    use smithay_client_toolkit::seat::pointer::PointerEventKind as K;
+    let (x, y) = e.position;
+    let back = taken(app, name) && on_back(app, name, x, y);
+    if let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name)
+        && p.over_back != back
+    {
+        p.over_back = back;
+        redraw(app, &role(name));
+    }
+    let at = picture_in(app, name).and_then(|(px, py, pw, ph)| {
+        let (fx, fy) = ((x as f32 - px) / pw, (y as f32 - py) / ph);
+        ((0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy)).then_some((fx as f64, fy as f64))
+    });
+    let r = match e.kind {
+        K::Press { button, .. } if back && button == 0x110 => {
+            hand_back(app, name);
+            Ok(())
+        }
+        K::Press { button, .. } => match at {
+            Some((fx, fy)) => {
+                set_taken(app, name, true);
+                super::control::vout::mirror_motion(app, name, fx, fy).and_then(|()| super::control::vout::mirror_button(app, name, button, true))
+            }
+            None => Ok(()),
+        },
+        K::Release { button, .. } if taken(app, name) => super::control::vout::mirror_button(app, name, button, false),
+        K::Motion { .. } if taken(app, name) => match at {
+            Some((fx, fy)) => super::control::vout::mirror_motion(app, name, fx, fy),
+            None => Ok(()),
+        },
+        K::Axis { vertical, horizontal, .. } if taken(app, name) && at.is_some() => {
+            let (fx, fy) = at.expect("checked");
+            let _ = super::control::vout::mirror_motion(app, name, fx, fy);
+            let mut r = Ok(());
+            for (v, a) in [(true, vertical), (false, horizontal)] {
+                if a.value120 != 0 || a.absolute != 0.0 {
+                    r = super::control::vout::mirror_scroll(app, name, v, a.value120, a.absolute);
+                }
+            }
+            r
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = r {
+        eprintln!("luneod: mirror {name}: {e}");
+    }
+    app.flush_wayland();
+}
+
+/// A key of the person's keyboard while preview `name` has the keyboard focus: a takeover's
+/// keys go to the test monitor (the first key takes it over).
+pub fn key(app: &mut App, name: &str, code: u32, down: bool) {
+    let Some(map) = app.keymap.clone() else { return };
+    if down {
+        set_taken(app, name, true);
+    } else if !taken(app, name) {
+        return;
+    }
+    if let Err(e) = super::control::vout::mirror_key(app, name, &map, code, down) {
+        eprintln!("luneod: mirror {name}: {e}");
+    }
+    app.flush_wayland();
+}
+
+/// The person's modifiers while preview `name` has the keyboard focus (during a takeover).
+pub fn mods(app: &mut App, name: &str, raw: (u32, u32, u32, u32)) {
+    if !taken(app, name) {
+        return;
+    }
+    let _ = super::control::vout::mirror_mods(app, name, raw);
+    app.flush_wayland();
+}
+
 pub fn state(app: &App, name: &str) -> Json {
     match app.cap.preview.list.iter().find(|p| p.name == name) {
-        Some(p) => json!({ "shown": !p.hidden, "streaming": p.stream.is_some(), "frames": p.frames }),
+        Some(p) => json!({ "shown": !p.hidden, "streaming": p.stream.is_some(), "frames": p.frames, "taken": p.taken }),
         None => Json::Null,
     }
 }

@@ -106,7 +106,7 @@ pub fn is_page_window(w: &crate::wmc::Window) -> bool {
 /// Whether a window counts as an app for the app list, the running tiles and the empty-monitor
 /// check: everything but luneod's own non-app toplevels.
 pub fn is_app_window(w: &crate::wmc::Window) -> bool {
-    w.pid != std::process::id() as i32 || is_page_window(w)
+    w.pid != std::process::id() as i32 || is_page_window(w) || w.app_id == crate::capture::preview::MIRROR_ID
 }
 
 /// A luneo app's name and glyph in the app list.

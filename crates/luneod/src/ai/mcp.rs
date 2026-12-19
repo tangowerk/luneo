@@ -938,6 +938,8 @@ pub fn agent_done(app: &mut App) {
 pub struct Seen {
     wins: Vec<(u32, String, String, u32, bool)>,
     focus: u32,
+    /// The client's test monitors the user has taken over (B-196 mirror).
+    taken: Vec<String>,
     /// The access the view was taken with: after a change the next view starts afresh.
     scope: Option<String>,
 }
@@ -954,7 +956,15 @@ fn seen_now(app: &App, client: u64) -> Seen {
         .map(|w| (w.id, w.app_id.clone(), if scope.is_some() { w.title.clone() } else { String::new() }, w.workspace, w.minimized))
         .collect();
     let focus = st.windows.iter().find(|w| w.id == st.focus.0).filter(|w| see(w)).map_or(0, |w| w.id);
-    Seen { wins, focus, scope: scope.map(|s| s.name()) }
+    let taken = app
+        .cap
+        .testmon
+        .mons
+        .iter()
+        .filter(|m| m.owner == Some(client) && crate::capture::preview::taken(app, &m.name))
+        .map(|m| m.name.clone())
+        .collect();
+    Seen { wins, focus, taken, scope: scope.map(|s| s.name()) }
 }
 
 /// The changes between two views, as short phrases (at most 6, then a count).
@@ -977,6 +987,12 @@ fn seen_changes(app: &App, old: &Seen, new: &Seen) -> Vec<String> {
             out.push(format!("closed 0x{:x} {} \"{}\"", o.0, o.1, short(&o.2)));
         }
     }
+    for m in new.taken.iter().filter(|m| !old.taken.contains(m)) {
+        out.push(format!("the user took over test monitor {m}: your input there is refused until they hand it back"));
+    }
+    for m in old.taken.iter().filter(|m| !new.taken.contains(m)) {
+        out.push(format!("the user handed test monitor {m} back: it is yours again (look before acting)"));
+    }
     if old.focus != new.focus {
         out.push(match new.wins.iter().find(|w| w.0 == new.focus) {
             Some(w) => format!("focus now 0x{:x} {} \"{}\"", w.0, w.1, short(&w.2)),
@@ -995,6 +1011,15 @@ fn seen_changes(app: &App, old: &Seen, new: &Seen) -> Vec<String> {
 pub fn remember(app: &mut App, client: u64) {
     let now = seen_now(app, client);
     app.cap.agent.seen.insert(client, now);
+}
+
+/// An error reply told the client of a takeover ("the user has control"): only the takeover counts
+/// as known (window changes still come with the next reply), so the hand-back is reported later.
+pub fn note_taken(app: &mut App, client: u64) {
+    let now = seen_now(app, client).taken;
+    if let Some(s) = app.cap.agent.seen.get_mut(&client) {
+        s.taken = now;
+    }
 }
 
 /// Puts what changed since the client's previous reply in front of an MCP reply's text.

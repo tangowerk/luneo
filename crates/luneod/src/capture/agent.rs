@@ -98,6 +98,9 @@ pub struct Agent {
     pub hook_seq: u64,
     /// `mcp.call` requests (client, id) whose reply comes later.
     pub deferred: HashSet<(u64, u64)>,
+    /// The MCP request being handled right now: a deferred reply can come before `mcp.call`
+    /// returns (a test monitor's ready keyboard); `.1` says it did.
+    pub calling: Option<((u64, u64), bool)>,
     /// Deferred requests the client cancelled: their waits and sequences stop at the next check.
     pub cancelled: HashSet<(u64, u64)>,
     /// Hook id of a running sequence step → the sequence's request id.

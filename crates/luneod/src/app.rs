@@ -1019,7 +1019,11 @@ impl App {
         };
         let spec = Spec { output: output.is_some().then(|| spec.output.clone()).flatten(), ..spec };
         // A toplevel has no output before it maps: start with the focused one's scale.
-        let scale120 = spec.output.as_ref().or(if matches!(role, Role::Preview(_) | Role::Page(_)) { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
+        let toplevel = matches!(role, Role::Preview(_) | Role::Page(_));
+        let scale120 = spec.output.as_ref().or(if toplevel { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
+        // Without a focused output (or its scale) a toplevel starts at 1: it never paints its first
+        // frame otherwise (the preferred scale comes only once it is mapped).
+        let scale120 = scale120.or(toplevel.then_some(120));
         self.surfs.push(Surf {
             role,
             spec,
@@ -1881,6 +1885,9 @@ impl KeyboardHandler for App {
         if !self.persons_keyboard(kb) {
             return;
         }
+        if let Some(Role::Preview(n)) = self.kb_role.clone() {
+            return crate::capture::preview::key(self, &n, e.raw_code, true);
+        }
         let k = self.key_in(e);
         self.as_input_origin(|app| ui::input(app, Input::Key(k)));
     }
@@ -1888,13 +1895,26 @@ impl KeyboardHandler for App {
         if !self.persons_keyboard(kb) {
             return;
         }
+        // The test monitor's own seat repeats a held key itself.
+        if matches!(self.kb_role, Some(Role::Preview(_))) {
+            return;
+        }
         let k = self.key_in(e);
         ui::input(self, Input::Key(k));
     }
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+        if self.persons_keyboard(kb)
+            && let Some(Role::Preview(n)) = self.kb_role.clone()
+        {
+            crate::capture::preview::key(self, &n, e.raw_code, false);
+        }
+    }
+    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, raw: RawModifiers, layout: u32) {
         if self.persons_keyboard(kb) {
             self.mods = m;
+            if let Some(Role::Preview(n)) = self.kb_role.clone() {
+                crate::capture::preview::mods(self, &n, (raw.depressed, raw.latched, raw.locked, layout));
+            }
         }
     }
     fn update_keymap(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, keymap: smithay_client_toolkit::seat::keyboard::Keymap<'_>) {
@@ -2105,6 +2125,14 @@ impl PointerHandler for App {
         }
         for e in events {
             let Some(role) = self.role_of(&e.surface) else { continue };
+            // A lane's mirror forwards the person's pointer to its test monitor (B-196).
+            if let Role::Preview(n) = &role
+                && !matches!(e.kind, PointerEventKind::Enter { .. } | PointerEventKind::Leave { .. })
+            {
+                let n = n.clone();
+                crate::capture::preview::pointer(self, &n, e);
+                continue;
+            }
             let (x, y) = e.position;
             // Motion, clicks and scrolls outside the focused surface (see route_pointer).
             let (role, x, y) = match e.kind {
