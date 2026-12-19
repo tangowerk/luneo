@@ -3171,8 +3171,8 @@ fn delete_word(s: &mut String) {
 
 #[derive(Clone, Debug, PartialEq)]
 enum AiRow {
-    /// Effect, detail line.
-    Confirm(String, String),
+    /// Effect, detail line, who waits (the agent, or luneo's own AI).
+    Confirm(String, String, String),
     Undo,
 }
 
@@ -3187,7 +3187,8 @@ fn ai_view(app: &App) -> bool {
 fn ai_rows(app: &App) -> Vec<AiRow> {
     let Some(s) = app.core.ai.session.as_ref() else { return Vec::new() };
     if let Some(p) = &s.pending {
-        return vec![AiRow::Confirm(p.effect.clone(), p.detail.clone())];
+        let who = s.agent.clone().unwrap_or_else(|| "luneo's AI".into());
+        return vec![AiRow::Confirm(p.effect.clone(), p.detail.clone(), who)];
     }
     if s.busy.is_none() && crate::ai::can_undo(app) { vec![AiRow::Undo] } else { Vec::new() }
 }
@@ -3918,7 +3919,21 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
     let af = ui_font(t, t.fs_body, false);
     let sf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
     let lh = (t.fs_body * 1.5).round();
-    let rows_h = v.rows.len() as f32 * ROW_H;
+    let rows_h: f32 = v.rows.iter().map(ai_row_h).sum();
+    // A confirmation waits: an accent banner across the top says who (KC 2026-12-19, mockup
+    // grant-confirm B: the red key hint in a plain row went unnoticed).
+    let (y, h) = match v.rows.iter().find_map(|r| if let AiRow::Confirm(_, _, who) = r { Some(who) } else { None }) {
+        Some(who) => {
+            c.rect(x, y, w, CONFIRM_BANNER_H, t.accent);
+            let bf = ui_font(t, t.fs_body, true);
+            let cy = y + CONFIRM_BANNER_H / 2.0;
+            c.rrect(x + pad, cy - 4.0, 8.0, 8.0, 4.0, t.on_accent);
+            let line = fit(c, &format!("{who} is waiting for you"), bf, w - 2.0 * pad - 18.0);
+            c.text(x + pad + 18.0, cy, &line, bf, t.on_accent);
+            (y + CONFIRM_BANNER_H, h - CONFIRM_BANNER_H)
+        }
+        None => (y, h),
+    };
     let tw = w - 2.0 * pad;
     // (text, font, colour, indent, fold: the tool output this line opens or closes)
     let mut lines: Vec<(String, Font, luneo_render::Rgba, f32, Option<(usize, usize)>)> = Vec::new();
@@ -4052,15 +4067,122 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
     }
     let mut ry = y + h - rows_h;
     for (i, r) in v.rows.iter().enumerate() {
-        let (title, detail, warn) = match r {
-            AiRow::Confirm(effect, detail) => (format!("Confirm: {effect}"), detail.clone(), true),
-            AiRow::Undo => ("Undo this request".to_string(), "reverts all its changes".to_string(), false),
-        };
-        let mut e = Entry::new(Kind::Undo, "", title, detail, Run::None);
-        e.warn = warn;
-        let _ = row(c, t, &e, x, ry, w, i == v.sel);
-        hits.push(x, ry, w, ROW_H, Hit::Row(i));
-        ry += ROW_H;
+        let rh = ai_row_h(r);
+        match r {
+            AiRow::Confirm(effect, detail, _) => paint_confirm(c, t, effect, detail, x, ry, w),
+            AiRow::Undo => {
+                let e = Entry::new(Kind::Undo, "", "Undo this request".to_string(), "reverts all its changes".to_string(), Run::None);
+                let _ = row(c, t, &e, x, ry, w, i == v.sel);
+            }
+        }
+        hits.push(x, ry, w, rh, Hit::Row(i));
+        ry += rh;
+    }
+}
+
+const CONFIRM_BANNER_H: f32 = 34.0;
+
+fn ai_row_h(r: &AiRow) -> f32 {
+    match r {
+        AiRow::Confirm(_, detail, _) if confirm_parts(detail).scopes.is_empty() => 92.0,
+        AiRow::Confirm(..) => 124.0,
+        AiRow::Undo => ROW_H,
+    }
+}
+
+/// A confirmation's detail line taken apart: `tab: a › [b] › c` (scopes, the chosen one in
+/// brackets), `enter <verb>` and `esc <verb>` (the keys), the rest (who, how long, what it can't undo).
+#[derive(Debug, Default, PartialEq)]
+struct ConfirmParts {
+    scopes: Vec<(String, bool)>,
+    allow: String,
+    deny: String,
+    info: Vec<String>,
+}
+
+fn confirm_parts(detail: &str) -> ConfirmParts {
+    // "allows" → "Allow", "denies" → "Deny", "runs" → "Run", "skips" → "Skip".
+    let verb = |v: &str| {
+        let v = v.trim();
+        let base = v.strip_suffix("ies").map(|b| format!("{b}y")).or_else(|| v.strip_suffix('s').map(str::to_string));
+        let base = base.unwrap_or_else(|| v.to_string());
+        let mut ch = base.chars();
+        ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default()
+    };
+    let mut p = ConfirmParts { allow: "Confirm".into(), deny: "Cancel".into(), ..Default::default() };
+    for part in detail.split(" · ").map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(list) = part.strip_prefix("tab: ") {
+            p.scopes = list
+                .split(" › ")
+                .map(|n| match n.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
+                    Some(on) => (on.to_string(), true),
+                    None => (n.to_string(), false),
+                })
+                .collect();
+        } else if let Some(v) = part.strip_prefix("enter ") {
+            p.allow = verb(v);
+        } else if let Some(v) = part.strip_prefix("esc ") {
+            p.deny = verb(v);
+        } else {
+            p.info.push(part.to_string());
+        }
+    }
+    p
+}
+
+/// The confirmation block: the question large, the scopes as chips (Tab), Enter and Esc as key caps.
+fn paint_confirm(c: &mut Canvas, t: &Theme, effect: &str, detail: &str, x: f32, y: f32, w: f32) {
+    let pad = t.pad + 10.0;
+    let parts = confirm_parts(detail);
+    c.rect(x, y, w, 1.0, t.line);
+    let qf = ui_font(t, t.fs_body + 3.0, true);
+    let mut q = effect.trim().to_string();
+    if let Some(f) = q.get(..1) {
+        q = f.to_uppercase() + &q[1..];
+    }
+    if !q.ends_with('?') {
+        q.push('?');
+    }
+    let mut cy = y + 28.0;
+    let q = fit(c, &q, qf, w - 2.0 * pad);
+    c.text(x + pad, cy, &q, qf, t.text);
+    let kf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
+    let r = (t.radius * 0.4).min(4.0);
+    if !parts.scopes.is_empty() {
+        cy += 32.0;
+        let mut cx = x + pad;
+        for (name, on) in &parts.scopes {
+            let nw = c.measure(name, kf) + 16.0;
+            c.border(cx, cy - 11.0, nw, 22.0, r, 1.0, if *on { t.accent } else { t.line_strong });
+            c.text(cx + 8.0, cy, name, kf, if *on { t.accent } else { t.muted });
+            cx += nw + 6.0;
+        }
+        if parts.scopes.len() > 1 {
+            c.text(cx + 6.0, cy, "Tab changes", kf, t.faint);
+        }
+    }
+    cy += 34.0;
+    let cap = |c: &mut Canvas, cx: f32, key: &str, label: &str, filled: bool| -> f32 {
+        let lf = ui_font(t, t.fs_body, filled);
+        let kw = c.measure(key, kf);
+        let bw = 12.0 + kw + 8.0 + c.measure(label, lf) + 12.0;
+        if filled {
+            c.rrect(cx, cy - 14.0, bw, 28.0, r, t.accent);
+        } else {
+            c.rrect(cx, cy - 14.0, bw, 28.0, r, t.surface_2);
+            c.border(cx, cy - 14.0, bw, 28.0, r, 1.0, t.line_strong);
+        }
+        c.text(cx + 12.0, cy, key, kf, if filled { t.on_accent } else { t.accent });
+        c.text(cx + 12.0 + kw + 8.0, cy, label, lf, if filled { t.on_accent } else { t.text });
+        bw
+    };
+    let mut cx = x + pad;
+    cx += cap(c, cx, "⏎", &parts.allow, true) + 10.0;
+    cx += cap(c, cx, "Esc", &parts.deny, false) + 16.0;
+    if !parts.info.is_empty() {
+        let info = fit(c, &parts.info.join(" · "), kf, x + w - pad - cx);
+        let iw = c.measure(&info, kf);
+        c.text((x + w - pad - iw).max(cx), cy, &info, kf, t.muted);
     }
 }
 
@@ -4771,6 +4893,22 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn confirm_parts_split_the_detail_line() {
+        let p = super::confirm_parts(
+            "tab: [read] › testmonitor · enter allows · esc denies · claude · see your screen for this connection",
+        );
+        assert_eq!(p.scopes, vec![("read".to_string(), true), ("testmonitor".to_string(), false)]);
+        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Allow", "Deny"));
+        assert_eq!(p.info, vec!["claude", "see your screen for this connection"]);
+        let p = super::confirm_parts("asked by Claude · can't be undone · enter runs · esc skips");
+        assert!(p.scopes.is_empty());
+        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Run", "Skip"));
+        assert_eq!(p.info, vec!["asked by Claude", "can't be undone"]);
+        let p = super::confirm_parts("");
+        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Confirm", "Cancel"));
+    }
 
     #[test]
     fn select_all_keeps_the_ai_prefix() {

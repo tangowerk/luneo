@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – agent grant confirmation, clearer</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --warn: #d35f5f;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 30px; }
+.v h2 { font: 600 15px "Adwaita Sans", sans-serif; color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1100px; line-height: 1.5; }
+.card { width: 1100px; background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font); color: var(--text); }
+.search { height: 52px; display: flex; align-items: center; gap: 12px; padding: 0 16px; border-bottom: 1px solid var(--line); }
+.search .g { color: var(--accent); font-size: 18px; }
+.search .q { font-size: 16px; color: var(--text); }
+.conv { padding: 10px 16px; font-size: 13px; color: var(--muted); line-height: 1.8; min-height: 90px; }
+.conv .ask { color: var(--text); }
+.row { height: 44px; display: flex; align-items: center; padding: 0 16px; gap: 12px; font-size: 14px; }
+.row.sel { background: var(--surface-hi); }
+.row .d { margin-left: auto; color: var(--warn); font-size: 11px; white-space: nowrap; overflow: hidden; max-width: 420px; text-overflow: clip; }
+.kbd { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 12px; color: var(--text); background: #111; }
+.kbd b { color: var(--accent); font-weight: normal; }
+.kbd.prim { border-color: var(--accent); background: var(--accent); color: #000; }
+.kbd.prim b { color: #000; }
+.muted { color: var(--muted); font-size: 11px; }
+
+/* A: block with accent edge */
+.a { border-top: 1px solid var(--line); background: #140d02; position: relative; padding: 14px 16px 14px 22px; }
+.a::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--accent); }
+.a .t { font-size: 17px; color: var(--text); }
+.a .t em { color: var(--accent); font-style: normal; }
+.a .keys { display: flex; gap: 10px; margin-top: 10px; align-items: center; }
+.a .keys .muted { margin-left: auto; }
+
+/* B: banner across the top + block */
+.b-banner { background: var(--accent); color: #000; padding: 8px 16px; font-size: 14px; display: flex; gap: 12px; align-items: center; }
+.b-banner .pulse { width: 10px; height: 10px; border-radius: 50%; background: #000; animation: p 1.2s infinite; }
+@keyframes p { 50% { opacity: .2; } }
+.b { padding: 16px; border-top: 1px solid var(--line); }
+.b .t { font-size: 18px; }
+.b .scope { margin-top: 8px; display: flex; gap: 6px; }
+.b .scope span { padding: 2px 8px; border: 1px solid var(--line-strong); font-size: 12px; color: var(--muted); }
+.b .scope span.on { border-color: var(--accent); color: var(--accent); }
+.b .keys { display: flex; gap: 10px; margin-top: 12px; }
+
+/* C: two big buttons */
+.c { padding: 16px; border-top: 1px solid var(--line); display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; outline: 2px solid var(--accent); outline-offset: -2px; }
+.c .t { font-size: 17px; }
+.c .sub { margin-top: 4px; }
+.btn { padding: 12px 20px; font-size: 15px; border: 1px solid var(--line-strong); text-align: center; min-width: 150px; }
+.btn small { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.btn.allow { background: var(--accent); color: #000; border-color: var(--accent); }
+.btn.allow small { color: #3a2400; }
+</style>
+</head>
+<body>
+<div class="stage">
+
+<div class="v">
+  <h2>Today</h2>
+  <p>A normal panel row; the keys are a small red text on the right that gets cut when space runs short.</p>
+  <div class="card">
+    <div class="search"><span class="g">󰚩</span><span class="q">Claude Code</span></div>
+    <div class="conv"><div class="ask">Claude Code wants to see your screen</div></div>
+    <div class="row sel"><span style="color:var(--accent)"></span><span>Confirm: let Claude Code see your screen and windows</span><span class="d">tab: [read] › testmonitor · enter allows · esc denies · claude · for this connect</span></div>
+  </div>
+</div>
+
+<div class="v">
+  <h2>A · Block with an accent edge</h2>
+  <p>The question in large type, the keys as key caps below it (Enter filled in the accent colour), who and how long in grey. Calm, but you can't miss it.</p>
+  <div class="card">
+    <div class="search"><span class="g">󰚩</span><span class="q">Claude Code</span></div>
+    <div class="conv"><div class="ask">Claude Code wants to see your screen</div></div>
+    <div class="a">
+      <div class="t"><em>Claude Code</em> wants to see your screen and windows</div>
+      <div class="keys">
+        <span class="kbd prim"><b>⏎</b> Allow</span>
+        <span class="kbd"><b>Esc</b> Deny</span>
+        <span class="kbd"><b>Tab</b> less: read › testmonitor</span>
+        <span class="muted">claude · until the connection ends</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="v">
+  <h2>B · Banner on top + block</h2>
+  <p>An accent banner over the whole panel (pulsing dot) says an agent is waiting; below it the question with the scopes as chips. The most noticeable.</p>
+  <div class="card">
+    <div class="b-banner"><span class="pulse"></span><span>Claude Code is waiting for your permission</span></div>
+    <div class="search"><span class="g">󰚩</span><span class="q">Claude Code</span></div>
+    <div class="conv"><div class="ask">Claude Code wants to see your screen</div></div>
+    <div class="b">
+      <div class="t">Let Claude Code see your screen and windows?</div>
+      <div class="scope"><span class="on">read</span><span>testmonitor</span><span class="muted" style="border:0">Tab changes</span></div>
+      <div class="keys"><span class="kbd prim"><b>⏎</b> Allow</span><span class="kbd"><b>Esc</b> Deny</span><span class="muted" style="margin-left:auto;align-self:center">claude · until the connection ends</span></div>
+    </div>
+  </div>
+</div>
+
+<div class="v">
+  <h2>C · Two big buttons</h2>
+  <p>Like a dialog: framed in the accent colour, Allow and Deny as large buttons with their key below (clickable too).</p>
+  <div class="card">
+    <div class="search"><span class="g">󰚩</span><span class="q">Claude Code</span></div>
+    <div class="conv"><div class="ask">Claude Code wants to see your screen</div></div>
+    <div class="c">
+      <div><div class="t">Let Claude Code see your screen and windows?</div>
+        <div class="sub muted">Tab: read › testmonitor · claude · until the connection ends</div></div>
+      <div class="btn">Deny<small>Esc</small></div>
+      <div class="btn allow">Allow<small>⏎ Enter</small></div>
+    </div>
+  </div>
+</div>
+</div>
+</body>
+</html>
