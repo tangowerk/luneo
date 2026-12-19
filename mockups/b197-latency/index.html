@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>luneo – B-197 latency HUD and dashboard tile</title>
+<style>
+body {
+  --font: "JetBrainsMono Nerd Font", monospace;
+  --surface: #000; --surface-2: #0e0e0e; --surface-hi: #1a1a1a; --line: #2a2a2a; --line-strong: #3a3a3a;
+  --text: #d8d2c6; --muted: #7d776c; --faint: #4a463f; --accent: #e68e0d; --ok: #7fb069; --warn: #d35f5f; --mid: #d6b24a;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #20242a; color: #ddd; font: 13px "Adwaita Sans", sans-serif; }
+header.ctl { position: sticky; top: 0; z-index: 10; display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: #e68e0d; color: #000; border-color: #e68e0d; }
+header.ctl .lbl { color: #888; }
+.stage { padding: 16px; display: flex; flex-direction: column; gap: 30px; }
+.v h2 { font: 600 15px "Adwaita Sans", sans-serif; color: #eee; margin: 0 0 4px; }
+.v p { margin: 0 0 10px; color: #aaa; max-width: 1100px; line-height: 1.5; }
+.v p b { color: #ddd; }
+
+/* fake screen corner */
+.screen { position: relative; width: 1100px; height: 300px; background: linear-gradient(135deg, #2b2f36, #1c1f24); border: 1px solid #333; overflow: hidden; }
+.screen .win { position: absolute; background: #15171b; border: 1px solid #333; }
+.screen .w1 { left: 8px; top: 8px; width: 540px; bottom: 8px; }
+.screen .w2 { left: 556px; top: 8px; right: 8px; bottom: 8px; border-color: var(--accent); }
+.screen .w2::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: var(--accent); }
+.hud { position: absolute; right: 18px; bottom: 18px; font-family: var(--font); color: var(--text); background: rgba(0,0,0,.82); border: 1px solid var(--line-strong); }
+
+/* A: one line */
+.hud.a { padding: 5px 10px; font-size: 12px; display: flex; gap: 14px; align-items: center; }
+.hud.a .k { color: var(--muted); }
+.dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.warn { background: var(--warn); }
+
+/* B: block with sparkline */
+.hud.b { width: 260px; padding: 8px 10px; font-size: 11px; }
+.hud.b .top { display: flex; justify-content: space-between; align-items: baseline; }
+.hud.b .big { font-size: 22px; color: var(--accent); }
+.hud.b .big small { font-size: 11px; color: var(--muted); }
+.hud.b .rows { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; margin-top: 6px; color: var(--muted); }
+.hud.b .rows b { color: var(--text); font-weight: normal; text-align: right; }
+.hud.b .rows b.bad { color: var(--warn); }
+.hud.b svg { display: block; margin-top: 6px; }
+
+/* C: minimal */
+.hud.c { padding: 3px 8px; font-size: 12px; display: flex; gap: 8px; align-items: center; border-color: transparent; background: rgba(0,0,0,.55); }
+
+/* flash marker for C */
+.flash { position: absolute; right: 18px; bottom: 50px; font-family: var(--font); font-size: 11px; color: var(--warn); background: rgba(0,0,0,.82); padding: 3px 8px; border: 1px solid var(--warn); }
+
+/* dashboard tile */
+.dash { width: 1100px; background: var(--surface); border: 1px solid var(--line-strong); font-family: var(--font); color: var(--text); padding: 14px 16px; display: grid; grid-template-columns: 1fr 340px; gap: 18px; }
+.dash h3 { font: 12px var(--font); color: var(--muted); margin: 0 0 8px; text-transform: uppercase; letter-spacing: 1px; }
+.dash .kpis { display: flex; gap: 22px; margin-bottom: 10px; }
+.kpi .v1 { font-size: 22px; color: var(--accent); }
+.kpi .v1 small { font-size: 11px; color: var(--muted); }
+.kpi .n { font-size: 11px; color: var(--muted); }
+.kpi .v1.ok { color: var(--ok); }
+.dash .range { display: flex; gap: 6px; font-size: 11px; margin-bottom: 6px; }
+.dash .range span { padding: 1px 7px; border: 1px solid var(--line-strong); color: var(--muted); }
+.dash .range span.on { border-color: var(--accent); color: var(--accent); }
+.dash table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dash td { padding: 4px 0; border-bottom: 1px solid var(--line); }
+.dash td.r { text-align: right; color: var(--muted); }
+.dash td.r.bad { color: var(--warn); }
+.dash tr.sel td { color: var(--accent); }
+.dash .foot { grid-column: 1 / -1; color: var(--faint); font-size: 11px; border-top: 1px solid var(--line); padding-top: 8px; display: flex; gap: 24px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">B-197 · HUD (Super+Shift+L):</span>
+  <button data-h="a" class="on">A one line</button>
+  <button data-h="b">B block + curve</button>
+  <button data-h="c">C minimal</button>
+  <span class="lbl" style="margin-left:16px">state:</span>
+  <button data-s="ok" class="on">smooth</button>
+  <button data-s="bad">hiccup</button>
+</header>
+<div class="stage">
+
+<div class="v">
+  <h2>1 · HUD in the corner of the focused monitor</h2>
+  <p>Shows the <b>last 5 seconds</b> of the focused monitor. <b>input→frame</b> = key/mouse event until the frame with its
+  result is on screen (page flip). <b>late</b> = frames that missed their refresh, <b>stale</b> = a window shown in the
+  wrong size or place, <b>bind</b> = round trip of a luneo bind. Off by default; Super+Shift+L, palette "Latency HUD" or
+  Setup → Effects. Click-through, never takes focus, not in screenshots or recordings.</p>
+  <div class="screen"><div class="win w1"></div><div class="win w2"></div><div id="hud"></div></div>
+</div>
+
+<div class="v">
+  <h2>2 · Dashboard tile "Smoothness" (panel → dashboard)</h2>
+  <p>Last hour, always counted (in memory only). The curve shows input→frame per minute (median and worst);
+  red ticks are minutes with late or stale frames. The list names the apps that made you wait: a window that took
+  long to answer a resize (luneo held the old frame for it) or delivered frames late. Enter on an app shows its minutes.</p>
+  <div class="dash">
+    <div>
+      <h3>Smoothness · DP-2</h3>
+      <div class="kpis">
+        <div class="kpi"><div class="v1">4.1<small> ms</small></div><div class="n">input→frame median</div></div>
+        <div class="kpi"><div class="v1">11.8<small> ms</small></div><div class="n">worst 1 %</div></div>
+        <div class="kpi"><div class="v1 ok">0</div><div class="n">stale frames</div></div>
+        <div class="kpi"><div class="v1">3</div><div class="n">late frames</div></div>
+        <div class="kpi"><div class="v1">0.2<small> ms</small></div><div class="n">bind round trip</div></div>
+      </div>
+      <div class="range"><span>5 min</span><span>15 min</span><span class="on">1 h</span><span style="margin-left:auto">monitor: DP-2 ▾</span></div>
+      <svg id="curve" width="700" height="120"></svg>
+    </div>
+    <div>
+      <h3>Who made you wait (1 h)</h3>
+      <table>
+        <tr class="sel"><td>google-chrome</td><td class="r">resize 38 ms ×4</td></tr>
+        <tr><td>steam</td><td class="r bad">hold timeout ×1</td></tr>
+        <tr><td>kitty</td><td class="r">resize 6 ms ×22</td></tr>
+        <tr><td>Xwayland: wow.exe</td><td class="r">late ×3</td></tr>
+        <tr><td>nautilus</td><td class="r">resize 9 ms ×2</td></tr>
+      </table>
+    </div>
+    <div class="foot"><span>counted since 00:34 (luneo-wm start)</span><span>idle: 0 frames/s</span><span>HUD: Super+Shift+L</span></div>
+  </div>
+</div>
+</div>
+
+<script>
+let H = 'a', S = 'ok';
+const huds = {
+  a: s => `<div class="hud a"><span class="dot ${s==='bad'?'warn':''}"></span>
+    <span><span class="k">input→frame</span> ${s==='bad'?'23.4':'3.9'} ms</span>
+    <span><span class="k">late</span> ${s==='bad'?'4':'0'}</span>
+    <span><span class="k">stale</span> ${s==='bad'?'1':'0'}</span>
+    <span><span class="k">bind</span> 0.2 ms</span></div>`,
+  b: s => `<div class="hud b"><div class="top"><span class="big">${s==='bad'?'23.4':'3.9'}<small> ms input→frame</small></span><span class="dot ${s==='bad'?'warn':''}"></span></div>
+    <svg width="240" height="34">${spark(s)}</svg>
+    <div class="rows"><span>frame time</span><b>6.9 ms @ 144 Hz</b><span>late frames</span><b class="${s==='bad'?'bad':''}">${s==='bad'?'4':'0'}</b>
+    <span>stale frames</span><b class="${s==='bad'?'bad':''}">${s==='bad'?'1 (steam, 150 ms hold)':'0'}</b><span>bind round trip</span><b>0.2 ms</b></div></div>`,
+  c: s => (s==='bad' ? `<div class="flash">stale · steam 150 ms</div>` : '') +
+    `<div class="hud c"><span class="dot ${s==='bad'?'warn':''}"></span><span>${s==='bad'?'23':'4'} ms</span></div>`,
+};
+function spark(s) {
+  let p = '', x = 0;
+  for (let i = 0; i < 60; i++) { let v = 4 + Math.sin(i/3)*1.2 + (s==='bad' && i>48 && i<53 ? 18 : 0); p += `${i?'L':'M'}${i*4},${32 - v*1.3}`; }
+  return `<path d="${p}" fill="none" stroke="#e68e0d" stroke-width="1.5"/><line x1="0" x2="240" y1="${32-16.7*1.3}" y2="${32-16.7*1.3}" stroke="#4a463f" stroke-dasharray="2 3"/>`;
+}
+function render() {
+  document.getElementById('hud').innerHTML = huds[H](S);
+  document.querySelectorAll('[data-h]').forEach(b => b.classList.toggle('on', b.dataset.h === H));
+  document.querySelectorAll('[data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === S));
+}
+document.querySelectorAll('[data-h]').forEach(b => b.onclick = () => { H = b.dataset.h; render(); });
+document.querySelectorAll('[data-s]').forEach(b => b.onclick = () => { S = b.dataset.s; render(); });
+render();
+// dashboard curve
+(() => {
+  const svg = document.getElementById('curve'); let med = '', worst = '', ticks = '';
+  for (let i = 0; i < 60; i++) {
+    const x = 10 + i * 11.4, m = 4 + Math.sin(i/5)*0.6, w = 9 + Math.sin(i/2.3)*2 + ([12, 31, 47].includes(i) ? 24 : 0);
+    med += `${i?'L':'M'}${x},${110 - m*3}`; worst += `${i?'L':'M'}${x},${110 - w*3}`;
+    if ([12, 31, 47].includes(i)) ticks += `<line x1="${x}" x2="${x}" y1="112" y2="118" stroke="#d35f5f" stroke-width="2"/>`;
+  }
+  svg.innerHTML = `<line x1="10" x2="690" y1="${110-16.7*3}" y2="${110-16.7*3}" stroke="#2a2a2a" stroke-dasharray="3 3"/>
+    <text x="692" y="${113-16.7*3}" fill="#4a463f" font-size="10" text-anchor="end" dy="-4">16.7 ms</text>
+    <path d="${worst}" fill="none" stroke="#4a463f" stroke-width="1"/><path d="${med}" fill="none" stroke="#e68e0d" stroke-width="1.6"/>${ticks}
+    <text x="10" y="10" fill="#7d776c" font-size="10">— median   <tspan fill="#4a463f">— worst</tspan></text>`;
+})();
+</script>
+</body>
+</html>
