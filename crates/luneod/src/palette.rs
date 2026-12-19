@@ -1940,9 +1940,20 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     }
     if let Some((_, key)) = best {
         let call = Call { name: "config.set".into(), params: json!({ "key": key, "value": val }) };
-        out.push(checked(app, Kind::Setting, &format!("set:{key}"), &format!("{key} = {}", words[words.len() - 1]), Ok(call)));
+        let e = checked(app, Kind::Setting, &format!("set:{key}"), &format!("{key} = {}", words[words.len() - 1]), Ok(call));
+        // A guessed key the value doesn't fit is noise ("log out" → look.gap = out, os-tester 0.5.0
+        // F2); named exactly, its error helps.
+        if !e.warn || names_key(&head, &key) {
+            out.push(e);
+        }
     }
     out
+}
+
+/// The words name the config key itself (`look gap`, `look.gap`), not just fuzzily.
+fn names_key(head: &str, key: &str) -> bool {
+    let norm = |s: &str| s.to_lowercase().replace(['.', '_'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    norm(head) == norm(key)
 }
 
 /// Entry for a parsed call, validated by a dry run (errors show in the detail).
@@ -4893,6 +4904,14 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn names_key_only_when_exact() {
+        assert!(super::names_key("look gap", "look.gap"));
+        assert!(super::names_key("Look.Gap", "look.gap"));
+        assert!(!super::names_key("log", "look.gap"));
+        assert!(!super::names_key("notify keep", "notify.keep_expired"));
+    }
 
     #[test]
     fn confirm_parts_split_the_detail_line() {
