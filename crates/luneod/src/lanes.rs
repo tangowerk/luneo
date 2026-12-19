@@ -31,6 +31,8 @@ use crate::items::{Item, Kind, Urgency};
 use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 
+pub mod question;
+pub mod review;
 pub mod thumb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +120,11 @@ pub struct Ask {
     pub target: String,
     /// What exactly would run (Bash: the command).
     pub exact: String,
+    /// AskUserQuestion (step 3): its questions, the answers so far, the options picked on the
+    /// current multi-select one. Empty for a permission question.
+    pub questions: Vec<question::Question>,
+    pub answers: Vec<Json>,
+    pub picked: Vec<usize>,
 }
 
 struct Run {
@@ -169,8 +176,20 @@ pub struct Lane {
     /// luneo MCP connections of its process (they hold its test monitor).
     #[serde(skip)]
     pub clients: Vec<u64>,
+    /// HEAD of its folder's repository at the first start ("" none): the review's base.
+    #[serde(default)]
+    pub base: String,
+    /// What it changed, worked out when it is done (step 3).
+    #[serde(skip)]
+    pub review: Option<review::Review>,
     #[serde(skip)]
     run: Option<Run>,
+}
+
+/// The lane's name for `@name` replies: its folder's name (`weather-widget` of `tasks/weather-widget`).
+pub fn short_name(l: &Lane) -> String {
+    let n = l.name();
+    n.rsplit('/').next().unwrap_or(&n).to_string()
 }
 
 impl Lane {
@@ -457,6 +476,10 @@ pub fn load(app: &mut App) {
     }
     app.core.lanes.next = list.iter().map(|l| l.id).max().unwrap_or(0);
     app.core.lanes.list = list;
+    let done: Vec<u64> = app.core.lanes.list.iter().filter(|l| l.phase == Phase::Done).map(|l| l.id).collect();
+    for id in done {
+        review::request(app, id);
+    }
     pump(app);
 }
 
@@ -542,6 +565,8 @@ pub fn start(app: &mut App, task: &str, dir: Option<PathBuf>, kind: Option<Place
         always: Vec::new(),
         accept_edits: false,
         clients: Vec::new(),
+        base: String::new(),
+        review: None,
         run: None,
     });
     eprintln!("luneod: lane {id}: {effect}");
@@ -609,6 +634,12 @@ fn launch(app: &mut App, id: u64, resume: Option<String>, msg: &str) -> Result<(
         (l.dir.clone(), l.kind, l.always.clone(), l.accept_edits)
     };
     prepare(&dir, kind)?;
+    if resume.is_none()
+        && let Some(l) = lane_mut(app, id)
+        && l.base.is_empty()
+    {
+        l.base = review::base(&dir);
+    }
     let mcp = json!({ "mcpServers": { "luneo": {
         "type": "stdio",
         "command": crate::ai::claude::luneo_bin(),
@@ -663,6 +694,7 @@ fn launch(app: &mut App, id: u64, resume: Option<String>, msg: &str) -> Result<(
     l.since = now_ms();
     l.activity = None;
     l.error.clear();
+    l.review = None;
     Ok(())
 }
 
@@ -763,6 +795,7 @@ fn message(app: &mut App, id: u64, seq: u64, v: Json) {
                 control_reply(l, &rid, json!({ "behavior": "allow", "updatedInput": input }));
                 return;
             }
+            let questions = if tool == "AskUserQuestion" { question::parse(&input) } else { Vec::new() };
             let target = crate::agents::tool_target(&tool, &input);
             let exact = match tool.as_str() {
                 "Bash" => input["command"].as_str().unwrap_or("").to_string(),
@@ -776,11 +809,25 @@ fn message(app: &mut App, id: u64, seq: u64, v: Json) {
                 control_reply(l, &old.request_id, json!({ "behavior": "deny", "message": "superseded" }));
             }
             let suggestions = r["permission_suggestions"].clone();
-            l.ask = Some(Ask { request_id: rid, input, raw_tool: tool.clone(), suggestions, tool: crate::agents::short_tool(&tool), target, exact });
+            let body = match questions.first() {
+                Some(q) => format!("asks: {}", q.question),
+                None => format!("{}: {}", crate::agents::short_tool(&tool), target),
+            };
+            l.ask = Some(Ask {
+                request_id: rid,
+                input,
+                raw_tool: tool.clone(),
+                suggestions,
+                tool: crate::agents::short_tool(&tool),
+                target,
+                exact,
+                questions,
+                answers: Vec::new(),
+                picked: Vec::new(),
+            });
             l.phase = Phase::NeedsYou;
             l.since = now_ms();
             let title = format!("{} needs you", l.name());
-            let body = format!("{}: {}", l.ask.as_ref().map(|a| a.tool.clone()).unwrap_or_default(), l.ask.as_ref().map(|a| a.target.clone()).unwrap_or_default());
             if app.core.config.agents.toast_waiting {
                 toast(app, id, title, body);
             }
@@ -818,6 +865,9 @@ fn message(app: &mut App, id: u64, seq: u64, v: Json) {
                 toast(app, id, title, body);
             }
             changed(app);
+            if !failed {
+                review::request(app, id);
+            }
             pump(app);
         }
         _ => {}
@@ -923,6 +973,29 @@ pub fn resume(app: &mut App, id: u64, text: Option<&str>, dry: bool) -> Result<S
     launch(app, id, sid, &msg)?;
     changed(app);
     Ok(format!("resumed lane {name}"))
+}
+
+/// Text for lane `id`: the answer to its open question, else its next message (a lane that is
+/// done, paused or failed continues with it; one at work can't take it now).
+pub fn reply(app: &mut App, id: u64, text: &str, dry: bool) -> Result<String, String> {
+    let l = app.core.lanes.list.iter().find(|l| l.id == id).ok_or_else(|| format!("no lane {id}"))?;
+    let name = l.name();
+    if text.trim().is_empty() {
+        return Err("the text is empty".into());
+    }
+    if l.ask.as_ref().is_some_and(|a| !a.questions.is_empty()) {
+        if dry {
+            return Ok(format!("would answer {name}'s question"));
+        }
+        return question::text(app, id, text);
+    }
+    if l.ask.is_some() {
+        return Err(format!("{name} waits for a permission answer: Allow or Deny first"));
+    }
+    if l.run.is_some() {
+        return Err(format!("{name} is at work: wait until it is done, or pause it"));
+    }
+    resume(app, id, Some(text), dry).map(|e| if dry { e } else { format!("{e} with your message") })
 }
 
 /// The permission updates for "Always" on this lane: Claude Code's own proposals, kept to the
@@ -1139,6 +1212,16 @@ pub enum Btn {
     Pause,
     Resume,
     Close,
+    /// An option of the current question (its index).
+    Choice(u8),
+    /// Sends the options picked on a multi-select question.
+    Send,
+    /// Review: accept the result and close the lane.
+    Done,
+    /// Review: type a comment that goes to the lane as its next message.
+    HandBack,
+    /// Review: the diff in a terminal.
+    Diff,
 }
 
 impl Btn {
@@ -1150,16 +1233,44 @@ impl Btn {
             Btn::Pause => "Pause",
             Btn::Resume => "Resume",
             Btn::Close => "Close",
+            Btn::Choice(_) => "Option",
+            Btn::Send => "Send",
+            Btn::Done => "Done",
+            Btn::HandBack => "Hand back",
+            Btn::Diff => "Diff",
         }
     }
 }
 
+/// A button's text on lane `l`: an option's label (✓ when picked on a multi-select question).
+pub fn btn_label(l: &Lane, b: Btn) -> String {
+    match b {
+        Btn::Choice(i) => {
+            let Some((_, q)) = l.ask.as_ref().and_then(question::current) else { return "Option".into() };
+            let label = q.options.get(i as usize).map(|o| o.0.clone()).unwrap_or_default();
+            if l.ask.as_ref().is_some_and(|a| a.picked.contains(&(i as usize))) { format!("✓ {label}") } else { label }
+        }
+        b => b.label().to_string(),
+    }
+}
+
 pub fn buttons(l: &Lane) -> Vec<Btn> {
+    // A question: its options (Send on a multi-select one), Deny.
+    if let Some((_, q)) = l.ask.as_ref().and_then(question::current) {
+        let mut b: Vec<Btn> = (0..q.options.len().min(6)).map(|i| Btn::Choice(i as u8)).collect();
+        if q.multi {
+            b.push(Btn::Send);
+        }
+        b.push(Btn::Deny);
+        return b;
+    }
     match l.phase {
         Phase::NeedsYou if l.ask.is_some() => vec![Btn::Allow, Btn::Always, Btn::Deny, Btn::Pause],
         Phase::Working | Phase::NeedsYou => vec![Btn::Pause],
         Phase::Queued => vec![Btn::Close],
-        Phase::Done => vec![Btn::Close],
+        // The review: accept (closes it), hand back with a comment, the diff (git).
+        Phase::Done if l.review.as_ref().is_some_and(|r| r.git && r.files_n + r.commits_n > 0) => vec![Btn::Done, Btn::HandBack, Btn::Diff],
+        Phase::Done => vec![Btn::Done, Btn::HandBack],
         Phase::Failed | Phase::Interrupted => vec![Btn::Resume, Btn::Close],
     }
 }
@@ -1209,6 +1320,16 @@ pub fn press(app: &mut App, id: u64, b: Btn) {
         Btn::Pause => stop(app, id, false),
         Btn::Resume => resume(app, id, None, false),
         Btn::Close => close_click(app, id),
+        Btn::Choice(i) => question::choose(app, id, i as usize),
+        Btn::Send => question::send(app, id),
+        // An explicit Done needs no second click (Close's guard is for a stray click).
+        Btn::Done => close(app, id, false).map(|_| "done: lane closed".into()),
+        Btn::HandBack => {
+            let short = app.core.lanes.list.iter().find(|l| l.id == id).map(short_name).unwrap_or_default();
+            crate::palette::set_query(app, &format!("@{short} "));
+            return;
+        }
+        Btn::Diff => review::show_diff(app, id),
     };
     eprintln!("luneod: lane {id}: {} clicked: {}", b.label(), match &r { Ok(e) => e.as_str(), Err(e) => e.as_str() });
     match r {
@@ -1303,7 +1424,23 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
         let ly = cy + 22.0;
         let avail = right_x - tx;
         let tf = panel::ui(t, t.fs_small, true);
+        let q = l.ask.as_ref().and_then(question::current);
         match (&l.ask, &l.activity) {
+            (Some(_), _) if q.is_some() => {
+                let (i, q) = q.expect("some");
+                let n = l.ask.as_ref().map_or(1, |a| a.questions.len());
+                let head = if n > 1 { format!("Asks {}/{n}", i + 1) } else { "Asks".into() };
+                let aw = c.text(tx, ly, &head, tf, t.warn);
+                let f = panel::fit(c, &q.question, sf, avail - aw - 8.0);
+                c.text(tx + aw + 8.0, ly, &f, sf, t.text);
+            }
+            (None, None) if l.phase == Phase::Done && l.review.is_some() => {
+                let r = l.review.as_ref().expect("some");
+                let aw = c.text(tx, ly, &r.summary(), tf, Rgba(127, 176, 105, 255));
+                let rest = l.last.split_whitespace().collect::<Vec<_>>().join(" ");
+                let f = panel::fit(c, &rest, sf, avail - aw - 10.0);
+                c.text(tx + aw + 10.0, ly, &f, sf, t.muted);
+            }
             (Some(a), _) => {
                 let aw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
                 let what = if a.exact.is_empty() { a.target.clone() } else { a.exact.split_whitespace().collect::<Vec<_>>().join(" ") };
@@ -1342,8 +1479,13 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
         }
         let bf = panel::ui(t, t.fs_small, false);
         let btns = buttons(l);
-        let label = |b: &Btn| if *b == Btn::Close && close_armed(app, l.id) { "Close?" } else { b.label() };
-        let widths: Vec<f32> = btns.iter().map(|b| c.measure(label(b), bf) + 16.0).collect();
+        let label = |b: &Btn| if *b == Btn::Close && close_armed(app, l.id) { "Close?".to_string() } else { btn_label(l, *b) };
+        // Long option labels stay short on the card (the start page's lead has room).
+        let label = |b: &Btn| {
+            let s = label(b);
+            if s.chars().count() > 16 { format!("{}…", s.chars().take(15).collect::<String>()) } else { s }
+        };
+        let widths: Vec<f32> = btns.iter().map(|b| c.measure(&label(b), bf) + 16.0).collect();
         let mut bx3 = right_x - widths.iter().sum::<f32>() - 5.0 * (btns.len() as f32 - 1.0);
         // The info gives way to the buttons.
         let info = panel::fit(c, &info, mf, bx3 - 10.0 - (tx + cw + 10.0));
@@ -1358,7 +1500,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits:
             if warn {
                 c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, t.warn);
             }
-            c.text(bx3 + 8.0, l3, label(b), bf, if primary { t.accent } else if warn { t.warn } else { t.text });
+            c.text(bx3 + 8.0, l3, &label(b), bf, if primary { t.accent } else if warn { t.warn } else { t.text });
             hits.push(bx3, byy, lw, BTN_H, Hit::LaneBtn(l.id, *b));
             bx3 += lw + 5.0;
         }
@@ -1434,6 +1576,9 @@ mod tests {
             tool: tool.into(),
             target: String::new(),
             exact: String::new(),
+            questions: Vec::new(),
+            answers: Vec::new(),
+            picked: Vec::new(),
         };
         // Claude Code's proposal, kept to the session.
         let a = ask("Write", json!({}), json!([{ "type": "setMode", "mode": "acceptEdits", "destination": "session" }]));

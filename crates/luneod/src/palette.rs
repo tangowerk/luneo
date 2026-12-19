@@ -1800,10 +1800,29 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
         None => (rest, ""),
     };
     let name = name.to_lowercase();
-    if app.core.agents.list.is_empty() {
-        return vec![Entry::new(Kind::Action, "agent:none", "No Claude Code session running", "@name message replies to a session", Run::None)];
+    // Lanes first (B-196 step 3): text answers a lane's question or hands it back with a comment.
+    let mut out: Vec<Entry> = Vec::new();
+    for l in app.core.lanes.list.iter().filter(|l| crate::lanes::short_name(l).to_lowercase().starts_with(&name)) {
+        let short = crate::lanes::short_name(l);
+        let key = format!("lane:{}", l.id);
+        let asks = l.ask.as_ref().and_then(crate::lanes::question::current).map(|(_, q)| q.question.clone());
+        let mut e = match (text.is_empty(), &asks) {
+            (true, Some(q)) => Entry::new(Kind::Action, &key, format!("Answer {short}"), format!("{q} · type your answer, enter sends"), Run::None),
+            (true, None) => Entry::new(Kind::Action, &key, format!("Write to {short}"), format!("{} · type a message, enter sends", l.phase.label()), Run::None),
+            (false, _) => {
+                let call = Call { name: "lane.reply".into(), params: json!({ "id": l.id, "text": text }) };
+                let sub = if asks.is_some() { "enter answers the lane's question" } else { "enter sends it to the lane as its next message" };
+                Entry::new(Kind::Action, &key, format!("{short} ← {text}"), sub, Run::Call(call))
+            }
+        };
+        e.order = out.len() as i64;
+        out.push(e);
     }
-    let out: Vec<Entry> = app
+    if app.core.agents.list.is_empty() && out.is_empty() {
+        return vec![Entry::new(Kind::Action, "agent:none", "No Claude Code session or lane", "@name message replies to a session or lane", Run::None)];
+    }
+    let n0 = out.len();
+    let sessions: Vec<Entry> = app
         .core
         .agents
         .list
@@ -1818,12 +1837,13 @@ fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
                 let call = Call { name: "session.reply".into(), params: json!({ "pid": s.pid, "text": text }) };
                 Entry::new(Kind::Action, &key, format!("{} ← {text}", s.name), "enter sends it to the session's terminal", Run::Call(call))
             };
-            e.order = i as i64;
+            e.order = (n0 + i) as i64;
             e
         })
         .collect();
+    out.extend(sessions);
     if out.is_empty() {
-        return vec![Entry::new(Kind::Action, "agent:none", format!("No session named {name}…"), "@ alone lists the sessions", Run::None)];
+        return vec![Entry::new(Kind::Action, "agent:none", format!("No session or lane named {name}…"), "@ alone lists them", Run::None)];
     }
     out
 }
@@ -3307,7 +3327,7 @@ pub fn dictation_send(app: &mut App) -> Option<&'static str> {
             .results
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(&e.run, Run::Call(c) if c.name == "session.reply"))
+            .filter(|(_, e)| matches!(&e.run, Run::Call(c) if c.name == "session.reply" || c.name == "lane.reply"))
             .map(|(i, _)| i)
             .collect();
         let [i] = replies[..] else { return None };

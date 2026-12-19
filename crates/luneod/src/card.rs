@@ -1157,8 +1157,11 @@ pub fn rows(app: &App) -> Vec<Json> {
             }
             Hit::LaneMirror(id) => push(format!("panel:lane:{id}:mirror"), format!("mirror of lane {id}'s test monitor"), "Agents", json!({})),
             Hit::LaneBtn(id, b) => {
-                let l = b.label();
-                push(format!("panel:lane:{id}:{}", l.to_lowercase()), format!("{l} (lane {id})"), "Agents", json!({}));
+                // An option is named by its label (without the picked mark).
+                let lane = app.core.lanes.list.iter().find(|l| l.id == *id);
+                let l = lane.map_or_else(|| b.label().to_string(), |ln| crate::lanes::btn_label(ln, *b));
+                let r = l.trim_start_matches("✓ ").to_lowercase().replace(' ', "-");
+                push(format!("panel:lane:{id}:{r}"), format!("{l} (lane {id})"), "Agents", json!({}));
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::Mic => push(

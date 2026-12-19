@@ -147,8 +147,20 @@ reports them). Claude Code's permission questions wait on the card (Allow / Deny
 sound as for sessions; Always allows it for the rest of this lane only, as Claude Code proposes the
 rule), Pause ends the process (Resume continues the session), Close removes the lane (a lane with a
 result asks for a second click). Lanes are kept in `$XDG_STATE_HOME/luneo/lanes.json`; a luneod restart ends their
-processes and they come back paused. Actions `lane.start|pause|close|resume|answer`
+processes and they come back paused. Actions `lane.start|pause|close|resume|answer|reply`
 (CLI `luneo run …`, not offered to agents), state in `luneo --json introspect | jq .lanes`.
+
+Questions and review (step 3): when Claude Code asks (AskUserQuestion), the card and the start
+page show the question with its options as buttons (several to pick: the options toggle, Send
+answers); `@<lane> text` in the palette answers in the user's own words, a question at a time,
+Deny refuses them all. When a lane is done, luneod works out what it changed: in a git repository
+the commits since the lane started (HEAD at its first start) and the diff against it, new files
+counted; elsewhere the files changed since the lane was made. The card shows the summary
+("2 commits · 5 files, +120 −8"), the start page the commits or files under "X is done." Done
+closes the lane, Hand back puts `@<lane> ` into the palette: the text goes to the lane as its next
+message and it works on; Diff opens the log and diff in a terminal (`less` if installed). The start
+page's lead is the oldest question; results and failures come after all questions, and a new
+question replaces a result on display.
 
 ## Reading window contents (AT-SPI)
 Agents read window contents through AT-SPI instead of pixels where apps support it:

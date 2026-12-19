@@ -41,7 +41,16 @@ struct Lead {
     /// What exactly (the command, the file, the last text), mono under the headline.
     exact: String,
     since: u64,
-    buttons: Vec<(&'static str, Hit)>,
+    buttons: Vec<(String, Hit)>,
+    kind: Kind,
+}
+
+/// What the lead is: a question (permission or AskUserQuestion), a result to review, a failure.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Asks,
+    Review,
+    Failed,
 }
 
 fn now_ms() -> u64 {
@@ -80,17 +89,48 @@ fn wants(tool: &str, target: &str, exact: &str) -> String {
 
 /// Everything that waits for the user, oldest first.
 fn waiting(app: &App) -> Vec<Lead> {
+    use crate::lanes::Phase;
     let mut out = Vec::new();
     for l in &app.core.lanes.list {
-        if l.phase != crate::lanes::Phase::NeedsYou {
-            continue;
-        }
-        let (what, exact) = match &l.ask {
-            Some(a) => (wants(&a.tool, &a.target, &a.exact), if a.exact.is_empty() { a.target.clone() } else { a.exact.clone() }),
-            None => ("is waiting for you".into(), l.last.clone()),
+        let buttons = crate::lanes::buttons(l).into_iter().map(|b| (crate::lanes::btn_label(l, b), Hit::LaneBtn(l.id, b))).collect();
+        let (kind, what, exact) = match (l.phase, &l.ask) {
+            (Phase::NeedsYou, Some(a)) => match crate::lanes::question::current(a) {
+                // A question: the headline asks it; the options' descriptions under it.
+                Some((i, q)) => {
+                    let n = a.questions.len();
+                    let what = if n > 1 { format!("asks ({}/{n}): {}", i + 1, q.question) } else { format!("asks: {}", q.question) };
+                    let opts: Vec<String> = q.options.iter().filter(|o| !o.1.is_empty()).map(|o| format!("{} – {}", o.0, o.1)).collect();
+                    let tail = if q.multi { "\n(several: pick, then Send · or type @name your own answer)" } else { "\n(or type @name your own answer)" };
+                    let tail = tail.replace("name", &crate::lanes::short_name(l));
+                    (Kind::Asks, what, format!("{}{tail}", opts.join("\n")))
+                }
+                None => (Kind::Asks, wants(&a.tool, &a.target, &a.exact), if a.exact.is_empty() { a.target.clone() } else { a.exact.clone() }),
+            },
+            (Phase::NeedsYou, None) => (Kind::Asks, "is waiting for you".into(), l.last.clone()),
+            (Phase::Done, _) => {
+                // The review: what it changed, then its own summary.
+                let mut ex = Vec::new();
+                if let Some(r) = &l.review {
+                    ex.push(r.summary());
+                    ex.extend(r.commits.iter().cloned());
+                    if r.commits_n > r.commits.len() {
+                        ex.push(format!("… {} more commits", r.commits_n - r.commits.len()));
+                    }
+                    if r.commits.is_empty() || !r.git {
+                        ex.extend(r.files.iter().cloned());
+                        if r.files_n > r.files.len() {
+                            ex.push(format!("… {} more files", r.files_n - r.files.len()));
+                        }
+                    }
+                }
+                ex.push(String::new());
+                ex.push(l.last.clone());
+                (Kind::Review, "is done".into(), ex.join("\n"))
+            }
+            (Phase::Failed, _) => (Kind::Failed, "failed".into(), l.error.clone()),
+            _ => continue,
         };
-        let buttons = crate::lanes::buttons(l).into_iter().map(|b| (b.label(), Hit::LaneBtn(l.id, b))).collect();
-        out.push(Lead { key: LeadKey::Lane(l.id), who: l.name(), what, exact, since: l.since, buttons });
+        out.push(Lead { key: LeadKey::Lane(l.id), who: l.name(), what, exact, since: l.since, buttons, kind });
     }
     for s in &app.core.agents.list {
         let ask = crate::agents::ask_of(app, s);
@@ -101,17 +141,22 @@ fn waiting(app: &App) -> Vec<Lead> {
             Some(a) => (wants(&a.tool, &a.target, &a.exact), if a.exact.is_empty() { a.target.clone() } else { a.exact.clone() }, a.since),
             None => ("is waiting for your answer".into(), s.detail.last.clone(), s.since),
         };
-        let buttons = crate::agents::buttons(app, s).into_iter().map(|b| (b.label(), Hit::AgentBtn(s.pid, b))).collect();
-        out.push(Lead { key: LeadKey::Agent(s.pid), who: s.name.clone(), what, exact, since, buttons });
+        let buttons = crate::agents::buttons(app, s).into_iter().map(|b| (b.label().to_string(), Hit::AgentBtn(s.pid, b))).collect();
+        out.push(Lead { key: LeadKey::Agent(s.pid), who: s.name.clone(), what, exact, since, buttons, kind: Kind::Asks });
     }
-    out.sort_by_key(|l| l.since);
+    // Questions first (oldest first), then results and failures.
+    out.sort_by_key(|l| (l.kind != Kind::Asks, l.since));
     out
 }
 
 /// The lead: the one shown last time while it still waits, else the oldest.
 fn pick(app: &App, list: &mut Vec<Lead>) -> Option<Lead> {
     let keep = app.ui.front_lead.get();
-    let i = keep.and_then(|k| list.iter().position(|l| l.key == k)).unwrap_or(0);
+    // A question that comes in replaces a result on display (an agent waits); questions stay put.
+    let i = keep
+        .and_then(|k| list.iter().position(|l| l.key == k))
+        .filter(|&i| list[i].kind == Kind::Asks || list[0].kind != Kind::Asks)
+        .unwrap_or(0);
     if list.is_empty() {
         app.ui.front_lead.set(None);
         return None;
@@ -205,13 +250,17 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
     let my = g.y + pad * 0.7 + 8.0;
     let date = crate::saver::clock_text().1.to_uppercase();
     let mut mx = x0 + c.text(x0, my, &date, mf, t.muted);
-    let need_n = lead.is_some() as usize + waits.len();
+    let count = |k: Kind| lead.iter().chain(waits.iter()).filter(|l| l.kind == k).count();
+    let (need_n, review_n) = (count(Kind::Asks) + count(Kind::Failed), count(Kind::Review));
     let mut part = |c: &mut Canvas, s: &str, col: Rgba| {
         mx += c.text(mx, my, "  ·  ", mf, t.faint);
         mx += c.text(mx, my, s, mf, col);
     };
     if need_n > 0 && dash {
         part(c, &format!("{need_n} NEED{} YOU", if need_n == 1 { "S" } else { "" }), t.accent);
+    }
+    if review_n > 0 && dash {
+        part(c, &format!("{review_n} TO REVIEW"), t.accent);
     }
     if running > 0 {
         part(c, &format!("{running} UNDER WAY"), t.muted);
@@ -337,13 +386,19 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     let (px, pw) = (x + tw + 36.0, w - tw - 36.0);
     // Kicker.
     let kf = panel::num(t, t.fs_small, false);
-    c.rrect(x, y + 5.0, 8.0, 8.0, 4.0, t.warn);
-    c.text(x + 16.0, y + 9.0, &format!("NEEDS YOU  ·  {}", ago(l.since)), kf, t.warn);
+    let (kick, kc) = match l.kind {
+        Kind::Asks => ("NEEDS YOU", t.warn),
+        Kind::Review => ("READY FOR REVIEW", t.accent),
+        Kind::Failed => ("FAILED", t.warn),
+    };
+    c.rrect(x, y + 5.0, 8.0, 8.0, 4.0, kc);
+    c.text(x + 16.0, y + 9.0, &format!("{kick}  ·  {}", ago(l.since)), kf, kc);
     // Headline: the name in the accent, the rest in the text colour (wrapped, at most 3 lines).
     let size = if small { 34.0 } else { (w * 0.03).clamp(36.0, 76.0) };
     let hf = light(t, size);
     let line_h = size * 1.12;
-    let full = format!("{} {}.", l.who, l.what);
+    let end = if l.what.ends_with(['?', '.', '!']) { "" } else { "." };
+    let full = format!("{} {}{end}", l.who, l.what);
     let lines = palette::wrap(c, &full, hf, tw);
     let mut ly = y + 30.0 + line_h / 2.0;
     let mut left = l.who.chars().count();
@@ -361,7 +416,9 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     let ex = l.exact.trim();
     if !ex.is_empty() {
         let ef = panel::num(t, t.fs_body, false);
-        let elines: Vec<String> = ex.lines().flat_map(|s| palette::wrap(c, s, ef, tw - 28.0)).take(4).collect();
+        // As many lines as fit above the buttons (a review lists commits, a question its options).
+        let room = ((y + h - by - 32.0 - 16.0 - 30.0 - 18.0) / 21.0).floor().clamp(2.0, 14.0) as usize;
+        let elines: Vec<String> = ex.lines().flat_map(|s| palette::wrap(c, s, ef, tw - 28.0)).take(room).collect();
         let eh = elines.len() as f32 * 21.0 + 18.0;
         c.rrect(x, by, tw, eh, 6.0, Rgba(7, 7, 7, 255));
         c.border(x, by, tw, eh, 6.0, 1.0, t.line);
@@ -376,7 +433,7 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     let mut bx = x;
     for (i, (label, hit)) in l.buttons.iter().enumerate() {
         let bw = c.measure(label, bf) + 28.0;
-        let pri = i == 0 && *label == "Allow";
+        let pri = i == 0 && matches!(label.as_str(), "Allow" | "Done");
         let r = (t.radius * 0.6).min(8.0);
         if pri {
             c.rrect(bx, by, bw, bh, r, t.accent);

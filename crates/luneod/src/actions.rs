@@ -227,6 +227,13 @@ pub const ACTIONS: &[Def] = &[
         run: lane_resume,
     },
     Def {
+        name: "lane.reply",
+        class: Class::ReadOnly,
+        summary: "Write to an agent lane: text answers its open question (AskUserQuestion), else goes to it as the next message (a finished lane continues with it: hand back with a comment)",
+        schema: schema::<LaneReplyParams>,
+        run: lane_reply,
+    },
+    Def {
         name: "lane.answer",
         class: Class::ReadOnly,
         summary: "Answer an agent lane's open permission question (allow true/false; always: allow and don't ask again for it in this lane)",
@@ -1730,6 +1737,13 @@ struct LaneResumeParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct LaneReplyParams {
+    id: u64,
+    text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct LaneAnswerParams {
     id: u64,
     allow: bool,
@@ -1767,6 +1781,12 @@ fn lane_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn lane_resume(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: LaneResumeParams = params(p)?;
     let effect = crate::lanes::resume(app, p.id, p.text.as_deref(), dry).map_err(failed)?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn lane_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: LaneReplyParams = params(p)?;
+    let effect = crate::lanes::reply(app, p.id, &p.text, dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
@@ -3631,6 +3651,7 @@ mod tests {
         "lane.pause",
         "lane.close",
         "lane.resume",
+        "lane.reply",
         "lane.answer",
         "network.reset_adapter",
         "network.wifi",

@@ -31,6 +31,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("lane_close", "the user's control over agent lanes"),
     ("lane_resume", "the user's control over agent lanes"),
     ("lane_answer", "only the user answers an agent lane's permission questions"),
+    ("lane_reply", "only the user answers an agent lane's questions and hands it back"),
 ];
 
 /// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
