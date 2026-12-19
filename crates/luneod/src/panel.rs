@@ -77,6 +77,8 @@ pub enum Hit {
     Summarize,
     /// Inside the card where nothing reacts (a click there doesn't close it).
     Open,
+    /// The dashboard's Smoothness line: opens the mode (B-197).
+    Smoothness,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

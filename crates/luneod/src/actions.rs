@@ -3391,7 +3391,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, backgrounds, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats, folder or smoothness, got {m:?}"))),
     }
 }
 

@@ -637,6 +637,23 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         return hits;
     }
 
+    // Smoothness (B-197): the hour of latency counters fills the body.
+    if p.mode == palette::Mode::Smoothness {
+        palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
+        search_hits(app, g, gap, &mut hits);
+        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
+        let by = g.y + SEARCH_H + t.border;
+        crate::smooth::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
+        let fy = g.y + g.h - FOOT_H;
+        c.rect(g.x, fy, g.w, t.border, t.line);
+        let ff = panel::ui(t, t.fs_small, false);
+        c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, crate::smooth::hint(), ff, t.muted);
+        hover_overlay(c, t, app, &hits);
+        card_box(c, t, g, start, &mut hits);
+        panel::leave(c);
+        return hits;
+    }
+
     // Chats (B-116): the search filters the chat list; list and chat fill the body.
     if p.mode == palette::Mode::Chats {
         let caret = app.ui.chats.focus != crate::chats::Focus::Chat;
@@ -783,6 +800,16 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
             ah_total = bh - h - gap;
         }
     }
+    // The dashboard's Smoothness line (B-197) above the agents.
+    let by = if dash {
+        let sh = crate::smooth::DASH_H;
+        block(c, t, rx, by, rw, sh);
+        crate::smooth::paint_line(c, t, app, rx, by, rw, &mut hits);
+        ah_total -= sh + gap;
+        by + sh + gap
+    } else {
+        by
+    };
     block(c, t, rx, by, rw, ah_total);
     let all_agents = &app.core.agents.list;
     // The column below the title (section: title line at by + pad + 6, content 12 px under it).
@@ -1115,6 +1142,7 @@ pub fn rows(app: &App) -> Vec<Json> {
             Hit::ClearAll => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
             Hit::QuietFold => push("panel:quiet".into(), "Quiet notifications (fold)".into(), "Notifications", json!({})),
             Hit::Summarize => push("panel:summarize".into(), "Summarize".into(), "Notifications", json!({})),
+            Hit::Smoothness => push("panel:smoothness".into(), "Smoothness".into(), "Dashboard", json!({})),
             Hit::SetupNav(i) => {
                 if let Some((id, label)) = crate::setup::nav_info(*i) {
                     push(format!("panel:setup:{id}"), label.into(), "Setup", json!({}));

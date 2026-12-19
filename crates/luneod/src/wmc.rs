@@ -694,6 +694,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 // The last section of an answer: the HUD shows the new numbers.
                 if section == 2 {
                     crate::hud::update(app);
+                    crate::smooth::update(app);
                 }
             }
             ev::Event::WindowHandle { id, handle } => {
