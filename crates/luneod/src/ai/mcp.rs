@@ -174,6 +174,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         Err(e) => return text(e, true),
     };
     p.tool = tool;
+    if panel.is_none() {
+        use_remembered(app, client, p.agent.as_deref());
+    }
     if p.tool == READ_STATE {
         remember(app, client);
         let all = args["settings"].as_bool() == Some(true);
@@ -331,15 +334,40 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
-    let (effect, detail) = grant_texts(app, client, &agent, &scope, &scope);
+    let (effect, detail) = grant_texts(app, client, &agent, &scope, &scope, false);
     let ask = format!("{agent} wants to {}", scope.label(app));
-    let kind = PendingKind::Grant { client, req, tool: p.tool.clone(), args, agent: agent.clone(), scope: scope.clone(), asked: scope };
+    let kind = PendingKind::Grant {
+        client,
+        req,
+        tool: p.tool.clone(),
+        args,
+        agent: agent.clone(),
+        scope: scope.clone(),
+        asked: scope,
+        remember: false,
+    };
     ask_external(app, Pending { effect, detail, kind }, agent, ask)
+}
+
+/// A connection without a grant gets the one the user remembered for its program in its folder
+/// (B-187), unless the user stopped it or the desktop is sealed (lock, polkit).
+fn use_remembered(app: &mut App, client: u64, agent: Option<&str>) {
+    if app.cap.agent.granted(client)
+        || app.cap.agent.revoked.contains(&client)
+        || crate::capture::control::sealed(app).is_some()
+    {
+        return;
+    }
+    let Some(s) = super::remember::lookup(app, client) else { return };
+    let agent = agent.filter(|a| !a.trim().is_empty()).unwrap_or("agent").to_string();
+    eprintln!("luneod: agent {agent}: remembered grant {}", s.name());
+    app.cap.agent.grant(client, agent, s);
+    crate::capture::control::sync(app);
 }
 
 /// The grant question's line and details for `scope` (`asked`: what the agent asked for; Tab
 /// steps through it and the narrower ones).
-pub(super) fn grant_texts(app: &App, client: u64, agent: &str, scope: &Scope, asked: &Scope) -> (String, String) {
+pub(super) fn grant_texts(app: &App, client: u64, agent: &str, scope: &Scope, asked: &Scope, keep: bool) -> (String, String) {
     // The name is the client's own claim; the program behind the connection is the kernel's.
     let who = crate::ipc::peer_program(app, client).map_or(String::new(), |p| format!("{p} · "));
     let all = super::scope::options(app, client, asked);
@@ -350,9 +378,17 @@ pub(super) fn grant_texts(app: &App, client: u64, agent: &str, scope: &Scope, as
     } else {
         String::new()
     };
-    let effect = format!("let {agent} {}", scope.label(app));
+    let effect = format!("let {agent} {}{}", scope.label(app), if keep && super::remember::rememberable(scope) { ", also next time" } else { "" });
     // Keys and choices first: the row cuts the rest.
-    let detail = format!("{tab}enter allows · esc denies · {who}{} for this connection {GRANT_ENDS}", scope.detail());
+    let (keep, until) = match (super::remember::rememberable(scope), keep) {
+        (false, _) => (String::new(), format!("for this connection {GRANT_ENDS}")),
+        (true, false) => ("ctrl+r remember · ".into(), format!("for this connection {GRANT_ENDS}")),
+        (true, true) => (
+            "ctrl+r [remember] · ".into(),
+            "remembered for this program in this folder (Setup → Agents revokes it)".into(),
+        ),
+    };
+    let detail = format!("{tab}{keep}enter allows · esc denies · {who}{} {until}", scope.detail());
     (effect, detail)
 }
 

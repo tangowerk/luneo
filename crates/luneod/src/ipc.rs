@@ -108,13 +108,14 @@ fn cred_pid(fd: std::os::fd::RawFd) -> Option<i32> {
 }
 
 fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
-    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    // SAFETY: getsockopt into a local ucred of the given size.
-    let r = unsafe {
-        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len)
-    };
-    if r != 0 || cred.pid <= 0 {
+    let (pid, name) = agent_proc(cred_pid(fd)?)?;
+    Some(format!("{name} (pid {pid})"))
+}
+
+/// The program behind a connection: the first process from `pid` up that isn't the MCP proxy
+/// (`luneo`) or a shell in between, with its kernel name.
+fn agent_proc(mut pid: i32) -> Option<(i32, String)> {
+    if pid <= 0 {
         return None;
     }
     let comm = |pid: i32| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok().map(|s| s.trim().to_string());
@@ -122,9 +123,7 @@ fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
         let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
         st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok()
     };
-    let mut pid = cred.pid;
     let mut name = comm(pid)?;
-    // The MCP proxy (`luneo`) and shells in between say nothing: name the program above them.
     for _ in 0..3 {
         if !matches!(name.as_str(), "luneo" | "sh" | "bash" | "zsh" | "node") {
             break;
@@ -134,7 +133,27 @@ fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
         pid = p;
         name = n;
     }
-    Some(format!("{name} (pid {pid})"))
+    Some((pid, name))
+}
+
+/// The program behind a client as the kernel sees it (B-187 remembered grants): kernel name,
+/// executable (a version directory as the last part becomes `*`, so updates keep it) and
+/// working directory.
+pub fn peer_identity(app: &App, client: u64) -> Option<(String, String, String)> {
+    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
+    let (pid, name) = agent_proc(cred_pid(c.stream.as_raw_fd())?)?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
+    Some((name, program_key(&exe.to_string_lossy()), cwd.to_string_lossy().into_owned()))
+}
+
+/// `…/versions/2.1.3` → `…/versions/*`; other paths as they are (" (deleted)" dropped).
+pub(crate) fn program_key(exe: &str) -> String {
+    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    match exe.rsplit_once('/') {
+        Some((dir, last)) if last.starts_with(|c: char| c.is_ascii_digit()) && last.contains('.') => format!("{dir}/*"),
+        _ => exe.to_string(),
+    }
 }
 
 fn add_client(app: &mut App, stream: UnixStream) {

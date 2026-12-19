@@ -40,6 +40,14 @@ current access, which also heads `desktop_state`. A refused call says why and po
 `access:request`. desktop_state and the change line only show the windows the scope covers.
 `[agents] max_test_monitors` (default 4) limits test monitors at once.
 
+Ctrl+R in the dialog remembers a `read`, `testmonitor`, `app` or `window` grant (never `desktop`)
+for the program behind the connection, as the kernel names its executable (a version directory
+such as `…/versions/2.1.3` counts as `…/versions/*`, so updates keep it), in that program's working
+directory: its next connections there get it without asking, unless they ask for more. Setup →
+Agents lists them with their last use; Del revokes one (running connections keep it until they end;
+the kill switch ends them). One unused for 30 days is forgotten. Stored in
+`$XDG_STATE_HOME/luneo/agent-grants.json`.
+
 Protocol details (MCP 2025-11-25, older versions negotiated):
 - Every action is offered or named in `NOT_OFFERED` (crates/luneod/src/ai/surface.rs) with its
   reason; a test fails on a new action left out. The tool list has a byte budget test (full and

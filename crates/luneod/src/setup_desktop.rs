@@ -56,6 +56,8 @@ enum Row {
     PanelViz,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
     Notif(usize),
+    /// A remembered agent grant (B-187): del revokes it.
+    Grant(usize),
 }
 
 const NOTIF_CLICKS: [&str; 2] = ["open", "open_remove"];
@@ -237,7 +239,7 @@ fn rows(app: &App) -> Vec<Row> {
     rows_of(app, crate::setup::nav_id(app))
 }
 
-fn rows_of(_app: &App, page: &str) -> Vec<Row> {
+fn rows_of(app: &App, page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
             Row::Header,
@@ -257,7 +259,11 @@ fn rows_of(_app: &App, page: &str) -> Vec<Row> {
         ],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade, Row::Dim],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
-        "agents" => vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits],
+        "agents" => {
+            let mut v = vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits];
+            v.extend((0..app.cap.agent.remembered.entries().len()).map(Row::Grant));
+            v
+        }
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
         "games" => (0..GAME_KEYS.len()).map(Row::Game).collect(),
         _ => Vec::new(),
@@ -297,6 +303,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Focus(6) => app.core.config.focus.fade_ms != crate::config::FocusCfg::default().fade_ms,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
         Row::Fx(i) => fx_val(&app.core.config.look, i) != fx_val(&Default::default(), i),
+        Row::Grant(_) => false,
     }
 }
 
@@ -327,6 +334,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Fx(_) => s("Windows slide to their new place", "when the layout moves them: a window opens or closes, gaps, layout"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
+        Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::Header => s("Bar above each window", "folder, git, notes and agent; the pointer on it opens notes, folder and move"),
         Row::PanelShared => s("Keep other windows usable", "a click beside the open panel focuses that window"),
@@ -369,7 +377,7 @@ pub fn select(app: &mut App, i: usize) {
 }
 
 pub fn counts(app: &App, page: &str) -> (usize, usize) {
-    let r = rows_of(app, page);
+    let r: Vec<Row> = rows_of(app, page).into_iter().filter(|r| !matches!(r, Row::Grant(_))).collect();
     (r.iter().filter(|x| changed(app, **x)).count(), r.len())
 }
 
@@ -403,6 +411,7 @@ fn closest(list: &[f64], v: f64) -> f64 {
 fn change(app: &mut App, r: Row, d: i64) {
     let (c, def) = (cfg(app).clone(), DesktopCfg::default());
     match r {
+        Row::Grant(_) => note(app, "del revokes it", false),
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
@@ -546,6 +555,7 @@ fn reset(app: &mut App, r: Row) {
         return;
     }
     let key = match r {
+        Row::Grant(_) => return revoke(app, r),
         Row::LidDocked => "lid_docked",
         Row::ZoomStep => "zoom_step",
         Row::AgentImg(i) => {
@@ -660,6 +670,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::Down => p.sel = (sel + 1).min(n - 1),
         Keysym::Up => p.sel = sel.saturating_sub(1),
         Keysym::Right | Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
+        Keysym::Delete if matches!(r, Row::Grant(_)) => revoke(app, r),
         Keysym::Delete => reset(app, r),
         _ => return false,
     }
@@ -671,12 +682,22 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
         }
     }
+}
+
+/// Forgets a remembered agent grant (connections that have it keep it until they end).
+fn revoke(app: &mut App, r: Row) {
+    let Row::Grant(i) = r else { return };
+    let Some(e) = app.cap.agent.remembered.forget(i) else { return };
+    let n = rows(app).len();
+    let p = &mut app.ui.setup.desktop;
+    p.sel = p.sel.min(n.saturating_sub(1));
+    note(app, &format!("{} in {}: asks again next time", e.name, crate::ai::remember::short_dir(&e.cwd)), false);
 }
 
 pub fn click(app: &mut App, hit: &Hit) {
@@ -698,6 +719,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Agent(_) | Row::Crash | Row::PanelShared | Row::PanelPreviews | Row::PanelViz | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::Header | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -753,6 +775,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
         Row::Header => Some("Windows"),
+        Row::Grant(0) => Some("Remembered access · agents that don't ask again"),
         _ => None,
     };
     // Scroll so the selected row is in view.
@@ -835,6 +858,20 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 c.text(lx + 36.0, ly, l, label_f, t.text);
                 what(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
+            }
+            Row::Grant(i) => {
+                let Some(e) = app.cap.agent.remembered.entries().get(i) else { continue };
+                let dir = crate::ai::remember::short_dir(&e.cwd);
+                c.text(lx + 36.0, ly, &format!("{} · {dir}", e.name), label_f, t.text);
+                let ago = |t: u64| match crate::items::age(t).as_str() {
+                    "now" => "just now".to_string(),
+                    a => format!("{a} ago"),
+                };
+                what(c, &format!("remembered {} · last used {}", ago(e.since), ago(e.last)));
+                let scope = crate::ai::scope::Scope::parse(&e.scope).map_or(e.scope.clone(), |s| s.label(app));
+                let vf = ui(t, t.fs_body, is_sel);
+                let scope = fit(c, &scope, vf, lx + lw - vx - 20.0);
+                c.text(vx, ly, &scope, vf, t.muted);
             }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
@@ -1124,6 +1161,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::AgentImg(_)) => (
             "Long edge of the screenshots agents get over MCP; fewer pixels, fewer tokens per picture.",
             "←→ choose · del: luneo's default",
+        ),
+        Some(Row::Grant(_)) => (
+            "A new connection of this program in this folder gets this access without asking; forgotten after 30 days unused.",
+            "del revokes (connections that have it keep it until they end; the kill switch ends them)",
         ),
         Some(Row::Agent(_)) => (
             "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",

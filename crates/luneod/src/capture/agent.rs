@@ -94,6 +94,8 @@ pub struct Agent {
     pub hook_parent: HashMap<u64, u64>,
     /// What each MCP client last heard of the windows (replies report changes since).
     pub seen: HashMap<u64, crate::ai::mcp::Seen>,
+    /// Grants the user remembered (B-187).
+    pub remembered: crate::ai::remember::List,
 }
 
 impl Agent {
@@ -960,7 +962,8 @@ pub fn state(app: &App) -> Json {
     let a = &app.cap.agent;
     json!({
         "images": a.imgs.iter().map(|(i, m)| json!({ "id": i, "full": m.full, "shown": m.shown })).collect::<Vec<_>>(),
-        "grants": a.grants.values().map(|g| json!({ "agent": g.agent, "idle_s": g.last.elapsed().as_secs() })).collect::<Vec<_>>(),
+        "grants": a.grants.values().map(|g| json!({ "agent": g.agent, "scope": g.scope.name(), "idle_s": g.last.elapsed().as_secs() })).collect::<Vec<_>>(),
+        "remembered": a.remembered.entries().iter().map(|e| json!({ "name": e.name, "scope": e.scope })).collect::<Vec<_>>(),
         "revoked": a.revoked.len(),
     })
 }

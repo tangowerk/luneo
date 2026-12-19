@@ -13,6 +13,7 @@ pub mod claude;
 pub mod llm;
 pub mod mcp;
 pub mod oneshot;
+pub mod remember;
 pub mod scope;
 pub mod secret;
 pub mod seq;
@@ -141,7 +142,7 @@ enum PendingKind {
     Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
     /// An external agent's first call that needs a grant (or its access:request): grant `scope` for
     /// its connection. `asked`: what it asked for (Tab picks a narrower one, never a wider one).
-    Grant { client: u64, req: u64, tool: String, args: Json, agent: String, scope: scope::Scope, asked: scope::Scope },
+    Grant { client: u64, req: u64, tool: String, args: Json, agent: String, scope: scope::Scope, asked: scope::Scope, remember: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -1409,7 +1410,10 @@ pub fn confirm(app: &mut App) {
             ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": is_error })));
             next_pending(app);
         }
-        PendingKind::Grant { client, req, tool, args, agent, scope, .. } => {
+        PendingKind::Grant { client, req, tool, args, agent, scope, remember: keep, .. } => {
+            if keep {
+                remember::remember(app, client, &scope);
+            }
             app.cap.agent.grant(client, agent, scope);
             app.cap.agent.just_granted.insert(client);
             crate::capture::control::sync(app);
@@ -1426,7 +1430,7 @@ pub fn confirm(app: &mut App) {
 /// Tab on an agent's grant question: the next narrower scope (after the narrowest, the asked one
 /// again). False: nothing to pick.
 pub fn grant_tab(app: &mut App) -> bool {
-    let Some(PendingKind::Grant { client, agent, scope, asked, .. }) =
+    let Some(PendingKind::Grant { client, agent, scope, asked, remember: keep, .. }) =
         app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()).map(|p| p.kind.clone())
     else {
         return false;
@@ -1437,12 +1441,36 @@ pub fn grant_tab(app: &mut App) -> bool {
     }
     let i = all.iter().position(|x| *x == scope).unwrap_or(0);
     let next = all[(i + 1) % all.len()].clone();
-    let (effect, detail) = mcp::grant_texts(app, client, &agent, &next, &asked);
+    let (effect, detail) = mcp::grant_texts(app, client, &agent, &next, &asked, keep);
     if let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.as_mut()) {
         p.effect = effect;
         p.detail = detail;
         if let PendingKind::Grant { scope, .. } = &mut p.kind {
             *scope = next;
+        }
+    }
+    crate::palette::ai_changed(app);
+    true
+}
+
+/// Ctrl+R on an agent's grant question: remember the grant for this program in this folder
+/// (B-187; not for desktop). False: nothing to switch.
+pub fn grant_remember(app: &mut App) -> bool {
+    let Some(PendingKind::Grant { client, agent, scope, asked, remember: keep, .. }) =
+        app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()).map(|p| p.kind.clone())
+    else {
+        return false;
+    };
+    // An agent's key must not switch it on (the user would allow more than they think).
+    if crate::capture::control::guard_confirm(app) || !remember::rememberable(&scope) {
+        return true;
+    }
+    let (effect, detail) = mcp::grant_texts(app, client, &agent, &scope, &asked, !keep);
+    if let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.as_mut()) {
+        p.effect = effect;
+        p.detail = detail;
+        if let PendingKind::Grant { remember, .. } = &mut p.kind {
+            *remember = !keep;
         }
     }
     crate::palette::ai_changed(app);
