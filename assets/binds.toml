@@ -173,11 +173,6 @@ desc = "Close window"
 dsp = "window.close"
 
 [[bind]]
-keys = "SUPER + P"
-desc = "Pseudo window"
-dsp = "window.pseudo"
-
-[[bind]]
 keys = "SUPER + T"
 desc = "Toggle window floating/tiling"
 dsp = "window.float"
@@ -419,30 +414,6 @@ dsp = "focus"
 args = { workspace = "m-1" }
 
 [[bind]]
-keys = "SUPER + SHIFT + CTRL + LEFT"
-desc = "Move window to left monitor"
-dsp = "window.move"
-args = { monitor = "l" }
-
-[[bind]]
-keys = "SUPER + SHIFT + CTRL + RIGHT"
-desc = "Move window to right monitor"
-dsp = "window.move"
-args = { monitor = "r" }
-
-[[bind]]
-keys = "SUPER + SHIFT + CTRL + UP"
-desc = "Move window to up monitor"
-dsp = "window.move"
-args = { monitor = "u" }
-
-[[bind]]
-keys = "SUPER + SHIFT + CTRL + DOWN"
-desc = "Move window to down monitor"
-dsp = "window.move"
-args = { monitor = "d" }
-
-[[bind]]
 keys = "SUPER + SHIFT + LEFT"
 desc = "Swap window to the left"
 dsp = "window.swap"
@@ -468,12 +439,6 @@ args = { direction = "d" }
 
 # Window cycling: two binds per key, run in this order (backwards lowers the window it leaves).
 [[bind]]
-keys = "ALT + SHIFT + TAB"
-desc = "Reveal active window on top"
-dsp = "window.alter_zorder"
-args = { mode = "bottom" }
-
-[[bind]]
 keys = "ALT + TAB"
 desc = "Focus on next window"
 dsp = "window.cycle_next"
@@ -483,35 +448,6 @@ keys = "ALT + SHIFT + TAB"
 desc = "Focus on previous window"
 dsp = "window.cycle_next"
 args = { next = false }
-
-[[bind]]
-keys = "ALT + TAB"
-desc = "Reveal active window on top"
-dsp = "window.bring_to_top"
-
-[[bind]]
-keys = "SUPER + code:20"
-desc = "Expand window left"
-dsp = "window.resize"
-args = { x = -100, y = 0, relative = true }
-
-[[bind]]
-keys = "SUPER + code:21"
-desc = "Shrink window left"
-dsp = "window.resize"
-args = { x = 100, y = 0, relative = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:20"
-desc = "Shrink window up"
-dsp = "window.resize"
-args = { x = 0, y = -100, relative = true }
-
-[[bind]]
-keys = "SUPER + SHIFT + code:21"
-desc = "Expand window down"
-dsp = "window.resize"
-args = { x = 0, y = 100, relative = true }
 
 [[bind]]
 keys = "SUPER + mouse_down"
