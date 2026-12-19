@@ -93,6 +93,8 @@ pub struct Ui {
     /// First session shown in the agents column (it scrolls) and the column's last rectangle.
     pub agent_first: std::cell::Cell<usize>,
     pub agent_rect: std::cell::Cell<[f32; 4]>,
+    /// The start page's lead (the question shown large): it stays while it waits.
+    pub front_lead: std::cell::Cell<Option<crate::card::LeadKey>>,
     /// The notifications' place in the card (wheel) and their first shown row.
     pub feed_rect: std::cell::Cell<[f32; 4]>,
     pub feed: crate::panel::FeedScroll,

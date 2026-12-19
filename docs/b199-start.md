@@ -12,14 +12,28 @@ apps that monitor showed are hidden until it closes.
 - Showing an app on that monitor (a tile, the app list, Super+1–9, a newly opened app) ends it;
   the apps it hid stay hidden.
 
-## Layout
-- The big search on top; typing shows the results on the left (as in the panel).
-- Left: **Running**, every app in place order as a tile (its last picture, glyph, name, what it
-  shows or on which monitor, place number); a click or Enter shows it here. The agents (lanes and
-  Claude Code sessions) below when there are any.
-- Right, the day cockpit: **System** (switches and chips: do not disturb, stay awake, night light,
-  audio, network, Bluetooth, battery; power buttons Lock, Log out, Restart, Shut down), the music
-  line, the notifications.
+## Layout (front page, since 2026-12-19; mockups/startpage-v2 variant 9)
+- Masthead: the date, how many things need you, are under way, are open; a hairline.
+- **The lead**, the room under the masthead:
+  - Something waits (a lane's or a Claude Code session's permission question, or a session
+    waiting for an answer): a kicker ("NEEDS YOU · 4 min"), the headline ("tasks/x wants to run
+    cargo test."), what exactly in a mono box, its buttons (Allow, Always, Deny, Pause / Jump,
+    Reply), and its picture on the right: a lane's test monitor live (a click opens its mirror),
+    a session's terminal (a click shows it). The oldest question is the lead and stays while it
+    waits; a newer one shows as one line "+1 waiting" under the buttons, so the headline never
+    jumps while it is read. The picture's room is kept from the moment the lane has a test
+    monitor (its first frame comes a moment later). Enter never answers the lead.
+  - Nothing waits: the greeting ("Good evening.") and one sentence of what has no picture
+    (agents at work, the music, new notifications).
+- **The stage** under it: every app as a picture with its place number under it (thin, large),
+  its name, what it shows and where (monitor, or hidden). Calm: the app used last large over two
+  rows, the rest beside it. With a lead: one row. Few apps get larger pictures. A click or Enter
+  shows the app here; arrows move between pictures (↑ from the input selects the first).
+- **The register** on the right: the agents (lane cards, sessions), the music line, the
+  notifications, and System at the bottom (switches and chips, battery, Lock / Log out /
+  Restart / Shut down).
+- **The input** at the bottom, a line with an accent underline, the hint or note under it.
+  Typing shows the results in the lead's and the stage's room.
 - No dimming, no card: a light veil over the luneo surface (no wallpaper since 2c).
 - Setup, Chats and the other pages are luneo apps since 2b (docs/b199-pages.md).
 - The pickers (emoji, clipboard, folder) are popups since 2c (docs/b199-popups.md).

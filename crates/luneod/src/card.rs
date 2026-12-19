@@ -27,6 +27,8 @@ use crate::osd::Phase;
 use crate::palette::{self, Area, Palette};
 
 pub mod shadow;
+mod front;
+pub use front::LeadKey;
 use crate::panel::{self, Hit, Hits, RowUi};
 use crate::status::{self, Load};
 use crate::theme::Theme;
@@ -858,7 +860,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         return paint_page_list(c, t, g, p, app, start, ai.as_ref());
     }
     if g.start {
-        return paint_start(c, t, g, p, v, app, start, ai.as_ref());
+        return front::paint(c, t, g, p, v, app, start, ai.as_ref());
     }
 
     // The picker card (emoji, clipboard, folder; B-199 2c makes them popups): search, list, footer.
@@ -866,9 +868,6 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
 }
 
 /// Start page sizes (B-199 step 2, mockups/b199-views "Startseite").
-const START_SEARCH_H: f32 = 64.0;
-const START_SEARCH_W: f32 = 920.0;
-const COCKPIT_W: f32 = 380.0;
 const POWER_H: f32 = 52.0;
 /// The System box's power buttons: icon, label, action.
 const POWER: [(&str, &str, &str); 4] = [
@@ -877,168 +876,6 @@ const POWER: [(&str, &str, &str); 4] = [
     ("\u{f0709}", "Restart", "system.reboot"),
     ("\u{f0425}", "Shut down", "system.shutdown"),
 ];
-
-/// The start page (B-199 step 2): the big search on top; left "Running" (every app as a tile)
-/// with the agents under it, or the results while typing; right the day cockpit (System with
-/// switches and power, music, notifications); the footer with hints.
-#[allow(clippy::too_many_arguments)]
-fn paint_start(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
-    let mut hits = Hits::default();
-    let small = g.w < 1300.0;
-    let pad = if small { 16.0 } else { 28.0 };
-    let gap = Geo::gap(t);
-    // Search.
-    let sw = (g.w - 2.0 * pad).min(START_SEARCH_W);
-    let (sx, sy) = (g.x + ((g.w - sw) / 2.0).round(), g.y + pad);
-    let sr = (t.radius * 1.1).min(16.0);
-    c.rrect(sx, sy, sw, START_SEARCH_H, sr, t.surface_2);
-    c.border(sx, sy, sw, START_SEARCH_H, sr, t.border.max(1.0), if p.area == Area::Main && !p.still { t.accent } else { t.line_strong });
-    palette::paint_input_caret(c, t, p, sx, sy, sw, START_SEARCH_H, crate::dictate::mic(app), !p.still);
-    hits.push(sx, sy, sw, START_SEARCH_H, Hit::Search);
-    if crate::dictate::mic(app).is_some() {
-        hits.push(sx + sw - palette::MIC_W, sy + 4.0, palette::MIC_W, START_SEARCH_H - 8.0, Hit::Mic);
-    }
-    // Columns.
-    let by = sy + START_SEARCH_H + pad * 0.75;
-    let fy = g.y + g.h - FOOT_H;
-    let bh = fy - by - pad * 0.5;
-    let rw = if small { (g.w * 0.32).clamp(260.0, 340.0) } else { COCKPIT_W };
-    let rx = g.x + g.w - pad - rw;
-    let (mx, mw) = (g.x + pad, rx - gap - (g.x + pad));
-    let area = p.area;
-
-    // Left: Running + agents on the dashboard, else the results.
-    if palette::dashboard(app, p) {
-        let lanes_n = app.core.lanes.list.len();
-        let agents = &app.core.agents.list;
-        let with_agents = lanes_n > 0 || !agents.is_empty();
-        let ty = palette::main_section(c, t, mx, by, "Running");
-        let grid_max = if with_agents { (bh * 0.62 - (ty - by)).max(120.0) } else { by + bh - ty - 8.0 };
-        let wsel = if area == Area::Ws { app.ui.ov.sel.as_ref() } else { None };
-        let used = crate::overview::paint_grid(app, c, t, &app.ui.ov.ov, wsel, mx, ty + 6.0, mw, grid_max, &mut hits);
-        if with_agents {
-            let ay = ty + 6.0 + used + gap * 2.0;
-            let ah_total = by + bh - ay;
-            block(c, t, mx, ay, mw, ah_total);
-            let sel_a = if area == Area::Right { app.ui.agent_sel } else { None };
-            let ty0 = ay + t.pad + 18.0;
-            let ah = ay + ah_total - ty0 - t.pad * 0.5 - crate::lanes::height(app);
-            let (first, rows) = crate::agents::visible(app, agents, sel_a, ah);
-            let (above, below) = (first, agents.len() - first - rows.len());
-            let mut cnt = agents.len().to_string();
-            if above + below > 0 {
-                cnt.push_str(&format!(" · {}{}scroll", if above > 0 { format!("↑{above} ") } else { String::new() }, if below > 0 { format!("↓{below} ") } else { String::new() }));
-            }
-            if lanes_n > 0 {
-                let l = format!("{lanes_n} {}", if lanes_n == 1 { "lane" } else { "lanes" });
-                cnt = if agents.is_empty() { l } else { format!("{l} · {cnt}") };
-            }
-            let ty = section(c, t, mx, ay, "Agents", Some(&cnt));
-            let lanes_h = crate::lanes::paint(app, c, t, mx, ty, mw, &mut hits);
-            if !agents.is_empty() {
-                app.ui.agent_rect.set([mx, ay + lanes_h, mw, ah_total - lanes_h]);
-                crate::agents::paint(app, c, t, agents, sel_a, &rows, mx, ty + lanes_h, mw, &mut hits);
-            }
-        }
-    } else {
-        block(c, t, mx, by, mw, bh);
-        palette::paint_main(c, t, p, ai, mx, by, mw, bh, &mut hits);
-    }
-
-    // Right: the day cockpit. System: switches and chips (wrapping), then the power buttons.
-    let mark = c.mark();
-    let sy0 = section(c, t, rx, by, "System", None);
-    let inner = rw - 2.0 * t.pad;
-    let (x0, mut qx, mut qy) = (rx + t.pad, rx + t.pad, sy0 + 2.0);
-    for (i, e) in v.quick.iter().enumerate() {
-        let sel = area == Area::Left && p.left_sel == i;
-        let chip = palette::quick_opens(e).then(|| quick_chip(app, e)).flatten();
-        let w = match &chip {
-            Some(ch) => chip_width(c, t, ch).min(inner),
-            None => QUICK_W,
-        };
-        if qx + w > x0 + inner && qx > x0 {
-            qx = x0;
-            qy += QUICK_W + 6.0;
-        }
-        match &chip {
-            Some(ch) => paint_chip(c, t, ch, qx, qy, w, sel),
-            None => quick_button(c, t, e, qx, qy, sel),
-        }
-        hits.push(qx, qy, w, QUICK_W, Hit::Quick(i));
-        qx += w + 6.0;
-    }
-    if let Some(b) = v.sys.as_ref().and_then(|s| s.battery.as_ref()) {
-        let ch = Chip { glyph: panel::battery_icon(b.percent, b.charging), text: format!("{} %", b.percent), off: false, bad: !b.plugged && b.percent <= 15, badge: false };
-        let w = chip_width(c, t, &ch);
-        if qx + w > x0 + inner && qx > x0 {
-            qx = x0;
-            qy += QUICK_W + 6.0;
-        }
-        paint_chip(c, t, &ch, qx, qy, w, false);
-    }
-    let py = qy + QUICK_W + 10.0;
-    let pw = ((inner - 3.0 * 6.0) / 4.0).floor();
-    let ifn = panel::icon(16.0);
-    let lf = panel::ui(t, t.fs_small, false);
-    for (k, (icon, label, call)) in POWER.iter().enumerate() {
-        let bx = x0 + k as f32 * (pw + 6.0);
-        let r = (t.radius * 0.6).min(10.0);
-        c.rrect(bx, py, pw, POWER_H, r, t.surface_2);
-        c.border(bx, py, pw, POWER_H, r, t.border.max(1.0), t.line);
-        let iw = c.measure(icon, ifn);
-        c.text(bx + (pw - iw) / 2.0, py + 17.0, icon, ifn, t.text);
-        let l = panel::fit(c, label, lf, pw - 6.0);
-        let lw = c.measure(&l, lf);
-        c.text(bx + (pw - lw) / 2.0, py + POWER_H - 14.0, &l, lf, t.muted);
-        hits.push(bx, py, pw, POWER_H, Hit::Power(call));
-    }
-    let sys_h = py + POWER_H + t.pad - by;
-    c.under(mark, |c| block(c, t, rx, by, rw, sys_h));
-    let mut cy = by + sys_h + gap;
-    // Music.
-    if let Some(m) = &v.ru.media {
-        let mark = c.mark();
-        let mut mh = Hits::default();
-        let h = panel::media_row(c, t, m, rx, cy, rw, &mut mh);
-        c.under(mark, |c| block(c, t, rx, cy, rw, h));
-        hits_extend(&mut hits, mh);
-        cy += h + gap;
-    }
-    // Notifications: the rest of the column.
-    let feed_h = (by + bh - cy).max(0.0);
-    if feed_h > 60.0 {
-        block(c, t, rx, cy, rw, feed_h);
-        let items = ui::feed(app);
-        let sel = if area == Area::Right && app.ui.agent_sel.is_none() { v.sel } else { None };
-        let mut fhits = Hits::default();
-        panel::paint_feed(c, t, &items, sel, rx, cy, rw, feed_h, &v.ru, &app.ui.feed, &mut fhits);
-        hits_extend(&mut hits, fhits);
-        app.ui.feed_rect.set([rx, cy, rw, feed_h]);
-    }
-
-    // Footer: hints and the note.
-    let (mut hint, note, _) = palette::footer(p, ai, area);
-    if area == Area::Ws && app.ui.ov.armed.is_some() {
-        hint = "del again closes the app · any other key keeps it".into();
-    }
-    let ff = panel::ui(t, t.fs_small, false);
-    let cyf = fy + FOOT_H / 2.0;
-    match note {
-        Some((s, err)) => {
-            let s = panel::fit(c, &s, ff, g.w - 2.0 * pad);
-            c.text(g.x + pad, cyf, &s, ff, if err { t.warn } else { t.accent });
-        }
-        None => {
-            let s = panel::fit(c, &hint, ff, g.w - 2.0 * pad);
-            c.text(g.x + pad, cyf, &s, ff, t.faint);
-        }
-    }
-    hover_overlay(c, t, app, &hits);
-    card_box(c, t, g, start, &mut hits);
-    panel::leave(c);
-    hits
-}
 
 /// A luneo app with a list (Audio, Network, Bluetooth, Music, Themes, Keys): the
 /// search on top, the list below, the footer.
@@ -1155,7 +992,7 @@ fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, s
 }
 
 /// A chip of the status line: what it shows.
-struct Chip {
+pub(super) struct Chip {
     glyph: String,
     text: String,
     /// Switched off (muted, Bluetooth off): icon and text recede.
@@ -1276,7 +1113,10 @@ pub fn rows(app: &App) -> Vec<Json> {
     }
     let pal = crate::pages::palette_on(app, &host);
     let (Some(hits), Some((gx, gy))) = (app.hits(&host), app.surface_global(&host)) else { return Vec::new() };
-    let mut out = Vec::new();
+    let mut out: Vec<Json> = Vec::new();
+    // A lane's or a session's buttons show twice on the start page (the lead and the register):
+    // one row per ref, the first (the lead's).
+    let mut seen = std::collections::HashSet::new();
     let quick = palette::quick_entries(app);
     let quick_name = |i: usize| quick.get(i).map(|e| (e.key.trim_start_matches("menu:").to_string(), e.title.clone()));
     let agent = |pid: i64| app.core.agents.list.iter().find(|s| s.pid == pid);
@@ -1289,7 +1129,9 @@ pub fn rows(app: &App) -> Vec<Json> {
             if let (Some(m), Some(e)) = (v.as_object_mut(), extra.as_object()) {
                 m.extend(e.clone());
             }
-            out.push(v);
+            if seen.insert(v["ref"].as_str().unwrap_or_default().to_string()) {
+                out.push(v);
+            }
         };
         match h {
             Hit::Row(i) => {
@@ -1617,7 +1459,7 @@ pub fn key(app: &mut App, k: KeyIn) {
 /// 2026-12-11): ↑↓ go to the workspaces, → to the agents and notifications; Enter and Tab do
 /// nothing (they would act on an invisible row). True: handled.
 fn dash_key(app: &mut App, k: &KeyIn) -> bool {
-    let first = crate::overview::first_target(app);
+    let first = first_tile(app);
     let area = match k.sym {
         Keysym::Right => Area::Right,
         Keysym::Up | Keysym::Down if first.is_some() => Area::Ws,
@@ -1634,6 +1476,17 @@ fn dash_key(app: &mut App, k: &KeyIn) -> bool {
         app.ui.ov.sel = first;
     }
     true
+}
+
+/// The first picture on the start page's stage (its apps are hidden while it shows, so the
+/// overview's focused workspace is empty and no target on the page).
+fn first_tile(app: &App) -> Option<crate::overview::Target> {
+    use crate::overview::Target;
+    match app.ui.ov.ov.run.first() {
+        Some(r) if r.monitor.is_empty() => Some(Target::Min(r.address.clone())),
+        Some(r) => Some(Target::Win(r.address.clone())),
+        None => crate::overview::first_target(app),
+    }
 }
 
 /// Logical px per wheel unit over the notifications (as in the chat view).
@@ -1794,11 +1647,11 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                 Keysym::Up
                     if app.ui.sel.is_none_or(|s| s == 0)
                         && app.ui.pal.open.as_deref().is_some_and(|p| palette::dashboard(app, p))
-                        && crate::overview::first_target(app).is_some() =>
+                        && first_tile(app).is_some() =>
                 {
                     app.ui.sel = None;
                     set(app, Area::Ws);
-                    app.ui.ov.sel = crate::overview::first_target(app);
+                    app.ui.ov.sel = first_tile(app);
                 }
                 Keysym::Up if app.ui.sel.is_none_or(|s| s == 0) && !app.core.agents.list.is_empty() => {
                     app.ui.sel = None;
