@@ -852,7 +852,7 @@ impl Default for PanelCfg {
         PanelCfg {
             battery_low: 15,
             battery_critical: 5,
-            psi_cpu_pct: 50,
+            psi_cpu_pct: 80,
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
             dim_pct: 40,
