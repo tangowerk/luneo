@@ -129,7 +129,9 @@ the session's own terminal; luneo has no answer buttons. Detected today: Claude 
 `~/.claude/sessions/<pid>.json`, the transcript for the current step) and agy, the Antigravity CLI
 (no hooks needed: the `agy` process holds its conversation open, luneo reads its state read-only
 from `~/.gemini/antigravity-cli` – working, waiting for an approval, done – and the current tool
-call from its transcript); opencode and Codex follow. A terminal running an agent wears the icon
+call from its transcript) and opencode (luneo listens to the events of opencode's background
+service, whose address is in `$XDG_STATE_HOME/opencode/service.json`: working, waiting for a
+permission or a question, done); Codex follows. A terminal running an agent wears the icon
 the agent installed (e.g. `antigravity`), else luneo's own mark.
 
 - Start page: the oldest waiting session is the lead ("CLAUDE CODE · WAITING FOR YOU"), with what

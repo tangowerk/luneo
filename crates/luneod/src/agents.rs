@@ -22,6 +22,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 
 pub mod agy;
+pub mod opencode;
 pub mod thumb;
 use crate::items::{Item, Kind, Target, Urgency};
 use crate::panel::{self, Hit, Hits};
@@ -161,8 +162,10 @@ pub struct State {
     pub ended: Vec<Ended>,
     /// Re-reads the transcripts while the Agents app is open.
     page_timer: Option<calloop::RegistrationToken>,
-    /// A scan after agy's state changed is scheduled.
-    agy_due: bool,
+    /// A scan is scheduled (agy's state or opencode's events changed).
+    scan_due: bool,
+    /// What opencode's background service told (B-189 step 2).
+    pub opencode: opencode::State,
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
     /// they reached the transcript.
     pub sent: Vec<Sent>,
@@ -322,6 +325,8 @@ pub fn start(app: &mut App) {
         drop_permission_hook();
     }
     watch_agy(app);
+    opencode::start(app);
+    liveness_scan(app);
     let Some(d) = dir() else { return };
     scan(app, false);
     if !d.is_dir() {
@@ -385,25 +390,34 @@ fn watch_agy(app: &mut App) {
                 break;
             }
         }
-        if !app.core.agents.agy_due {
-            app.core.agents.agy_due = true;
-            let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(400));
-            let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
-                app.core.agents.agy_due = false;
-                scan(app, true);
-                calloop::timer::TimeoutAction::Drop
-            });
-        }
+        scan_soon(app);
         Ok(PostAction::Continue)
     });
-    // An agy started in a terminal shows up once it opens a conversation; a scan every few seconds
-    // also notices agy processes that ended without writing anything.
+}
+
+/// agy and opencode processes can end without writing anything: while one is listed, a scan every
+/// few seconds notices it (and an agy that just opened its conversation).
+fn liveness_scan(app: &mut App) {
     let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(5));
     let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
-        if app.core.agents.list.iter().any(|s| s.agent == Agent::Agy) {
+        if app.core.agents.list.iter().any(|s| matches!(s.agent, Agent::Agy | Agent::Opencode)) {
             scan(app, true);
         }
         calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_secs(5))
+    });
+}
+
+/// One scan 400 ms from now (agents write their state in bursts while they work).
+fn scan_soon(app: &mut App) {
+    if app.core.agents.scan_due {
+        return;
+    }
+    app.core.agents.scan_due = true;
+    let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(400));
+    let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+        app.core.agents.scan_due = false;
+        scan(app, true);
+        calloop::timer::TimeoutAction::Drop
     });
 }
 
@@ -520,6 +534,7 @@ pub fn scan(app: &mut App, notify: bool) {
         })
         .collect();
     list.extend(agy::sessions(app, &windows));
+    list.extend(opencode::sessions(app, &windows));
     // Needs you first, then working, then done; newest change first within each.
     let rank = |p: Phase| match p {
         Phase::NeedsYou => 0,
@@ -538,7 +553,9 @@ pub fn scan(app: &mut App, notify: bool) {
     let h = held(app);
     let old_list = std::mem::replace(&mut app.core.agents.list, list.clone());
     restore(app, h);
-    let mut changed = !gone.is_empty();
+    // agy's and opencode's details come with each scan: a new step shows without a phase change.
+    let mut changed = !gone.is_empty()
+        || list.iter().filter(|s| s.agent != Agent::Claude).any(|s| old_list.iter().find(|o| o.pid == s.pid).is_none_or(|o| o.detail != s.detail));
     for pid in gone {
         changed |= app.core.items.remove(&item_id(pid)).is_some();
     }
