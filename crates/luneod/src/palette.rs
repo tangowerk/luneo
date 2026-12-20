@@ -4107,7 +4107,15 @@ fn ai_picked(p: &Palette) -> Option<(String, usize)> {
 /// not in a sub menu or the AI view).
 pub fn row_info(app: &App, p: &Palette, i: usize) -> Option<(String, String, String, bool)> {
     let start = app.ui.pal.open.as_deref().is_some_and(|o| std::ptr::eq(o, p));
-    if p.sub.is_some() || (start && ai_view(app)) {
+    // A row's actions (Tab): `sub:<key>` refs (Take 9 #59: the Agents app's "Jump in / Watch its
+    // test monitor …" had none).
+    if let Some(sub) = &p.sub {
+        return sub.items.get(i).map(|e| {
+            let slug: String = e.title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
+            (format!("sub:{slug}"), e.title.clone(), sub.title.clone(), sub.sel == i)
+        });
+    }
+    if start && ai_view(app) {
         return None;
     }
     p.results.get(i).map(|e| (e.key.clone(), e.title.clone(), e.group.clone(), p.sel == i))

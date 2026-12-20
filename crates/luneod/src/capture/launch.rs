@@ -203,17 +203,17 @@ pub fn describe(app: &App, c: &Client) -> String {
     // `c` is in world coordinates; the reply speaks the layout the pointer tools use.
     let at = super::wmlayout::client(app, &c.address).filter(|l| !l.hidden).map(|l| l.at);
     let at = at.map_or_else(|| "off screen".to_string(), |(x, y)| format!("at {x},{y}"));
-    let name = crate::wintypes::place_name(app, c);
-    let place = if name.is_empty() { "on no workspace".to_string() } else { format!("on workspace {name}") };
+    let id = u32::from_str_radix(c.address.trim_start_matches("0x"), 16).unwrap_or(0);
+    let place = crate::wmc::stage_where(&app.core.wm, id);
     format!(
-        "window {} {} {:?} {place} (monitor {mon}, pid {}, {at} size {}x{}, {}{})",
+        "window {} {} {:?}, {place} (monitor {mon}, pid {}, {at} size {}x{}{}{})",
         c.address,
         c.class,
         c.title,
         c.pid,
         c.size.0,
         c.size.1,
-        if c.floating { "floating" } else { "tiled" },
+        if c.floating { ", floating" } else { "" },
         if c.full.on() { ", fullscreen" } else { "" }
     )
 }

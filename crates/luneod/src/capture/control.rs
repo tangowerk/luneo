@@ -1746,6 +1746,11 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
         if crate::wmc::binds::bound(app, bits, sym.raw(), code) && crate::wmc::binds::test_key(app, bits, sym.raw(), code) {
             return Ok((format!("pressed {spec}: ran luneo's key bind on it"), After::Focused));
         }
+        // luneo-wm's own keys (Super+1…9, Super+D …) act in luneo-wm before any app sees them,
+        // which the virtual keyboard can't reach: the matching app op runs (Take 9 #61).
+        if let Some(b) = luneo_wmconf::binds::builtin_bind(bits, sym.raw(), code, false) {
+            return stage_key(app, spec, b.action, b.desc);
+        }
     }
     if let Some(w) = &a.window
         && !focus_for_keys(app, w)?
@@ -1759,6 +1764,23 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
         return Ok((format!("focused window {w} and pressed {spec} there"), After::Window(w.clone())));
     }
     Ok((format!("pressed {spec} in the focused window"), After::Focused))
+}
+
+/// A luneo-wm stage key pressed by an agent: the app op that does the same.
+fn stage_key(app: &mut App, spec: &str, action: &str, desc: &str) -> Result<(String, After), String> {
+    let n = |p: &str| action.strip_prefix(p).and_then(|n| n.parse::<usize>().ok());
+    let (name, params) = if let Some(n) = n("go-") {
+        ("app.show", serde_json::json!({ "place": n }))
+    } else if let Some(n) = n("beside-") {
+        ("app.show", serde_json::json!({ "place": n, "beside": true }))
+    } else if action == "dual" {
+        ("app.dual", serde_json::json!({}))
+    } else {
+        return Err(format!("{spec} is luneo-wm's own key ({desc}), which agents can't press: app:show, app:dual and window ops do this"));
+    };
+    let call = luneo_proto::Call { name: name.into(), params };
+    let r = crate::actions::by_agent(|| crate::actions::run(app, call, false, false, true)).map_err(|e| e.message)?;
+    Ok((format!("pressed {spec} (luneo-wm: {desc}): {}", r.effect), After::Focused))
 }
 
 fn type_text(app: &mut App, a: &In) -> Result<(String, After), String> {

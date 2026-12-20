@@ -141,6 +141,9 @@ pub struct State {
     /// next one (landing) or this time (cap), cameras are stale. A workspace switch is instant: its
     /// camera event comes in the same batch as the focus.
     pub fly_until: Option<std::time::Instant>,
+    /// app.dual asked luneo-wm for a dual view on this output (on/off), not yet answered: a
+    /// second toggle right after goes by this, not by the old view (Take 9 #74).
+    pub dual_asked: Option<(String, bool, std::time::Instant)>,
     /// A window came or went in this batch.
     windows_changed: bool,
     /// A window was minimized or restored in this batch.
@@ -483,6 +486,19 @@ pub fn neighbour_ws(app: &App, from: &str, dir: &str) -> Option<u32> {
         .min_by(|a, b| a.1.total_cmp(&b.1))?
         .0;
     app.core.wm.workspaces.iter().find(|w| w.output == to.name && w.shown).map(|w| w.id)
+}
+
+/// Where a window is on the stage, for agents (B-199: apps, not workspaces): "shown on eDP-1,
+/// place 2", "hidden, place 3 in the app list", a dialog "floating on eDP-1".
+pub fn stage_where(st: &State, id: u32) -> String {
+    let w = st.windows.iter().find(|w| w.id == id);
+    let shown_on = w.and_then(|w| st.workspaces.iter().find(|v| v.id == w.workspace && v.shown && !w.hidden)).map(|v| v.output.clone());
+    match (st.apps.iter().position(|a| *a == id).map(|i| i + 1), shown_on) {
+        (Some(n), Some(o)) => format!("shown on {o}, place {n}"),
+        (Some(n), None) => format!("hidden, place {n} in the app list"),
+        (None, Some(o)) => format!("floating on {o}"),
+        (None, None) => "not shown".into(),
+    }
 }
 
 pub fn addr(id: u32) -> String {

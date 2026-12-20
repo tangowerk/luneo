@@ -90,6 +90,10 @@ pub struct State {
     /// event without it is the one from before).
     pub start: bool,
     start_seen: bool,
+    /// The monitor whose start view luneod just ended (set_start 0 sent, luneo-wm's answer not yet
+    /// in): its view still says "start", which is the old one. Reopening right after a close took
+    /// that for the new start view and closed the page again on the answer (Take 9 fixes).
+    start_left: Option<(String, Instant)>,
     /// The start page stays on its monitor while another one is active (a click there): it
     /// takes no keyboard until it is clicked or Super+Space asks for it there. Empty monitors
     /// show still copies of it (`shadow`).
@@ -296,7 +300,7 @@ pub fn open(app: &mut App, output: Option<String>) {
         if !here {
             // A view that is already the start page (luneod restarted) sends no new event.
             let o = output.clone().unwrap_or_default();
-            app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
+            app.ui.card.start_seen = start_shows(app, &o);
             crate::wmc::set_start(app, &o, 1);
         }
     } else {
@@ -444,7 +448,7 @@ fn wake(app: &mut App) {
     app.place(Role::Card, sp);
     let o = app.ui.card.output.clone().unwrap_or_default();
     keep_out_of_frame(app, Role::Card, Some(&o));
-    app.ui.card.start_seen = crate::wmc::view_on(&app.core.wm, &o).is_some_and(|v| v.layout == "start");
+    app.ui.card.start_seen = start_shows(app, &o);
     crate::wmc::set_start(app, &o, 1);
     frame(app);
     crate::browser::keys::sync(app);
@@ -457,8 +461,22 @@ fn leave_start(app: &mut App) {
     let Some(out) = app.ui.card.output.clone() else { return };
     if crate::wmc::view_on(&app.core.wm, &out).is_none_or(|v| v.layout == "start") || !app.ui.card.start_seen {
         crate::wmc::set_start(app, &out, 0);
+        if crate::wmc::view_on(&app.core.wm, &out).is_some_and(|v| v.layout == "start") {
+            app.ui.card.start_left = Some((out, Instant::now()));
+        }
     }
     app.ui.card.start_seen = false;
+}
+
+/// luneo-wm shows the start view on `out`, and it isn't the one luneod just ended.
+fn start_shows(app: &App, out: &str) -> bool {
+    !just_left(app, out) && crate::wmc::view_on(&app.core.wm, out).is_some_and(|v| v.layout == "start")
+}
+
+/// luneod ended the start view on `out` and luneo-wm hasn't answered yet (at most a second: an
+/// answer folded into a newer one must not keep the page from noticing its end).
+fn just_left(app: &App, out: &str) -> bool {
+    app.ui.card.start_left.as_ref().is_some_and(|(o, at)| o == out && at.elapsed() < Duration::from_secs(1))
 }
 
 /// luneo-wm's views changed (B-199 step 2): the start page closes when luneo-wm ended it (an app
@@ -470,6 +488,12 @@ pub fn stage_changed(app: &mut App) {
 }
 
 fn views_changed(app: &mut App) {
+    // luneo-wm answered the end of a start view: from now on its views are current again.
+    if let Some((o, _)) = app.ui.card.start_left.clone()
+        && (!just_left(app, &o) || crate::wmc::view_on(&app.core.wm, &o).is_none_or(|v| v.layout != "start"))
+    {
+        app.ui.card.start_left = None;
+    }
     if is_open(app) && app.ui.card.start && app.ui.card.quiet {
         // A quiet start page gives way to the active monitor when that one is left empty.
         let Some(out) = app.ui.card.output.clone() else { return };
@@ -510,7 +534,7 @@ fn views_changed(app: &mut App) {
         }
         let layout = crate::wmc::view_on(&app.core.wm, &out).map(|v| v.layout.clone());
         match layout.as_deref() {
-            Some("start") => app.ui.card.start_seen = true,
+            Some("start") if !just_left(app, &out) => app.ui.card.start_seen = true,
             Some(_) if app.ui.card.start_seen => {
                 app.ui.card.start = false;
                 app.ui.card.start_seen = false;
@@ -1100,6 +1124,74 @@ fn tile(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, w: f32, s
 /// a stable `ref` (mouse tools resolve it to the row's place at the moment of the click) and
 /// their global logical rectangle.
 pub fn rows(app: &App) -> Vec<Json> {
+    let mut out = card_rows(app);
+    out.extend(frame_rows(app));
+    out
+}
+
+/// The frame's clickable spots (B-199 status line and app list, Take 9 #63): `panel:frame:…`, the
+/// active monitor's plain, other monitors' with `/OUTPUT` (panel:frame:search/eDP-1).
+fn frame_rows(app: &App) -> Vec<Json> {
+    use crate::frame::FHit;
+    let active = crate::wmc::active_monitor(&app.core.wm);
+    let mut roles: Vec<Role> = app.roles().into_iter().filter(|r| matches!(r, Role::FrameTop(_) | Role::FrameList(_))).collect();
+    roles.sort_by_key(|r| match r {
+        Role::FrameTop(o) | Role::FrameList(o) => Some(o) != active.as_ref(),
+        _ => true,
+    });
+    let st = &app.core.wm;
+    let place = |id: u32| st.apps.iter().position(|a| *a == id).map(|i| i + 1);
+    let name = |id: u32| st.windows.iter().find(|w| w.id == id).map_or_else(|| crate::wmc::addr(id), |w| if w.title.is_empty() { w.app_id.clone() } else { format!("{} \"{}\"", w.app_id, w.title) });
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for role in roles {
+        let (Role::FrameTop(o) | Role::FrameList(o)) = &role else { continue };
+        if !app.surface_shown(&role) {
+            continue;
+        }
+        let (Some(hits), Some((gx, gy))) = (app.hits(&role), app.surface_global(&role)) else { continue };
+        let suffix = if Some(o) == active.as_ref() { String::new() } else { format!("/{o}") };
+        for (r, h) in hits.regions() {
+            let Hit::Frame(f) = h else { continue };
+            let (key, title, note) = match f {
+                FHit::Clock => ("clock".to_string(), "Clock: opens the start page".to_string(), ""),
+                FHit::Chip(c) => (format!("chip:{c}"), format!("Status chip {c}: opens its view"), ""),
+                FHit::Music => ("music".into(), "Music: opens the Music app".into(), ""),
+                FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
+                FHit::Agents => ("agents".into(), "Agent sessions (dots): opens the Agents app".into(), ""),
+                FHit::Search => ("search".into(), "App list search".into(), ""),
+                FHit::App(id) => match place(*id) {
+                    Some(n) => (format!("app:{n}"), format!("{} (place {n})", name(*id)), "click: show it here; shift+click: beside the focused app"),
+                    None => (format!("app:{}", crate::wmc::addr(*id)), name(*id), "click: show it here"),
+                },
+                FHit::Note(id, n) => (
+                    format!("note:{}:{}", crate::wmc::addr(*id), n.map_or("new".to_string(), |n| n.to_string())),
+                    format!("Note of {}", name(*id)),
+                    "",
+                ),
+                FHit::WebBack(_) => ("web:back".into(), "Browser: back".into(), ""),
+                FHit::WebForward(_) => ("web:forward".into(), "Browser: forward".into(), ""),
+                FHit::WebReload(_) => ("web:reload".into(), "Browser: reload".into(), ""),
+                FHit::WebAddress(_) => ("web:address".into(), "Browser: address (type a URL or a search)".into(), ""),
+                FHit::WebStar(_) => ("web:star".into(), "Browser: bookmark".into(), ""),
+            };
+            let rf = format!("panel:frame:{key}{suffix}");
+            if !seen.insert(rf.clone()) {
+                continue;
+            }
+            let rect = json!([(gx + r[0] as f64).round(), (gy + r[1] as f64).round(), r[2].round(), r[3].round()]);
+            let mut v = json!({ "ref": rf, "title": title, "group": format!("Frame {o}"), "rect": rect });
+            if !note.is_empty() {
+                v["click"] = json!(note);
+            }
+            out.push(v);
+        }
+    }
+    out
+}
+
+/// The start page's, picker card's or focused luneo app's clickable spots.
+fn card_rows(app: &App) -> Vec<Json> {
     // The start page (or picker card) when it shows, else the luneo app with the keyboard.
     let host = if crate::pages::hosting(app).is_some() {
         crate::pages::host(app)
@@ -1184,7 +1276,10 @@ pub fn rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Workspace(id) => push(format!("panel:workspace:{id}"), format!("Monitor view {id}"), "Apps", json!({ "id": id })),
-            Hit::OvWin(a) => push(format!("panel:window:{a}"), window(a), "Overview", json!({})),
+            Hit::OvWin(a) | Hit::OvMin(a) => {
+                push(format!("panel:window:{a}"), window(a), "On stage", json!({ "click": "show this app" }));
+            }
+            Hit::Power(call) => push(format!("panel:power:{call}"), format!("System: {call}"), "System", json!({})),
             Hit::Media(cmd) => {
                 let n = format!("{cmd:?}").to_lowercase();
                 push(format!("panel:media:{n}"), n, "Media", json!({}));
@@ -1249,7 +1344,9 @@ pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
         _ => (r, None),
     };
     let row = rows(app).into_iter().find(|v| v["ref"] == base).ok_or_else(|| {
-        if palette::is_open(app) {
+        if base.starts_with("panel:frame:") {
+            format!("{base} is not in the frame now: read panel:rows again")
+        } else if palette::is_open(app) {
             format!("{base} is not on screen now (scrolled away, filtered out or gone): read panel:rows again")
         } else {
             "the panel is closed".to_string()

@@ -14,6 +14,7 @@ use crate::osd::{OsdKind, OsdState};
 use crate::{config, daemon, ipc, items, palette, spawn, status, ui};
 
 mod stage;
+pub use stage::stands;
 
 pub struct Outcome {
     /// Human-readable effect, e.g. "volume 40 → 45".
@@ -404,7 +405,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "The open panel's clickable spots: list rows (music results, settings, apps: panel:row:…), agent cards and their buttons (panel:agent:<name>[:allow|deny|reply|jump|stop]; a card shows its buttons only while the pointer is over it: move there first, a ref is resolved when the step runs), the search field (panel:search), the quick buttons in the header (panel:quick:<name>: a switch switches, a chip – audio, network, bluetooth – opens its view; panel:quick:<name>:open is the same chip), volume bars (panel:level:<key>, @N for N %), monitor views in the apps box (panel:workspace:<id>), media buttons (panel:media:…), notifications and their buttons, setup pages (panel:setup:<page>): ref, title, group, global logical rect [x, y, w, h]. Mouse tools take ref instead of x, y and hit the spot where it is at that moment, even when the list moved since; a ref fails while the panel is closed (Escape in a mode such as audio closes the whole panel). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
+        summary: "luneo's clickable spots now, for mouse tools' ref: the start page or the luneo app with the keyboard (Music, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), media buttons (panel:media:…), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, search, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; plain = the active monitor, /OUTPUT for another). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -2956,10 +2957,10 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 
 fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
-    if !crate::palette::is_open(app) && crate::pages::focused(app).is_none() {
-        return Err(Error::new(code::INVALID_PARAMS, "the panel is closed and no luneo app has the keyboard (panel:show opens one)"));
-    }
     let rows = crate::card::rows(app);
+    if rows.is_empty() {
+        return Err(Error::new(code::INVALID_PARAMS, "nothing of luneo's is clickable now: the panel is closed, no luneo app has the keyboard and no frame shows (panel:show opens the start page)"));
+    }
     Ok(Outcome { effect: format!("{} rows", rows.len()), inverse: None, key: None, state: json!(rows) })
 }
 

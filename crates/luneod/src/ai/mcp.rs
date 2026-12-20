@@ -618,6 +618,10 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     }
     // Going to a window or an app: the panel would stay on top of it and hold the keyboard. Close it first, focus a moment later.
     if matches!(info.name.as_str(), "window.focus" | "app.show") && crate::card::is_open(app) {
+        // A call that fails (a closed window, place 9 of 2) leaves the panel as it was (Take 9 #70).
+        if let Err(e) = actions::by_agent(|| actions::run(app, call.clone(), true, info.class == Class::Irreversible, true)) {
+            return text(format!("error: {}", e.message), true);
+        }
         crate::card::close(app);
         let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150));
         let mut pending = Some((call, agent, info.class == Class::Irreversible));
@@ -672,6 +676,28 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
                 json!({ "text": format!("{effect}: closed"), "is_error": false })
             };
             crate::ipc::reply(app, client, req, Ok(v));
+            calloop::timer::TimeoutAction::Drop
+        });
+        if ok.is_ok() {
+            return None;
+        }
+    }
+    // Stage ops answer once luneo-wm shows the result, so the next call (a second toggle, a
+    // screenshot) sees it (Take 9 #74).
+    if let Ok(r) = &r
+        && !r.dry_run
+        && !actions::stands(app, &info_name, &r.state)
+    {
+        let (name, state, effect) = (info_name.clone(), r.state.clone(), r.effect.clone());
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(20));
+        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
+            let done = actions::stands(app, &name, &state);
+            if !done && std::time::Instant::now() < until {
+                return calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(20));
+            }
+            let text = if done { effect.clone() } else { format!("{effect} (asked; luneo-wm doesn't show it yet after 0.8 s)") };
+            crate::ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": false })));
             calloop::timer::TimeoutAction::Drop
         });
         if ok.is_ok() {
@@ -955,15 +981,13 @@ fn seen_now(app: &App, client: u64) -> Seen {
 
 /// The changes between two views, as short phrases (at most 6, then a count).
 fn seen_changes(app: &App, old: &Seen, new: &Seen) -> Vec<String> {
-    let ws = |id: u32| {
-        app.core.wm.workspaces.iter().find(|i| i.id == id).map_or_else(|| format!("id {id}"), |i| format!("{} {}", i.output, i.slot))
-    };
+    let at = |id: u32| crate::wmc::stage_where(&app.core.wm, id);
     let short = |t: &str| t.chars().take(60).collect::<String>();
     let mut out = Vec::new();
     for w in &new.wins {
         match old.wins.iter().find(|o| o.0 == w.0) {
-            None => out.push(format!("new window 0x{:x} {} \"{}\" on workspace {}", w.0, w.1, short(&w.2), ws(w.3))),
-            Some(o) if o.3 != w.3 => out.push(format!("0x{:x} moved to workspace {}", w.0, ws(w.3))),
+            None => out.push(format!("new window 0x{:x} {} \"{}\", {}", w.0, w.1, short(&w.2), at(w.0))),
+            Some(o) if o.3 != w.3 => out.push(format!("0x{:x} now {}", w.0, at(w.0))),
             Some(o) if o.4 != w.4 => out.push(format!("0x{:x} {}", w.0, if w.4 { "minimized" } else { "restored" })),
             Some(_) => {}
         }

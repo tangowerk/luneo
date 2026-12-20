@@ -179,27 +179,52 @@ pub(super) fn app_dual(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
     let p: DualParams = params(p)?;
     let wm = wm_of(app)?;
     let output = active_output(app)?;
-    let on = tiles(&app.core.wm, &output).len() == 2;
+    let on = dual_on(app, &output);
     let want = match p.state.as_deref().unwrap_or("toggle") {
         "on" | "1" | "true" => true,
         "off" | "0" | "false" => false,
         "toggle" => !on,
         s => return Err(Error::new(code::INVALID_PARAMS, format!("state {s:?}: on, off or toggle"))),
     };
-    let effect = format!("dual view {} on {output}", if want { "on" } else { "off" });
+    let word = if want { "on" } else { "off" };
+    let state = json!({ "monitor": output, "dual": want });
     if want == on {
-        return Ok(Outcome { effect: format!("{effect} already"), inverse: None, key: None, state: Json::Null });
+        return Ok(Outcome { effect: format!("{output}: dual view already {word}"), inverse: None, key: None, state });
     }
     if dry {
-        return Ok(Outcome { effect: format!("would turn {effect}"), inverse: None, key: None, state: Json::Null });
+        return Ok(Outcome { effect: format!("would turn {output}'s dual view {word}"), inverse: None, key: None, state });
     }
     wm.set_dual(want as u32);
+    app.core.wm.dual_asked = Some((output.clone(), want, std::time::Instant::now()));
     Ok(Outcome {
-        effect,
+        effect: format!("{output}: dual view {word}"),
         inverse: Some(call("app.dual", json!({ "state": if on { "on" } else { "off" } }))),
         key: Some(format!("app.dual:{output}")),
-        state: Json::Null,
+        state,
     })
+}
+
+/// Whether `output` shows a dual view, or will (asked less than a second ago, not yet answered).
+fn dual_on(app: &App, output: &str) -> bool {
+    let now = tiles(&app.core.wm, output).len() == 2;
+    match &app.core.wm.dual_asked {
+        Some((o, want, at)) if o == output && at.elapsed() < std::time::Duration::from_secs(1) && *want != now => *want,
+        _ => now,
+    }
+}
+
+/// After a stage op: whether luneo-wm's views show what it asked for (MCP answers then, Take 9 #74).
+pub fn stands(app: &App, name: &str, state: &Json) -> bool {
+    let st = &app.core.wm;
+    let out = state["monitor"].as_str().unwrap_or_default();
+    match name {
+        "app.dual" => state["dual"].as_bool().is_none_or(|d| (tiles(st, out).len() == 2) == d),
+        "app.show" => {
+            let id = state["address"].as_str().and_then(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok());
+            id.is_none_or(|id| tiles(st, out).contains(&id))
+        }
+        _ => true,
+    }
 }
 
 #[derive(Deserialize, JsonSchema)]
