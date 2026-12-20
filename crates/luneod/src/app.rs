@@ -1136,8 +1136,11 @@ impl App {
         let built = t0.elapsed().as_micros() as u64;
         let s = &mut self.surfs[i];
         // The same picture as the one shown (an event that changed nothing visible): no render, no
-        // commit (frame audit B-195). Not while a frame callback waits for a commit, nor for
-        // world surfaces and windows (their place or state may ride on the commit).
+        // commit (frame audit B-195). Not while a frame callback waits for a commit, nor for world
+        // surfaces (their place rides on the commit). Windows (luneo apps) skip too: a new size
+        // changes the fingerprint, a configure without one commits nothing anyway, title and app
+        // id aren't double-buffered; stress test B-210 found a shown Setup page rendering ~6 ms on
+        // every notification, unchanged.
         let fp = {
             let mut f = r.content_hash();
             for v in [w as u64, h as u64, lw as u64, lh as u64, scale.to_bits()] {
@@ -1149,7 +1152,7 @@ impl App {
         if crate::audit::on() {
             crate::audit::paint(&s.role, same);
         }
-        if same && !s.frame_wanted && matches!(s.shell, Shell::Layer(_)) {
+        if same && !s.frame_wanted && matches!(s.shell, Shell::Layer(_) | Shell::Window(_)) {
             let missing = r.take_missing();
             self.renderer = Some(r);
             if !missing.is_empty() {

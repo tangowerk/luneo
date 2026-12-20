@@ -181,6 +181,11 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     app.core.config_error = None;
     let c = json!(app.core.config);
     ipc::broadcast(app, "config", c);
+    // A shown Setup (panel or luneo app) reads its values from the config: a change from
+    // elsewhere (`luneo set`, MCP, an edited file) shows at once. Unchanged frames are skipped.
+    if app.core.ipc.is_some() {
+        crate::card::refresh(app);
+    }
 }
 
 /// Re-reads the config file. Ok(true): applied; Ok(false): unchanged; Err: kept the old one.
