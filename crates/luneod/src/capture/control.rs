@@ -152,6 +152,9 @@ pub struct Control {
     last_inject: Option<Instant>,
     /// The agent whose tool call ran last (journal origin of what its input does in luneo).
     inject_by: Option<String>,
+    /// Per connection: the user's monitor its last own action touched (Take 10 #89): stage, panel
+    /// and toast ops without a monitor go there, not to wherever the user typed last.
+    agent_out: HashMap<u64, String>,
     /// The user is giving input (resumed, not idle again yet).
     human: bool,
     /// Agent input waits until then.
@@ -2259,6 +2262,9 @@ const ACT_SHOW: Duration = Duration::from_secs(2);
 pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
     let who = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     let (what, out) = act_text(app, tool, args);
+    if let Some(o) = out.as_ref().filter(|o| !super::testmon::is_test(o)) {
+        app.cap.ctl.agent_out.insert(client, o.clone());
+    }
     // A test monitor agent's actions stay off the user's monitors (no pill): only the activity log.
     if app.cap.agent.grants.get(&client).is_some_and(|g| !g.on_user_screens()) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -2301,6 +2307,12 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
         refresh_pill(app);
     });
     refresh_pill(app);
+}
+
+/// The user's monitor connection `client`'s last own action touched, if it still exists.
+pub fn agent_output(app: &App, client: u64) -> Option<String> {
+    let o = app.cap.ctl.agent_out.get(&client)?;
+    super::outputs(app).iter().any(|x| &x.name == o).then(|| o.clone())
 }
 
 /// A short description of a tool call and the monitor it touches.
@@ -2356,7 +2368,12 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
     };
     let out = win
         .and_then(|w| w.1)
-        .or_else(|| args["output"].as_str().map(str::to_string))
+        .or_else(|| args["output"].as_str().or(args["monitor"].as_str()).filter(|o| !o.is_empty()).map(str::to_string))
+        .or_else(|| {
+            // A ref: the monitor its spot lies on.
+            let (x, y) = crate::card::ref_point(app, args["ref"].as_str()?).ok()?;
+            super::outputs(app).into_iter().find(|o| o.contains(x, y)).map(|o| o.name)
+        })
         .or_else(|| {
             // Global coordinates: the monitor under them.
             let (x, y) = (args["x"].as_f64()?, args["y"].as_f64()?);

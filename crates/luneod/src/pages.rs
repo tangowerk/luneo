@@ -268,14 +268,12 @@ pub fn origin(app: &App, r: &Role) -> Option<(f64, f64)> {
     let mode = page_of(r)?;
     let own = std::process::id() as i32;
     let w = app.core.wm.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == own)?;
-    // luneod hears stage places, not layout ones: the app area of the monitor whose view shows it
-    // (its left edge after the app list, its top under the status line). Dual view: the half.
+    // Places are world coordinates: the output whose camera shows the window maps them to the
+    // screen (Take 10 #80: a view-centre guess was ~2780 px off on a scaled laptop screen).
     let view = app.core.wm.workspaces.iter().find(|v| v.id == w.workspace && v.shown)?;
     let o = crate::capture::outputs(app).into_iter().find(|o| o.name == view.output)?;
-    let (zw, zh) = app.frame_zone(Some(&view.output));
-    let (ow, oh) = (o.w - zw as f64, o.h - zh as f64);
-    let (cx, cy) = (o.x + zw as f64 + ow / 2.0, o.y + zh as f64 + oh / 2.0);
-    Some((cx + w.place.0 as f64, cy + w.place.1 as f64))
+    let &(_, cx, cy, _, _) = app.core.wm.cameras.iter().find(|c| c.0 == view.output)?;
+    Some((o.x + (w.place.0 - cx) as f64, o.y + (w.place.1 - cy) as f64))
 }
 
 /// The page an input event belongs to: pointer events by their surface, keys by the keyboard

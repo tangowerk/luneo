@@ -315,7 +315,10 @@ fn sync_toasts(app: &mut App) {
     }
     // Stay on the output the toast is on while visible; new stacks go to the focused one.
     let shown = matches!(app.ui.toast_phase, Phase::Shown | Phase::Entering(_));
-    let output = if let Some(o) = app.ui.toast_to.take() {
+    // An output asked for by name (item_add output) is meant: it shows there even while recorded
+    // (Take 10 #92: the agent recording eDP-1 asked for its closing toast there).
+    let asked = app.ui.toast_to.take();
+    let output = if let Some(o) = asked.clone() {
         Some(o)
     } else if shown && app.has_surface(&Role::Toast) {
         app.surface_output(&Role::Toast).map(String::from).or(app.output.clone())
@@ -325,7 +328,7 @@ fn sync_toasts(app: &mut App) {
     let mut spec = toast_spec(app, output);
     // Never into a running recording: another monitor takes the stack, or it waits in the
     // panel when every monitor is recorded.
-    if recorded(app, &spec) {
+    if asked.is_none() && recorded(app, &spec) {
         let others: Vec<String> = app.user_output_names();
         let mut moved = false;
         for o in others {

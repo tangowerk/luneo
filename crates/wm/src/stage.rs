@@ -93,6 +93,9 @@ pub struct View {
     pub single: Single,
     /// The start page shows here (B-199 step 2): the apps it hid, to bring back when it closes.
     pub start: Option<Vec<u32>>,
+    /// The app that ended the start page here and the apps the page had hid: when that app
+    /// leaves the view alone (closed, hidden), the start page comes back (Take 10 #82).
+    pub over_start: Option<(u32, Vec<u32>)>,
 }
 
 impl View {
@@ -108,6 +111,7 @@ impl View {
             gaps: Gaps::default(),
             single: Single::default(),
             start: None,
+            over_start: None,
         }
     }
 
@@ -294,19 +298,16 @@ impl Stage {
     }
 
     /// The app's identity is known: it takes that identity's place (a new identity's place is
-    /// at the end of the remembered ones, where it is now).
+    /// after every open app's).
     pub fn set_key(&mut self, win: u32, key: &str) {
         let Some(a) = self.app(win) else { return };
         if a.key == key {
             return;
         }
         if !key.is_empty() && !self.places.iter().any(|k| k == key) {
-            // After the remembered place of the app in front of it (the order stays as it shows).
-            let i = self.apps.iter().position(|a| a.win == win).unwrap_or(0);
-            let before = self.apps[..i].iter().rev().find_map(|a| self.places.iter().position(|k| !a.key.is_empty() && *k == a.key));
-            let at = before.map_or(0, |p| p + 1);
-            // Unknown apps before it count as after every remembered place: then the end.
-            let at = if self.apps[..i].iter().any(|a| a.key.is_empty() || !self.places.contains(&a.key)) { self.places.len() } else { at };
+            // After every open app's remembered place: a new app takes the end of the list, the
+            // others keep theirs (KC 2026-12-20, Take 10 #86).
+            let at = self.apps.iter().filter(|a| a.win != win && !a.key.is_empty()).filter_map(|a| self.places.iter().position(|k| *k == a.key)).max().map_or(0, |p| p + 1);
             self.places.insert(at.min(self.places.len()), key.to_string());
             self.places_dirty = true;
         }
@@ -394,8 +395,12 @@ impl Stage {
         if v.last == Some(win) {
             v.last = v.tiles.first().copied();
         }
+        let back = v.over_start.take_if(|(w, _)| *w == win).map(|(_, hid)| hid);
         if refill && was == 1 && v.tiles.is_empty() {
-            self.fill(vid, Some(win), false);
+            match back {
+                Some(hid) => v.start = Some(hid.into_iter().filter(|h| *h != win).collect()),
+                None => self.fill(vid, Some(win), false),
+            }
         }
     }
 
@@ -423,8 +428,13 @@ impl Stage {
     fn put(&mut self, win: u32, vid: u32, beside: bool) {
         let float = self.app(win).and_then(|a| a.float);
         let Some(v) = self.view_mut(vid) else { return };
-        // An app shown here ends the start page; the apps it hid stay hidden.
-        v.start = None;
+        // An app shown here ends the start page; the apps it hid stay hidden (until it goes).
+        match v.start.take() {
+            Some(hid) if float.is_none() => v.over_start = Some((win, hid)),
+            Some(_) => {}
+            None if !beside => v.over_start = None,
+            None => {}
+        }
         let home = v.home.clone();
         let mut out = Vec::new();
         if float.is_none() {
@@ -816,6 +826,32 @@ mod tests {
     }
 
     #[test]
+    fn an_app_over_the_start_page_gives_it_back_when_it_goes() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=3 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.set_start(a, Some(true));
+        // Take 10 #82: the app opened over the start page closes: the start page, not app 1.
+        s.show(2, a, false);
+        s.remove(2);
+        assert!(s.view(a).unwrap().tiles.is_empty());
+        assert_eq!(s.view(a).unwrap().start, Some(vec![1]));
+        // Hidden instead of closed: the same.
+        s.show(3, a, false);
+        s.hide(3);
+        assert!(s.view(a).unwrap().start.is_some());
+        // Another app shown in its place ends that: closing it then shows the next hidden app.
+        s.show(3, a, false);
+        s.show(1, a, false);
+        s.remove(1);
+        assert!(s.view(a).unwrap().start.is_none());
+        assert_eq!(s.view(a).unwrap().tiles, vec![3]);
+    }
+
+    #[test]
     fn closing_brings_the_most_recent_hidden_app() {
         let mut s = stage(&[("A", 1000, 600)]);
         let a = vid(&s, "A");
@@ -948,6 +984,19 @@ mod tests {
         s.add(5, "", "A");
         s.set_key(5, "x");
         assert_eq!(s.places.last().map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn a_new_identity_takes_the_end_of_the_list() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        // Remembered: a, then gone ones, then b (Take 10: a new page landed between a and b).
+        s.places = vec!["a".into(), "gone1".into(), "b".into(), "gone2".into()];
+        s.add(1, "a", "A");
+        s.add(2, "b", "A");
+        s.add(3, "", "A");
+        s.set_key(3, "new");
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(s.places, vec!["a", "gone1", "b", "new", "gone2"]);
     }
 
     #[test]

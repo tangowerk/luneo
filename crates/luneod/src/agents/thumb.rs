@@ -3,7 +3,9 @@
 //! While the start page or the Agents app is open, each session with a test monitor streams it (`wl::stream`: a frame
 //! only when the monitor changed). The card takes at most one picture every [`GAP`] (the
 //! newest one, a late one after a burst included) and shows it scaled down. Nothing runs while the
-//! start page is closed or the monitors are still.
+//! start page is closed or the monitors are still. The renderer keys images by their drawn size:
+//! the start page draws [`PX`], the Agents app larger; every size asked for is served from the
+//! newest frame ([`serve`], Take 10 #78: the Agents app's picture stayed grey).
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -23,6 +25,10 @@ struct Thumb {
     key: u64,
     /// The uploaded picture's size.
     img: Option<(u32, u32)>,
+    /// The newest frame, for other sizes than [`PX`].
+    shot: Option<Shot>,
+    /// Sizes uploaded besides `img`, newest last.
+    more: Vec<(u32, u32)>,
     last: Option<Instant>,
     /// A frame that came within GAP of the last one: shown when the gap is over.
     pending: Option<Shot>,
@@ -68,6 +74,8 @@ pub fn sync(app: &mut App) {
                 mon: m.clone(),
                 stream: None,
                 img: None,
+                shot: None,
+                more: Vec::new(),
                 last: None,
                 pending: None,
                 timer: false,
@@ -84,7 +92,7 @@ fn drop_thumb(app: &mut App, mon: &str) {
     if let Some(id) = t.stream {
         crate::capture::wl::stop_stream(app, id);
     }
-    if let Some((w, h)) = t.img {
+    for (w, h) in t.img.into_iter().chain(t.more) {
         app.drop_image((t.key, w, h));
     }
 }
@@ -168,6 +176,7 @@ fn show(app: &mut App, mon: &str, shot: Shot) {
     t.last = Some(Instant::now());
     let key = t.key;
     let old = t.img.replace((small.w, small.h));
+    let more = t.more.clone();
     if let Some((ow, oh)) = old
         && (ow, oh) != (small.w, small.h)
     {
@@ -175,6 +184,14 @@ fn show(app: &mut App, mon: &str, shot: Shot) {
     }
     app.put_image((key, small.w, small.h), small.px);
     app.pin_image((key, small.w, small.h));
+    for (w, h) in more {
+        let px = crate::capture::agent::resample(&shot, w, h).px;
+        app.put_image((key, w, h), px);
+        app.pin_image((key, w, h));
+    }
+    if let Some(t) = app.core.agents.thumbs.list.iter_mut().find(|t| t.mon == mon) {
+        t.shot = Some(shot);
+    }
     if crate::card::is_open(app) {
         crate::card::refresh_soon(app);
     }
@@ -184,6 +201,29 @@ fn show(app: &mut App, mon: &str, shot: Shot) {
     } else {
         crate::pages::also(app, crate::palette::Mode::Agents, |app| crate::card::refresh_soon(app));
     }
+}
+
+/// The renderer asked for a picture of a session's monitor at another size: made from the newest
+/// frame. Returns whether `key` is one of the pictures (none to serve yet included).
+pub fn serve(app: &mut App, key: luneo_render::ImageKey) -> bool {
+    let Some(t) = app.core.agents.thumbs.list.iter_mut().find(|t| t.key == key.0) else { return false };
+    let Some(shot) = &t.shot else { return true };
+    let px = crate::capture::agent::resample(shot, key.1, key.2).px;
+    let size = (key.1, key.2);
+    t.more.retain(|s| *s != size);
+    t.more.push(size);
+    // A resized app leaves sizes behind: keep the newest few.
+    let old: Vec<(u32, u32)> = if t.more.len() > 3 { t.more.drain(..t.more.len() - 3).collect() } else { Vec::new() };
+    for (w, h) in old {
+        app.drop_image((key.0, w, h));
+    }
+    app.put_image(key, px);
+    app.pin_image(key);
+    if crate::card::is_open(app) {
+        crate::card::refresh_soon(app);
+    }
+    crate::pages::also(app, crate::palette::Mode::Agents, |app| crate::card::refresh_soon(app));
+    true
 }
 
 /// The picture of `mon` for painting: its image key and size in px.

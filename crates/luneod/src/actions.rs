@@ -293,14 +293,14 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "app.show",
         class: Class::Reversible,
-        summary: "Show an app (address or place) on a monitor (default the active one), in place of the focused one or beside it (dual view); undo shows the one before",
+        summary: "Show an app (address or place) on a monitor (an agent's default: the monitor of its last action, else the active one), in place of the focused one or beside it (dual view, side left|right); start: true shows the start page there instead, false its apps again; undo shows the one before. Answers once the monitor shows it",
         schema: schema::<stage::ShowParams>,
         run: stage::app_show,
     },
     Def {
         name: "app.dual",
         class: Class::Reversible,
-        summary: "Dual view on the active monitor: on, off or toggle (default)",
+        summary: "Dual view on a monitor (default the active one): on, off or toggle (default)",
         schema: schema::<stage::DualParams>,
         run: stage::app_dual,
     },
@@ -405,7 +405,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "luneo's clickable spots now, for mouse tools' ref: the start page or the luneo app with the keyboard (Music, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), media buttons (panel:media:…), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, search, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; plain = the active monitor, /OUTPUT for another). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
+        summary: "luneo's clickable spots now, for mouse tools' ref: the start page or the luneo app with the keyboard (Music, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), media buttons (panel:media:…), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, search, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; each named with its monitor, panel:frame:clock/eDP-1; without /OUTPUT the active monitor's). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -3259,7 +3259,12 @@ fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         match crate::ui::toast_on(app, &id) {
             Some(o) => {
                 let ms = p.toast_ms.map_or(app.core.config.panel.toast_ms, |m| m.clamp(500, 60_000));
-                effect.push_str(&format!(" (toast on {o} for {:.1} s)", ms as f64 / 1000.0));
+                let how = if urgent && p.toast_ms.is_none() { "until clicked".to_string() } else { format!("for {:.1} s", ms as f64 / 1000.0) };
+                let moved = match p.output.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+                    Some(w) if w != o => format!(", not {w}"),
+                    _ => String::new(),
+                };
+                effect.push_str(&format!(" (toast on {o}{moved} {how})"));
             }
             None if crate::card::is_open(app) => effect.push_str(" (no toast: the panel is open, the item is in its list)"),
             None if !urgent && app.core.config.notify.dnd => effect.push_str(" (no toast: do not disturb is on; urgency urgent shows anyway)"),

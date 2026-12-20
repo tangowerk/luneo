@@ -138,28 +138,56 @@ pub(super) struct ShowParams {
     /// Beside the focused app (dual view).
     #[serde(default)]
     beside: bool,
+    /// With beside: the side the app takes, left or right (default).
+    side: Option<String>,
+    /// Instead of an app: the monitor shows the start page (true) or its apps again (false).
+    start: Option<bool>,
 }
 
 pub(super) fn app_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ShowParams = params(p)?;
     wm_of(app)?;
     let st = &app.core.wm;
-    let id = pick(st, p.address.as_deref(), p.place)?;
     let output = match p.monitor.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         Some(m) if st.workspaces.iter().any(|s| s.output == m) => m.to_string(),
         Some(m) => return Err(failed(format!("no monitor {m:?}"))),
         None => active_output(app)?,
     };
+    if let Some(on) = p.start {
+        if p.address.is_some() || p.place.is_some() {
+            return Err(Error::new(code::INVALID_PARAMS, "start takes no address or place"));
+        }
+        let effect = format!("{output}: {}", if on { "start page" } else { "its apps again (start page off)" });
+        let state = json!({ "monitor": output, "start": on });
+        if dry {
+            return Ok(Outcome { effect: format!("would show {effect}"), inverse: None, key: None, state });
+        }
+        crate::wmc::set_start(app, &output, on as u32);
+        let inverse = Some(call("app.show", json!({ "start": !on, "monitor": output })));
+        return Ok(Outcome { effect, inverse, key: Some(format!("app.show:{output}")), state });
+    }
+    let left = match p.side.as_deref().map(str::trim) {
+        None | Some("" | "right") => false,
+        Some("left") if p.beside => true,
+        Some("left") => return Err(Error::new(code::INVALID_PARAMS, "side needs beside: true")),
+        Some(s) => return Err(Error::new(code::INVALID_PARAMS, format!("side {s:?}: left or right"))),
+    };
+    let st = &app.core.wm;
+    let id = pick(st, p.address.as_deref(), p.place)?;
     let st = &app.core.wm;
     let was = tiles(st, &output);
     let focused = app_of(st, st.focus.0);
     // The undo shows again what the focused half (or the monitor) showed.
     let before = focused.filter(|f| was.contains(f)).or(was.first().copied()).filter(|b| *b != id);
-    let effect = format!("show {} on {output}{}", label(app, id), if p.beside { " beside" } else { "" });
+    let effect = format!("show {} on {output}{}", label(app, id), if !p.beside { "" } else if left { " beside, left" } else { " beside" });
     if dry {
         return Ok(Outcome { effect: format!("would {effect}"), inverse: None, key: None, state: Json::Null });
     }
     crate::wmc::show_app(app, id, &output, p.beside);
+    if left && let Some(wm) = &app.core.wm.wm {
+        // It comes in on the right, focused: trade with the left half.
+        wm.swap("l".into());
+    }
     Ok(Outcome {
         effect,
         inverse: before.filter(|_| !p.beside).map(|b| call("app.show", json!({ "address": format!("0x{b:x}"), "monitor": output }))),
@@ -173,12 +201,19 @@ pub(super) fn app_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
 pub(super) struct DualParams {
     /// on, off or toggle (default).
     state: Option<String>,
+    /// Monitor name; default the active one.
+    monitor: Option<String>,
 }
 
 pub(super) fn app_dual(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: DualParams = params(p)?;
-    let wm = wm_of(app)?;
-    let output = active_output(app)?;
+    wm_of(app)?;
+    let active = active_output(app)?;
+    let output = match p.monitor.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) if app.core.wm.workspaces.iter().any(|s| s.output == m) => m.to_string(),
+        Some(m) => return Err(failed(format!("no monitor {m:?}"))),
+        None => active.clone(),
+    };
     let on = dual_on(app, &output);
     let want = match p.state.as_deref().unwrap_or("toggle") {
         "on" | "1" | "true" => true,
@@ -194,11 +229,16 @@ pub(super) fn app_dual(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
     if dry {
         return Ok(Outcome { effect: format!("would turn {output}'s dual view {word}"), inverse: None, key: None, state });
     }
-    wm.set_dual(want as u32);
+    // luneo-wm turns the active monitor's view: another monitor becomes active first (its focused app).
+    if output != active {
+        let Some(&t) = tiles(&app.core.wm, &output).first() else { return Err(failed(format!("{output} shows no app"))) };
+        crate::wmc::focus_window_quiet(app, t);
+    }
+    wm_of(app)?.set_dual(want as u32);
     app.core.wm.dual_asked = Some((output.clone(), want, std::time::Instant::now()));
     Ok(Outcome {
         effect: format!("{output}: dual view {word}"),
-        inverse: Some(call("app.dual", json!({ "state": if on { "on" } else { "off" } }))),
+        inverse: Some(call("app.dual", json!({ "state": if on { "on" } else { "off" }, "monitor": output }))),
         key: Some(format!("app.dual:{output}")),
         state,
     })
@@ -219,6 +259,10 @@ pub fn stands(app: &App, name: &str, state: &Json) -> bool {
     let out = state["monitor"].as_str().unwrap_or_default();
     match name {
         "app.dual" => state["dual"].as_bool().is_none_or(|d| (tiles(st, out).len() == 2) == d),
+        "app.show" if state["start"].is_boolean() => {
+            let on = crate::wmc::view_on(st, out).is_some_and(|v| v.layout == "start");
+            on == state["start"].as_bool().unwrap_or(false)
+        }
         "app.show" => {
             let id = state["address"].as_str().and_then(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok());
             id.is_none_or(|id| tiles(st, out).contains(&id))

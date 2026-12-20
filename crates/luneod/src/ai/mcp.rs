@@ -580,6 +580,19 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         resolve_app(app, &mut args);
     }
     let info_name = info.name.clone();
+    // Ops that pick the active monitor by default take the agent's own (Take 10 #89).
+    let key = match info.name.as_str() {
+        "app.show" | "app.dual" => Some("monitor"),
+        "panel.show" | "item.add" => Some("output"),
+        _ => None,
+    };
+    if let Some(k) = key
+        && args.get(k).and_then(serde_json::Value::as_str).is_none_or(str::is_empty)
+        && let Some(o) = crate::capture::control::agent_output(app, client)
+        && let Some(m) = args.as_object_mut()
+    {
+        m.insert(k.into(), json!(o));
+    }
     let call = Call { name: info.name.clone(), params: args };
     // The grant covers the desktop, not installing what runs later or redirecting keys: those ask.
     if POWER.contains(&info.name.as_str()) || sensitive(&call) {

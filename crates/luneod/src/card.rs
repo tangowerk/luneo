@@ -1129,8 +1129,9 @@ pub fn rows(app: &App) -> Vec<Json> {
     out
 }
 
-/// The frame's clickable spots (B-199 status line and app list, Take 9 #63): `panel:frame:…`, the
-/// active monitor's plain, other monitors' with `/OUTPUT` (panel:frame:search/eDP-1).
+/// The frame's clickable spots (B-199 status line and app list, Take 9 #63): `panel:frame:…/OUTPUT`
+/// on every monitor (Take 10 #77: a name that changed with the active monitor broke sequences);
+/// [`ref_point`] takes the plain form as the active monitor's.
 fn frame_rows(app: &App) -> Vec<Json> {
     use crate::frame::FHit;
     let active = crate::wmc::active_monitor(&app.core.wm);
@@ -1150,7 +1151,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
             continue;
         }
         let (Some(hits), Some((gx, gy))) = (app.hits(&role), app.surface_global(&role)) else { continue };
-        let suffix = if Some(o) == active.as_ref() { String::new() } else { format!("/{o}") };
+        let suffix = format!("/{o}");
         for (r, h) in hits.regions() {
             let Hit::Frame(f) = h else { continue };
             let (key, title, note) = match f {
@@ -1342,6 +1343,15 @@ pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
             (b, Some(n.trim_end_matches('%').parse::<f64>().map_err(|_| format!("{r}: @ takes a percentage"))?.clamp(0.0, 100.0)))
         }
         _ => (r, None),
+    };
+    // A frame ref without its monitor means the active one's.
+    let full;
+    let base = match base.strip_prefix("panel:frame:") {
+        Some(k) if !k.contains('/') => {
+            full = format!("{base}/{}", crate::wmc::active_monitor(&app.core.wm).unwrap_or_default());
+            full.as_str()
+        }
+        _ => base,
     };
     let row = rows(app).into_iter().find(|v| v["ref"] == base).ok_or_else(|| {
         if base.starts_with("panel:frame:") {
