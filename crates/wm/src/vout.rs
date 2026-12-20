@@ -60,6 +60,12 @@ pub const PREFIX: &str = "LUNEO-TEST-";
 const MAX: usize = 8;
 /// Frame ticks of a virtual output (60 Hz).
 const FRAME: Duration = Duration::from_micros(16_667);
+/// A virtual output nothing shows (no live view, no capture, no recent input) gets frame
+/// callbacks this often (B-211 step 3): its apps draw about once a second instead of 60 times.
+const IDLE_FRAME: Duration = Duration::from_secs(1);
+/// After input (agent or person) a virtual output keeps the full rate this long: the app's answer
+/// is drawn at once, before a screenshot looks.
+const INPUT_AWAKE: Duration = Duration::from_secs(2);
 /// Gap between the real outputs and the virtual ones in the wl_output layout.
 const GAP: i32 = 2000;
 /// How long a removed output's global stays (disabled) before it is destroyed.
@@ -94,6 +100,10 @@ pub struct VOut {
     pub mapped_layers: Vec<WlSurface>,
     /// Its mapped top/overlay layer surfaces that want the keyboard (tseat::refocus).
     pub focusable_layers: Vec<WlSurface>,
+    /// When its clients last got frame callbacks (since luneo-wm's start).
+    last_frame: Option<Duration>,
+    /// Full rate until then (input, a new capture).
+    awake_until: Duration,
 }
 
 /// A window of a virtual output as its creator knows it (test_window, B-194).
@@ -144,6 +154,8 @@ pub struct VOuts {
     orphans: Vec<Window>,
     /// A frame tick is queued.
     tick: bool,
+    /// A tick for throttled outputs is queued (their next one-second frame).
+    slow: bool,
     /// When the last tick ran (since luneo-wm's start): ticks keep a fixed 60 Hz phase, like a
     /// monitor's vblank (B-113).
     last_tick: Option<Duration>,
@@ -335,6 +347,8 @@ pub fn create(
         pointer: Point::default(),
         mapped_layers: Vec::new(),
         focusable_layers: Vec::new(),
+        last_frame: None,
+        awake_until: Duration::ZERO,
     });
     crate::screens::advertise(wm);
     if show && res.version() >= 12 && let Some(id) = seat_id {
@@ -854,7 +868,14 @@ fn tick_soon(wm: &mut Wm) {
         let now = wm.start.elapsed();
         wm.vouts.last_tick = Some(now);
         let mut released = crate::games::Released::new(FRAME);
-        for v in &wm.vouts.outs {
+        let watched: Vec<bool> = wm.vouts.outs.iter().map(|v| watched(wm, v, now)).collect();
+        let mut next_slow: Option<Duration> = None;
+        for (v, watched) in wm.vouts.outs.iter_mut().zip(watched) {
+            if let Some(wait) = idle_wait(watched, v.last_frame, now) {
+                next_slow = Some(next_slow.map_or(wait, |n| n.min(wait)));
+                continue;
+            }
+            v.last_frame = Some(now);
             let o = &v.output;
             for w in &v.windows {
                 w.send_frame(o, now, None, |_, _| Some(o.clone()));
@@ -870,10 +891,69 @@ fn tick_soon(wm: &mut Wm) {
         released.flush(wm);
         // Captures waiting for a change of a virtual output get it now.
         crate::capture::rendered(wm);
+        if let Some(wait) = next_slow {
+            slow_tick(wm, wait);
+        }
         TimeoutAction::Drop
     });
     if r.is_err() {
         wm.vouts.tick = false;
+    }
+}
+
+/// Whether something looks at virtual output `v` now: a live view (PiP, mirror, Agents app), a
+/// capture (screenshots, recordings, streams) or recent input.
+fn watched(wm: &Wm, v: &VOut, now: Duration) -> bool {
+    now < v.awake_until || crate::live::shows(wm, &v.output) || crate::capture::watches(wm, &v.output.name())
+}
+
+/// None: an output gets its frame callbacks now; else how long until its next one-second frame.
+fn idle_wait(watched: bool, last: Option<Duration>, now: Duration) -> Option<Duration> {
+    match last {
+        Some(last) if !watched && now < last + IDLE_FRAME => Some(last + IDLE_FRAME - now),
+        _ => None,
+    }
+}
+
+/// Queues the tick for throttled outputs in `wait` (one at a time; a watched output's commits
+/// tick sooner anyway).
+fn slow_tick(wm: &mut Wm, wait: Duration) {
+    if wm.vouts.slow {
+        return;
+    }
+    wm.vouts.slow = true;
+    let r = wm.handle.insert_source(Timer::from_duration(wait), |_, _, wm: &mut Wm| {
+        wm.vouts.slow = false;
+        tick_soon(wm);
+        TimeoutAction::Drop
+    });
+    if r.is_err() {
+        wm.vouts.slow = false;
+    }
+}
+
+/// Whether virtual output `name` draws at its idle rate now (nothing watched it for a while).
+pub fn throttled(wm: &Wm, name: &str) -> bool {
+    let now = wm.start.elapsed();
+    wm.vouts.outs.iter().find(|v| v.output.name() == name).is_some_and(|v| !watched(wm, v, now) && v.last_frame.is_some_and(|l| now > l + 2 * FRAME))
+}
+
+/// Something started to look at virtual outputs (a live view shown, a capture): throttled ones
+/// get a frame at once.
+pub fn kick(wm: &mut Wm) {
+    if !wm.vouts.outs.is_empty() {
+        tick_soon(wm);
+    }
+}
+
+/// Input reached virtual output `name`: full rate for a moment, so its app answers at once.
+pub fn woken(wm: &mut Wm, name: &str) {
+    let until = wm.start.elapsed() + INPUT_AWAKE;
+    let Some(v) = wm.vouts.outs.iter_mut().find(|v| v.output.name() == name) else { return };
+    let was = v.awake_until;
+    v.awake_until = until;
+    if was < wm.start.elapsed() {
+        tick_soon(wm);
     }
 }
 
@@ -938,6 +1018,15 @@ pub fn advertise(wm: &Wm, right: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_outputs_wait_a_second() {
+        let s = Duration::from_millis;
+        assert_eq!(idle_wait(false, None, s(5)), None);
+        assert_eq!(idle_wait(true, Some(s(1000)), s(1010)), None);
+        assert_eq!(idle_wait(false, Some(s(1000)), s(1400)), Some(s(600)));
+        assert_eq!(idle_wait(false, Some(s(1000)), s(2000)), None);
+    }
 
     #[test]
     fn ticks_keep_their_phase() {

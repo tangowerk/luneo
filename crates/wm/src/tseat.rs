@@ -173,12 +173,14 @@ fn press_target(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<WlSurface> 
 
 /// Moves the test pointer of `output` to a fraction of its size (absolute motion).
 pub fn motion_to(wm: &mut Wm, output: &Output, fx: f64, fy: f64, time: u32) {
+    crate::vout::woken(wm, &output.name());
     let (w, h) = crate::screens::size_of(output);
     motion(wm, output, Point::from((fx * w as f64, fy * h as f64)), time);
 }
 
 /// Moves the test pointer of `output` by (dx, dy).
 pub fn motion_by(wm: &mut Wm, output: &Output, dx: f64, dy: f64, time: u32) {
+    crate::vout::woken(wm, &output.name());
     let Some(i) = index(wm, output) else { return };
     let p = wm.vouts.outs[i].pointer + Point::from((dx, dy));
     motion(wm, output, p, time);
@@ -198,6 +200,7 @@ fn motion(wm: &mut Wm, output: &Output, p: Point<f64, Logical>, time: u32) {
 /// A button of the test pointer of `output`; a press gives the test keyboard to the window under
 /// it (unless a popup holds the keyboard).
 pub fn button(wm: &mut Wm, output: &Output, button: u32, state: ButtonState, time: u32) {
+    crate::vout::woken(wm, &output.name());
     let Some(i) = index(wm, output) else { return };
     let Some(seat) = wm.vouts.outs[i].seat.clone() else { return };
     let serial = SERIAL_COUNTER.next_serial();
@@ -218,6 +221,7 @@ pub fn button(wm: &mut Wm, output: &Output, button: u32, state: ButtonState, tim
 
 /// A scroll frame of the test pointer of `output`.
 pub fn axis(wm: &mut Wm, output: &Output, frame: AxisFrame) {
+    crate::vout::woken(wm, &output.name());
     let Some(i) = index(wm, output) else { return };
     let Some(pointer) = wm.vouts.outs[i].seat.as_ref().and_then(|s| s.get_pointer()) else { return };
     pointer.axis(wm, frame);

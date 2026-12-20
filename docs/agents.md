@@ -116,7 +116,9 @@ image, `clipboard:set` and `clipboard:read` (never password-manager entries). `t
 creates a virtual monitor of the agent's own (up to 4, `LUNEO-TEST-n`) that the user watches in a
 picture-in-picture once a window is there, on the monitor of the agent's terminal, with the session's status dot
 (drawn by luneo-wm at the test monitor's frame rate; `[agents] preview`, default on; corner and width as
-app PiPs; its × hides it, a click or "Larger" opens the larger mirror, closing the mirror brings it back): programs started there with `exec workspace=…` can be typed into by window
+app PiPs; its × hides it, a click or "Larger" opens the larger mirror, closing the mirror brings it back) (a test monitor
+nothing shows, no picture, capture or input for 2 s, gets frame callbacks about once a second; a screenshot or
+input brings the full rate back at once and waits up to 50 ms for the apps' current picture): programs started there with `exec workspace=…` can be typed into by window
 address while the user keeps working; after a mouse action there the pointer and focus go back
 to the user. It goes when the user ends the grant, or 60 s after the connection closed (a new
 connection of the same agent takes it over); windows the agent didn't start come to the user's

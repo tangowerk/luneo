@@ -85,7 +85,13 @@ struct Session {
     /// Render id of the black behind a fullscreen window.
     fs_bg: Id,
     stopped: bool,
+    /// Its first frame waits until then (since luneo-wm's start): a throttled test monitor's apps
+    /// draw their current state first (vout.rs).
+    hold: Option<std::time::Duration>,
 }
+
+/// How long a throttled test monitor's first capture frame waits for its apps' new drawing.
+const HOLD: std::time::Duration = std::time::Duration::from_millis(50);
 
 pub struct SessionData(u64);
 
@@ -305,6 +311,10 @@ fn check(wm: &mut Wm) {
         };
         if wm.capture.sessions[i].stopped {
             fail(&frame, FailureReason::Stopped);
+            continue;
+        }
+        if wm.capture.sessions[i].hold.is_some_and(|h| wm.start.elapsed() < h) {
+            keep.push(frame);
             continue;
         }
         let Some(buffer) = buffer.filter(|b| b.is_alive()) else {
@@ -565,11 +575,22 @@ impl Dispatch<ExtImageCaptureSourceV1, Src> for Wm {
     }
 }
 
+/// Whether a capture session looks at output `name` (a throttled virtual output gets full rate).
+pub fn watches(wm: &Wm, name: &str) -> bool {
+    wm.capture.sessions.iter().any(|s| !s.stopped && matches!(&s.src, Src::Output(n) if n == name))
+}
+
 fn new_session(wm: &mut Wm, src: Src, cursor: bool, res: New<ExtImageCopyCaptureSessionV1>, init: &mut DataInit<'_, Wm>) {
     wm.capture.next += 1;
     let id = wm.capture.next;
     let res = init.init(res, SessionData(id));
     let geo = geometry(wm, &src);
+    // A test monitor drawing at its idle rate: full rate now, the first frame a moment later.
+    let throttled = match &src {
+        Src::Output(n) => crate::vout::throttled(wm, n),
+        _ => false,
+    };
+    let hold = throttled.then(|| wm.start.elapsed() + HOLD);
     wm.capture.sessions.push(Session {
         id,
         res: res.clone(),
@@ -579,6 +600,7 @@ fn new_session(wm: &mut Wm, src: Src, cursor: bool, res: New<ExtImageCopyCapture
         damage: None,
         fs_bg: Id::new(),
         stopped: geo.is_none(),
+        hold,
     });
     if geo.is_none() {
         res.stopped();
@@ -586,6 +608,16 @@ fn new_session(wm: &mut Wm, src: Src, cursor: bool, res: New<ExtImageCopyCapture
     }
     let i = wm.capture.sessions.len() - 1;
     send_constraints(wm, i);
+    if let Src::Output(n) = &wm.capture.sessions[i].src {
+        let n = n.clone();
+        crate::vout::woken(wm, &n);
+    }
+    if throttled {
+        let _ = wm.handle.insert_source(smithay::reexports::calloop::timer::Timer::from_duration(HOLD), |_, _, wm: &mut Wm| {
+            check_soon(wm);
+            smithay::reexports::calloop::timer::TimeoutAction::Drop
+        });
+    }
 }
 
 impl Dispatch<ExtImageCopyCaptureManagerV1, ()> for Wm {

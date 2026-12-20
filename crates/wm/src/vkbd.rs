@@ -188,10 +188,14 @@ fn load_keymap(format: u32, fd: OwnedFd, size: u32) -> Option<(KeymapFile, u64)>
 fn focused_kbds(wm: &mut Wm, board: &ObjectId) -> Vec<(WlKeyboard, bool)> {
     let keyboard = match wm.vkbd.routes.get(board) {
         // A routed board's keys go to its output's test seat or nowhere (A-14).
-        Some(Route::Output(name)) => match crate::tseat::keyboard(wm, name) {
-            Some(k) => k,
-            None => return Vec::new(),
-        },
+        Some(Route::Output(name)) => {
+            let name = name.clone();
+            crate::vout::woken(wm, &name);
+            match crate::tseat::keyboard(wm, &name) {
+                Some(k) => k,
+                None => return Vec::new(),
+            }
+        }
         // Its route was refused: nowhere (A-16). Into a window: window_key, not the focus.
         Some(Route::Dropped | Route::Window(_)) => return Vec::new(),
         None => wm.seat.get_keyboard().expect("seat keyboard"),

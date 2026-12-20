@@ -110,6 +110,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if (&a.pip_corner, a.pip_width) != (&b.pip_corner, b.pip_width) {
         crate::pip::forget(app);
     }
+    if old.agents.preview != app.core.config.agents.preview {
+        crate::pip::test_sync(app);
+    }
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
     }

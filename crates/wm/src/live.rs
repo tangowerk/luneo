@@ -304,6 +304,8 @@ impl Dispatch<LuneoLiveViewV1, ()> for Wm {
             R::SetRect { x, y, width, height } => wm.live.views[i].rect = (x, y, width, height),
         }
         wake(wm);
+        // A test monitor shown now draws at full rate again at once (vout throttling).
+        crate::vout::kick(wm);
         wm.schedule_redraw();
     }
 
