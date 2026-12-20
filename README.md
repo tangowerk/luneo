@@ -14,8 +14,8 @@ and with a kill switch.
 - **One panel for everything** (Super+Space): apps, windows, actions, settings, key binds,
   clipboard history, emoji, calculator and web search, plus notifications, quick settings
   (audio, network, Bluetooth) and media in one place.
-- **AI agents on the desktop.** Claude Code sessions live in the panel (questions with
-  Allow/Deny, replies, diffs). `luneo mcp` lets any MCP agent see the screen, read app contents
+- **AI agents on the desktop.** luneo accompanies your coding-agent sessions: who works, who
+  waits (on the start page, as dots in the frame, in an Agents app), one key to jump in. `luneo mcp` lets any MCP agent see the screen, read app contents
   through accessibility and use mouse and keyboard, after one grant you can revoke at any time.
 - **Network displays.** An iPad, a TV or a phone becomes a real extra monitor through the
   [Moonlight](https://moonlight-stream.org) app, with sound, touch and gamepads. It can also

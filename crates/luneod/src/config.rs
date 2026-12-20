@@ -133,6 +133,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app (B-199 2c)"),
     ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it (B-199 2c)"),
     ("desktop.frame", "luneo's frame is always there: the start page and the app list are luneo's desktop (B-199 2b)"),
+    ("agents.tasks_root", "no agent lanes any more: luneo accompanies sessions, it doesn't run tasks (B-189)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 
@@ -539,17 +540,15 @@ pub struct AgentsCfg {
     /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
     /// click or key did what it should; smaller than `image_px` by default).
     pub action_image_px: u32,
-    /// How many test monitors agents may have at once (1–16); also the most agent lanes open at once.
+    /// How many test monitors agents may have at once (1–16).
     pub max_test_monitors: u32,
-    /// Folder whose direct subfolders are projects for agent lanes (palette "agent <task>"); `~/` allowed.
+    /// Folder whose direct subfolders are the projects a new agent session can start in; `~/` allowed.
     pub project_root: String,
-    /// Folder for agent tasks that are no project (`<date>-<words>` inside); `~/` allowed.
-    pub tasks_root: String,
 }
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into(), tasks_root: "~/tasks".into() }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
     }
 }
 
@@ -2133,8 +2132,7 @@ mod tests {
         ("dictation.replace.*", false, "text typed instead of a spoken word"),
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
-        ("agents.project_root", false, "a folder; agent lanes run only when the user starts one in the palette"),
-        ("agents.tasks_root", false, "a folder; agent lanes run only when the user starts one in the palette"),
+        ("agents.project_root", false, "a folder; new agent sessions open only when the user starts one"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("autostart[].*", true, "commands run at login"),
         ("env.*", true, "variables for every started program"),

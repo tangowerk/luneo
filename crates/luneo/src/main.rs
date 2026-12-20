@@ -81,7 +81,6 @@ usage: luneo [--json] <command>   (luneo --version)
                          undo what luneo changed outside its own files (theme includes, GTK,
                          Claude Code hook, an old Hyprland loader …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
-  claude-permission      Claude Code's PermissionRequest hook: the question waits in luneo's panel
   test-output create NAME WxH [--app-id A] [--ready F] [--pid P]… [--exec CMD…] | shot NAME FILE
                          luneo-wm: hold a virtual test output while this runs / capture one
   ping
@@ -255,26 +254,11 @@ fn wait(args: &[String], raw_json: bool) -> ExitCode {
     }
 }
 
-/// Claude Code's PermissionRequest hook (M14c): hands the question to luneod and waits for the
-/// panel's answer. No luneod, no answer or an answer in the terminal: no output, so Claude Code's
-/// own dialog decides. Never fails loudly (a hook error would show in every session).
+/// luneo's old Claude Code PermissionRequest hook (M14c, gone since B-189): luneod takes it out of
+/// Claude Code's settings at start; until then it gives no decision (Claude Code asks in its terminal).
 fn claude_permission() -> ExitCode {
     use std::io::Read;
-    let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
-    let Ok(v) = serde_json::from_str::<Json>(&input) else { return ExitCode::SUCCESS };
-    let params = json!({
-        "session_id": v["session_id"], "tool_name": v["tool_name"], "tool_input": v["tool_input"], "cwd": v["cwd"],
-    });
-    let Ok(mut c) = Conn::open() else { return ExitCode::SUCCESS };
-    let Ok(r) = c.call(method::AGENT_PERMISSION, params) else { return ExitCode::SUCCESS };
-    let Some(res) = r.result else { return ExitCode::SUCCESS };
-    let decision = match res["behavior"].as_str() {
-        Some("allow") => json!({ "behavior": "allow" }),
-        Some("deny") => json!({ "behavior": "deny", "message": res["message"].as_str().unwrap_or("Denied in luneo's panel.") }),
-        _ => return ExitCode::SUCCESS,
-    };
-    println!("{}", json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision } }));
+    let _ = std::io::stdin().read_to_string(&mut String::new());
     ExitCode::SUCCESS
 }
 

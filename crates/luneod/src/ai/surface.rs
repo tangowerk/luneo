@@ -26,12 +26,9 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
     ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),
-    ("lane_start", "the user starts agent lanes (B-196); agents don't start other agents"),
-    ("lane_pause", "the user's control over agent lanes"),
-    ("lane_close", "the user's control over agent lanes"),
-    ("lane_resume", "the user's control over agent lanes"),
-    ("lane_answer", "only the user answers an agent lane's permission questions"),
-    ("lane_reply", "only the user answers an agent lane's questions and hands it back"),
+    ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
+    ("session_jump", "the user's way into a session; window:focus does the same for agents"),
+    ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
 ];
 
 /// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
@@ -130,7 +127,7 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "desktop",
-        intro: "Desktop behaviour: zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions (list, answer their questions, type into them, interrupt) and what agents did, dictation.",
+        intro: "Desktop behaviour: zoom, universal copy/paste keys, key binds, undo, the coding-agent sessions (list) and what agents did, dictation.",
         ops: &[
             ("zoom", "desktop_zoom"),
             ("key", "desktop_key"),
@@ -138,9 +135,6 @@ pub const GROUPS: &[Group] = &[
             ("undo", "desktop_undo"),
             ("agents", "desktop_agents"),
             ("latency", "desktop_latency"),
-            ("answer", "session_answer"),
-            ("reply", "session_reply"),
-            ("interrupt", "session_interrupt"),
             ("dictate", "dictate_start"),
             ("dictate_stop", "dictate_stop"),
             ("dictate_cancel", "dictate_cancel"),
@@ -233,7 +227,6 @@ pub const GROUPS: &[Group] = &[
             ("claude_limits", "agents_claude_limits"),
             ("keyboard_layout", "keyboard_layout"),
             ("default_app", "apps_default"),
-            ("permission_hook", "agents_permission_hook"),
         ],
     },
     Group {

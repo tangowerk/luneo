@@ -60,8 +60,6 @@ pub struct Core {
     pub lid: crate::lid::State,
     /// Claude Code sessions (M11d).
     pub agents: crate::agents::State,
-    /// Agent lanes started from the palette (B-196).
-    pub lanes: crate::lanes::State,
     /// Power profile per power source (B-052).
     pub power: crate::power::State,
     /// Game mode (W10b).
@@ -312,7 +310,6 @@ pub fn introspect(app: &App) -> Json {
         }],
         "ui": ui::state(app),
         "agents": crate::agents::state(app),
-        "lanes": crate::lanes::state(app),
         "power": crate::power::state(app),
         "games": crate::games::state(app),
         "crash": crate::crash::state(app),
@@ -416,7 +413,6 @@ pub fn run() -> Result<(), String> {
         eprintln!("luneod: config not watched: {e}");
     }
     crate::agents::start(&mut app);
-    crate::lanes::load(&mut app);
     crate::crash::start(&mut app);
     crate::setup_system::welcome(&mut app);
     crate::updates::start(&mut app);

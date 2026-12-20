@@ -114,6 +114,13 @@ const FOLDER: &[(&str, &str)] = &[
     ("esc", "clear / close"),
 ];
 
+const AGENTS: &[(&str, &str)] = &[
+    ("enter", "jump into the session's terminal (answer it there)"),
+    ("tab", "more: its test monitor, its folder, a new session there"),
+    ("type", "filter · claude <project> in the search opens a new session"),
+    ("esc", "clear / close"),
+];
+
 const SETUP: &[(&str, &str)] = &[
     ("tab", "between the page list and the page"),
     ("↑↓", "move"),
@@ -164,6 +171,7 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Themes, _) => ("Themes", PICKER),
         (Mode::Menu, _) => ("Menu", MENU),
         (Mode::Folder, _) => ("Folder", FOLDER),
+        (Mode::Agents, _) => ("Agents", AGENTS),
         (Mode::Setup, _) => ("Setup", SETUP),
         (Mode::Chats, _) if app.ui.chats.focus == crate::chats::Focus::Chat => ("Chat", CHAT),
         (Mode::Chats, _) => ("Chats", CHAT_LIST),

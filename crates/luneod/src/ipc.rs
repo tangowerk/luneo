@@ -242,7 +242,6 @@ fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> Pos
 fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
     crate::ai::mcp::client_gone(app, id);
-    crate::agents::client_gone(app, id);
     if c.subscribed.is_some() {
         crate::state::subs_changed(app);
     }
@@ -389,9 +388,9 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
         Err(e) => return Some(Response::err(0, Error::new(code::PARSE, e.to_string()))),
     };
     let id = req.id;
+    // luneo's old PermissionRequest hook (gone since B-189): no decision, Claude Code asks in its terminal.
     if req.method == method::AGENT_PERMISSION {
-        crate::agents::permission(app, client, id, req.params);
-        return None;
+        return Some(Response::ok(id, serde_json::json!({ "behavior": null })));
     }
     if req.method == method::TEST_OUTPUT {
         crate::capture::testwm::ipc(app, client, id, req.params);

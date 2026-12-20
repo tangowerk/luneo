@@ -1,7 +1,7 @@
 # Agents and the MCP server
 
-luneo lets AI agents see and drive the desktop, always visibly and with a kill switch. The panel
-runs Claude Code sessions (state, questions with Allow/Deny, reply, diff), the panel search takes
+luneo lets AI agents see and drive the desktop, always visibly and with a kill switch. luneo
+accompanies coding-agent sessions (who works, who waits, jump in), the panel search takes
 AI requests after `<`, and `luneo mcp` serves the desktop to any MCP client. Setting up an AI
 provider: [guide.md](guide.md#ai-providers).
 
@@ -122,45 +122,35 @@ workspace. `desktop_state` also shows luneo's own panel and toasts and the panel
 AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly,
 `panel:ai_wait` returns its answer.
 
-## Agent lanes (B-196)
-Type `agent <task>` (or `agent: <task>`) in the palette to hand a task to Claude Code in a lane
-of its own. Where it works:
+## Coding-agent sessions (B-189)
+luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
+luneo shows what they do and brings the one that waits to the front. Questions are answered in
+the session's own terminal; luneo has no answer buttons. Detected today: Claude Code (its
+`~/.claude/sessions/<pid>.json`, the transcript for the current step); opencode, agy and Codex
+follow.
 
-- `agent <project>: <task>`: that project (a direct subfolder of `[agents] project_root`, default
-  `~/projects`); Enter starts at once.
-- `agent aufgabe: <task>` (or `task:`): a task folder `<tasks_root>/<date>-<words>` (`[agents]
-  tasks_root`, default `~/tasks`), no project; Enter starts at once.
-- `agent new project <name>: <task>` (or `neues Projekt <name>`): the folder is made and `git init` runs.
-- Anything else is a guess (a project named somewhere in the task, the longest name first; else the
-  project of the focused window, only below the project root; else a task folder): Enter first asks
-  where, with the guess selected, and a second Enter starts it. Tab lists the places in every case.
+- Start page: the oldest waiting session is the lead ("CLAUDE CODE · WAITING FOR YOU"), with what
+  it asks (the pending tool call), the terminal's picture (click: jump in) and Jump.
+- Frame: a pill with one dot per session (the theme's warning colour: waits, ok colour: works,
+  text colour: done), waiting ones first; its border takes the warning colour while one waits.
+  A click opens the Agents app.
+- Toast and sound when a session starts waiting or is done (`[agents] toast_waiting`,
+  `toast_done`, `sound`), unless its terminal has the focus.
+- Agents app (search "agents", or the frame's dots): running sessions (waiting first) and the
+  ones that ended today (since luneod started); the preview shows state, folder, start, context,
+  branch, the current step, the last text and the live picture of the session's test monitor.
+  Enter jumps into the terminal; Tab: watch its test monitor (the mirror, click or type to take
+  over), open its folder, a new session there.
+- New session: `claude <project>` (or `opencode`, `agy`, `codex`) in the search opens the user's
+  terminal in that project (a direct subfolder of `[agents] project_root`, default `~/projects`)
+  with the agent running. Actions `session.new`, `session.jump`, `session.mirror` (not offered to
+  agents).
+- A session's test monitor is found through the process tree: the MCP client that owns it runs
+  below the session's process.
 
-Claude Code runs headless (`claude -p`) in that folder with the user's own Claude Code setup and
-luneo's MCP server with scope `testmonitor`: starting the lane was the permission for that, so
-no grant dialog appears; `access:request` still asks for more. One lane works in a folder at a
-time: a second task for the same folder waits in the queue and starts once the first is done.
-At most `[agents] max_test_monitors` (4) lanes are open.
-
-The panel's Agents column shows the lanes above the user's own Claude Code sessions: project,
-task, state, the current step or question, its test monitor, tokens and cost (as Claude Code
-reports them). Claude Code's permission questions wait on the card (Allow / Deny; a toast and
-sound as for sessions; Always allows it for the rest of this lane only, as Claude Code proposes the
-rule), Pause ends the process (Resume continues the session), Close removes the lane (a lane with a
-result asks for a second click). Lanes are kept in `$XDG_STATE_HOME/luneo/lanes.json`; a luneod restart ends their
-processes and they come back paused. Actions `lane.start|pause|close|resume|answer|reply`
-(CLI `luneo run …`, not offered to agents), state in `luneo --json introspect | jq .lanes`.
-
-Questions and review (step 3): when Claude Code asks (AskUserQuestion), the card and the start
-page show the question with its options as buttons (several to pick: the options toggle, Send
-answers); `@<lane> text` in the palette answers in the user's own words, a question at a time,
-Deny refuses them all. When a lane is done, luneod works out what it changed: in a git repository
-the commits since the lane started (HEAD at its first start) and the diff against it, new files
-counted; elsewhere the files changed since the lane was made. The card shows the summary
-("2 commits · 5 files, +120 −8"), the start page the commits or files under "X is done." Done
-closes the lane, Hand back puts `@<lane> ` into the palette: the text goes to the lane as its next
-message and it works on; Diff opens the log and diff in a terminal (`less` if installed). The start
-page's lead is the oldest question; results and failures come after all questions, and a new
-question replaces a result on display.
+Earlier versions had agent lanes (B-196, headless Claude Code with Allow/Deny and answers in the
+panel) and a Claude Code PermissionRequest hook; both are gone. luneod removes its old hook entry
+from `~/.claude/settings.json` at start; `[agents] tasks_root` is retired.
 
 ## Reading window contents (AT-SPI)
 Agents read window contents through AT-SPI instead of pixels where apps support it:

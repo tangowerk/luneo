@@ -214,12 +214,14 @@ pub enum Mode {
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
+    /// The Agents app (B-189): every agent session, today's ended ones, a new one.
+    Agents,
 }
 
 impl Mode {
     /// Modes whose rows show live state: Enter keeps them open.
     fn live(self) -> bool {
-        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music)
+        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents)
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
@@ -237,6 +239,7 @@ impl Mode {
             "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
             "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
+            "agents" | "agent" | "agenten" | "sessions" => Some(Mode::Agents),
             _ => None,
         }
     }
@@ -254,6 +257,9 @@ pub enum Preview {
     Text(String),
     /// Emoji large, with its name and keywords.
     Emoji(String, String, String),
+    /// An agent session (B-189): its test monitor's live picture (image key, w, h) with a
+    /// caption above the text.
+    Session(String, Option<(u64, u32, u32)>, String),
 }
 
 #[derive(Clone, Debug)]
@@ -749,6 +755,7 @@ fn menu_glyph(key: &str) -> &'static str {
         "bluetooth" => "\u{f00af}",
         "btsearch" => "\u{f0349}",
         "network" => "\u{f05a9}",
+        "agents" => "\u{f06a9}",
         "wifi" => "\u{f05a9}",
         "wifioff" => "\u{f05aa}",
         "mirror" => "\u{f24d}",
@@ -911,6 +918,11 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         // Painted by crate::chats.
         Mode::Chats => return Vec::new(),
         Mode::Folder => return dirs::entries(app),
+        Mode::Agents => {
+            crate::agents::refresh_details(app);
+            crate::agents::page_tick(app);
+            return agent_app_entries(app);
+        }
     }
     let mut v = windows(app);
     v.push(
@@ -925,6 +937,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
         ("keys", "Key binds", "every shortcut, Enter runs it", "keys shortcuts binds tasten kürzel"),
+        ("agents", "Agents", "coding-agent sessions: who waits, jump in, a new one", "agents agent agenten sessions sitzungen claude opencode agy codex"),
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
@@ -1446,6 +1459,19 @@ fn network_changed_here(app: &mut App) {
     }
 }
 
+/// Agent sessions changed (B-189): refresh an open Agents app.
+pub fn agents_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Agents, agents_changed_here);
+    agents_changed_here(app);
+}
+
+fn agents_changed_here(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Agents) {
+        mode_changed(app);
+        crate::card::refresh_soon(app);
+    }
+}
+
 /// Rebuilds the rows of an open live mode, keeping the selection on the same entry.
 fn mode_changed(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
@@ -1793,132 +1819,186 @@ pub fn clipboard_changed(app: &mut App) {
     draw(app);
 }
 
-/// `@name message`: a reply to a Claude Code session (M14c); `@` alone lists the sessions.
+/// `@name`: the agent sessions whose name starts with it (`@` alone: all); Enter jumps into one
+/// (B-189: luneo accompanies sessions, answers are given in the session itself).
 fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
-    let (name, text) = match rest.split_once(char::is_whitespace) {
-        Some((n, t)) => (n, t.trim()),
-        None => (rest, ""),
-    };
-    let name = name.to_lowercase();
-    // Lanes first (B-196 step 3): text answers a lane's question or hands it back with a comment.
-    let mut out: Vec<Entry> = Vec::new();
-    for l in app.core.lanes.list.iter().filter(|l| crate::lanes::short_name(l).to_lowercase().starts_with(&name)) {
-        let short = crate::lanes::short_name(l);
-        let key = format!("lane:{}", l.id);
-        let asks = l.ask.as_ref().and_then(crate::lanes::question::current).map(|(_, q)| q.question.clone());
-        let mut e = match (text.is_empty(), &asks) {
-            (true, Some(q)) => Entry::new(Kind::Action, &key, format!("Answer {short}"), format!("{q} · type your answer, enter sends"), Run::None),
-            (true, None) => Entry::new(Kind::Action, &key, format!("Write to {short}"), format!("{} · type a message, enter sends", l.phase.label()), Run::None),
-            (false, _) => {
-                let call = Call { name: "lane.reply".into(), params: json!({ "id": l.id, "text": text }) };
-                let sub = if asks.is_some() { "enter answers the lane's question" } else { "enter sends it to the lane as its next message" };
-                Entry::new(Kind::Action, &key, format!("{short} ← {text}"), sub, Run::Call(call))
-            }
-        };
-        e.order = out.len() as i64;
-        out.push(e);
+    let name = rest.split_whitespace().next().unwrap_or("").to_lowercase();
+    if app.core.agents.list.is_empty() {
+        return vec![Entry::new(Kind::Action, "agent:none", "No agent session runs", "claude <project> opens one", Run::None)];
     }
-    if app.core.agents.list.is_empty() && out.is_empty() {
-        return vec![Entry::new(Kind::Action, "agent:none", "No Claude Code session or lane", "@name message replies to a session or lane", Run::None)];
-    }
-    let n0 = out.len();
-    let sessions: Vec<Entry> = app
+    let out: Vec<Entry> = app
         .core
         .agents
         .list
         .iter()
-        .filter(|s| s.name.to_lowercase().starts_with(&name))
+        .filter(|s| s.name.to_lowercase().starts_with(&name) || crate::agents::project_of(s).to_lowercase().starts_with(&name))
         .enumerate()
         .map(|(i, s)| {
             let key = format!("agent:{}", s.pid);
-            let mut e = if text.is_empty() {
-                Entry::new(Kind::Action, &key, format!("Reply to {}", s.name), format!("{} · type a message, enter sends", s.dir), Run::None)
-            } else {
-                let call = Call { name: "session.reply".into(), params: json!({ "pid": s.pid, "text": text }) };
-                Entry::new(Kind::Action, &key, format!("{} ← {text}", s.name), "enter sends it to the session's terminal", Run::Call(call))
-            };
-            e.order = (n0 + i) as i64;
+            let call = Call { name: "session.jump".into(), params: json!({ "pid": s.pid }) };
+            let sub = format!("{} · {} · {} · enter jumps in", s.agent.label(), s.phase.label(), s.dir);
+            let mut e = Entry::new(Kind::Action, &key, s.name.clone(), sub, Run::Call(call));
+            e.order = i as i64;
             e
         })
         .collect();
-    out.extend(sessions);
     if out.is_empty() {
-        return vec![Entry::new(Kind::Action, "agent:none", format!("No session or lane named {name}…"), "@ alone lists them", Run::None)];
+        return vec![Entry::new(Kind::Action, "agent:none", format!("No session named {name}…"), "@ alone lists them", Run::None)];
     }
     out
 }
 
-/// The task of `agent <task>` / `agent: <task>` (Some("") for the bare word with a colon or space).
-fn lane_task(qt: &str) -> Option<&str> {
-    let lower = qt.get(..6).map(str::to_ascii_lowercase)?;
-    if lower != "agent " && lower != "agent:" {
-        return None;
-    }
-    Some(qt[6..].trim_start_matches(':').trim())
-}
-
-/// The lane start entry for `task` in place `pl` (Enter starts it there).
-fn lane_entry(app: &App, task: &str, pl: &crate::lanes::Place, sub: bool) -> Entry {
-    let kind = match pl.kind {
-        crate::lanes::PlaceKind::Project => "project",
-        crate::lanes::PlaceKind::NewProject => "newproject",
-        crate::lanes::PlaceKind::Task => "task",
+/// The Agents app (B-189): running sessions (waiting first), today's ended ones, and a new
+/// session per installed agent. Enter jumps in; the preview tells the details.
+fn agent_app_entries(app: &App) -> Vec<Entry> {
+    use crate::agents::Phase;
+    let now = crate::journal::now_ms();
+    let ago = |ms: u64| {
+        let s = now.saturating_sub(ms) / 1000;
+        match s {
+            0..60 => "under a minute".to_string(),
+            60..3600 => format!("{} min", s / 60),
+            _ => format!("{} h {} min", s / 3600, s / 60 % 60),
+        }
     };
-    let mut params = json!({ "task": task, "dir": crate::wsdir::tilde(&pl.dir), "kind": kind });
-    // A guessed place: Enter opens the place list first (the palette asks).
-    if !sub && !pl.sure {
-        params["ask"] = json!(true);
-    }
-    let where_ = match pl.kind {
-        crate::lanes::PlaceKind::NewProject => format!("new project {}", crate::wsdir::tilde(&pl.dir)),
-        _ => crate::wsdir::tilde(&pl.dir),
-    };
-    if sub {
-        let label = match pl.kind {
-            crate::lanes::PlaceKind::NewProject => format!("new project {}", pl.name()),
-            _ => pl.name(),
+    let clock = |ms: u64| crate::panel::local_hm((ms / 1000) as i64, false);
+    let mut v = Vec::new();
+    let list = &app.core.agents.list;
+    for (i, s) in list.iter().enumerate() {
+        let state = match s.phase {
+            Phase::NeedsYou => format!("waiting for you for {}", ago(s.since)),
+            Phase::Working => format!("working for {}", ago(s.since)),
+            Phase::Done => format!("done for {}", ago(s.since)),
+            Phase::Other => "running".to_string(),
         };
-        return Entry::new(Kind::Sub, "", format!("{label}  ·  {}", pl.why), "", call("lane.start", params));
+        let step = match (&s.detail.activity, s.phase) {
+            (Some((tool, target)), Phase::NeedsYou) => format!("asks: {tool} {target}"),
+            (Some((tool, target)), _) => format!("{tool} {target}"),
+            (None, _) => crate::agents::first_lines(&s.detail.last, 120).lines().next().unwrap_or("").to_string(),
+        };
+        let mon = crate::agents::monitor(app, s);
+        let mut lines = vec![
+            format!("{}  ·  {}", s.agent.label(), state),
+            format!("Folder: {}", s.dir),
+            format!("Terminal: {}", if s.window.is_some() { "open (enter jumps in)" } else { "not found" }),
+        ];
+        if s.started > 0 {
+            lines.push(format!("Started: {}", clock(s.started)));
+        }
+        if s.detail.context > 0 {
+            lines.push(format!("Context: {}k tokens", s.detail.context / 1000));
+        }
+        if !s.detail.branch.is_empty() {
+            lines.push(format!("Branch: {}", s.detail.branch));
+        }
+        lines.push(format!("Test monitor: {}", mon.clone().unwrap_or_else(|| "none".into())));
+        if let Some((tool, target)) = &s.detail.activity {
+            lines.push(String::new());
+            lines.push(format!("{} {tool} {target}", if s.phase == Phase::NeedsYou { "Asks:" } else { "Now: " }));
+        }
+        if !s.detail.last.is_empty() {
+            lines.push(String::new());
+            lines.push(s.detail.last.clone());
+        }
+        let call = Call { name: "session.jump".into(), params: json!({ "pid": s.pid }) };
+        let mut e = Entry::new(
+            Kind::Action,
+            format!("agent:{}", s.pid),
+            format!("{}  ·  {}", crate::agents::project_of(s), s.agent.label()),
+            format!("{state}{}{step}", if step.is_empty() { "" } else { " · " }),
+            Run::Call(call),
+        );
+        e.warn = s.phase == Phase::NeedsYou;
+        e.tag = Some("");
+        e.glyph = Some(match s.phase {
+            Phase::NeedsYou => "\u{f0026}",
+            Phase::Working => "\u{f0954}",
+            Phase::Done => "\u{f012c}",
+            Phase::Other => "\u{f0a7a}",
+        });
+        e.group = format!("Running · {}", list.len());
+        let pic = mon.as_deref().and_then(|m| crate::agents::thumb::image(app, m));
+        let cap = format!("{} · live · tab: watch it", mon.unwrap_or_default());
+        e.preview = Some((Preview::Session(lines.join("\n"), pic, cap), Vec::new()));
+        e.order = i as i64;
+        v.push(e);
     }
-    let open = app.core.lanes.list.len();
-    let max = crate::lanes::max(app);
-    let waits = crate::lanes::holder(app, &pl.dir).is_some();
-    let state = match crate::lanes::holder(app, &pl.dir) {
-        Some(h) => format!("waits behind lane {}", h.name()),
-        None => format!("lane {} of {max}", open + 1),
-    };
-    let mut e = Entry::new(
-        Kind::Ai,
-        "lane:start",
-        if pl.sure { format!("Agent in {}: {}", pl.name(), crate::lanes::clean_task(task, &pl.dir)) } else { format!("Agent: {} (where?)", crate::lanes::clean_task(task, &pl.dir)) },
-        match (waits, pl.sure) {
-            (true, _) => format!("{state} · {where_} ({}) · tab: other place", pl.why),
-            (false, true) => format!("{where_} ({}) · {state} · Claude Code, test monitor only · tab: other place", pl.why),
-            (false, false) => format!("enter: pick the place · guess {} ({}) · {state} · tip: project: … or aufgabe: …", pl.name(), pl.why),
-        },
-        call("lane.start", params),
-    );
-    if open >= max {
-        e.detail = format!("{open} lanes open (at most {max}): close a finished one in the panel first");
-        e.warn = true;
-        e.run = Run::None;
+    let day = crate::panel::day_start_ms();
+    let ended: Vec<&crate::agents::Ended> = app.core.agents.ended.iter().rev().filter(|e| e.at >= day).collect();
+    let n0 = v.len();
+    for (i, x) in ended.iter().enumerate() {
+        let proj = x.dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&x.dir).to_string();
+        let ran = if x.started > 0 && x.at > x.started {
+            let m = (x.at - x.started) / 60_000;
+            if m < 60 { format!(" · ran {m} min") } else { format!(" · ran {} h {} min", m / 60, m % 60) }
+        } else {
+            String::new()
+        };
+        let mut lines = vec![format!("{} · ended {}{ran}", x.agent.label(), clock(x.at)), format!("Folder: {}", x.dir)];
+        if !x.last.is_empty() {
+            lines.push(String::new());
+            lines.push(x.last.clone());
+        }
+        let mut e = Entry::new(Kind::Action, format!("ended:{i}"), format!("{proj}  ·  {}", x.agent.label()), format!("ended {}", clock(x.at)), Run::None);
+        e.glyph = Some("\u{f0e1e}");
+        e.tag = Some("");
+        e.group = format!("Ended today · {}", ended.len());
+        e.preview = Some((Preview::Text(lines.join("\n")), Vec::new()));
+        e.order = (n0 + i) as i64;
+        v.push(e);
     }
-    e
+    // A new session: one row per installed agent, in the focused app's folder or the newest project.
+    let dir = crate::agents::project_dirs(app).into_iter().next();
+    let n1 = v.len();
+    for (i, a) in crate::agents::Agent::ALL.into_iter().filter(|a| a.program().is_some()).enumerate() {
+        let Some(d) = &dir else { break };
+        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let call = Call { name: "session.new".into(), params: json!({ "agent": a.command(), "dir": crate::wsdir::tilde(d) }) };
+        let mut e = Entry::new(
+            Kind::Action,
+            format!("session:new:{}", a.command()),
+            format!("New {} session in {name}", a.label()),
+            format!("opens your terminal there · or type {} <project>", a.command()),
+            Run::Call(call),
+        );
+        e.glyph = Some("\u{f0415}");
+        e.tag = Some("");
+        e.group = "New session".into();
+        e.order = (n1 + i) as i64;
+        v.push(e);
+    }
+    if v.is_empty() {
+        v.push(Entry::new(Kind::Action, "agent:none", "No agent session runs", "no coding agent is installed", Run::None));
+    }
+    v
 }
 
-/// `agent <task>`: start a lane in the proposed place (Tab: the other places).
-fn lane_entries(app: &App, task: &str) -> Vec<Entry> {
-    if task.is_empty() {
-        let n = app.core.lanes.list.len();
-        let mut e = Entry::new(Kind::Ai, "lane:start", "Start an agent: type the task", format!("Claude Code in its own lane · {n} of {} open", crate::lanes::max(app)), Run::None);
-        e.order = 0;
-        return vec![e];
+/// `claude [project]` / `opencode [project]` …: a new session of that agent in a project folder,
+/// opened in the user's terminal (B-189).
+fn new_session_entries(app: &App, agent: crate::agents::Agent, rest: &[&str]) -> Vec<Entry> {
+    if agent.program().is_none() {
+        return Vec::new();
     }
-    let places = crate::lanes::places_for(app, task);
-    let Some(first) = places.first() else { return Vec::new() };
-    let mut e = lane_entry(app, task, first, false);
-    e.order = 0;
-    vec![e]
+    let want = rest.join(" ").to_lowercase();
+    let dirs = crate::agents::project_dirs(app);
+    dirs.iter()
+        .filter(|d| want.is_empty() || d.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with(&want)))
+        .take(if want.is_empty() { 3 } else { 6 })
+        .enumerate()
+        .map(|(i, d)| {
+            let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let call = Call { name: "session.new".into(), params: json!({ "agent": agent.command(), "dir": crate::wsdir::tilde(d) }) };
+            let mut e = Entry::new(
+                Kind::Action,
+                &format!("session:new:{}:{name}", agent.command()),
+                format!("New {} session in {name}", agent.label()),
+                format!("{} · opens your terminal there", crate::wsdir::tilde(d)),
+                Run::Call(call),
+            );
+            e.order = i as i64;
+            e
+        })
+        .collect()
 }
 
 /// `+ text`: a note pinned on the focused app (B-131, B-199 S4); `+` alone lists the app's
@@ -2014,11 +2094,11 @@ fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         out.push(e);
     }
 
-    // `agent <task>` / `agent: <task>`: an agent lane (B-196).
-    if let Some(task) = lane_task(qt) {
-        return lane_entries(app, task);
-    }
     let words: Vec<&str> = qt.split_whitespace().collect();
+    // `claude luneo`: a new agent session in a project (B-189).
+    if let Some(agent) = words.first().and_then(|w| crate::agents::Agent::parse(w)) {
+        out.extend(new_session_entries(app, agent, &words[1..]));
+    }
     if words.len() < 2 {
         return out;
     }
@@ -2127,7 +2207,7 @@ fn search(app: &mut App) {
         None => dynamic(app, &q),
     };
     let prefixed = path
-        || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+')) || lane_task(q.trim_start()).is_some()));
+        || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'))));
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -2380,11 +2460,20 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
     let sub = |title: &str, run: Run| Entry::new(Kind::Sub, "", title, "", run);
     let mut v = Vec::new();
     match (&e.kind, &e.run) {
-        // An agent lane: every place the task can run in (B-196).
-        (Kind::Ai, Run::Call(c)) if c.name == "lane.start" => {
-            let task = c.params["task"].as_str().unwrap_or_default();
-            for pl in crate::lanes::places_for(app, task) {
-                v.push(lane_entry(app, task, &pl, true));
+        // An agent session (B-189): jump in, its test monitor, its folder, a new session there.
+        (Kind::Action, Run::Call(c)) if c.name == "session.jump" => {
+            let pid = c.params["pid"].as_i64().unwrap_or(0);
+            v.push(sub("Jump in", e.run.clone()));
+            if let Some(s) = app.core.agents.list.iter().find(|s| s.pid == pid) {
+                if crate::agents::monitor(app, s).is_some() {
+                    v.push(sub("Watch its test monitor", Run::Call(Call { name: "session.mirror".into(), params: json!({ "pid": pid }) })));
+                }
+                let dir = crate::wsdir::expand(&s.dir);
+                v.push(sub("Open its folder", Run::Call(Call { name: "file.open".into(), params: json!({ "path": dir, "folder": true }) })));
+                for a in crate::agents::Agent::ALL.into_iter().filter(|a| a.program().is_some()) {
+                    let call = Call { name: "session.new".into(), params: json!({ "agent": a.command(), "dir": s.dir }) };
+                    v.push(sub(&format!("New {} session here", a.label()), Run::Call(call)));
+                }
             }
         }
         (Kind::App, Run::Call(c)) => {
@@ -3049,31 +3138,6 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 crate::card::close_then(app, c);
                 return false;
             }
-            // An agent lane: the panel stays open with an empty search, so the new lane's card shows
-            // and the next task can be typed right away.
-            if c.name == "lane.start" && c.params["ask"] == true {
-                // The place was only guessed: the list of places, the guess selected.
-                let items = sub_actions(&e, app);
-                if let Some(p) = app.ui.pal.open.as_mut()
-                    && !items.is_empty()
-                {
-                    p.sub = Some(Sub { title: "Where should the agent work?".into(), items, sel: 0, scroll: 0 });
-                    p.confirm = None;
-                    p.note = None;
-                }
-                return false;
-            }
-            if c.name == "lane.start" {
-                match actions::run(app, c, false, true, true) {
-                    Ok(r) => {
-                        bump(app, &e.key);
-                        set_query(app, "");
-                        set_note(app, r.effect, false);
-                    }
-                    Err(err) => set_note(app, err.message, true),
-                }
-                return false;
-            }
             // A capture from the panel must not show the panel: close it first.
             if matches!(c.name.as_str(), "capture.start" | "capture.edit") {
                 close(app);
@@ -3286,18 +3350,13 @@ pub fn dictate_into(app: &mut App, text: &str) {
         t = dictation_search_term(&t);
     }
     if ai_start {
-        // "Agent …" spoken: an agent lane, not the panel's AI (B-196).
-        t = match crate::lanes::from_speech(&t, &crate::lanes::project_names(app)) {
-            Some(q) => q,
-            None => format!("< {t}"),
-        };
+        t = format!("< {t}");
     }
     insert_text(app, &t);
 }
 
-/// Sends what a dictation wrote into the search field, like Enter: an AI request (`< …`), or
-/// an `@session` reply when it names exactly one session. Searches stay (Enter would run their
-/// first result). Returns what was sent.
+/// Sends what a dictation wrote into the search field, like Enter: an AI request (`< …`).
+/// Searches stay (Enter would run their first result). Returns what was sent.
 pub fn dictation_send(app: &mut App) -> Option<&'static str> {
     let p = app.ui.pal.open.as_ref()?;
     if p.mode != Mode::All || p.secret.is_some() || p.sub.is_some() {
@@ -3312,30 +3371,6 @@ pub fn dictation_send(app: &mut App) -> Option<&'static str> {
                 None
             }
         };
-    }
-    // An agent lane: like Enter (a sure place starts it, a guessed one opens the place list).
-    if lane_task(q).is_some_and(|t| !t.is_empty()) {
-        let Some(i) = p.results.iter().position(|e| matches!(&e.run, Run::Call(c) if c.name == "lane.start")) else { return None };
-        if let Some(p) = app.ui.pal.open.as_mut() {
-            p.sel = i;
-        }
-        key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
-        return Some("agent lane");
-    }
-    if q.starts_with('@') {
-        let replies: Vec<usize> = p
-            .results
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| matches!(&e.run, Run::Call(c) if c.name == "session.reply" || c.name == "lane.reply"))
-            .map(|(i, _)| i)
-            .collect();
-        let [i] = replies[..] else { return None };
-        if let Some(p) = app.ui.pal.open.as_mut() {
-            p.sel = i;
-        }
-        key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
-        return Some("session reply");
     }
     None
 }
@@ -4531,7 +4566,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Theme => Some("\u{f1fc}"),
             Kind::Clip if e.icon.is_none() => Some("\u{f0ea}"),
             Kind::Clip | Kind::Emoji => None,
-            Kind::Action => Some("\u{f0e7}"),
+            Kind::Action => Some(e.glyph.unwrap_or("\u{f0e7}")),
             Kind::Setting => Some("\u{f013}"),
             Kind::Undo => Some("\u{f0e2}"),
             Kind::Calc => Some("\u{f1ec}"),
@@ -4603,6 +4638,7 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Network => "Network",
         Mode::Music => "Music",
         Mode::Folder => "Folder",
+        Mode::Agents => "Agents",
     }
 }
 
@@ -4657,6 +4693,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Music => "\u{f075a}",
         Mode::Chats => "\u{f05a3}",
         Mode::Folder => "\u{f024b}",
+        Mode::Agents => "\u{f06a9}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -4703,6 +4740,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Music => "Search YouTube",
                 Mode::Chats => "Search chats",
                 Mode::Folder => p.dir_hint.as_str(),
+                Mode::Agents => "Filter sessions · claude <project> opens a new one",
             };
             let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
             // The prefixes (= > ? < @) are listed under F1; each one names itself once typed.
@@ -4801,7 +4839,7 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music)
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents)
             || (p.mode == Mode::Keys && p.help_from.is_some())
             || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
@@ -4822,6 +4860,7 @@ pub fn paint_main(
     let lw = match p.mode {
         Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
+        Mode::Agents => (w * 0.6).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
     let list_top = cy;
@@ -4892,6 +4931,8 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
                     Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
+                    Mode::Agents if p.sub.is_some() => "enter run · esc back".to_string(),
+                    Mode::Agents => format!("enter jumps in · tab: test monitor, folder, new session · type to filter · {back}"),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
                     Mode::Setup | Mode::Chats => String::new(),
@@ -4947,6 +4988,23 @@ fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rg
             for (i, l) in lines.iter().enumerate() {
                 c.text(bx + 12.0, by + 10.0 + lh * (i as f32 + 0.5), l, f, t.text);
             }
+            return;
+        }
+        Preview::Session(text, pic, caption) => {
+            let bh = h - m;
+            c.rrect(bx, by, bw, bh, r, t.surface_2);
+            let mut ty = by;
+            if let Some((k, pw, ph)) = *pic {
+                let iw = bw - 24.0;
+                let ih = (iw * ph.max(1) as f32 / pw.max(1) as f32).min(bh * 0.55);
+                let iw = ih * pw.max(1) as f32 / ph.max(1) as f32;
+                c.rrect(bx + 11.0, by + 11.0, iw + 2.0, ih + 2.0, 4.0, t.line);
+                c.image(bx + 12.0, by + 12.0, iw, ih, 3.0, k);
+                let lf = ui_font(t, t.fs_small, false);
+                c.text(bx + 12.0, by + 12.0 + ih + 14.0, caption, lf, t.muted);
+                ty = by + ih + 34.0;
+            }
+            paint_preview(c, t, &Preview::Text(text.clone()), sw, x, ty - y + y, w, h - (ty - by));
             return;
         }
         Preview::Contain(k) => {

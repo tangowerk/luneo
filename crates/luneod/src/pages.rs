@@ -34,7 +34,7 @@ pub struct State {
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Chats | Mode::Themes | Mode::Keys
+        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Chats | Mode::Themes | Mode::Keys | Mode::Agents
     )
 }
 
@@ -48,6 +48,7 @@ pub fn name(mode: Mode) -> &'static str {
         Mode::Chats => "chats",
         Mode::Themes => "themes",
         Mode::Keys => "keys",
+        Mode::Agents => "agents",
         _ => "page",
     }
 }
@@ -66,6 +67,7 @@ pub fn title(mode: Mode) -> &'static str {
         Mode::Chats => "Chats",
         Mode::Themes => "Themes",
         Mode::Keys => "Keys",
+        Mode::Agents => "Agents",
         _ => "luneo",
     }
 }
@@ -80,6 +82,7 @@ fn icon(mode: Mode) -> &'static str {
         Mode::Music => "multimedia-player",
         Mode::Chats => "internet-chat",
         Mode::Themes => "preferences-desktop-theme",
+        Mode::Agents => "utilities-terminal",
         _ => "preferences-desktop-keyboard-shortcuts",
     }
 }
@@ -187,6 +190,7 @@ fn app_id(mode: Mode) -> &'static str {
         Mode::Music => "luneo-page-music",
         Mode::Chats => "luneo-page-chats",
         Mode::Themes => "luneo-page-themes",
+        Mode::Agents => "luneo-page-agents",
         _ => "luneo-page-keys",
     }
 }

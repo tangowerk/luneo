@@ -1,5 +1,5 @@
 //! luneo's frame (B-199 step 1a, mockups/b199-frame D): on every monitor a status line on top
-//! (clock and date, agent lanes, music, status chips) and the app list on the left (search, every
+//! (clock and date, agent sessions, music, status chips) and the app list on the left (search, every
 //! open app with its identity). Both are layer surfaces with an exclusive zone, so windows keep
 //! out of them; the status line is created first and spans the whole width (the compositor
 //! arranges zones in creation order), the list starts below it.
@@ -41,10 +41,8 @@ const TILE: f32 = 30.0;
 /// Status line chips.
 const CHIP_H: f32 = 26.0;
 const MUSIC_W: f32 = 260.0;
-const LANE_W: f32 = 200.0;
 
 const I_SEARCH: &str = "\u{f002}";
-const I_LANE: &str = "\u{f085}";
 const I_PLAY: &str = "\u{f04b}";
 const I_PAUSE: &str = "\u{f04c}";
 const I_BELL: &str = "\u{f009a}";
@@ -85,7 +83,8 @@ pub enum FHit {
     Chip(&'static str),
     Music,
     MusicPlay,
-    Lanes,
+    /// The agent sessions' dots: the Agents app.
+    Agents,
     Search,
     /// An app (window id).
     App(u32),
@@ -156,11 +155,13 @@ struct MusicView {
     cover: Option<u64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct LaneView {
-    name: String,
-    state: String,
-    needs: bool,
+/// One agent session's dot in the status line (B-189).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Dot {
+    Waits,
+    Works,
+    Done,
+    Other,
 }
 
 /// The browser app a monitor shows in front: its controls and address in the status line.
@@ -184,7 +185,8 @@ struct TopView {
     web: Option<WebView>,
     chips: Vec<ChipView>,
     music: Option<MusicView>,
-    lanes: Vec<LaneView>,
+    /// Agent sessions, waiting ones first.
+    agents: Vec<Dot>,
     small: bool,
 }
 
@@ -405,14 +407,21 @@ fn top_view(app: &App, output: &str) -> TopView {
         chips.push(chip("notify", I_BELL, n.to_string(), false, false));
     }
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover });
-    let lanes = app
+    use crate::agents::Phase;
+    let mut agents: Vec<Dot> = app
         .core
-        .lanes
+        .agents
         .list
         .iter()
-        .map(|l| LaneView { name: l.name(), state: l.phase.label().to_string(), needs: l.phase == crate::lanes::Phase::NeedsYou })
+        .map(|s| match s.phase {
+            Phase::NeedsYou => Dot::Waits,
+            Phase::Working => Dot::Works,
+            Phase::Done => Dot::Done,
+            Phase::Other => Dot::Other,
+        })
         .collect();
-    TopView { time, date, web: web_view(app, output), chips, music, lanes, small }
+    agents.sort_by_key(|d| *d as u8);
+    TopView { time, date, web: web_view(app, output), chips, music, agents, small }
 }
 
 /// `s` cut to `n` characters with an ellipsis.
@@ -462,11 +471,9 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     if let Some(id) = crate::pages::identity(w) {
         return id;
     }
-    // A lane's mirror (B-196): named by its lane, the test monitor below.
+    // A test monitor's mirror: named by its monitor.
     if w.app_id == crate::capture::preview::MIRROR_ID {
-        let (mon, lane) = w.title.split_once(" · lane ").unwrap_or((w.title.as_str(), ""));
-        let name = lane.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("Agent lane");
-        return (name.to_string(), format!("mirror of {mon}"), Some("\u{f06a9}".into()));
+        return ("Test monitor".to_string(), format!("mirror of {}", w.title), Some("\u{f06a9}".into()));
     }
     if let Some(id) = crate::browser::identity(app, w) {
         return id;
@@ -819,7 +826,7 @@ fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
         left_end = paint_web(c, t, wv, left_end, cy, h, (w * 0.42).min(640.0), &mut hits);
     }
     let limit = left_end + 24.0;
-    // Right to left: status chips, music, agent lanes.
+    // Right to left: status chips, music, agent sessions.
     let mut right = w - 14.0;
     for ch in v.chips.iter().rev() {
         let cw = chip_w(c, t, ch);
@@ -861,43 +868,38 @@ fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
         hits.push(x, 0.0, px - 8.0 - x, h, Hit::Frame(FHit::Music));
         right = x - 6.0;
     }
-    if v.lanes.is_empty() {
+    if v.agents.is_empty() {
         return hits;
     }
     right -= 6.0;
     separator(c, t, right, cy);
     right -= 12.0;
-    let needs = v.lanes.iter().any(|l| l.needs);
-    if v.small {
-        let s = 24.0;
-        if right - s > limit {
-            let col = if needs { t.warn } else { t.muted };
-            c.rrect(right - s, cy - s / 2.0, s, s, 7.0, mix(col, 0.16));
-            let gw = c.measure(I_LANE, panel::icon(13.0));
-            c.text(right - s + (s - gw) / 2.0, cy, I_LANE, panel::icon(13.0), col);
-            hits.push(right - s, 0.0, s, h, Hit::Frame(FHit::Lanes));
-        }
+    // One dot per session in a pill; its edge warns while one waits. A click opens the Agents app.
+    let waits = v.agents.first() == Some(&Dot::Waits);
+    let shown = if v.small { v.agents.len().min(4) } else { v.agents.len().min(12) };
+    let (d, gap) = (8.0, 6.0);
+    let pw = 12.0 + shown as f32 * d + (shown as f32 - 1.0) * gap + 12.0;
+    if right - pw < limit {
         return hits;
     }
-    let nf = panel::ui(t, 12.0, false);
-    let sf = panel::ui(t, 10.5, false);
-    for l in v.lanes.iter().rev() {
-        let tw = c.measure(&l.name, nf).max(c.measure(&l.state, sf)).min(LANE_W - 40.0);
-        let lw = 4.0 + 24.0 + 8.0 + tw + 10.0;
-        if right - lw < limit {
-            break;
+    let x = right - pw;
+    let ph = CHIP_H;
+    c.rrect(x, cy - ph / 2.0, pw, ph, 8.0, if waits { mix(t.warn, 0.10) } else { t.surface });
+    c.border(x, cy - ph / 2.0, pw, ph, 8.0, 1.0, if waits { t.warn } else { t.line });
+    for (i, dot) in v.agents.iter().take(shown).enumerate() {
+        let col = match dot {
+            Dot::Waits => t.warn,
+            Dot::Works => t.ok,
+            Dot::Done => t.text,
+            Dot::Other => t.faint,
+        };
+        let dx = x + 12.0 + i as f32 * (d + gap);
+        if *dot == Dot::Waits {
+            c.rrect(dx - 3.0, cy - d / 2.0 - 3.0, d + 6.0, d + 6.0, (d + 6.0) / 2.0, mix(t.warn, 0.25));
         }
-        let x = right - lw;
-        let col = if l.needs { t.warn } else { t.muted };
-        c.rrect(x + 4.0, cy - 12.0, 24.0, 24.0, 7.0, mix(col, 0.16));
-        let gw = c.measure(I_LANE, panel::icon(13.0));
-        c.text(x + 4.0 + (24.0 - gw) / 2.0, cy, I_LANE, panel::icon(13.0), col);
-        let tx = x + 36.0;
-        fitted(c, tx, cy - 7.0, &l.name, nf, tw, t.text);
-        fitted(c, tx, cy + 8.0, &l.state, sf, tw, if l.needs { t.warn } else { t.muted });
-        hits.push(x, 0.0, lw, h, Hit::Frame(FHit::Lanes));
-        right = x - 4.0;
+        c.rrect(dx, cy - d / 2.0, d, d, d / 2.0, col);
     }
+    hits.push(x, 0.0, pw, h, Hit::Frame(FHit::Agents));
     hits
 }
 
@@ -1004,7 +1006,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
                 eprintln!("luneod: frame: {e}");
             }
         }
-        FHit::Clock | FHit::Lanes | FHit::Search | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
+        FHit::Agents => crate::pages::open(app, Mode::Agents, Some(out.to_string())),
+        FHit::Clock | FHit::Search | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
         FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),
     }

@@ -171,74 +171,25 @@ pub const ACTIONS: &[Def] = &[
         run: agents_claude_limits,
     },
     Def {
-        name: "agents.permission_hook",
-        class: Class::Reversible,
-        summary: "Claude Code's permission questions in the panel: on adds luneo's PermissionRequest hook to Claude Code's settings (the terminal dialog stays usable), off removes it",
-        schema: schema::<NotifyDndParams>,
-        run: agents_permission_hook,
-    },
-    Def {
-        name: "session.answer",
+        name: "session.jump",
         class: Class::ReadOnly,
-        summary: "Answer a Claude Code session's open permission question (allow true/false); pid from introspect .agents",
-        schema: schema::<AgentAnswerParams>,
-        run: session_answer,
-    },
-    Def {
-        name: "session.reply",
-        class: Class::ReadOnly,
-        summary: "Type a message + Enter into a Claude Code session's terminal (without focusing it)",
-        schema: schema::<AgentReplyParams>,
-        run: session_reply,
-    },
-    Def {
-        name: "session.interrupt",
-        class: Class::ReadOnly,
-        summary: "Interrupt a Claude Code session (Esc in its terminal)",
+        summary: "Bring a coding-agent session's terminal to the front (pid from desktop:agents); the user answers it there",
         schema: schema::<AgentPidParams>,
-        run: session_interrupt,
+        run: session_jump,
     },
     Def {
-        name: "lane.start",
+        name: "session.mirror",
         class: Class::ReadOnly,
-        summary: "Start an agent lane (B-196): Claude Code works on task in dir (default: the place the palette proposes) with luneo scope testmonitor; a second task for a busy folder waits in the queue",
-        schema: schema::<LaneStartParams>,
-        run: lane_start,
+        summary: "Open the mirror of the test monitor a coding-agent session made (watch it, take over)",
+        schema: schema::<AgentPidParams>,
+        run: session_mirror,
     },
     Def {
-        name: "lane.pause",
+        name: "session.new",
         class: Class::ReadOnly,
-        summary: "Pause an agent lane: its Claude Code ends, lane.resume continues the session; a queued lane leaves the queue",
-        schema: schema::<LaneIdParams>,
-        run: lane_pause,
-    },
-    Def {
-        name: "lane.close",
-        class: Class::ReadOnly,
-        summary: "Close an agent lane (its process ends; the Claude Code session stays resumable with claude --resume)",
-        schema: schema::<LaneIdParams>,
-        run: lane_close,
-    },
-    Def {
-        name: "lane.resume",
-        class: Class::ReadOnly,
-        summary: "Continue an interrupted, failed or finished agent lane, with text as the next message (default: carry on)",
-        schema: schema::<LaneResumeParams>,
-        run: lane_resume,
-    },
-    Def {
-        name: "lane.reply",
-        class: Class::ReadOnly,
-        summary: "Write to an agent lane: text answers its open question (AskUserQuestion), else goes to it as the next message (a finished lane continues with it: hand back with a comment)",
-        schema: schema::<LaneReplyParams>,
-        run: lane_reply,
-    },
-    Def {
-        name: "lane.answer",
-        class: Class::ReadOnly,
-        summary: "Answer an agent lane's open permission question (allow true/false; always: allow and don't ask again for it in this lane)",
-        schema: schema::<LaneAnswerParams>,
-        run: lane_answer,
+        summary: "Open a new coding-agent session (agent: claude, opencode, agy or codex) in the user's terminal in folder dir; luneo then only watches it",
+        schema: schema::<SessionNewParams>,
+        run: session_new,
     },
     Def {
         name: "network.reset_adapter",
@@ -1042,20 +993,10 @@ fn guest_fake(name: &str) -> bool {
         "idle.stay_awake" => crate::sleepask::is_fake(),
         // The WAV file stands in for the microphone (dictate::capture refuses the real one anyway).
         n if n.starts_with("dictate.") => set("LUNEO_DICTATE_FILE"),
-        // The guest's own Claude Code sessions (agents::dir reads only CLAUDE_CONFIG_DIR in a guest).
-        "session.answer" | "session.reply" | "session.interrupt" => own_claude_dir(),
-        // A fake Claude Code (LUNEO_LANE_CLAUDE) runs the guest's lanes.
-        n if n.starts_with("lane.") => set("LUNEO_LANE_CLAUDE"),
+        // A guest sees only its own Claude Code sessions (agents::dir reads its CLAUDE_CONFIG_DIR).
+        "session.jump" | "session.mirror" => true,
         _ => false,
     }
-}
-
-/// CLAUDE_CONFIG_DIR is set and is not the user's ~/.claude.
-fn own_claude_dir() -> bool {
-    let Some(d) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()).map(std::path::PathBuf::from) else { return false };
-    let real = std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".claude"));
-    let canon = |p: &std::path::Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    real.is_none_or(|r| canon(&d) != canon(&r))
 }
 
 fn guest_refusal(name: &str) -> Error {
@@ -1677,15 +1618,6 @@ fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     Ok(Outcome { effect, inverse, key: Some("agents.claude_limits".into()), state: json!({ "on": on }) })
 }
 
-fn agents_permission_hook(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: NotifyDndParams = params(p)?;
-    let was = crate::agents::permission_hook_on();
-    let on = p.on.unwrap_or(!was);
-    let effect = crate::agents::set_permission_hook(on, dry).map_err(failed)?;
-    let inverse = (on != was).then(|| call("agents.permission_hook", json!({ "on": was })));
-    Ok(Outcome { effect, inverse, key: Some("agents.permission_hook".into()), state: json!({ "on": on }) })
-}
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AgentPidParams {
@@ -1695,130 +1627,38 @@ struct AgentPidParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct AgentAnswerParams {
-    pid: i64,
-    allow: bool,
+struct SessionNewParams {
+    /// claude, opencode, agy or codex.
+    agent: String,
+    /// The folder (`~/` allowed).
+    dir: String,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct AgentReplyParams {
-    pid: i64,
-    /// One line; line breaks become spaces.
-    text: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LaneStartParams {
-    task: String,
-    /// Folder to work in (`~/` allowed); default: the first place the palette proposes.
-    #[serde(default)]
-    dir: Option<String>,
-    /// project, newproject (made with git init) or task (made); default from the folder.
-    #[serde(default)]
-    kind: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LaneIdParams {
-    /// The lane's id (introspect .lanes.list[].id).
-    id: u64,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LaneResumeParams {
-    id: u64,
-    #[serde(default)]
-    text: Option<String>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LaneReplyParams {
-    id: u64,
-    text: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct LaneAnswerParams {
-    id: u64,
-    allow: bool,
-    /// With allow: don't ask again for this in this lane (Claude Code's own proposal, session only).
-    #[serde(default)]
-    always: bool,
-}
-
-fn lane_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneStartParams = params(p)?;
-    let kind = match p.kind.as_deref() {
-        None | Some("") => None,
-        Some("project") => Some(crate::lanes::PlaceKind::Project),
-        Some("newproject") => Some(crate::lanes::PlaceKind::NewProject),
-        Some("task") => Some(crate::lanes::PlaceKind::Task),
-        Some(k) => return Err(Error::new(code::INVALID_PARAMS, format!("kind {k:?}: project, newproject or task"))),
-    };
-    let dir = p.dir.filter(|d| !d.trim().is_empty()).map(|d| crate::wsdir::expand(d.trim()));
-    let effect = crate::lanes::start(app, &p.task, dir, kind, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn lane_pause(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneIdParams = params(p)?;
-    let effect = crate::lanes::stop(app, p.id, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn lane_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneIdParams = params(p)?;
-    let effect = crate::lanes::close(app, p.id, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn lane_resume(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneResumeParams = params(p)?;
-    let effect = crate::lanes::resume(app, p.id, p.text.as_deref(), dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn lane_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneReplyParams = params(p)?;
-    let effect = crate::lanes::reply(app, p.id, &p.text, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn lane_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: LaneAnswerParams = params(p)?;
-    let how = match (p.allow, p.always) {
-        (false, _) => crate::lanes::Answer::Deny,
-        (true, false) => crate::lanes::Answer::Allow,
-        (true, true) => crate::lanes::Answer::Always,
-    };
-    let effect = crate::lanes::answer(app, p.id, how, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn session_answer(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: AgentAnswerParams = params(p)?;
-    let effect = crate::agents::answer(app, p.pid, p.allow, dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn session_reply(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: AgentReplyParams = params(p)?;
-    if p.text.trim().is_empty() {
-        return Err(Error::new(code::INVALID_PARAMS, "text is empty"));
-    }
-    let effect = crate::agents::send_input(app, p.pid, &p.text, &["Return"], dry).map_err(failed)?;
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-fn session_interrupt(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+fn session_jump(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: AgentPidParams = params(p)?;
-    let effect = crate::agents::send_input(app, p.pid, "", &["Escape"], dry).map_err(failed)?;
+    let s = app.core.agents.list.iter().find(|s| s.pid == p.pid).ok_or_else(|| failed(format!("no agent session {}", p.pid)))?;
+    let effect = format!("{} {}", if dry { "would jump into" } else { "jumped into" }, s.name);
+    if !dry {
+        crate::agents::jump(app, p.pid);
+    }
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn session_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: AgentPidParams = params(p)?;
+    let s = app.core.agents.list.iter().find(|s| s.pid == p.pid).ok_or_else(|| failed(format!("no agent session {}", p.pid)))?;
+    let mon = crate::agents::monitor(app, s).ok_or_else(|| failed(format!("{} has no test monitor", s.name)))?;
+    let effect = format!("{} the mirror of {mon}", if dry { "would open" } else { "opened" });
+    if !dry {
+        crate::agents::mirror(app, p.pid);
+    }
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn session_new(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: SessionNewParams = params(p)?;
+    let agent = crate::agents::Agent::parse(&p.agent).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("agent {:?}: claude, opencode, agy or codex", p.agent)))?;
+    let effect = crate::agents::new_session(app, agent, &crate::wsdir::expand(p.dir.trim()), dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 
@@ -3643,16 +3483,9 @@ mod tests {
         "whatsapp.status",
         "whatsapp.open",
         "agents.claude_limits",
-        "agents.permission_hook",
-        "session.answer",
-        "session.reply",
-        "session.interrupt",
-        "lane.start", // a fake Claude Code with LUNEO_LANE_CLAUDE
-        "lane.pause",
-        "lane.close",
-        "lane.resume",
-        "lane.reply",
-        "lane.answer",
+        "session.jump", // the guest's own sessions only (guest_fake)
+        "session.mirror",
+        "session.new", // a real agent with the user's account (LUNEO_GUEST_ALLOW=session.new with fake agents on PATH)
         "network.reset_adapter",
         "network.wifi",
         "network.tailscale",

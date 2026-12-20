@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 # The guest of this checkout (scripts/guest-name.sh): LUNEO_GUEST_NAME, else .luneo-guest-name.
 env = dict(os.environ)
@@ -62,5 +63,8 @@ for arg in sys.argv[1:]:
             with open(f, "wb") as out:
                 out.write(base64.b64decode(c["data"]))
             print(f"{name}: image {f}")
+# GUEST_MCP_HOLD=SECONDS keeps the connection open afterwards (a test monitor stays owned by it).
+if os.environ.get("GUEST_MCP_HOLD"):
+    time.sleep(float(os.environ["GUEST_MCP_HOLD"]))
 p.stdin.close()
 p.wait(timeout=10)

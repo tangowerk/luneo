@@ -4,9 +4,10 @@
 //! System), the input at the bottom. While typing, the results take the lead's and the stage's
 //! room.
 //!
-//! The lead is the oldest question that waits (a lane's or a Claude Code session's); it stays
-//! the lead while it waits, a newer one shows as "+1 waiting" under it (the headline never jumps
-//! while it is read). Enter never answers it: its buttons are clicks, or the card in the register.
+//! The lead is the agent session that has waited longest for the user (B-189: luneo accompanies,
+//! it doesn't answer): what it wants, its last words, its terminal's picture and "Jump in". It
+//! stays the lead while it waits, a newer one shows as "+1 waiting" under it (the headline never
+//! jumps while it is read).
 
 use luneo_render::{Canvas, Font, Rgba};
 
@@ -26,10 +27,9 @@ const TILE_GAP: f32 = 18.0;
 /// Under a picture: the place number and the name.
 const CAPTION_H: f32 = 46.0;
 
-/// A question that waits: a lane's or a session's.
+/// A session that waits: its pid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeadKey {
-    Lane(u64),
     Agent(i64),
 }
 
@@ -42,15 +42,8 @@ struct Lead {
     exact: String,
     since: u64,
     buttons: Vec<(String, Hit)>,
-    kind: Kind,
-}
-
-/// What the lead is: a question (permission or AskUserQuestion), a result to review, a failure.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Asks,
-    Review,
-    Failed,
+    /// The agent's name ("Claude Code").
+    agent: &'static str,
 }
 
 fn now_ms() -> u64 {
@@ -87,76 +80,33 @@ fn wants(tool: &str, target: &str, exact: &str) -> String {
     }
 }
 
-/// Everything that waits for the user, oldest first.
+/// The sessions that wait for the user, oldest first.
 fn waiting(app: &App) -> Vec<Lead> {
-    use crate::lanes::Phase;
     let mut out = Vec::new();
-    for l in &app.core.lanes.list {
-        let buttons = crate::lanes::buttons(l).into_iter().map(|b| (crate::lanes::btn_label(l, b), Hit::LaneBtn(l.id, b))).collect();
-        let (kind, what, exact) = match (l.phase, &l.ask) {
-            (Phase::NeedsYou, Some(a)) => match crate::lanes::question::current(a) {
-                // A question: the headline asks it; the options' descriptions under it.
-                Some((i, q)) => {
-                    let n = a.questions.len();
-                    let what = if n > 1 { format!("asks ({}/{n}): {}", i + 1, q.question) } else { format!("asks: {}", q.question) };
-                    let opts: Vec<String> = q.options.iter().filter(|o| !o.1.is_empty()).map(|o| format!("{} – {}", o.0, o.1)).collect();
-                    let tail = if q.multi { "\n(several: pick, then Send · or type @name your own answer)" } else { "\n(or type @name your own answer)" };
-                    let tail = tail.replace("name", &crate::lanes::short_name(l));
-                    (Kind::Asks, what, format!("{}{tail}", opts.join("\n")))
-                }
-                None => (Kind::Asks, wants(&a.tool, &a.target, &a.exact), if a.exact.is_empty() { a.target.clone() } else { a.exact.clone() }),
-            },
-            (Phase::NeedsYou, None) => (Kind::Asks, "is waiting for you".into(), l.last.clone()),
-            (Phase::Done, _) => {
-                // The review: what it changed, then its own summary.
-                let mut ex = Vec::new();
-                if let Some(r) = &l.review {
-                    ex.push(r.summary());
-                    ex.extend(r.commits.iter().cloned());
-                    if r.commits_n > r.commits.len() {
-                        ex.push(format!("… {} more commits", r.commits_n - r.commits.len()));
-                    }
-                    if r.commits.is_empty() || !r.git {
-                        ex.extend(r.files.iter().cloned());
-                        if r.files_n > r.files.len() {
-                            ex.push(format!("… {} more files", r.files_n - r.files.len()));
-                        }
-                    }
-                }
-                ex.push(String::new());
-                ex.push(l.last.clone());
-                (Kind::Review, "is done".into(), ex.join("\n"))
-            }
-            (Phase::Failed, _) => (Kind::Failed, "failed".into(), l.error.clone()),
-            _ => continue,
-        };
-        out.push(Lead { key: LeadKey::Lane(l.id), who: l.name(), what, exact, since: l.since, buttons, kind });
-    }
     for s in &app.core.agents.list {
-        let ask = crate::agents::ask_of(app, s);
-        if ask.is_none() && s.phase != crate::agents::Phase::NeedsYou {
+        if s.phase != crate::agents::Phase::NeedsYou {
             continue;
         }
-        let (what, exact, since) = match ask {
-            Some(a) => (wants(&a.tool, &a.target, &a.exact), if a.exact.is_empty() { a.target.clone() } else { a.exact.clone() }, a.since),
-            None => ("is waiting for your answer".into(), s.detail.last.clone(), s.since),
+        // What it waits for: the tool call it holds (Claude Code asks before running it).
+        let what = match &s.detail.activity {
+            Some((tool, target)) => wants(tool, target, ""),
+            None => "is waiting for you".into(),
         };
         let buttons = crate::agents::buttons(app, s).into_iter().map(|b| (b.label().to_string(), Hit::AgentBtn(s.pid, b))).collect();
-        out.push(Lead { key: LeadKey::Agent(s.pid), who: s.name.clone(), what, exact, since, buttons, kind: Kind::Asks });
+        let exact = match &s.detail.activity {
+            Some((_, target)) if !target.is_empty() => format!("{target}\n\n{}", s.detail.last),
+            _ => s.detail.last.clone(),
+        };
+        out.push(Lead { key: LeadKey::Agent(s.pid), who: crate::agents::project_of(s).to_string(), what, exact, since: s.since, buttons, agent: s.agent.label() });
     }
-    // Questions first (oldest first), then results and failures.
-    out.sort_by_key(|l| (l.kind != Kind::Asks, l.since));
+    out.sort_by_key(|l| l.since);
     out
 }
 
 /// The lead: the one shown last time while it still waits, else the oldest.
 fn pick(app: &App, list: &mut Vec<Lead>) -> Option<Lead> {
     let keep = app.ui.front_lead.get();
-    // A question that comes in replaces a result on display (an agent waits); questions stay put.
-    let i = keep
-        .and_then(|k| list.iter().position(|l| l.key == k))
-        .filter(|&i| list[i].kind == Kind::Asks || list[0].kind != Kind::Asks)
-        .unwrap_or(0);
+    let i = keep.and_then(|k| list.iter().position(|l| l.key == k)).unwrap_or(0);
     if list.is_empty() {
         app.ui.front_lead.set(None);
         return None;
@@ -201,16 +151,15 @@ fn greeting() -> &'static str {
 /// The calm lead's sentence: what has no picture on the page.
 fn sentence(app: &App, v: &View) -> String {
     let mut s = vec!["Nothing needs you.".to_string()];
-    let working: Vec<String> = app.core.lanes.list.iter().filter(|l| l.phase == crate::lanes::Phase::Working).map(|l| l.name()).collect();
-    let sessions = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).count();
-    match (working.len(), sessions) {
-        (0, 0) => {}
-        (1, 0) => {
-            let l = app.core.lanes.list.iter().find(|l| l.phase == crate::lanes::Phase::Working).expect("one");
-            s.push(format!("{} has been working for {}.", working[0], ago(l.created)));
-        }
-        (0, 1) => s.push("One Claude Code session is at work.".into()),
-        (a, b) => s.push(format!("{} agents are at work.", a + b)),
+    let working: Vec<&crate::agents::Session> = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).collect();
+    match working[..] {
+        [] => {}
+        [one] => s.push(format!("{} in {} has been at work for {}.", one.agent.label(), crate::agents::project_of(one), ago(one.since))),
+        _ => s.push(format!("{} agents are at work.", working.len())),
+    }
+    let done = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Done).count();
+    if done > 0 {
+        s.push(if done == 1 { "One session is done.".into() } else { format!("{done} sessions are done.") });
     }
     if let Some(m) = v.ru.media.as_ref().filter(|m| m.playing && !m.title.is_empty()) {
         if m.artist.is_empty() {
@@ -242,25 +191,20 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
     let mut waits = waiting(app);
     let dash = palette::dashboard(app, p);
     let lead = if dash { pick(app, &mut waits) } else { None };
-    let running = app.core.lanes.list.iter().filter(|l| l.phase == crate::lanes::Phase::Working).count()
-        + app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).count();
+    let running = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).count();
 
     // Masthead: date, time, the counts; a hairline to the right edge.
     let mf = panel::num(t, t.fs_small, false);
     let my = g.y + pad * 0.7 + 8.0;
     let date = crate::saver::clock_text().1.to_uppercase();
     let mut mx = x0 + c.text(x0, my, &date, mf, t.muted);
-    let count = |k: Kind| lead.iter().chain(waits.iter()).filter(|l| l.kind == k).count();
-    let (need_n, review_n) = (count(Kind::Asks) + count(Kind::Failed), count(Kind::Review));
+    let need_n = lead.iter().count() + waits.len();
     let mut part = |c: &mut Canvas, s: &str, col: Rgba| {
         mx += c.text(mx, my, "  ·  ", mf, t.faint);
         mx += c.text(mx, my, s, mf, col);
     };
     if need_n > 0 && dash {
         part(c, &format!("{need_n} NEED{} YOU", if need_n == 1 { "S" } else { "" }), t.accent);
-    }
-    if review_n > 0 && dash {
-        part(c, &format!("{review_n} TO REVIEW"), t.accent);
     }
     if running > 0 {
         part(c, &format!("{running} UNDER WAY"), t.muted);
@@ -318,8 +262,7 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
             }
         }
     }
-    // The register: agents, notifications, music, System (at the bottom). After the lead: a
-    // lane's buttons show in both, and the lead's come first for refs (panel:lane:<id>:deny).
+    // The register: agents, notifications, music, System (at the bottom).
     register(c, t, app, v, p, rx, top, rw, iy + INPUT_H - top, &mut hits);
     hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);
@@ -364,20 +307,12 @@ fn calm(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, x: f32, y:
 /// The lead: kicker, headline, what exactly, buttons, "+1 waiting"; its picture on the right.
 #[allow(clippy::too_many_arguments)]
 fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next: Option<&Lead>, x: f32, y: f32, w: f32, h: f32, small: bool, hits: &mut Hits) {
-    // Its picture: a lane's test monitor live, a session's terminal; else nothing.
+    // Its picture: the session's terminal (a click jumps in).
     let pic = match l.key {
-        LeadKey::Lane(id) => app.core.lanes.list.iter().find(|x| x.id == id).and_then(|ln| {
-            // The room is kept from the moment the lane has a test monitor (its first picture
-            // comes a moment later: the headline must not re-wrap then).
-            let mon = crate::lanes::monitor(app, ln)?;
-            let img = crate::lanes::thumb::image(app, &mon);
-            Some((img.map(|i| i.0), img.map(|i| (i.1, i.2)), Hit::LaneMirror(id), format!("test monitor of {}", ln.name()), "click to take over"))
-        }),
         LeadKey::Agent(pid) => app.core.agents.list.iter().find(|s| s.pid == pid).and_then(|s| {
             let w = s.window.as_deref()?;
             let r = app.ui.ov.ov.run.iter().find(|r| r.address == w)?;
-            let hit = if r.monitor.is_empty() { Hit::OvMin(r.address.clone()) } else { Hit::OvWin(r.address.clone()) };
-            Some((r.snap, None, hit, format!("{} · {}", r.name, s.dir), "click to open"))
+            Some((r.snap, None::<(u32, u32)>, Hit::Agent(pid), format!("{} · {}", r.name, s.dir), "click to jump in"))
         }),
     };
     // Without a picture (or no room for one) the text takes the width.
@@ -386,13 +321,9 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     let (px, pw) = (x + tw + 36.0, w - tw - 36.0);
     // Kicker.
     let kf = panel::num(t, t.fs_small, false);
-    let (kick, kc) = match l.kind {
-        Kind::Asks => ("NEEDS YOU", t.warn),
-        Kind::Review => ("READY FOR REVIEW", t.accent),
-        Kind::Failed => ("FAILED", t.warn),
-    };
+    let kc = t.warn;
     c.rrect(x, y + 5.0, 8.0, 8.0, 4.0, kc);
-    c.text(x + 16.0, y + 9.0, &format!("{kick}  ·  {}", ago(l.since)), kf, kc);
+    c.text(x + 16.0, y + 9.0, &format!("{}  ·  WAITING FOR YOU  ·  {}", l.agent.to_uppercase(), ago(l.since)), kf, kc);
     // Headline: the name in the accent, the rest in the text colour (wrapped, at most 3 lines).
     let size = if small { 34.0 } else { (w * 0.03).clamp(36.0, 76.0) };
     let hf = light(t, size);
@@ -416,7 +347,7 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     let ex = l.exact.trim();
     if !ex.is_empty() {
         let ef = panel::num(t, t.fs_body, false);
-        // As many lines as fit above the buttons (a review lists commits, a question its options).
+        // As many lines as fit above the buttons.
         let room = ((y + h - by - 32.0 - 16.0 - 30.0 - 18.0) / 21.0).floor().clamp(2.0, 14.0) as usize;
         let elines: Vec<String> = ex.lines().flat_map(|s| palette::wrap(c, s, ef, tw - 28.0)).take(room).collect();
         let eh = elines.len() as f32 * 21.0 + 18.0;
@@ -427,13 +358,13 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
         }
         by += eh + 14.0;
     }
-    // Buttons (clicks; Enter never answers the lead).
+    // Buttons: Jump in first (the primary one).
     let bf = panel::ui(t, t.fs_body, false);
     let bh = 32.0;
     let mut bx = x;
     for (i, (label, hit)) in l.buttons.iter().enumerate() {
         let bw = c.measure(label, bf) + 28.0;
-        let pri = i == 0 && matches!(label.as_str(), "Allow" | "Done");
+        let pri = i == 0;
         let r = (t.radius * 0.6).min(8.0);
         if pri {
             c.rrect(bx, by, bw, bh, r, t.accent);
@@ -569,7 +500,7 @@ fn stage(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target
     }
 }
 
-/// The register: agents (lanes and sessions), notifications, music; System at the bottom.
+/// The register: agent sessions, notifications, music; System at the bottom.
 #[allow(clippy::too_many_arguments)]
 fn register(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, p: &Palette, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let area = p.area;
@@ -645,40 +576,26 @@ fn register(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, p: &Pa
     }
     let mut cy = y;
     let room_end = sy - gap;
-    // Agents: the lanes' cards and the sessions, at most 45 % of the register.
-    let lanes_n = app.core.lanes.list.len();
+    // Agents: the sessions, at most 45 % of the register.
     let agents = &app.core.agents.list;
-    if lanes_n > 0 || !agents.is_empty() {
-        // The lanes' cards always fit (they hold the questions); the sessions scroll in the rest.
-        let lanes_need = t.pad + 18.0 + crate::lanes::height(app) + t.pad * 0.5;
-        let max_h = ((room_end - cy) * 0.45).max(120.0).max(lanes_need).min(room_end - cy);
+    if !agents.is_empty() {
+        let max_h = ((room_end - cy) * 0.45).max(120.0).min(room_end - cy);
         let sel_a = if area == Area::Right { app.ui.agent_sel } else { None };
         let ty0 = cy + t.pad + 18.0;
-        let lanes_h = crate::lanes::height(app);
-        let ah = (cy + max_h - ty0 - t.pad * 0.5 - lanes_h).max(0.0);
+        let ah = (cy + max_h - ty0 - t.pad * 0.5).max(0.0);
         let (first, rows) = crate::agents::visible(app, agents, sel_a, ah);
         let rows_h: f32 = if agents.is_empty() { 0.0 } else { ah.min(rows.len() as f32 * 64.0 + 8.0) };
-        let total = (ty0 - cy) + lanes_h + rows_h + t.pad * 0.5;
+        let total = (ty0 - cy) + rows_h + t.pad * 0.5;
         let total = total.min(max_h);
         block(c, t, x, cy, w, total);
         let (above, below) = (first, agents.len() - first - rows.len());
-        let mut cnt = String::new();
-        if lanes_n > 0 {
-            cnt = format!("{lanes_n} {}", if lanes_n == 1 { "lane" } else { "lanes" });
-        }
-        if !agents.is_empty() {
-            let s = format!("{} session{}", agents.len(), if agents.len() == 1 { "" } else { "s" });
-            cnt = if cnt.is_empty() { s } else { format!("{cnt} · {s}") };
-        }
+        let mut cnt = format!("{} session{}", agents.len(), if agents.len() == 1 { "" } else { "s" });
         if above + below > 0 {
             cnt.push_str(" · scroll");
         }
         let ty = section(c, t, x, cy, "Agents", Some(&cnt));
-        let lh = crate::lanes::paint(app, c, t, x, ty, w, hits);
-        if !agents.is_empty() {
-            app.ui.agent_rect.set([x, cy + lh, w, total - lh]);
-            crate::agents::paint(app, c, t, agents, sel_a, &rows, x, ty + lh, w, hits);
-        }
+        app.ui.agent_rect.set([x, cy, w, total]);
+        crate::agents::paint(app, c, t, agents, sel_a, &rows, x, ty, w, hits);
         cy += total + gap;
     }
     // Music.
@@ -712,9 +629,9 @@ mod tests {
 
     #[test]
     fn headlines() {
-        assert_eq!(wants("Bash", "", "echo lane-test > /dev/null"), "wants to run echo lane-test");
+        assert_eq!(wants("Bash", "", "echo agent-test > /dev/null"), "wants to run echo agent-test");
         assert_eq!(wants("Bash", "", "cargo test --release -p luneod 2>&1 | tail"), "wants to run cargo test --release");
-        assert_eq!(wants("Edit", "/home/user/p/crates/luneod/src/lanes.rs", ""), "wants to edit src/lanes.rs");
+        assert_eq!(wants("Edit", "/home/user/p/crates/luneod/src/agents.rs", ""), "wants to edit src/agents.rs");
         assert_eq!(wants("mcp__luneo__screen", "", ""), "wants to use screen");
         assert_eq!(wants("Glob", "", ""), "wants to use Glob");
     }

@@ -69,11 +69,6 @@ pub enum Hit {
     Agent(i64),
     /// A button on an agent's card.
     AgentBtn(i64, crate::agents::Btn),
-    /// An agent lane's card (id) and a button on it (B-196).
-    Lane(u64),
-    /// A lane card's live picture: opens the test monitor's mirror.
-    LaneMirror(u64),
-    LaneBtn(u64, crate::lanes::Btn),
     Item(String),
     Dismiss(String),
     ClearAll,
@@ -338,7 +333,7 @@ fn unix_now() -> i64 {
 }
 
 /// Local "Mon 09:00" (with_day) or "09:00" for a Unix time.
-fn local_hm(ts: i64, with_day: bool) -> String {
+pub fn local_hm(ts: i64, with_day: bool) -> String {
     // SAFETY: localtime_r with valid pointers; tm is plain data.
     let tm = unsafe {
         let t = ts as libc::time_t;
@@ -349,6 +344,20 @@ fn local_hm(ts: i64, with_day: bool) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     let hm = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
     if with_day { format!("{} {hm}", DAYS[tm.tm_wday.clamp(0, 6) as usize]) } else { hm }
+}
+
+/// Unix milliseconds of today's local midnight.
+pub fn day_start_ms() -> u64 {
+    let now = unix_now();
+    // SAFETY: localtime_r with valid pointers; tm is plain data.
+    let tm = unsafe {
+        let t = now as libc::time_t;
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    };
+    let since = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
+    ((now - since).max(0) as u64) * 1000
 }
 
 /// The 5-hour and weekly gauges; a window past its reset is left out, old values are greyed.

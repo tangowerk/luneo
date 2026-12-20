@@ -140,17 +140,6 @@ fn panel_connection(app: &App, client: u64) -> Option<bool> {
     Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.agent.is_none()))
 }
 
-/// The agent lane (B-196) whose Claude Code process started this connection: same test as
-/// [`panel_connection`] (luneo's binary in the process group of a process luneod started).
-fn lane_connection(app: &App, client: u64) -> Option<u64> {
-    let runs = crate::lanes::runs(app);
-    if runs.is_empty() {
-        return None;
-    }
-    let peer = crate::ipc::peer(app, client)?;
-    run_of(peer, &runs, &super::claude::luneo_bin())
-}
-
 /// The session of the run whose group `peer` is in, if `peer` runs `luneo` (same file as
 /// `luneo_bin`) and that run's leader is still the process luneod started.
 fn run_of(peer: crate::procid::Proc, runs: &[(crate::procid::Proc, u64)], luneo: &std::path::Path) -> Option<u64> {
@@ -186,10 +175,6 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     };
     p.tool = tool;
     if panel.is_none() {
-        // An agent lane's own connection (B-196): scope testmonitor, granted by starting the lane.
-        if let Some(id) = lane_connection(app, client) {
-            crate::lanes::connected(app, client, id);
-        }
         use_remembered(app, client, p.agent.as_deref());
     }
     if p.tool == READ_STATE {
@@ -493,8 +478,8 @@ pub fn sensitive(call: &Call) -> bool {
     match call.name.as_str() {
         "keys.bind" | "autostart.set" => true,
         // What runs on a file or link (and so on every later file.open), and commands installed into
-        // Claude Code's settings.json (permission hook, status line for limits).
-        "apps.default" | "agents.permission_hook" | "agents.claude_limits" => true,
+        // Claude Code's settings.json (status line for limits).
+        "apps.default" | "agents.claude_limits" => true,
         // Mute/hide rules decide which notifications the user sees (as notify.rule does).
         "notify.mute" => true,
         // A panel item whose button runs a command, opens a file, or runs an action that would ask:
@@ -505,10 +490,6 @@ pub fn sensitive(call: &Call) -> bool {
         }),
         // keyboard.layout writes only kb_layout/kb_variant/kb_options ([hypr.input] or [input]): XKB
         // names, which can't start a program (config::KEYBOARD_LAYOUT_KEYS).
-        // Approving another Claude Code session's permission question (it may run anything), or typing
-        // into that session: the user confirms.
-        "session.answer" => call.params.get("allow").and_then(|a| a.as_bool()) != Some(false),
-        "session.reply" => true,
         "config.set" | "config.unset" => {
             let key = call.params.get("key").and_then(|k| k.as_str()).unwrap_or("");
             sensitive_key(key)
@@ -1071,9 +1052,6 @@ pub fn client_gone(app: &mut App, client: u64) {
     }
     crate::capture::testmon::client_gone(app, client);
     app.cap.agent.client_gone(client);
-    for l in &mut app.core.lanes.list {
-        l.clients.retain(|c| *c != client);
-    }
     // An agent's recording ends with its connection.
     if app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(client)) {
         crate::capture::video::stop(app);
@@ -1155,8 +1133,6 @@ mod confirm_tests {
         assert!(sensitive(&c("autostart.set", json!({}))));
         assert!(sensitive(&c("config.set", json!({ "key": "autostart", "value": [{ "cmd": "x" }] }))));
         assert!(sensitive(&c("config.set", json!({ "key": "env.LD_PRELOAD", "value": "/x.so" }))));
-        assert!(sensitive(&c("session.answer", json!({ "pid": 1, "allow": true }))));
-        assert!(!sensitive(&c("session.answer", json!({ "pid": 1, "allow": false }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "panel.visualizer", "value": true }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "aim", "value": 1 }))));
         // Parents of a sensitive key hold it: setting or removing them changes it too.
@@ -1178,7 +1154,6 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "template", "value": [] }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "desktop.zoom_step", "value": 0.5 }))));
         assert!(sensitive(&c("apps.default", json!({ "category": "browser", "app": "x" }))));
-        assert!(sensitive(&c("agents.permission_hook", json!({ "on": true }))));
         assert!(sensitive(&c("agents.claude_limits", json!({ "on": true }))));
         assert!(sensitive(&c("config.set", json!({ "key": "palette.web_search", "value": "https://x/?q={q}" }))));
         assert!(!sensitive(&c("keyboard.layout", json!({ "layout": "de" }))));

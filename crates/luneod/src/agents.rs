@@ -20,6 +20,8 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
+
+pub mod thumb;
 use crate::items::{Item, Kind, Target, Urgency};
 use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
@@ -52,8 +54,52 @@ impl Phase {
     }
 }
 
+/// A coding agent luneo knows (B-189): it detects its sessions and can open new ones in a terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Agent {
+    Claude,
+    Opencode,
+    Agy,
+    Codex,
+}
+
+impl Agent {
+    pub const ALL: [Agent; 4] = [Agent::Claude, Agent::Opencode, Agent::Agy, Agent::Codex];
+
+    /// The program (and the word in the search: `claude luneo`).
+    pub fn command(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Opencode => "opencode",
+            Agent::Agy => "agy",
+            Agent::Codex => "codex",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude Code",
+            Agent::Opencode => "opencode",
+            Agent::Agy => "agy",
+            Agent::Codex => "Codex",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Agent> {
+        let s = s.trim().to_ascii_lowercase();
+        Agent::ALL.into_iter().find(|a| a.command() == s || a.label().to_ascii_lowercase() == s)
+    }
+
+    /// Its program, if installed (PATH or ~/.local/bin).
+    pub fn program(self) -> Option<PathBuf> {
+        let p = crate::ai::claude::find_command(self.command());
+        p.is_file().then_some(p)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Session {
+    pub agent: Agent,
     pub pid: i64,
     /// Claude Code's session name ("luneo-70").
     pub name: String,
@@ -62,6 +108,8 @@ pub struct Session {
     pub phase: Phase,
     /// Unix milliseconds of the last status change.
     pub since: u64,
+    /// Unix milliseconds the session started (0: unknown).
+    pub started: u64,
     /// Terminal window (address 0x…), if found.
     pub window: Option<String>,
     /// Claude Code's transcript of this session.
@@ -95,12 +143,31 @@ pub struct Detail {
 pub struct State {
     pub list: Vec<Session>,
     pub watching: bool,
-    /// Permission questions from the hook, waiting for an answer in the panel (M14c).
-    pub asks: Vec<Ask>,
+    /// Live pictures of the sessions' test monitors.
+    pub thumbs: thumb::State,
+    /// Sessions that ended since luneod started, newest last (the Agents app shows today's).
+    pub ended: Vec<Ended>,
+    /// Re-reads the transcripts while the Agents app is open.
+    page_timer: Option<calloop::RegistrationToken>,
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
     /// they reached the transcript.
     pub sent: Vec<Sent>,
 }
+
+/// A session that ended: what the Agents app keeps of it.
+#[derive(Clone, Debug)]
+pub struct Ended {
+    pub agent: Agent,
+    pub name: String,
+    pub dir: String,
+    pub started: u64,
+    /// Unix milliseconds.
+    pub at: u64,
+    pub last: String,
+}
+
+/// How many ended sessions are kept.
+const ENDED_KEEP: usize = 30;
 
 /// A message typed into a session's terminal.
 #[derive(Clone, Debug)]
@@ -140,38 +207,60 @@ fn in_transcript(p: &std::path::Path, text: &str) -> bool {
     String::from_utf8_lossy(&buf).contains(needle)
 }
 
-/// A PermissionRequest from Claude Code's hook; its IPC request is answered later.
-#[derive(Clone, Debug)]
-pub struct Ask {
-    client: u64,
-    req: u64,
-    pub session_id: String,
-    pub tool: String,
-    pub target: String,
-    /// What exactly would run (Bash: the command), shown under the question.
-    pub exact: String,
-    /// When it was asked (ms since the epoch).
-    pub since: u64,
-}
-
 /// Buttons on a detailed card.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Btn {
     Jump,
-    Allow,
-    Deny,
-    Reply,
-    Stop,
+    /// Opens the mirror of the session's test monitor (watch / take over).
+    Mirror,
+}
+
+/// The session's project: its folder's last part (`~/projects/luneo` → `luneo`).
+pub fn project_of(s: &Session) -> &str {
+    s.dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&s.dir)
+}
+
+/// Opens the user's terminal in `dir` running `agent` (B-189: luneo starts it, then only watches).
+pub fn new_session(app: &mut App, agent: Agent, dir: &std::path::Path, dry: bool) -> Result<String, String> {
+    let prog = agent.program().ok_or_else(|| format!("{} isn't installed", agent.label()))?;
+    if !dir.is_dir() {
+        return Err(format!("no folder {}", crate::wsdir::tilde(dir)));
+    }
+    let effect = format!("new {} session in {}", agent.label(), crate::wsdir::tilde(dir));
+    if dry {
+        return Ok(format!("would open a {effect}"));
+    }
+    let q = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
+    let term = crate::spawn::terminal_cmd(&format!("xdg-terminal-exec {}", q(&prog.to_string_lossy())));
+    crate::ui::exec(app, &format!("cd {} && exec {term}", q(&dir.to_string_lossy())))?;
+    Ok(format!("opened a {effect}"))
+}
+
+/// Folders a new session can start in: the projects under `[agents] project_root`, most recently
+/// changed first, the focused app's folder (if any) first of all.
+pub fn project_dirs(app: &App) -> Vec<PathBuf> {
+    let root = crate::wsdir::expand(&app.core.config.agents.project_root);
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| (e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
+        .collect();
+    v.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out: Vec<PathBuf> = v.into_iter().map(|(_, p)| p).collect();
+    if let Some(d) = crate::launch::focused_dir(app).filter(|d| d.is_dir() && Some(d) != std::env::var_os("HOME").map(PathBuf::from).as_ref()) {
+        out.retain(|p| *p != d);
+        out.insert(0, d);
+    }
+    out
 }
 
 impl Btn {
     pub fn label(self) -> &'static str {
         match self {
             Btn::Jump => "Jump",
-            Btn::Allow => "Allow",
-            Btn::Deny => "Deny",
-            Btn::Reply => "Reply",
-            Btn::Stop => "Stop",
+            Btn::Mirror => "Test monitor",
         }
     }
 }
@@ -191,6 +280,8 @@ struct File {
     updated_at: u64,
     #[serde(default, rename = "procStart")]
     proc_start: String,
+    #[serde(default, rename = "startedAt")]
+    started_at: u64,
     #[serde(default)]
     kind: String,
     #[serde(default, rename = "sessionId")]
@@ -212,6 +303,10 @@ fn dir() -> Option<PathBuf> {
 
 /// Starts watching the sessions directory and reads it once.
 pub fn start(app: &mut App) {
+    // A guest never touches the user's real Claude Code settings.
+    if !crate::guest() {
+        drop_permission_hook();
+    }
     let Some(d) = dir() else { return };
     scan(app, false);
     if !d.is_dir() {
@@ -323,6 +418,7 @@ pub fn scan(app: &mut App, notify: bool) {
     let mut list: Vec<Session> = files
         .into_iter()
         .map(|f| Session {
+            agent: Agent::Claude,
             transcript: transcript_of(&f.session_id),
             session_id: f.session_id.clone(),
             detail: Detail::default(),
@@ -331,6 +427,7 @@ pub fn scan(app: &mut App, notify: bool) {
             dir: short(&f.cwd),
             phase: Phase::of(&f.status),
             since: if f.status_at > 0 { f.status_at } else { f.updated_at },
+            started: f.started_at,
             window: window_of(f.pid, &windows),
         })
         .collect();
@@ -348,29 +445,29 @@ pub fn scan(app: &mut App, notify: bool) {
         }
     }
     let gone: Vec<i64> = old.keys().filter(|p| !list.iter().any(|s| s.pid == **p)).copied().collect();
-    // A question answered in the terminal (the session left "needs you") or a session that ended.
-    let settled: Vec<String> = app
-        .core
-        .agents
-        .list
-        .iter()
-        .filter(|o| match list.iter().find(|s| s.pid == o.pid) {
-            None => true,
-            Some(s) => o.phase == Phase::NeedsYou && s.phase != Phase::NeedsYou,
-        })
-        .map(|o| o.session_id.clone())
-        .collect();
     let h = held(app);
-    app.core.agents.list = list.clone();
+    let old_list = std::mem::replace(&mut app.core.agents.list, list.clone());
     restore(app, h);
     let mut changed = !gone.is_empty();
-    for sid in settled {
-        changed |= settle(app, &sid, json!({ "behavior": null }));
-    }
     for pid in gone {
         changed |= app.core.items.remove(&item_id(pid)).is_some();
     }
+    // Sessions that ended (their file went): kept for the Agents app.
+    let now = now_ms();
+    for o in old_list.iter().filter(|o| !list.iter().any(|s| s.pid == o.pid)) {
+        let e = &mut app.core.agents.ended;
+        e.push(Ended { agent: o.agent, name: o.name.clone(), dir: o.dir.clone(), started: o.started, at: now, last: o.detail.last.clone() });
+        if e.len() > ENDED_KEEP {
+            e.remove(0);
+        }
+        changed = true;
+    }
     if notify {
+        // What a session waits for comes from its transcript: read before the toast tells it.
+        if list.iter().any(|s| old.get(&s.pid).copied() != Some(s.phase)) {
+            refresh_details(app);
+        }
+        let list = app.core.agents.list.clone();
         for s in &list {
             let before = old.get(&s.pid).copied();
             if before == Some(s.phase) {
@@ -392,6 +489,9 @@ pub fn scan(app: &mut App, notify: bool) {
     if changed && crate::card::is_open(app) {
         crate::card::refresh(app);
     }
+    if changed {
+        crate::palette::agents_changed(app);
+    }
     crate::appinfo::changed(app);
     crate::state::touch(app);
 }
@@ -401,7 +501,12 @@ fn transcript_of(id: &str) -> Option<PathBuf> {
     if id.is_empty() || id.contains('/') {
         return None;
     }
-    let root = PathBuf::from(std::env::var_os("HOME")?).join(".claude/projects");
+    // The same Claude dir as the sessions (a guest's own CLAUDE_CONFIG_DIR).
+    let base = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    let root = base.join("projects");
     std::fs::read_dir(root).ok()?.flatten().map(|e| e.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())
 }
 
@@ -576,84 +681,8 @@ pub(crate) fn first_lines(s: &str, max: usize) -> String {
     format!("{}…", s[..cut].trim_end())
 }
 
-/// The hook's question (IPC `agent.permission`); answered by [`answer`], or with no decision
-/// once the session moves on.
-pub fn permission(app: &mut App, client: u64, req: u64, p: Json) {
-    let sid = p["session_id"].as_str().unwrap_or("").to_string();
-    let tool = p["tool_name"].as_str().unwrap_or("tool").to_string();
-    let target = tool_target(&tool, &p["tool_input"]);
-    let input = &p["tool_input"];
-    let exact = match tool.as_str() {
-        "Bash" => input["command"].as_str().unwrap_or("").to_string(),
-        "Edit" | "Write" => input["file_path"].as_str().map(short).unwrap_or_default(),
-        "WebFetch" => input["url"].as_str().unwrap_or("").to_string(),
-        _ => String::new(),
-    };
-    let exact = if exact == target { String::new() } else { first_lines(&exact, 600) };
-    if sid.is_empty() {
-        crate::ipc::reply(app, client, req, Ok(json!({ "behavior": null })));
-        return;
-    }
-    // A newer question of the same session replaces an older one.
-    settle(app, &sid, json!({ "behavior": null }));
-    let h = held(app);
-    app.core.agents.asks.push(Ask { client, req, session_id: sid, tool: short_tool(&tool), target, exact, since: crate::journal::now_ms() });
-    restore(app, h);
-    scan(app, false);
-    if crate::card::is_open(app) {
-        crate::card::refresh(app);
-    }
-}
-
-/// Replies to the open question of session `sid`; true: there was one.
-fn settle(app: &mut App, sid: &str, r: Json) -> bool {
-    let Some(i) = app.core.agents.asks.iter().position(|a| a.session_id == sid) else { return false };
-    let h = held(app);
-    let a = app.core.agents.asks.remove(i);
-    restore(app, h);
-    crate::ipc::reply(app, a.client, a.req, Ok(r));
-    crate::state::touch(app);
-    true
-}
-
-/// The hook process ended (Claude Code stopped waiting for it).
-pub fn client_gone(app: &mut App, client: u64) {
-    let n = app.core.agents.asks.len();
-    let h = held(app);
-    app.core.agents.asks.retain(|a| a.client != client);
-    restore(app, h);
-    crate::state::touch(app);
-    if n != app.core.agents.asks.len() && crate::card::is_open(app) {
-        crate::card::refresh(app);
-    }
-}
-
-pub fn ask_of<'a>(app: &'a App, s: &Session) -> Option<&'a Ask> {
-    app.core.agents.asks.iter().find(|a| !s.session_id.is_empty() && a.session_id == s.session_id)
-}
-
 fn session(app: &App, pid: i64) -> Result<Session, String> {
     app.core.agents.list.iter().find(|s| s.pid == pid).cloned().ok_or_else(|| format!("no Claude Code session {pid}"))
-}
-
-/// Allow or deny the session's open permission question.
-pub fn answer(app: &mut App, pid: i64, allow: bool, dry: bool) -> Result<String, String> {
-    let s = session(app, pid)?;
-    let a = ask_of(app, &s).cloned().ok_or_else(|| format!("{} has no open question", s.name))?;
-    let effect = format!("{} {}: {} {}", if allow { "allowed" } else { "denied" }, s.name, a.tool, a.target);
-    if dry {
-        return Ok(effect);
-    }
-    let r = if allow {
-        json!({ "behavior": "allow" })
-    } else {
-        json!({ "behavior": "deny", "message": "The user denied this in luneo's panel." })
-    };
-    settle(app, &s.session_id, r);
-    if crate::card::is_open(app) {
-        crate::card::refresh(app);
-    }
-    Ok(effect)
 }
 
 /// Types `text` + Enter into the session's terminal (without focusing it); an empty text only
@@ -683,37 +712,30 @@ pub fn send_input(app: &mut App, pid: i64, text: &str, keys: &[&str], dry: bool)
     })
 }
 
-/// The buttons of a detailed card.
+/// The buttons of a detailed card: jump in, and the test monitor's mirror when it has one.
 pub fn buttons(app: &App, s: &Session) -> Vec<Btn> {
-    if ask_of(app, s).is_some() {
-        return vec![Btn::Allow, Btn::Deny, Btn::Jump];
-    }
-    let mut b = vec![Btn::Jump, Btn::Reply];
-    if s.phase == Phase::Working {
-        b.push(Btn::Stop);
+    let mut b = vec![Btn::Jump];
+    if monitor(app, s).is_some() {
+        b.push(Btn::Mirror);
     }
     b
 }
 
-/// The keyboard selection in the agents column as (session pid, focused button): the list re-sorts and
-/// a card's buttons change with a question, so Enter must keep meaning the same button of the same session.
-fn held(app: &App) -> Option<(i64, Option<Btn>)> {
+/// The keyboard selection in the agents column as (session pid, focused button): the list re-sorts,
+/// so Enter must keep meaning the same button of the same session.
+fn held(app: &App) -> Option<(i64, usize)> {
     let s = app.core.agents.list.get(app.ui.agent_sel?)?;
-    Some((s.pid, buttons(app, s).get(app.ui.agent_btn).copied()))
+    Some((s.pid, app.ui.agent_btn))
 }
 
-/// Puts the selection back on the session and button `held` saw. A button that went away (a question
-/// came or went) falls back to Jump: a new question never gets the focus on Allow by itself.
-fn restore(app: &mut App, h: Option<(i64, Option<Btn>)>) {
-    let Some((pid, kind)) = h else { return };
+/// Puts the selection back on the session `held` saw (the button kept while it still exists).
+fn restore(app: &mut App, h: Option<(i64, usize)>) {
+    let Some((pid, btn)) = h else { return };
     match app.core.agents.list.iter().position(|s| s.pid == pid) {
         Some(i) => {
-            let b = buttons(app, &app.core.agents.list[i]);
+            let n = buttons(app, &app.core.agents.list[i]).len();
             app.ui.agent_sel = Some(i);
-            app.ui.agent_btn = kind
-                .and_then(|k| b.iter().position(|x| *x == k))
-                .or_else(|| b.iter().position(|x| *x == Btn::Jump))
-                .unwrap_or(0);
+            app.ui.agent_btn = if btn < n { btn } else { 0 };
         }
         None => {
             app.ui.agent_sel = None;
@@ -724,28 +746,36 @@ fn restore(app: &mut App, h: Option<(i64, Option<Btn>)>) {
 
 /// Runs a card button (from a click or Enter).
 pub fn press(app: &mut App, pid: i64, b: Btn) {
-    let r = match b {
-        Btn::Jump => {
-            jump(app, pid);
-            return;
-        }
-        Btn::Reply => {
-            if let Ok(s) = session(app, pid) {
-                crate::palette::set_query(app, &format!("@{} ", s.name));
-            }
-            return;
-        }
-        // A click or Enter right after an agent's input is the agent's, not the user's: an agent never
-        // approves another session's question by pressing the button.
-        Btn::Allow if crate::capture::control::guard_confirm(app) => Err("not allowed right after an agent's input".into()),
-        Btn::Allow => answer(app, pid, true, false),
-        Btn::Deny => answer(app, pid, false, false),
-        Btn::Stop => send_input(app, pid, "", &["Escape"], false),
-    };
-    match r {
-        Ok(e) => crate::palette::set_note(app, &e, false),
-        Err(e) => crate::palette::set_note(app, &e, true),
+    match b {
+        Btn::Jump => jump(app, pid),
+        Btn::Mirror => mirror(app, pid),
     }
+}
+
+/// The test monitor a session's agent made through luneo's MCP: the monitor whose connection runs
+/// in the session's process tree.
+pub fn monitor(app: &App, s: &Session) -> Option<String> {
+    app.cap.testmon.mons.iter().filter(|m| !m.held).find_map(|m| {
+        let peer = crate::ipc::peer(app, m.owner?)?;
+        let mut pid = peer.pid as i64;
+        for _ in 0..32 {
+            if pid == s.pid {
+                return Some(m.name.clone());
+            }
+            pid = ppid(pid).filter(|p| *p > 1)?;
+        }
+        None
+    })
+}
+
+/// Opens the mirror of the session's test monitor: a luneo app of its own (watch, take over).
+pub fn mirror(app: &mut App, pid: i64) {
+    let Some(mon) = app.core.agents.list.iter().find(|s| s.pid == pid).and_then(|s| monitor(app, s)) else {
+        crate::palette::set_note(app, "this session has no test monitor", true);
+        return;
+    };
+    crate::card::close(app);
+    crate::capture::preview::open_mirror(app, &mon);
 }
 
 fn item_id(pid: i64) -> String {
@@ -763,7 +793,10 @@ fn toast(app: &mut App, s: &Session, what: &str) {
         kind: Kind::Notice,
         source: "agents".into(),
         title: format!("{} {what}", s.name),
-        body: format!("Claude Code · {}", s.dir),
+        body: match (&s.detail.activity, s.phase) {
+            (Some((tool, target)), Phase::NeedsYou) => format!("{} · asks: {tool} {}", s.agent.label(), first_lines(target, 80)),
+            _ => format!("{} · {}", s.agent.label(), s.dir),
+        },
         urgency: Urgency::Normal,
         target: s.window.clone().map(Target::Window),
         action: s.window.as_ref().map(|_| "Jump".to_string()),
@@ -784,6 +817,27 @@ fn toast(app: &mut App, s: &Session, what: &str) {
     {
         crate::notify::play_file(app, &p);
     }
+}
+
+/// While the Agents app is open, its rows follow the transcripts (what a session does now).
+pub fn page_tick(app: &mut App) {
+    if app.core.agents.page_timer.is_some() {
+        return;
+    }
+    let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(2));
+    app.core.agents.page_timer = app
+        .handle()
+        .insert_source(t, |_, _, app: &mut App| {
+            if !crate::pages::is_open(app, crate::palette::Mode::Agents) {
+                app.core.agents.page_timer = None;
+                return calloop::timer::TimeoutAction::Drop;
+            }
+            if refresh_details(app) {
+                crate::palette::agents_changed(app);
+            }
+            calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_secs(2))
+        })
+        .ok();
 }
 
 /// Jumps to the session's terminal and closes the panel.
@@ -971,9 +1025,8 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
         }
         // Line 2: what it does (or asks), then the context fill or the buttons.
         let ly = cy + 21.0;
-        let ask = ask_of(app, s);
         let over = ptr.is_some_and(|(px, py)| px >= bx && px < bx + bw && py >= ry && py < ry + rh);
-        let show_btns = over || sel == Some(i) || ask.is_some();
+        let show_btns = over || sel == Some(i);
         let bf = panel::ui(t, t.fs_small, false);
         let btns = if show_btns { buttons(app, s) } else { Vec::new() };
         let widths: Vec<f32> = btns.iter().map(|b| c.measure(b.label(), bf) + 16.0).collect();
@@ -984,7 +1037,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
             let byy = ly - BTN_H / 2.0;
             for (k, b) in btns.iter().enumerate() {
                 let lw = widths[k];
-                let primary = *b == Btn::Allow;
+                let primary = *b == Btn::Jump;
                 let focus = sel == Some(i) && app.ui.agent_btn == k;
                 c.rrect(bx3, byy, lw, BTN_H, t.radius.min(4.0), if focus { t.accent } else { t.surface });
                 c.border(bx3, byy, lw, BTN_H, t.radius.min(4.0), 1.0, if primary || focus { t.accent } else { t.line_strong });
@@ -1012,15 +1065,6 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
         }
         let avail = end - tx;
         match (&d.activity, s.phase) {
-            _ if ask.is_some() => {
-                let a = ask.expect("checked");
-                let tf = panel::ui(t, t.fs_small, true);
-                let tw = c.text(tx, ly, &format!("Allow {}", a.tool), tf, t.warn);
-                // The command itself is what gets decided; else the target.
-                let what = if a.exact.is_empty() { a.target.clone() } else { a.exact.split_whitespace().collect::<Vec<_>>().join(" ") };
-                let f = panel::fit(c, &what, panel::num(t, t.fs_small, false), avail - tw - 8.0);
-                c.text(tx + tw + 8.0, ly, &f, panel::num(t, t.fs_small, false), t.text);
-            }
             (Some((tool, target)), Phase::Working | Phase::NeedsYou) => {
                 let tf = panel::ui(t, t.fs_small, true);
                 let tw = c.text(tx, ly, tool, tf, if s.phase == Phase::NeedsYou { t.warn } else { t.accent });
@@ -1066,7 +1110,6 @@ pub fn report(app: &mut App, limit: usize) -> Json {
         .iter()
         .map(|s| {
             let win = s.window.as_ref().and_then(|w| clients.iter().find(|c| &c.address == w));
-            let ask = app.core.agents.asks.iter().find(|a| a.session_id == s.session_id);
             let sent: Vec<Json> = app
                 .core
                 .agents
@@ -1084,10 +1127,11 @@ pub fn report(app: &mut App, limit: usize) -> Json {
                 })
                 .collect();
             json!({
-                "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
+                "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
                 "window": s.window, "workspace": win.map(|c| crate::wintypes::place_name(app, c)),
                 "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
-                "asks": ask.map(|a| format!("{} {}", a.tool, a.target)),
+                "asks": (s.phase == Phase::NeedsYou).then(|| s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}"))).flatten(),
+                "test_monitor": monitor(app, s),
                 "last_text": s.detail.last, "branch": s.detail.branch,
                 "sent_by_luneo": sent,
                 "queued_shown_on_card": queued(app, s),
@@ -1133,10 +1177,10 @@ fn brief(v: &Json) -> Json {
 pub fn state(app: &App) -> Json {
     json!({
         "watching": app.core.agents.watching,
-        "hook": permission_hook_on(),
-        "asks": app.core.agents.asks.iter().map(|a| json!({ "session": a.session_id, "tool": a.tool, "target": a.target })).collect::<Vec<_>>(),
+        "thumbs": thumb::state(app),
         "sessions": app.core.agents.list.iter().map(|s| json!({
-            "pid": s.pid, "name": s.name, "dir": s.dir, "phase": s.phase.label(), "since": s.since, "window": s.window,
+            "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "phase": s.phase.label(), "since": s.since, "window": s.window,
+            "test_monitor": monitor(app, s),
             "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "branch": s.detail.branch,
         })).collect::<Vec<_>>(),
     })
@@ -1304,8 +1348,8 @@ pub fn set_statusline(on: bool, dry: bool) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Claude Code's PermissionRequest hook (M14c): questions show in the panel; the terminal dialog
-// stays usable (whichever answers first wins).
+// Claude Code's PermissionRequest hook (M14c) is gone since B-189 (luneo accompanies, it doesn't
+// answer): luneod takes luneo's entry out of Claude Code's user settings once at start.
 
 fn is_ours(h: &Json) -> bool {
     h["hooks"].as_array().is_some_and(|hs| {
@@ -1313,42 +1357,29 @@ fn is_ours(h: &Json) -> bool {
     })
 }
 
-pub fn permission_hook_on() -> bool {
-    read_json(&claude_settings_path())
-        .ok()
-        .and_then(|v| v.pointer("/hooks/PermissionRequest").and_then(Json::as_array).cloned())
-        .is_some_and(|a| a.iter().any(is_ours))
-}
-
-/// Adds luneo's PermissionRequest hook to Claude Code's user settings, or takes it out again
-/// (other hooks stay untouched).
-pub fn set_permission_hook(on: bool, dry: bool) -> Result<String, String> {
-    if on == permission_hook_on() {
-        return Ok(format!("luneo's permission hook already {}", if on { "on" } else { "off" }));
-    }
-    let effect = if on { "Claude Code's permission questions now show in luneo's panel" } else { "luneo's permission hook removed" }.to_string();
-    if dry {
-        return Ok(effect);
-    }
+/// Removes luneo's old PermissionRequest hook from Claude Code's user settings (other hooks stay).
+pub fn drop_permission_hook() {
     let path = claude_settings_path();
-    let mut v = read_json(&path)?;
-    let obj = v.as_object_mut().ok_or_else(|| format!("{}: not a JSON object", path.display()))?;
-    let hooks = obj.entry("hooks").or_insert_with(|| json!({}));
-    let hooks = hooks.as_object_mut().ok_or("settings: hooks is not an object")?;
-    let list = hooks.entry("PermissionRequest").or_insert_with(|| json!([]));
-    let arr = list.as_array_mut().ok_or("settings: hooks.PermissionRequest is not a list")?;
+    let Ok(mut v) = read_json(&path) else { return };
+    let Some(arr) = v.pointer_mut("/hooks/PermissionRequest").and_then(Json::as_array_mut) else { return };
+    let n = arr.len();
     arr.retain(|h| !is_ours(h));
-    if on {
-        let cmd = format!("{}{}", crate::binds::luneo_bin(), luneo_proto::claude::PERMISSION_SUFFIX);
-        // An hour: the question waits in the panel as long as the terminal dialog does.
-        arr.push(json!({ "hooks": [{ "type": "command", "command": cmd, "timeout": 3600 }] }));
+    if arr.len() == n {
+        return;
     }
-    if arr.is_empty() {
-        hooks.remove("PermissionRequest");
+    let empty = arr.is_empty();
+    if let Some(hooks) = v.get_mut("hooks").and_then(Json::as_object_mut) {
+        if empty {
+            hooks.remove("PermissionRequest");
+        }
+        if hooks.is_empty()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.remove("hooks");
+        }
     }
-    if hooks.is_empty() {
-        obj.remove("hooks");
+    match write_json(&path, &v) {
+        Ok(()) => eprintln!("luneod: agents: removed luneo's old permission hook from Claude Code's settings"),
+        Err(e) => eprintln!("luneod: agents: can't remove the old permission hook: {e}"),
     }
-    write_json(&path, &v)?;
-    Ok(effect)
 }

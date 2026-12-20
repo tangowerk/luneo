@@ -69,25 +69,9 @@ fn secs(ms: u64) -> u64 {
 
 fn agents(app: &App) -> Json {
     let a = &app.core.agents;
-    let asks: Vec<Json> = a
-        .asks
-        .iter()
-        .map(|q| {
-            let s = a.list.iter().find(|s| s.session_id == q.session_id);
-            json!({
-                "session": q.session_id,
-                "pid": s.map(|s| s.pid),
-                "project": s.map(|s| project(&s.dir)),
-                "tool": q.tool,
-                "target": q.target,
-                "since": secs(q.since),
-            })
-        })
-        .collect();
     json!({
-        "asks": asks,
         "sessions": a.list.iter().map(|s| json!({
-            "pid": s.pid, "session": s.session_id, "name": s.name, "project": project(&s.dir), "phase": phase(s.phase), "since": secs(s.since),
+            "agent": s.agent.command(), "pid": s.pid, "session": s.session_id, "name": s.name, "project": project(&s.dir), "phase": phase(s.phase), "since": secs(s.since),
         })).collect::<Vec<_>>(),
     })
 }

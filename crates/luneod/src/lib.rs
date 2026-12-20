@@ -24,7 +24,6 @@ pub mod wmout;
 pub mod lid;
 pub mod overview;
 pub mod agents;
-pub mod lanes;
 pub mod power;
 pub mod crash;
 pub mod ctm;

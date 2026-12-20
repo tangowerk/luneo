@@ -288,7 +288,7 @@ pub fn open(app: &mut App, output: Option<String>) {
     // Its monitor's still copy goes, another monitor left empty gets one.
     shadow::sync(app);
     crate::browser::keys::sync(app);
-    crate::lanes::thumb::sync(app);
+    crate::agents::thumb::sync(app);
     // Shared mode needs no catcher: clicks beside the on-demand card reach the windows; the
     // start page has none either (it covers the app area), luneo-wm hides that monitor's apps.
     if start {
@@ -420,7 +420,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     ipc::broadcast(app, "panel", json!({ "open": false }));
     shadow::sync(app);
     crate::browser::keys::sync(app);
-    crate::lanes::thumb::sync(app);
+    crate::agents::thumb::sync(app);
 }
 
 /// The start page is open but quiet (another monitor is the active one): a toggle asks for it
@@ -1114,7 +1114,7 @@ pub fn rows(app: &App) -> Vec<Json> {
     let pal = crate::pages::palette_on(app, &host);
     let (Some(hits), Some((gx, gy))) = (app.hits(&host), app.surface_global(&host)) else { return Vec::new() };
     let mut out: Vec<Json> = Vec::new();
-    // A lane's or a session's buttons show twice on the start page (the lead and the register):
+    // A session's buttons show twice on the start page (the lead and the register):
     // one row per ref, the first (the lead's).
     let mut seen = std::collections::HashSet::new();
     let quick = palette::quick_entries(app);
@@ -1147,21 +1147,8 @@ pub fn rows(app: &App) -> Vec<Json> {
             Hit::AgentBtn(pid, b) => {
                 if let Some(s) = agent(*pid) {
                     let l = b.label();
-                    push(format!("panel:agent:{}:{}", s.name, l.to_lowercase()), format!("{l} ({})", s.name), "Agents", json!({}));
+                    push(format!("panel:agent:{}:{}", s.name, l.to_lowercase().replace(' ', "-")), format!("{l} ({})", s.name), "Agents", json!({}));
                 }
-            }
-            Hit::Lane(id) => {
-                if let Some(l) = app.core.lanes.list.iter().find(|l| l.id == *id) {
-                    push(format!("panel:lane:{id}"), format!("lane {}: {}", l.name(), l.task), "Agents", json!({ "phase": l.phase.label() }));
-                }
-            }
-            Hit::LaneMirror(id) => push(format!("panel:lane:{id}:mirror"), format!("mirror of lane {id}'s test monitor"), "Agents", json!({})),
-            Hit::LaneBtn(id, b) => {
-                // An option is named by its label (without the picked mark).
-                let lane = app.core.lanes.list.iter().find(|l| l.id == *id);
-                let l = lane.map_or_else(|| b.label().to_string(), |ln| crate::lanes::btn_label(ln, *b));
-                let r = l.trim_start_matches("✓ ").to_lowercase().replace(' ', "-");
-                push(format!("panel:lane:{id}:{r}"), format!("{l} (lane {id})"), "Agents", json!({}));
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::Mic => push(
@@ -1314,8 +1301,6 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::OvMin(a)) => crate::overview::click_min(app, a),
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
-        Some(Hit::LaneBtn(id, b)) => crate::lanes::press(app, id, b),
-        Some(Hit::LaneMirror(id)) => crate::lanes::mirror(app, id),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
