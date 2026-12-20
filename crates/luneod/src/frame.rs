@@ -192,6 +192,8 @@ struct MusicView {
 enum Dot {
     Waits,
     Works,
+    /// Done, a background job still runs: blinks green.
+    Bg,
     Done,
     Other,
 }
@@ -312,7 +314,8 @@ pub fn redraw(app: &mut App, role: &Role) {
 }
 
 fn refresh(app: &mut App) {
-    let waiting = app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou);
+    use crate::agents::Phase;
+    let waiting = app.core.agents.list.iter().any(|s| matches!(s.phase, Phase::NeedsYou | Phase::Background));
     sync_blink(app, waiting);
     for r in app.roles() {
         if matches!(r, Role::FrameList(_)) {
@@ -561,11 +564,12 @@ fn top_view(app: &App, output: &str) -> TopView {
             Phase::NeedsYou => Dot::Waits,
             Phase::Working => Dot::Works,
             Phase::Done => Dot::Done,
+            Phase::Background => Dot::Bg,
             Phase::Other => Dot::Other,
         })
         .collect();
     agents.sort_by_key(|d| *d as u8);
-    let dim = app.ui.frame.blink_off && agents.contains(&Dot::Waits);
+    let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
     TopView { time, date, chips, music, agents, dim, small }
 }
 
@@ -767,20 +771,17 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
             .map(|s| match s.phase {
                 crate::agents::Phase::NeedsYou => Dot::Waits,
                 crate::agents::Phase::Working => Dot::Works,
+                crate::agents::Phase::Background => Dot::Bg,
                 _ => Dot::Done,
             })
-            .min_by_key(|d| match d {
-                Dot::Waits => 0,
-                Dot::Works => 1,
-                _ => 2,
-            });
+            .min_by_key(|d| *d as u8);
         let (name, sub, icon) = identity(app, w);
         let key = crate::appinfo::notes::app_key(app, w.id);
         let n = crate::appinfo::notes::notes_of(app, &key);
         let notes = n.notes.iter().map(|n| (n.id, n.text.lines().next().unwrap_or_default().to_string())).collect();
         let list = n.list.map(|l| (l.title, l.items));
         let web = web.clone().filter(|v| v.win == w.id);
-        let dim = agent == Some(Dot::Waits) && app.ui.frame.blink_off;
+        let dim = agent.is_some_and(Dot::blinks) && app.ui.frame.blink_off;
         let pip = crate::pip::has(app, w.id);
         let pip_ok = crate::pip::can(w);
         out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, web, notes, list });
@@ -928,18 +929,28 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
 }
 
+impl Dot {
+    /// Waiting (red) and background-job (green) dots blink.
+    fn blinks(self) -> bool {
+        matches!(self, Dot::Waits | Dot::Bg)
+    }
+}
+
 /// An agent's dot colour (KC 2026-12-20): green idle / ready / finished, red working, red blinking
-/// when it asks the user (`dim`: the blink's dark phase).
+/// when it asks the user, green blinking when done with a background job still running (`dim`:
+/// the blink's dark phase).
 fn dot_colour(t: &Theme, d: Dot, dim: bool) -> Rgba {
     match d {
         Dot::Waits if dim => mix(t.warn, 0.25),
+        Dot::Bg if dim => mix(t.ok, 0.25),
+        Dot::Bg => t.ok,
         Dot::Waits | Dot::Works => t.warn,
         Dot::Done => t.ok,
         Dot::Other => t.faint,
     }
 }
 
-/// Blinks the waiting agents' dots while one waits; stops when none does.
+/// Blinks the dots of waiting agents and of those with a background job; stops when none is left.
 fn sync_blink(app: &mut App, waiting: bool) {
     if !waiting {
         if let Some(tk) = app.ui.frame.blink.take() {

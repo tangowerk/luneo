@@ -1936,6 +1936,7 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
             Phase::NeedsYou => format!("waiting for you for {}", ago(s.since)),
             Phase::Working => format!("working for {}", ago(s.since)),
             Phase::Done => format!("done for {}", ago(s.since)),
+            Phase::Background => format!("done for {}, a background job still runs", ago(s.since)),
             Phase::Other => "running".to_string(),
         };
         let step = match (&s.detail.activity, s.phase) {
@@ -1987,7 +1988,7 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
         e.glyph = Some(match s.phase {
             Phase::NeedsYou => "\u{f0026}",
             Phase::Working => "\u{f0954}",
-            Phase::Done => "\u{f012c}",
+            Phase::Done | Phase::Background => "\u{f012c}",
             Phase::Other => "\u{f0a7a}",
         });
         e.group = format!("Running · {}", list.len());

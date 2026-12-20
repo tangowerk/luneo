@@ -33,13 +33,22 @@ pub enum Phase {
     Working,
     NeedsYou,
     Done,
+    /// Its turn is over but a background job it started still runs (Claude Code `shell`): ready
+    /// for the next prompt like Done; the frame blinks its dot green (KC 2026-12-20).
+    Background,
     Other,
 }
 
 impl Phase {
+    /// Its turn is over: done, or done with a background job running.
+    pub fn ready(self) -> bool {
+        matches!(self, Phase::Done | Phase::Background)
+    }
+
     fn of(s: &str) -> Phase {
         match s {
-            "busy" | "shell" => Phase::Working,
+            "busy" => Phase::Working,
+            "shell" => Phase::Background,
             "waiting" => Phase::NeedsYou,
             "idle" => Phase::Done,
             _ => Phase::Other,
@@ -51,6 +60,7 @@ impl Phase {
             Phase::Working => "working",
             Phase::NeedsYou => "needs you",
             Phase::Done => "done",
+            Phase::Background => "done, a job runs",
             Phase::Other => "running",
         }
     }
@@ -539,7 +549,7 @@ pub fn scan(app: &mut App, notify: bool) {
     let rank = |p: Phase| match p {
         Phase::NeedsYou => 0,
         Phase::Working | Phase::Other => 1,
-        Phase::Done => 2,
+        Phase::Done | Phase::Background => 2,
     };
     list.sort_by(|a, b| rank(a.phase).cmp(&rank(b.phase)).then(b.since.cmp(&a.since)));
     let old: HashMap<i64, Phase> = app.core.agents.list.iter().map(|s| (s.pid, s.phase)).collect();
@@ -583,7 +593,9 @@ pub fn scan(app: &mut App, notify: bool) {
             changed = true;
             match s.phase {
                 Phase::NeedsYou if app.core.config.agents.toast_waiting => toast(app, s, "needs you"),
-                Phase::Done if before == Some(Phase::Working) && app.core.config.agents.toast_done => toast(app, s, "is done"),
+                Phase::Done | Phase::Background if before == Some(Phase::Working) && app.core.config.agents.toast_done => {
+                    toast(app, s, "is done")
+                }
                 // Working again: the old "needs you" / "done" is stale.
                 Phase::Working if app.core.items.get(&item_id(s.pid)).is_some() => {
                     app.core.items.remove(&item_id(s.pid));
@@ -999,7 +1011,7 @@ const CONTEXT_MAX: u64 = 200_000;
 /// Which sessions get a detailed card: every one that is not done (the list is sorted: needs
 /// you, working, done), done ones too while all of them fit into `h` together.
 fn detailed(phases: &[Phase], h: f32) -> Vec<bool> {
-    let active = phases.iter().filter(|p| **p != Phase::Done).count();
+    let active = phases.iter().filter(|p| !p.ready()).count();
     let done = phases.len() - active;
     let mut big_done = done;
     while big_done > 0 && (active + big_done) as f32 * (CARD + CARD_GAP) + (done - big_done) as f32 * ROW > h {
@@ -1009,7 +1021,7 @@ fn detailed(phases: &[Phase], h: f32) -> Vec<bool> {
     phases
         .iter()
         .map(|p| {
-            if *p != Phase::Done {
+            if !p.ready() {
                 return true;
             }
             seen += 1;
@@ -1100,7 +1112,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
         let col = match s.phase {
             Phase::NeedsYou => t.warn,
             Phase::Working => t.accent,
-            Phase::Done => Rgba(120, 190, 120, 255),
+            Phase::Done | Phase::Background => Rgba(120, 190, 120, 255),
             Phase::Other => t.muted,
         };
         let pad = if detailed { 12.0 } else { t.pad * 0.5 + 6.0 };
@@ -1199,6 +1211,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, list: &[Session], sel: Option
                     Phase::NeedsYou => ("waiting for your answer", t.warn),
                     Phase::Working => ("thinking …", t.muted),
                     Phase::Done => ("finished its turn", t.faint),
+                    Phase::Background => ("finished its turn · a background job still runs", t.faint),
                     Phase::Other => ("", t.faint),
                 };
                 let f = panel::fit(c, txt, sf, avail);
@@ -1343,7 +1356,7 @@ mod tests {
     #[test]
     fn phases() {
         assert_eq!(Phase::of("busy"), Phase::Working);
-        assert_eq!(Phase::of("shell"), Phase::Working);
+        assert_eq!(Phase::of("shell"), Phase::Background);
         assert_eq!(Phase::of("waiting"), Phase::NeedsYou);
         assert_eq!(Phase::of("idle"), Phase::Done);
         assert_eq!(Phase::of("new"), Phase::Other);

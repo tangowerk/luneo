@@ -149,7 +149,7 @@ fn sentence(app: &App, v: &View) -> String {
         [one] => s.push(format!("{} in {} has been at work for {}.", one.agent.label(), crate::agents::project_of(one), ago(one.since))),
         _ => s.push(format!("{} agents are at work.", working.len())),
     }
-    let done = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Done).count();
+    let done = app.core.agents.list.iter().filter(|a| a.phase.ready()).count();
     if done > 0 {
         s.push(if done == 1 { "One session is done.".into() } else { format!("{done} sessions are done.") });
     }

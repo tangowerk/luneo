@@ -58,6 +58,7 @@ fn phase(p: crate::agents::Phase) -> &'static str {
         Working => "working",
         NeedsYou => "needs_you",
         Done => "done",
+        Background => "background",
         Other => "other",
     }
 }
