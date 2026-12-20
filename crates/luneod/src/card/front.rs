@@ -1,8 +1,8 @@
-//! The start page as a front page (mockups/startpage-v2 variant 9, KC 2026-12-19): a masthead,
-//! the lead (what needs you, else the greeting with one sentence), the stage (every app as a
-//! picture with its place number), the register on the right (agents, notifications, music,
-//! System), the input at the bottom. While typing, the results take the lead's and the stage's
-//! room.
+//! The start page (B-208 step 1, mockups/startpage-chat): a masthead, a filmstrip of the apps
+//! (small pictures with their place numbers), then one centred column: the lead (what needs you,
+//! else the greeting with one sentence), the notifications, the input at the bottom. What the
+//! frame already shows is gone (agents: its dots and the Agents app; music; the status chips;
+//! power and the switches: its Power chip). While typing, the results take the column.
 //!
 //! The lead is the agent session that has waited longest for the user (B-189: luneo accompanies,
 //! it doesn't answer): what it wants, its last words, its terminal's picture and "Jump in". It
@@ -11,15 +11,19 @@
 
 use luneo_render::{Canvas, Font, Rgba};
 
-use super::{Geo, POWER, POWER_H, QUICK_W, View, block, card_box, chip_width, hits_extend, hover_overlay, paint_chip, quick_button, quick_chip, section};
+use super::{Geo, View, block, card_box, hits_extend, hover_overlay};
 use crate::app::App;
 use crate::overview::Target;
 use crate::palette::{self, Area, Palette};
 use crate::panel::{self, Hit, Hits};
 
-/// The register's width (narrow screens: less).
-const REG_W: f32 = 380.0;
-const REG_W_SMALL: f32 = 300.0;
+/// The centre column's widest (narrow screens: less).
+const COL_W: f32 = 980.0;
+const COL_W_SMALL: f32 = 900.0;
+/// A filmstrip picture's width (narrow screens: less) and its caption.
+const STRIP_W: f32 = 220.0;
+const STRIP_W_SMALL: f32 = 170.0;
+const STRIP_CAP: f32 = 30.0;
 /// The input line at the bottom and the hint line under it.
 const INPUT_H: f32 = 56.0;
 const HINT_H: f32 = 26.0;
@@ -129,20 +133,6 @@ fn thin(t: &crate::theme::Theme, size: f32) -> Font {
     Font { weight: 200, ..panel::ui(t, size, false) }
 }
 
-/// A section head: small capitals, a note on the right, a hairline under it. Returns the y under it.
-#[allow(clippy::too_many_arguments)]
-fn head(c: &mut Canvas, t: &crate::theme::Theme, x: f32, y: f32, w: f32, title: &str, note: &str, hot: bool) -> f32 {
-    let f = panel::num(t, t.fs_small, false);
-    let cy = y + 9.0;
-    c.text(x, cy, &title.to_uppercase(), f, if hot { t.accent } else { t.muted });
-    if !note.is_empty() {
-        let nw = c.measure(note, f);
-        c.text(x + w - nw, cy, note, f, t.faint);
-    }
-    c.rect(x, y + 22.0, w, 1.0, if hot { t.accent.with_alpha(0.6) } else { t.line });
-    y + 34.0
-}
-
 fn greeting() -> &'static str {
     let h: u32 = crate::saver::clock_text().0.split(':').next().and_then(|h| h.parse().ok()).unwrap_or(12);
     match h {
@@ -187,18 +177,16 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
     let mut hits = Hits::default();
     let small = g.w < 1500.0;
     let pad = if small { 24.0 } else { (g.w * 0.035).clamp(32.0, 110.0) };
-    let colgap = if small { 28.0 } else { (g.w * 0.03).clamp(32.0, 80.0) };
-    let rw = if small { REG_W_SMALL } else { REG_W };
     let (x0, x1) = (g.x + pad, g.x + g.w - pad);
-    let rx = x1 - rw;
-    let mw = rx - colgap - x0;
+    let cw = (x1 - x0).min(if small { COL_W_SMALL } else { COL_W });
+    let cx = g.x + ((g.w - cw) / 2.0).max(pad);
     let area = p.area;
     let mut waits = waiting(app);
     let dash = palette::dashboard(app, p);
     let lead = if dash { pick(app, &mut waits) } else { None };
     let running = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).count();
 
-    // Masthead: date, time, the counts; a hairline to the right edge.
+    // Masthead: date, the counts; a hairline to the right edge.
     let mf = panel::num(t, t.fs_small, false);
     let my = g.y + pad * 0.7 + 8.0;
     let date = crate::saver::clock_text().1.to_uppercase();
@@ -219,15 +207,14 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
         c.rect(mx + 20.0, my, x1 - mx - 20.0, 1.0, t.line);
     }
 
-    // Bottom: the input (an accent underline), the hint or note under it.
+    // Bottom of the column: the input (an accent underline), the hint or note under it.
     let hy = g.y + g.h - pad * 0.5 - HINT_H;
     let iy = hy - INPUT_H;
-    let iw = mw;
-    palette::paint_input_caret(c, t, p, x0 - 8.0, iy, iw + 8.0, INPUT_H, crate::dictate::mic(app), !p.still);
-    c.rect(x0, iy + INPUT_H - 2.0, iw, 1.5, if area == Area::Main && !p.still { t.accent } else { t.line_strong });
-    hits.push(x0, iy, iw, INPUT_H, Hit::Search);
+    palette::paint_input_caret(c, t, p, cx - 8.0, iy, cw + 8.0, INPUT_H, crate::dictate::mic(app), !p.still);
+    c.rect(cx, iy + INPUT_H - 2.0, cw, 1.5, if area == Area::Main && !p.still { t.accent } else { t.line_strong });
+    hits.push(cx, iy, cw, INPUT_H, Hit::Search);
     if crate::dictate::mic(app).is_some() {
-        hits.push(x0 + iw - palette::MIC_W, iy + 4.0, palette::MIC_W, INPUT_H - 8.0, Hit::Mic);
+        hits.push(cx + cw - palette::MIC_W, iy + 4.0, palette::MIC_W, INPUT_H - 8.0, Hit::Mic);
     }
     let (mut hint, note, _) = palette::footer(p, ai, area);
     if area == Area::Ws && app.ui.ov.armed.is_some() {
@@ -238,37 +225,28 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
         None => (hint, t.faint),
     };
-    let s = panel::fit(c, &s, ff, iw);
-    c.text(x0, hy + HINT_H / 2.0 + 2.0, &s, ff, col);
+    let s = panel::fit(c, &s, ff, cw);
+    c.text(cx, hy + HINT_H / 2.0 + 2.0, &s, ff, col);
 
     let top = my + 30.0;
-
-    // The main column: the lead and the stage, or the results while typing.
     let bottom = iy - 24.0;
     if !dash {
-        block(c, t, x0, top, mw, bottom - top);
-        palette::paint_main(c, t, p, ai, x0, top, mw, bottom - top, &mut hits);
+        // Typing: the results take the column.
+        block(c, t, cx, top, cw, bottom - top);
+        palette::paint_main(c, t, p, ai, cx, top, cw, bottom - top, &mut hits);
     } else {
         let wsel = if area == Area::Ws { app.ui.ov.sel.as_ref() } else { None };
+        let mut y = strip(c, t, app, wsel, x0, top, x1 - x0, small, &mut hits) + 36.0;
         match &lead {
             Some(l) => {
-                let lh = ((bottom - top) * 0.52).round();
-                paint_lead(c, t, app, l, waits.first(), x0, top, mw, lh, small, &mut hits);
-                let sy = top + lh + 26.0;
-                let note = if small { "Super 1–9" } else { "Super 1–9 · Tab dual" };
-                let ty = head(c, t, x0, sy, mw, "Under way & open", note, false);
-                stage(c, t, app, wsel, x0, ty, mw, bottom - ty, false, small, &mut hits);
+                let lh = ((bottom - y) * 0.62).min(460.0).round();
+                paint_lead(c, t, app, l, waits.first(), cx, y, cw, lh, small, &mut hits);
+                y += lh + 20.0;
             }
-            None => {
-                let ty = calm(c, t, app, v, x0, top, mw, small);
-                let note = format!("{} apps · Super 1–9", app.ui.ov.ov.run.len());
-                let ty = head(c, t, x0, ty + 18.0, mw, "On stage", &note, false);
-                stage(c, t, app, wsel, x0, ty, mw, bottom - ty, true, small, &mut hits);
-            }
+            None => y = calm(c, t, app, v, cx, y, cw, small) + 28.0,
         }
+        notifications(c, t, app, v, p, cx, y, cw, bottom - y, &mut hits);
     }
-    // The register: agents, notifications, music, System (at the bottom).
-    register(c, t, app, v, p, rx, top, rw, iy + INPUT_H - top, &mut hits);
     hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);
     panel::leave(c);
@@ -278,13 +256,13 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
 /// The greeting and the sentence; returns the y under them.
 #[allow(clippy::too_many_arguments)]
 fn calm(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, x: f32, y: f32, w: f32, small: bool) -> f32 {
-    let size = if small { 52.0 } else { (w * 0.045).clamp(56.0, 116.0) };
+    let size = if small { 48.0 } else { (w * 0.06).clamp(52.0, 72.0) };
     let hf = thin(t, size);
     let hello = greeting();
     let gw = c.text(x, y + size * 0.62, hello, hf, t.text);
     let dot = Font { weight: 300, ..hf };
     c.text(x + gw, y + size * 0.62, ".", dot, t.accent);
-    let pf = light(t, if small { 18.0 } else { (w * 0.0115).clamp(19.0, 28.0) });
+    let pf = light(t, if small { 18.0 } else { 21.0 });
     let line_h = pf.size * 1.5;
     let text = sentence(app, v);
     // Wide: the sentence beside the greeting; else under it.
@@ -417,215 +395,72 @@ fn paint_lead(c: &mut Canvas, t: &crate::theme::Theme, app: &App, l: &Lead, next
     c.text(ix, cy, &s, sf, t.muted);
 }
 
-/// The stage: every app as a picture with its place number under it. Calm: the first (the app
-/// used last) large over two rows; else one row. Returns nothing (fills its room).
+/// The filmstrip: every app as a small picture with its place number and name, in one row; what
+/// doesn't fit is "+ n more". Returns the y under it.
 #[allow(clippy::too_many_arguments)]
-fn stage(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target>, x: f32, y: f32, w: f32, h: f32, calm: bool, small: bool, hits: &mut Hits) {
+fn strip(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target>, x: f32, y: f32, w: f32, small: bool, hits: &mut Hits) -> f32 {
     let run = &app.ui.ov.ov.run;
     if run.is_empty() {
-        let f = light(t, t.fs_body + 4.0);
-        c.text(x, y + 24.0, "Nothing runs. Type below to start something.", f, t.faint);
-        return;
+        let f = light(t, t.fs_body + 3.0);
+        c.text(x, y + 14.0, "Nothing runs. Type below to start something.", f, t.faint);
+        return y + 28.0;
     }
-    let max_cols = if small { 3 } else { ((w + TILE_GAP) / (300.0 + TILE_GAP)).floor().clamp(3.0, 6.0) as usize };
-    // Few apps on a calm page: fewer, larger pictures.
-    let cols = if calm { run.len().clamp(2, max_cols) } else { run.len().clamp(3, max_cols) };
-    // Cells: (x, y, w, h) per shown app.
-    let mut cells: Vec<(f32, f32, f32, f32)> = Vec::new();
-    let rows_fit = if calm { if h > 2.0 * (CAPTION_H + 110.0) { 2 } else { 1 } } else { 1 };
-    if calm && rows_fit == 2 && run.len() > 2 {
-        // The big one: two small columns wide... one and a half; the rest in a grid of two rows.
-        let rest_cols = (run.len() - 1).div_ceil(2).clamp(1, max_cols - 1);
-        let unit = (w - rest_cols as f32 * TILE_GAP) / (rest_cols as f32 + 1.6);
-        let bw = (unit * 1.6).floor();
-        let ch = ((h - TILE_GAP) / 2.0).floor();
-        cells.push((x, y, bw, h));
-        for i in 0..rest_cols * 2 {
-            let (col, row) = (i % rest_cols, i / rest_cols);
-            cells.push((x + bw + TILE_GAP + col as f32 * (unit + TILE_GAP), y + row as f32 * (ch + TILE_GAP), unit.floor(), ch));
-        }
-    } else {
-        let cw = ((w - (cols - 1) as f32 * TILE_GAP) / cols as f32).floor();
-        let ch = (cw * 0.62 + CAPTION_H).min(h);
-        let rows = if calm { rows_fit } else { 1 };
-        for i in 0..cols * rows {
-            let (col, row) = (i % cols, i / cols);
-            cells.push((x + col as f32 * (cw + TILE_GAP), y + row as f32 * (ch + TILE_GAP), cw, ch));
-        }
-    }
-    let more = run.len().saturating_sub(cells.len());
-    let shown = if more > 0 { cells.len() - 1 } else { run.len() };
-    let numf = |s: f32| thin(t, s);
-    let nf = panel::ui(t, t.fs_body + 1.0, false);
+    let tw = if small { STRIP_W_SMALL } else { STRIP_W };
+    let ph = (tw * 0.56).round();
+    let fit = ((w + TILE_GAP) / (tw + TILE_GAP)).floor().max(1.0) as usize;
+    let shown = if run.len() > fit { fit - 1 } else { run.len() };
+    let nf = panel::ui(t, t.fs_body, false);
+    let pf = thin(t, 20.0);
     let sf = panel::ui(t, t.fs_small, false);
     for (i, r) in run.iter().take(shown).enumerate() {
-        let (cx, cy, cw, ch) = cells[i];
-        let ph = ch - CAPTION_H;
-        if ph < 40.0 {
-            continue;
-        }
+        let cx = x + i as f32 * (tw + TILE_GAP);
         let target = if r.monitor.is_empty() { Target::Min(r.address.clone()) } else { Target::Win(r.address.clone()) };
         let is_sel = sel == Some(&target);
         let rad = 6.0;
-        c.rrect(cx, cy, cw, ph, rad, t.surface_hi);
-        if !r.snap.is_some_and(|k| c.image(cx, cy, cw, ph, rad, k)) {
-            let gs = (ph * 0.3).clamp(24.0, 72.0);
-            crate::frame::tile(app, c, t, cx + (cw - gs) / 2.0, cy + (ph - gs) / 2.0, gs, r.glyph.as_deref(), &r.name);
+        c.rrect(cx, y, tw, ph, rad, t.surface_hi);
+        if !r.snap.is_some_and(|k| c.image(cx, y, tw, ph, rad, k)) {
+            let gs = (ph * 0.36).clamp(20.0, 48.0);
+            crate::frame::tile(app, c, t, cx + (tw - gs) / 2.0, y + (ph - gs) / 2.0, gs, r.glyph.as_deref(), &r.name);
         }
-        let edge = if is_sel { t.accent } else if r.focused { t.line_strong } else { t.line };
-        c.border(cx, cy, cw, ph, rad, if is_sel { 2.0 } else { 1.0 }, edge);
-        // Caption: the place large and thin, the name, what it shows; where on the right.
-        let my = cy + ph + CAPTION_H / 2.0 + 4.0;
-        let big = cw > 600.0;
-        let place = if r.place <= 9 { format!("{:02}", r.place) } else { String::new() };
-        let pf = numf(if big { 46.0 } else { 34.0 });
-        let mut tx = cx + 4.0;
-        if !place.is_empty() {
-            tx += c.text(tx, my - 2.0, &place, pf, if is_sel { t.accent } else { t.text }) + 12.0;
+        let needs = app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou && s.window.as_deref() == Some(r.address.as_str()));
+        let edge = if is_sel { t.accent } else if needs { t.warn } else if r.focused { t.line_strong } else { t.line };
+        c.border(cx, y, tw, ph, rad, if is_sel { 2.0 } else { 1.0 }, edge);
+        let my = y + ph + STRIP_CAP / 2.0 + 2.0;
+        let mut tx = cx + 2.0;
+        if r.place <= 9 {
+            tx += c.text(tx, my - 1.0, &r.place.to_string(), pf, if is_sel { t.accent } else { t.muted }) + 8.0;
         }
-        let (wh, wc) = if r.monitor.is_empty() { ("hidden".to_string(), t.faint) } else { (r.monitor.clone(), t.accent) };
-        let ww = c.measure(&wh, sf);
-        c.text(cx + cw - ww - 4.0, my + 3.0, &wh, sf, wc);
-        let room = cx + cw - ww - 16.0 - tx;
-        let name = panel::fit(c, &r.name, nf, room);
-        let nw = c.text(tx, my + 3.0, &name, nf, t.text);
-        if room - nw > 40.0 && !r.sub.is_empty() {
-            let sub = panel::fit(c, &r.sub, sf, room - nw - 8.0);
-            c.text(tx + nw + 8.0, my + 4.0, &sub, sf, t.muted);
-        }
-        hits.push(cx, cy, cw, ch, if r.monitor.is_empty() { Hit::OvMin(r.address.clone()) } else { Hit::OvWin(r.address.clone()) });
+        let name = panel::fit(c, &r.name, nf, cx + tw - tx);
+        c.text(tx, my, &name, nf, t.text);
+        hits.push(cx, y, tw, ph + STRIP_CAP, if r.monitor.is_empty() { Hit::OvMin(r.address.clone()) } else { Hit::OvWin(r.address.clone()) });
     }
-    if more > 0 {
-        let (cx, cy, cw, ch) = cells[shown];
-        let ph = ch - CAPTION_H;
-        c.border(cx, cy, cw, ph, 6.0, 1.0, t.line);
+    if shown < run.len() {
+        let cx = x + shown as f32 * (tw + TILE_GAP);
+        c.border(cx, y, tw, ph, 6.0, 1.0, t.line);
         let s = format!("+ {} more · type to find", run.len() - shown);
+        let s = panel::fit(c, &s, sf, tw - 12.0);
         let w2 = c.measure(&s, sf);
-        c.text(cx + (cw - w2) / 2.0, cy + ph / 2.0, &s, sf, t.muted);
+        c.text(cx + (tw - w2) / 2.0, y + ph / 2.0, &s, sf, t.muted);
     }
+    y + ph + STRIP_CAP
 }
 
-/// The register: agent sessions, notifications, music; System at the bottom.
+/// The notifications under the lead: as high as they need, at most the room left.
 #[allow(clippy::too_many_arguments)]
-fn register(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, p: &Palette, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
-    let area = p.area;
-    let gap = 18.0;
-    let bottom = y + h;
-    // System at the bottom: lay the chips out first to know its height.
-    let inner = w - 2.0 * t.pad;
-    let mut place: Vec<(f32, f32, f32, usize, Option<super::Chip>)> = Vec::new();
-    let (mut qx, mut qy) = (0.0f32, 0.0f32);
-    for (i, e) in v.quick.iter().enumerate() {
-        let chip = palette::quick_opens(e).then(|| quick_chip(app, e)).flatten();
-        let cw = match &chip {
-            Some(ch) => chip_width(c, t, ch).min(inner),
-            None => QUICK_W,
-        };
-        if qx + cw > inner && qx > 0.0 {
-            qx = 0.0;
-            qy += QUICK_W + 6.0;
-        }
-        place.push((qx, qy, cw, i, chip));
-        qx += cw + 6.0;
+fn notifications(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, p: &Palette, x: f32, y: f32, w: f32, room: f32, hits: &mut Hits) {
+    let items = crate::ui::feed(app);
+    if items.is_empty() || room < 90.0 {
+        app.ui.feed_rect.set([0.0; 4]);
+        return;
     }
-    // The battery as a chip after the switches (not a button).
-    let battery = v.sys.as_ref().and_then(|s| s.battery.as_ref()).map(|b| super::Chip {
-        glyph: panel::battery_icon(b.percent, b.charging),
-        text: format!("{} %", b.percent),
-        off: false,
-        bad: !b.plugged && b.percent <= 15,
-        badge: false,
-    });
-    let bat_at = battery.as_ref().map(|ch| {
-        let cw = chip_width(c, t, ch);
-        if qx + cw > inner && qx > 0.0 {
-            qx = 0.0;
-            qy += QUICK_W + 6.0;
-        }
-        (qx, qy, cw)
-    });
-    let sys_h = t.pad + 26.0 + qy + QUICK_W + 10.0 + POWER_H + t.pad;
-    let sy = bottom - sys_h;
-    {
-        let mark = c.mark();
-        let ty = section(c, t, x, sy, "System", None);
-        let x0 = x + t.pad;
-        for (qx, qy, cw, i, chip) in &place {
-            let sel = area == Area::Left && p.left_sel == *i;
-            match chip {
-                Some(ch) => paint_chip(c, t, ch, x0 + qx, ty + 2.0 + qy, *cw, sel),
-                None => quick_button(c, t, &v.quick[*i], x0 + qx, ty + 2.0 + qy, sel),
-            }
-            hits.push(x0 + qx, ty + 2.0 + qy, *cw, QUICK_W, Hit::Quick(*i));
-        }
-        if let (Some(ch), Some((qx, qy, cw))) = (&battery, bat_at) {
-            paint_chip(c, t, ch, x0 + qx, ty + 2.0 + qy, cw, false);
-        }
-        let py = ty + 2.0 + qy + QUICK_W + 10.0;
-        let pw = ((inner - 3.0 * 6.0) / 4.0).floor();
-        let ifn = panel::icon(16.0);
-        let lf = panel::ui(t, t.fs_small, false);
-        for (k, (icon, label, call)) in POWER.iter().enumerate() {
-            let bx = x0 + k as f32 * (pw + 6.0);
-            let r = (t.radius * 0.6).min(10.0);
-            c.rrect(bx, py, pw, POWER_H, r, t.surface_2);
-            c.border(bx, py, pw, POWER_H, r, t.border.max(1.0), t.line);
-            let iw = c.measure(icon, ifn);
-            c.text(bx + (pw - iw) / 2.0, py + 17.0, icon, ifn, t.text);
-            let l = panel::fit(c, label, lf, pw - 6.0);
-            let lw = c.measure(&l, lf);
-            c.text(bx + (pw - lw) / 2.0, py + POWER_H - 14.0, &l, lf, t.muted);
-            hits.push(bx, py, pw, POWER_H, Hit::Power(call));
-        }
-        c.under(mark, |c| block(c, t, x, sy, w, sys_h));
-    }
-    let mut cy = y;
-    let room_end = sy - gap;
-    // Agents: the sessions, at most 45 % of the register.
-    let agents = &app.core.agents.list;
-    if !agents.is_empty() {
-        let max_h = ((room_end - cy) * 0.45).max(120.0).min(room_end - cy);
-        let sel_a = if area == Area::Right { app.ui.agent_sel } else { None };
-        let ty0 = cy + t.pad + 18.0;
-        let ah = (cy + max_h - ty0 - t.pad * 0.5).max(0.0);
-        let (first, rows) = crate::agents::visible(app, agents, sel_a, ah);
-        let rows_h: f32 = if agents.is_empty() { 0.0 } else { ah.min(rows.len() as f32 * 64.0 + 8.0) };
-        let total = (ty0 - cy) + rows_h + t.pad * 0.5;
-        let total = total.min(max_h);
-        block(c, t, x, cy, w, total);
-        let (above, below) = (first, agents.len() - first - rows.len());
-        let mut cnt = format!("{} session{}", agents.len(), if agents.len() == 1 { "" } else { "s" });
-        if above + below > 0 {
-            cnt.push_str(" · scroll");
-        }
-        let ty = section(c, t, x, cy, "Agents", Some(&cnt));
-        app.ui.agent_rect.set([x, cy, w, total]);
-        crate::agents::paint(app, c, t, agents, sel_a, &rows, x, ty, w, hits);
-        cy += total + gap;
-    }
-    // Music.
-    if let Some(m) = &v.ru.media {
-        // media_row's height: the 40 px cover and the padding.
-        if cy + 40.0 + 2.0 * t.pad + 60.0 <= room_end {
-            let mark = c.mark();
-            let mut mh = Hits::default();
-            let mh_h = panel::media_row(c, t, m, x, cy, w, &mut mh);
-            c.under(mark, |c| block(c, t, x, cy, w, mh_h));
-            hits_extend(hits, mh);
-            cy += mh_h + gap;
-        }
-    }
-    // Notifications: the rest.
-    let feed_h = (room_end - cy).max(0.0);
-    if feed_h > 60.0 {
-        block(c, t, x, cy, w, feed_h);
-        let items = crate::ui::feed(app);
-        let sel = if area == Area::Right && app.ui.agent_sel.is_none() { v.sel } else { None };
-        let mut fhits = Hits::default();
-        panel::paint_feed(c, t, &items, sel, x, cy, w, feed_h, &v.ru, &app.ui.feed, &mut fhits);
-        hits_extend(hits, fhits);
-        app.ui.feed_rect.set([x, cy, w, feed_h]);
-    }
+    let want = 52.0 + items.len() as f32 * 60.0;
+    let h = want.min(room);
+    block(c, t, x, y, w, h);
+    let sel = if p.area == Area::Right { v.sel } else { None };
+    let mut fhits = Hits::default();
+    panel::paint_feed(c, t, &items, sel, x, y, w, h, &v.ru, &app.ui.feed, &mut fhits);
+    hits_extend(hits, fhits);
+    app.ui.feed_rect.set([x, y, w, h]);
 }
 
 #[cfg(test)]

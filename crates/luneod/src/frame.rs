@@ -421,7 +421,7 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     if v.small {
         // Two fixed rows on a narrow column (KC): levels (audio, battery, a download) on top,
         // connections and notifications below; each row split evenly.
-        let first = |k: &str| matches!(k, "audio" | "battery" | "download");
+        let first = |k: &str| matches!(k, "audio" | "battery" | "download" | "menu");
         rows = [true, false]
             .iter()
             .map(|&top| {
@@ -527,6 +527,9 @@ fn top_view(app: &App, output: &str) -> TopView {
     if n > 0 {
         chips.push(chip("notify", I_BELL, n.to_string(), false, false));
     }
+    // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
+    // the System menu (B-208: the start page has no System box any more).
+    chips.push(chip("menu", "\u{f011}", "Power".into(), false, false));
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover });
     use crate::agents::Phase;
     let mut agents: Vec<Dot> = app

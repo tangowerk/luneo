@@ -43,8 +43,6 @@ const CARD_W: f32 = 760.0;
 const CARD_H: f32 = 540.0;
 /// Space kept free around the card on each side of a small output.
 const CARD_MARGIN: f32 = 8.0;
-/// Quick setting icon button in the status line.
-const QUICK_W: f32 = 34.0;
 const SEARCH_H: f32 = 56.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
@@ -142,9 +140,10 @@ pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
     Geo { x: side, y: top, w, h, below, start: false, page: false }
 }
 
-/// Pickers that type into the focused app stay a small card over it (B-199 2c: popups).
+/// Pickers that type into the focused app stay a small card over it (B-199 2c: popups); the System
+/// menu too (B-208: the frame's Power chip, the start page has no System box any more).
 fn picker(mode: palette::Mode) -> bool {
-    matches!(mode, palette::Mode::Emoji | palette::Mode::Clipboard | palette::Mode::Folder)
+    matches!(mode, palette::Mode::Emoji | palette::Mode::Clipboard | palette::Mode::Folder | palette::Mode::Menu)
 }
 
 /// Whether the panel opening on `output` is the start page: luneo's frame is there and the
@@ -795,8 +794,6 @@ fn frame(app: &mut App) {
 
 /// Everything the card shows besides the palette state (copied for painting).
 pub struct View {
-    sys: Option<crate::sysbus::SysState>,
-    quick: Vec<palette::Entry>,
     ru: RowUi,
     sel: Option<usize>,
 }
@@ -804,8 +801,6 @@ pub struct View {
 impl View {
     fn of(app: &App) -> View {
         View {
-            sys: app.core.sysbus.as_ref().map(|s| s.state.clone()),
-            quick: palette::quick_entries(app),
             ru: ui::row_ui(app),
             sel: app.ui.sel,
         }
@@ -819,17 +814,6 @@ fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
         c.rrect(x, y, w, h, r, t.surface_2);
     }
     c.border(x, y, w, h, r, t.border.max(1.0), t.line);
-}
-
-/// Section title at the top of a block; returns the y below it.
-fn section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &str, count: Option<&str>) -> f32 {
-    let lf = panel::ui(t, t.fs_label, false);
-    let cy = y + t.pad + 6.0;
-    let tw = c.text(x + t.pad, cy, &panel::label(t, title), lf, t.muted);
-    if let Some(n) = count {
-        c.text(x + t.pad + tw + 8.0, cy, n, panel::num(t, t.fs_label, false), t.faint);
-    }
-    cy + 12.0
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -895,16 +879,6 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     // The picker card (emoji, clipboard, folder; B-199 2c makes them popups): search, list, footer.
     paint_page_list(c, t, g, p, app, start, ai.as_ref())
 }
-
-/// Start page sizes (B-199 step 2, mockups/b199-views "Startseite").
-const POWER_H: f32 = 52.0;
-/// The System box's power buttons: icon, label, action.
-const POWER: [(&str, &str, &str); 4] = [
-    ("\u{f033e}", "Lock", "lock"),
-    ("\u{f0343}", "Log out", "system.logout"),
-    ("\u{f0709}", "Restart", "system.reboot"),
-    ("\u{f0425}", "Shut down", "system.shutdown"),
-];
 
 /// A luneo app with a list (Audio, Network, Bluetooth, Music, Themes, Keys): the
 /// search on top, the list below, the footer.
@@ -1000,97 +974,6 @@ fn hits_extend(into: &mut Hits, from: Hits) {
     for (r, h) in from.into_vec() {
         into.push(r[0], r[1], r[2], r[3], h);
     }
-}
-
-/// A quick setting as an icon button (status line); its name shows in the footer when selected.
-/// Same shape as the chips beside it: "on" shows as an accent icon and edge (KC 2026-12-11: the
-/// filled squares looked restless).
-fn quick_button(c: &mut Canvas, t: &Theme, e: &palette::Entry, x: f32, y: f32, sel: bool) {
-    let on = e.on;
-    let r = t.radius.min(6.0);
-    let (bg, fg, line) = if on { (t.surface, t.accent, t.accent) } else { (t.surface, t.muted, t.line_strong) };
-    c.rrect(x, y, QUICK_W, QUICK_W, r, bg);
-    c.border(x, y, QUICK_W, QUICK_W, r, t.border.max(1.0), line);
-    if sel {
-        c.border(x - 3.0, y - 3.0, QUICK_W + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
-    }
-    let g = palette::entry_glyph(e);
-    let gf = panel::icon(16.0);
-    let gw = c.measure(g, gf);
-    c.text(x + (QUICK_W - gw) / 2.0, y + QUICK_W / 2.0, g, gf, fg);
-}
-
-/// A chip of the status line: what it shows.
-pub(super) struct Chip {
-    glyph: String,
-    text: String,
-    /// Switched off (muted, Bluetooth off): icon and text recede.
-    off: bool,
-    /// Something wrong (offline): warning colour.
-    bad: bool,
-    /// A small shield after the icon (VPN up).
-    badge: bool,
-}
-
-/// The chip of a quick entry that opens a view.
-fn quick_chip(app: &App, e: &palette::Entry) -> Option<Chip> {
-    match e.key.as_str() {
-        "menu:audio" => {
-            let l = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output))?;
-            Some(if l.muted {
-                Chip { glyph: "\u{f0581}".into(), text: "muted".into(), off: true, bad: false, badge: false }
-            } else {
-                Chip { glyph: "\u{f057e}".into(), text: format!("{} %", l.percent), off: false, bad: false, badge: false }
-            })
-        }
-        "menu:network" => {
-            let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
-            let (glyph, text, bad, vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
-            Some(Chip { glyph: glyph.into(), text, off: false, bad, badge: vpn })
-        }
-        "menu:bluetooth" => {
-            let b = app.core.bluetooth.as_ref()?;
-            let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
-            let dev = b.devices.iter().find(|d| d.connected).map(|d| d.name.clone());
-            Some(match (powered, dev) {
-                (true, Some(d)) => Chip { glyph: "\u{f00b1}".into(), text: d, off: false, bad: false, badge: false },
-                (true, None) => Chip { glyph: "\u{f00af}".into(), text: "on".into(), off: false, bad: false, badge: false },
-                (false, _) => Chip { glyph: "\u{f00b2}".into(), text: "off".into(), off: true, bad: false, badge: false },
-            })
-        }
-        _ => None,
-    }
-}
-
-const CHIP_TEXT_MAX: f32 = 130.0;
-
-fn chip_width(c: &mut Canvas, t: &Theme, ch: &Chip) -> f32 {
-    let tf = panel::ui(t, t.fs_small, false);
-    let text = panel::fit(c, &ch.text, tf, CHIP_TEXT_MAX);
-    let badge = if ch.badge { c.measure(panel::VPN_GLYPH, panel::icon(14.0)) + 3.0 } else { 0.0 };
-    9.0 + c.measure(&ch.glyph, panel::icon(16.0)) + badge + 7.0 + c.measure(&text, tf) + 11.0
-}
-
-fn paint_chip(c: &mut Canvas, t: &Theme, ch: &Chip, x: f32, y: f32, w: f32, sel: bool) {
-    let r = t.radius.min(6.0);
-    let line = if ch.bad { t.warn } else { t.line_strong };
-    c.rrect(x, y, w, QUICK_W, r, t.surface);
-    c.border(x, y, w, QUICK_W, r, t.border.max(1.0), line);
-    if sel {
-        c.border(x - 3.0, y - 3.0, w + 6.0, QUICK_W + 6.0, r + 2.0, 2.0, t.accent);
-    }
-    let cy = y + QUICK_W / 2.0;
-    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else { (t.accent, t.text) };
-    let mut tx = x + 9.0;
-    tx += c.text(tx, cy, &ch.glyph, panel::icon(16.0), gcol);
-    if ch.badge {
-        tx += 3.0;
-        tx += c.text(tx, cy, panel::VPN_GLYPH, panel::icon(14.0), t.accent);
-    }
-    tx += 7.0;
-    let tf = panel::ui(t, t.fs_small, false);
-    let text = panel::fit(c, &ch.text, tf, CHIP_TEXT_MAX);
-    c.text(tx, cy, &text, tf, tcol);
 }
 
 #[allow(dead_code)]
@@ -1632,14 +1515,9 @@ fn feed_follow(app: &mut App) {
 /// Selects the first feed row (none: stays on the empty feed).
 /// Selects the top of the right column: the first agent session, else the first feed row.
 pub fn first_feed(app: &mut App) {
-    if app.core.agents.list.is_empty() {
-        app.ui.agent_sel = None;
-        app.ui.sel = (ui::feed_len(app) > 0).then_some(0);
-    } else {
-        app.ui.agent_sel = Some(0);
-        app.ui.agent_btn = 0;
-        app.ui.sel = None;
-    }
+    // The start page shows no agents column any more (B-208: the frame's dots and the Agents app).
+    app.ui.agent_sel = None;
+    app.ui.sel = (ui::feed_len(app) > 0).then_some(0);
 }
 
 /// Keys on the agents column. Tab / Shift+Tab move between the card's buttons, Enter presses
@@ -1753,15 +1631,7 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     set(app, Area::Ws);
                     app.ui.ov.sel = first_tile(app);
                 }
-                Keysym::Up if app.ui.sel.is_none_or(|s| s == 0) && !app.core.agents.list.is_empty() => {
-                    app.ui.sel = None;
-                    app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
-                }
                 Keysym::Down if app.ui.sel.is_some_and(|s| s + 1 < n) => app.ui.sel = app.ui.sel.map(|s| s + 1),
-                Keysym::Down if nq > 0 => {
-                    set(app, Area::Left);
-                    app.ui.sel = None;
-                }
                 Keysym::Down => {}
                 Keysym::Up if app.ui.sel.is_some_and(|s| s > 0) => app.ui.sel = app.ui.sel.map(|s| s - 1),
                 Keysym::Up => {}

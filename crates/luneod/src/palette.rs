@@ -2677,7 +2677,7 @@ fn select_current(app: &mut App) {
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     crate::capture::portal::palette_closed(app);
     let output = output.or_else(|| app.output.clone());
-    // B-199 2b: pages are luneo apps of their own; the system menu is the start page's System box.
+    // B-199 2b: pages are luneo apps of their own; the System menu is a popup (B-208).
     if crate::pages::is_page(mode) {
         return crate::pages::open(app, mode, output);
     }
@@ -2687,7 +2687,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         let _ = app.handle().insert_idle(move |app| open_mode(app, output, mode));
         return;
     }
-    let mode = if mode == Mode::Menu { Mode::All } else { mode };
     if let Some(p) = app.ui.pal.open.as_ref() {
         if p.output == output {
             if p.mode != mode {
