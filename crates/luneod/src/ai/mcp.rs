@@ -716,21 +716,18 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     // screenshot) sees it (Take 9 #74).
     if let Ok(r) = &r
         && !r.dry_run
-        && !actions::stands(app, &info_name, &r.state)
     {
-        let (name, state, effect) = (info_name.clone(), r.state.clone(), r.effect.clone());
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(800);
-        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(20));
-        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
-            let done = actions::stands(app, &name, &state);
-            if !done && std::time::Instant::now() < until {
-                return calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(20));
-            }
-            let text = if done { effect.clone() } else { format!("{effect} (asked; luneo-wm doesn't show it yet after 0.8 s)") };
-            crate::ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": false })));
-            calloop::timer::TimeoutAction::Drop
-        });
-        if ok.is_ok() {
+        let effect = r.effect.clone();
+        let waits = crate::settle::wait(
+            app,
+            &info_name,
+            &r.state,
+            Box::new(move |app: &mut App, done| {
+                let text = if done { effect } else { format!("{effect} (asked; luneo-wm doesn't show it yet after 0.8 s)") };
+                crate::ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": false })));
+            }),
+        );
+        if waits {
             return None;
         }
     }

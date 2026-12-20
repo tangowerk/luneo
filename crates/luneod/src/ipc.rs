@@ -423,25 +423,22 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     // `luneo app swap` right after `app dual on` found no dual view yet).
     if let (Some(name), Ok(v)) = (run, &r)
         && v["dry_run"].as_bool() != Some(true)
-        && !crate::actions::stands(app, &name, &v["state"])
     {
-        let (state, v) = (v["state"].clone(), v.clone());
-        let until = std::time::Instant::now() + std::time::Duration::from_millis(800);
-        let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(20));
-        let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
-            let done = crate::actions::stands(app, &name, &state);
-            if !done && std::time::Instant::now() < until {
-                return calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(20));
-            }
-            let mut v = v.clone();
-            if !done {
-                eprintln!("luneod: {name}: luneo-wm doesn't show it after 0.8 s");
-                v["effect"] = format!("{} (asked; luneo-wm doesn't show it yet after 0.8 s)", v["effect"].as_str().unwrap_or_default()).into();
-            }
-            reply(app, client, id, Ok(v));
-            calloop::timer::TimeoutAction::Drop
-        });
-        if ok.is_ok() {
+        let (state, v2, label) = (v["state"].clone(), v.clone(), name.clone());
+        let waits = crate::settle::wait(
+            app,
+            &label,
+            &state,
+            Box::new(move |app: &mut App, done| {
+                let mut v = v2;
+                if !done {
+                    eprintln!("luneod: {name}: luneo-wm doesn't show it after 0.8 s");
+                    v["effect"] = format!("{} (asked; luneo-wm doesn't show it yet after 0.8 s)", v["effect"].as_str().unwrap_or_default()).into();
+                }
+                reply(app, client, id, Ok(v));
+            }),
+        );
+        if waits {
             return None;
         }
     }

@@ -11,6 +11,7 @@ pub mod audit;
 pub mod apps;
 pub mod binds;
 pub mod apptheme;
+pub mod settle;
 pub mod setup;
 pub mod setup_desktop;
 pub mod setup_idle;
