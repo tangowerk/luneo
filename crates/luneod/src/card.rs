@@ -677,9 +677,14 @@ pub fn refresh(app: &mut App) -> bool {
     if crate::pages::hosting(app).is_some() {
         return paint_page(app);
     }
+    let t0 = std::time::Instant::now();
     let drew = matches!(app.ui.card.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0);
+    let t1 = std::time::Instant::now();
     // What changed may show on an open luneo app too (levels, devices, messages).
     crate::pages::refresh_all(app);
+    if crate::audit::on() {
+        eprintln!("luneod: audit refresh paint {:?} pages {:?}", t1 - t0, t1.elapsed());
+    }
     drew
 }
 

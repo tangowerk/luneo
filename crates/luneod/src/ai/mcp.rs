@@ -447,6 +447,10 @@ const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+Esc s
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
+/// Actions behind the grant whose answer is their data (app.list's apps and views): the reply carries
+/// the state, not only the effect line (Take 9 #54: app:list said only "2 apps").
+const DATA: &[&str] = &["app.list", "printer.options"];
+
 const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
@@ -675,6 +679,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         }
     }
     match r {
+        Ok(r) if DATA.contains(&info_name.as_str()) && !r.state.is_null() => text(format!("{}\n{}", r.effect, r.state), false),
         Ok(r) => text(r.effect, false),
         Err(e) => text(format!("error: {}", e.message), true),
     }

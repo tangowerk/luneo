@@ -811,10 +811,31 @@ fn action_entries() -> Vec<Entry> {
             } else {
                 Run::Call(Call { name: a.name.clone(), params: json!({}) })
             };
-            Entry::new(Kind::Action, format!("act:{}", a.name), a.summary.clone(), a.name.clone(), run)
+            Entry::new(Kind::Action, format!("act:{}", a.name), action_title(&a.summary), a.name.clone(), run)
                 .hay(format!("{} {}", a.name.replace(['.', '_'], " "), a.summary))
         })
         .collect()
+}
+
+/// A row title from an action's summary, which is written for agents ("Open the panel; mode: all
+/// (default), themes, …" → "Open the panel"): its first clause, at most 72 characters (Take 9 #46).
+fn action_title(summary: &str) -> String {
+    let cut = [": ", "; ", " (", ". ", " – ", ", or "].iter().filter_map(|p| summary.find(p)).min().unwrap_or(summary.len());
+    let t = summary[..cut].trim_end_matches(['.', ',', ':']).trim();
+    if t.chars().count() <= 72 { t.to_string() } else { format!("{}…", t.chars().take(71).collect::<String>().trim_end()) }
+}
+
+/// Kinds whose haystack is long or not the user's own words (action summaries, thousands of browser
+/// pages): a fuzzy hit spread over it is noise, so every query word must occur in it (Take 9 #46,
+/// #66: "music Moebius FM" listed shopping pages and raw action texts).
+fn words_only(kind: Kind) -> bool {
+    matches!(kind, Kind::Action | Kind::Bookmark | Kind::History)
+}
+
+/// Every word of `ql` (lowercase query) occurs in `hay` (any case).
+fn has_words(hay: &str, ql: &str) -> bool {
+    let h = hay.to_lowercase();
+    ql.split_whitespace().all(|w| h.contains(w))
 }
 
 /// Scalar config keys with their current values (theme.name handled as theme entries).
@@ -2234,6 +2255,9 @@ fn search(app: &mut App) {
         let ql = q.trim().to_lowercase();
         let mut buf = Vec::new();
         for (i, e) in p.base.iter().enumerate() {
+            if words_only(e.kind) && !has_words(&e.hay, &ql) {
+                continue;
+            }
             if let Some(s) = pat.score(Utf32Str::new(&e.hay, &mut buf), &mut p.matcher) {
                 // A match in the title counts more than one spread over the other words.
                 let st = pat.score(Utf32Str::new(&e.title, &mut buf), &mut p.matcher).unwrap_or(0);
@@ -5181,6 +5205,22 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn action_titles_are_short() {
+        assert_eq!(super::action_title("Open the panel; mode: all (default), themes"), "Open the panel");
+        assert_eq!(super::action_title("What the person waited for (B-197): counters"), "What the person waited for");
+        assert_eq!(super::action_title("Zoom the screen around the pointer: step in, out"), "Zoom the screen around the pointer");
+        assert!(super::action_title(&"word ".repeat(40)).chars().count() <= 72);
+    }
+
+    #[test]
+    fn long_sources_need_every_word() {
+        // Take 9 #66: a shopping page must not match "music moebius fm" by scattered letters.
+        assert!(!super::has_words("Amazon.de: Meine Bestellungen amazon.de/gp/your-account", "music moebius fm"));
+        assert!(super::has_words("Moebius FM – Synthwave youtube.com/@MoebiusFM", "moebius fm"));
+        assert!(super::words_only(super::Kind::History) && !super::words_only(super::Kind::App));
+    }
 
     #[test]
     fn names_key_only_when_exact() {

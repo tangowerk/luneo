@@ -200,6 +200,11 @@ struct Surf {
     last_fp: u64,
     /// A frame callback waits for the next commit (`request_frame`): that commit must happen.
     frame_wanted: bool,
+    /// The last commit isn't on screen yet (its frame callback hasn't come): when, for the
+    /// fallback timer.
+    in_flight: Option<Instant>,
+    /// A paint came while a commit was in flight: it runs with that commit's frame callback.
+    deferred: bool,
     /// Exclusive zone of a layer surface (-1: ignores the others' zones, the default).
     exclusive: i32,
 }
@@ -246,6 +251,8 @@ pub struct Metrics {
     pub frees: u64,
     /// Paints equal to the frame shown, not committed (B-195).
     pub same_skipped: u64,
+    /// Paints put off until the frame callback of the commit before (Take 9 #65).
+    pub deferred: u64,
 }
 
 /// Pointer position over one of our surfaces.
@@ -1045,6 +1052,8 @@ impl App {
             res: 1.0,
             last_fp: 0,
             frame_wanted: false,
+            in_flight: None,
+            deferred: false,
             exclusive: -1,
         });
         if let Some(s) = self.surfs.last_mut().filter(|s| matches!(s.shell, Shell::World(_))) {
@@ -1076,6 +1085,27 @@ impl App {
             self.wait_scale(i);
             return false;
         };
+        // A commit is still on its way to the screen: this picture follows with its frame callback
+        // (at most DEFER_MAX later). Painting now would find both images held by the compositor and
+        // wait up to 100 ms for one: a burst of keys cost ~120 ms each (demo Take 9 #65).
+        if !s.frame_wanted
+            && matches!(s.shell, Shell::Layer(_) | Shell::Window(_))
+            && let Some(at) = s.in_flight
+            && at.elapsed() < DEFER_MAX
+        {
+            if !self.surfs[i].deferred {
+                self.surfs[i].deferred = true;
+                let role = self.surfs[i].role.clone();
+                let left = DEFER_MAX.saturating_sub(at.elapsed());
+                let _ = self.handle.insert_source(Timer::from_duration(left), move |_, _, app: &mut App| {
+                    app.shown(&role);
+                    TimeoutAction::Drop
+                });
+            }
+            self.metrics.deferred += 1;
+            return false;
+        }
+        let s = &self.surfs[i];
         let scale = scale120 as f64 / 120.0 * s.res as f64;
         let (lw, lh) = s.logical;
         let tiny = s.spec.tiny && s.viewport.is_some();
@@ -1150,6 +1180,9 @@ impl App {
         }
         let s = &mut self.surfs[i];
         let us = t0.elapsed().as_micros() as u64;
+        if crate::audit::on() {
+            eprintln!("luneod: audit present {:?} {w}x{h} build {built} us, total {us} us", s.role);
+        }
         let freed = s.pool.take_freed();
         s.drop_buffers(freed);
         s.hits = hits;
@@ -1197,6 +1230,10 @@ impl App {
         }
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
+        if matches!(s.shell, Shell::Layer(_) | Shell::Window(_)) {
+            surface.frame(&self.qh, ShownData(s.role.clone()));
+            s.in_flight = Some(Instant::now());
+        }
         surface.commit();
         s.mapped = true;
         s.last_fp = fp;
@@ -1406,6 +1443,16 @@ impl App {
     }
 
     /// Repaints a configured, wanted surface (configure, scale change, theme).
+    /// The surface's last commit is on screen (or the wait ran out): a deferred paint runs now.
+    fn shown(&mut self, role: &Role) {
+        let Some(i) = self.idx(role) else { return };
+        let s = &mut self.surfs[i];
+        s.in_flight = None;
+        if std::mem::take(&mut s.deferred) {
+            self.redraw(role);
+        }
+    }
+
     fn redraw(&mut self, role: &Role) {
         match role {
             Role::Osd => self.draw_osd(),
@@ -1811,6 +1858,28 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData 
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             app.on_scale(frac, scale);
+        }
+    }
+}
+
+/// How long a paint waits for the frame callback of the commit before it (compositors may never
+/// send one for a hidden surface).
+const DEFER_MAX: Duration = Duration::from_millis(50);
+
+/// User data of the frame callback every layer/window commit asks for: the commit is on screen.
+pub struct ShownData(Role);
+
+impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for ShownData {
+    fn event(
+        &self,
+        app: &mut App,
+        _: &wayland_client::protocol::wl_callback::WlCallback,
+        event: wayland_client::protocol::wl_callback::Event,
+        _: &Connection,
+        _: &QueueHandle<App>,
+    ) {
+        if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
+            app.shown(&self.0);
         }
     }
 }
