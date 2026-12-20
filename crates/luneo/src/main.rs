@@ -344,6 +344,7 @@ fn restart_wm_direct(yes: bool) -> ExitCode {
         return ExitCode::FAILURE;
     }
     eprintln!("luneo: luneod isn't running; restarting luneo-wm directly");
+    luneo_proto::session::hold_lid_switch(|p| luneo_proto::spawn::command(p));
     match std::process::Command::new("systemctl").args(["--user", "--no-block", "stop", "luneo-wm.service"]).status() {
         Ok(s) if s.success() => ExitCode::SUCCESS,
         Ok(_) => ExitCode::FAILURE,

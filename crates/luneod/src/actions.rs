@@ -3734,6 +3734,7 @@ fn sys_restart_wm(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> 
     if !dry {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or_else(|| failed("no XDG_RUNTIME_DIR"))?;
         std::fs::write(std::path::Path::new(&dir).join("luneo-session-restart"), b"").map_err(|e| failed(e.to_string()))?;
+        luneo_proto::session::hold_lid_switch(|p| crate::spawn::command(p));
         crate::spawn::command("systemctl")
             .args(["--user", "--no-block", "stop", "luneo-wm.service"])
             .status()
