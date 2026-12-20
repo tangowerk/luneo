@@ -260,8 +260,18 @@ pub fn stands(app: &App, name: &str, state: &Json) -> bool {
     match name {
         "app.dual" => state["dual"].as_bool().is_none_or(|d| if d { left_share(st, out).is_some() } else { tiles(st, out).len() != 2 }),
         // The halves have their new widths (the clients committed them).
-        "app.ratio" => state["ratio"].as_f64().is_none_or(|want| left_share(st, out).is_some_and(|(s, _)| (s - want).abs() < 0.02)),
-        "app.swap" => state["left"].as_u64().is_none_or(|id| tiles(st, out).first() == Some(&(id as u32)) && left_share(st, out).is_some()),
+        // Both halves at their new width: right after a change the half that hasn't committed yet
+        // still has its old one, and the edges can meet all the same (B-210).
+        "app.ratio" => state["ratio"].as_f64().is_none_or(|want| {
+            left_share(st, out).is_some_and(|(s, total)| (s - want).abs() < 0.02 && state["total"].as_f64().is_none_or(|t| (total - t).abs() <= 2.0))
+        }),
+        "app.swap" => state["left"].as_u64().is_none_or(|id| {
+            tiles(st, out).first() == Some(&(id as u32))
+                && left_share(st, out).is_some()
+                && widths(st, out).is_some_and(|(a, b)| {
+                    state["widths"].as_array().is_none_or(|w| w.len() == 2 && [a, b].iter().zip(w).all(|(x, y)| y.as_i64().is_some_and(|y| (*x as i64 - y).abs() <= 2)))
+                })
+        }),
         "app.show" if state["start"].is_boolean() => {
             let on = crate::wmc::view_on(st, out).is_some_and(|v| v.layout == "start");
             on == state["start"].as_bool().unwrap_or(false)
@@ -305,7 +315,7 @@ pub(super) fn app_ratio(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
         effect,
         inverse: Some(call("app.ratio", json!({ "ratio": (cur * 100.0).round() / 100.0 }))),
         key: Some(format!("app.ratio:{output}")),
-        state: json!({ "monitor": output, "ratio": p.ratio }),
+        state: json!({ "monitor": output, "ratio": p.ratio, "total": total }),
     })
 }
 
@@ -313,6 +323,12 @@ pub(super) fn app_ratio(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
 /// dual view or its geometry is between two states: luneo-wm reports new places at once and new
 /// sizes only when the windows committed them (right after a swap the left half still has the
 /// right one's width), so the left half has to end where the right one starts.
+/// Both halves' widths, left first.
+fn widths(st: &crate::wmc::State, output: &str) -> Option<(i32, i32)> {
+    let [l, r] = tiles(st, output)[..] else { return None };
+    Some((win(st, l)?.place.2, win(st, r)?.place.2))
+}
+
 fn left_share(st: &crate::wmc::State, output: &str) -> Option<(f64, f64)> {
     let [l, r] = tiles(st, output)[..] else { return None };
     let (a, b) = (win(st, l)?.place, win(st, r)?.place);
@@ -334,8 +350,15 @@ pub(super) fn app_swap(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Err
         return Ok(Outcome { effect: format!("would {effect}"), inverse: None, key: None, state: Json::Null });
     }
     let right = tiles(&app.core.wm, &output)[1];
+    // luneo-wm keeps the split: the halves keep their widths, the apps change sides.
+    let widths = left_share(&app.core.wm, &output).and(widths(&app.core.wm, &output)).map(|(a, b)| json!([a, b]));
     wm.swap("l".into());
-    Ok(Outcome { effect, inverse: Some(call("app.swap", json!({}))), key: None, state: json!({ "monitor": output, "left": right }) })
+    Ok(Outcome {
+        effect,
+        inverse: Some(call("app.swap", json!({}))),
+        key: None,
+        state: json!({ "monitor": output, "left": right, "widths": widths }),
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
