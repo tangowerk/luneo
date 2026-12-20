@@ -1,8 +1,9 @@
 //! luneo's frame (B-199 step 1a; without a status line since 2026-12-20, mockups/frame-no-top): on
 //! every monitor one column on the left, a layer surface with an exclusive zone, so apps keep out of
-//! it and get the full height. Top: clock and date, the agent sessions' dots, the search, the
-//! browser controls while a browser app is in front; then the app list (every open app with its
-//! identity); bottom: room for the agent and recording pills, music and the status chips.
+//! it and get the full height. Top: clock and date, the agent sessions' dots, the search (opens the
+//! start page's launcher); then the app list (every open app with its identity, a coding agent's
+//! state as a dot on its tile, a close control under the pointer, the browser controls under the
+//! browser app in front); bottom: room for the agent and recording pills, music and the status chips.
 //!
 //! Drawn only when what they show changes: the modules that own the data call [`touch`], which
 //! compares each surface's view with the one drawn last at the next idle moment. The clock ticks
@@ -82,6 +83,8 @@ pub struct State {
     /// Per output: the app list's visible range (top, bottom) and the bottom block's height.
     lists: HashMap<String, (f32, f32)>,
     bottoms: HashMap<String, f32>,
+    /// The app entry under the pointer per output (its close control shows).
+    hover: HashMap<String, u32>,
 }
 
 /// What a click on the frame means.
@@ -97,6 +100,8 @@ pub enum FHit {
     Search,
     /// An app (window id).
     App(u32),
+    /// The close control on an app's entry (window id).
+    Close(u32),
     /// A note under the focused app (window id, note id; None: a new one).
     Note(u32, Option<u64>),
     /// The browser controls under the search (B-199 step 4b) for this browser app.
@@ -127,6 +132,12 @@ struct AppView {
     seen: Seen,
     /// Its agent asks something.
     needs: bool,
+    /// The coding agent in it: busy, idle or waiting for the user (a dot on its tile).
+    agent: Option<Dot>,
+    /// The pointer is over its entry: the close control shows.
+    hover: bool,
+    /// The browser app this monitor shows in front: its controls hang under its entry.
+    web: Option<WebView>,
     /// Its notes (id, text) and checklist (title, items), by its identity (B-199 S4).
     notes: Vec<(u64, String)>,
     list: Option<(String, Vec<String>)>,
@@ -143,7 +154,8 @@ impl AppView {
     }
 
     fn height(&self) -> f32 {
-        ROW_H + self.unfolded() as f32 * NOTE_H + if self.unfolded() > 0 { 6.0 } else { 0.0 }
+        let web = if self.web.is_some() { web_h() + 4.0 } else { 0.0 };
+        ROW_H + web + self.unfolded() as f32 * NOTE_H + if self.unfolded() > 0 { 6.0 } else { 0.0 }
     }
 }
 
@@ -191,7 +203,6 @@ struct WebView {
 struct TopView {
     time: String,
     date: String,
-    web: Option<WebView>,
     chips: Vec<ChipView>,
     music: Option<MusicView>,
     /// Agent sessions, waiting ones first.
@@ -387,7 +398,6 @@ pub fn pills_changed(app: &mut App) {
 struct Layout {
     dots_y: Option<f32>,
     search_y: f32,
-    web_y: Option<f32>,
     sec_y: f32,
     list_top: f32,
     list_bottom: f32,
@@ -408,11 +418,6 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     });
     let search_y = y;
     y += SEARCH_H + 8.0;
-    let web_y = v.web.as_ref().map(|_| {
-        let at = y;
-        y += web_h() + 8.0;
-        at
-    });
     let sec_y = y + 8.0;
     let list_top = sec_y + 12.0;
     // Bottom up: chips in rows, music, the separator.
@@ -466,7 +471,7 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     });
     let bottom_top = b - 8.0;
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { dots_y, search_y, web_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
+    Layout { dots_y, search_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
 }
 
 fn web_h() -> f32 {
@@ -545,7 +550,7 @@ fn top_view(app: &App, output: &str) -> TopView {
         })
         .collect();
     agents.sort_by_key(|d| *d as u8);
-    TopView { time, date, web: web_view(app, output), chips, music, agents, small }
+    TopView { time, date, chips, music, agents, small }
 }
 
 /// `s` cut to `n` characters with an ellipsis.
@@ -721,6 +726,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
     let wins: Vec<crate::wmc::Window> =
         order.iter().filter_map(|id| app.core.wm.windows.iter().find(|w| w.id == *id && crate::pages::is_app_window(w))).cloned().collect();
     let focused = app.core.wm.focus.0;
+    let web = web_view(app, output);
+    let hover = app.ui.frame.hover.get(output).copied();
     let mut out = Vec::new();
     for w in &wins {
         let ws = app.core.wm.workspaces.iter().find(|s| s.id == w.workspace);
@@ -734,12 +741,30 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         };
         let addr = crate::wmc::addr(w.id);
         let needs = app.core.agents.list.iter().any(|s| s.window.as_deref() == Some(addr.as_str()) && s.phase == crate::agents::Phase::NeedsYou);
+        // Its agent's state: waiting beats busy beats idle (several sessions in one window).
+        let agent = app
+            .core
+            .agents
+            .list
+            .iter()
+            .filter(|s| s.window.as_deref() == Some(addr.as_str()))
+            .map(|s| match s.phase {
+                crate::agents::Phase::NeedsYou => Dot::Waits,
+                crate::agents::Phase::Working => Dot::Works,
+                _ => Dot::Done,
+            })
+            .min_by_key(|d| match d {
+                Dot::Waits => 0,
+                Dot::Works => 1,
+                _ => 2,
+            });
         let (name, sub, icon) = identity(app, w);
         let key = crate::appinfo::notes::app_key(app, w.id);
         let n = crate::appinfo::notes::notes_of(app, &key);
         let notes = n.notes.iter().map(|n| (n.id, n.text.lines().next().unwrap_or_default().to_string())).collect();
         let list = n.list.map(|l| (l.title, l.items));
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, notes, list });
+        let web = web.clone().filter(|v| v.win == w.id);
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, hover: hover == Some(w.id), web, notes, list });
     }
     out
 }
@@ -882,9 +907,6 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     let kw = c.measure("␣", kf);
     c.text(sx + sw - 10.0 - kw, scy, "␣", kf, t.faint);
     hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
-    if let (Some(wv), Some(y)) = (&v.web, lay.web_y) {
-        paint_web(c, t, wv, PAD, y, w - 2.0 * PAD, hits);
-    }
 }
 
 /// The agent sessions: one dot each (waiting ones first) and how many; a click opens the Agents app.
@@ -951,11 +973,33 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 c.rrect(x0 - 6.0, y + 9.0, 3.0, ROW_H - 18.0, 1.5, bar);
             }
             let tx = x0 + 8.0;
-            tile(app, c, t, tx, y + (ROW_H - TILE) / 2.0, TILE, a.icon.as_deref(), &a.name);
+            let ty = y + (ROW_H - TILE) / 2.0;
+            tile(app, c, t, tx, ty, TILE, a.icon.as_deref(), &a.name);
+            // A coding agent's state: a small dot on the tile's corner (green busy, amber waits,
+            // grey idle), ringed in the column's colour.
+            if let Some(d) = a.agent {
+                let col = match d {
+                    Dot::Waits => t.warn,
+                    Dot::Works => t.ok,
+                    _ => t.faint,
+                };
+                let (dx, dy, r) = (tx + TILE - 4.0, ty + TILE - 4.0, 4.5);
+                let ring = if matches!(a.seen, Seen::Here | Seen::Focused) { t.surface_hi } else { t.surface };
+                c.rrect(dx - r - 2.0, dy - r - 2.0, 2.0 * r + 4.0, 2.0 * r + 4.0, r + 2.0, ring);
+                c.rrect(dx - r, dy - r, 2.0 * r, 2.0 * r, r, col);
+            }
             let nx = tx + TILE + 10.0;
             let mut maxw = x0 + rw - 8.0 - nx;
+            // Under the pointer: the close control on the right.
+            let close = a.hover.then(|| {
+                let (cw, cx) = (22.0, x0 + rw - 6.0 - 22.0);
+                (cx, cw)
+            });
+            if close.is_some() {
+                maxw -= 26.0;
+            }
             // A folded entry with notes: their mark and count on the right.
-            if !a.notes.is_empty() && a.unfolded() == 0 {
+            if !a.notes.is_empty() && a.unfolded() == 0 && close.is_none() {
                 let mf = panel::icon(11.0);
                 let s = format!("{}", a.notes.len());
                 let sw = c.measure(&s, subf);
@@ -977,8 +1021,27 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 fitted(c, nx, cy + 9.0, &sub, subf, maxw, if a.needs { t.warn } else { t.muted });
             }
             hits.push(x0, y.max(top), rw, (y + ROW_H).min(h) - y.max(top), Hit::Frame(FHit::App(a.id)));
+            if let Some((cx, cw)) = close
+                && cy - cw / 2.0 >= top
+                && cy + cw / 2.0 <= h
+            {
+                c.rrect(cx, cy - cw / 2.0, cw, cw, 6.0, t.surface_2);
+                let g = "\u{f00d}";
+                let gf = panel::icon(11.0);
+                let gw = c.measure(g, gf);
+                c.text(cx + (cw - gw) / 2.0, cy, g, gf, t.muted);
+                hits.push(cx, cy - cw / 2.0, cw, cw, Hit::Frame(FHit::Close(a.id)));
+            }
+            let mut below = y + ROW_H;
+            // The front browser app's controls (back, forward, reload, star, address) hang under it.
+            if let Some(wv) = &a.web {
+                if below >= top && below + web_h() <= h {
+                    paint_web(c, t, wv, x0 + 4.0, below, rw - 8.0, hits);
+                }
+                below += web_h() + 4.0;
+            }
             if a.unfolded() > 0 {
-                paint_notes(c, t, a, x0, y + ROW_H, rw, top, h, hits);
+                paint_notes(c, t, a, x0, below, rw, top, h, hits);
             }
         }
         y += full + ROW_GAP;
@@ -1154,8 +1217,17 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         }
         Input::Motion(r @ Role::FrameList(o), x, y) => {
             let o = o.clone();
-            let _ = r;
+            let over = match hit_at(app, r, *x, *y) {
+                Some(FHit::App(id) | FHit::Close(id)) => Some(id),
+                _ => None,
+            };
+            set_hover(app, &o, over);
             crate::dualview::motion(app, &o, *x, *y);
+            true
+        }
+        Input::Leave(Role::FrameList(o)) => {
+            let o = o.clone();
+            set_hover(app, &o, None);
             true
         }
         Input::Release(r, ..) if output_of(r).is_some() => {
@@ -1185,6 +1257,19 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     }
 }
 
+/// The app entry under the pointer changed: its close control shows (drawn only on a change).
+fn set_hover(app: &mut App, o: &str, id: Option<u32>) {
+    let old = app.ui.frame.hover.get(o).copied();
+    if old == id {
+        return;
+    }
+    match id {
+        Some(id) => app.ui.frame.hover.insert(o.to_string(), id),
+        None => app.ui.frame.hover.remove(o),
+    };
+    touch(app);
+}
+
 fn list_len(app: &App) -> usize {
     app.core.wm.apps.len()
 }
@@ -1202,6 +1287,15 @@ fn act(app: &mut App, out: &str, h: FHit) {
             crate::wmc::show_app(app, id, out, beside);
         }
         FHit::Note(id, note) => open_note(app, out, id, note),
+        FHit::Close(id) => {
+            // The person's click is the confirmation (like a header's ×); an agent's click isn't.
+            let person = crate::capture::control::input_origin(app).is_none();
+            let params = serde_json::json!({ "address": crate::wmc::addr(id) });
+            let call = luneo_proto::Call { name: "window.close".into(), params };
+            if let Err(e) = crate::actions::run(app, call, false, person, false) {
+                eprintln!("luneod: frame: close: {}", e.message);
+            }
+        }
         FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),
         FHit::WebForward(id) => crate::browser::tab_cmd(app, id, "forward"),
         FHit::WebReload(id) => crate::browser::tab_cmd(app, id, "reload"),

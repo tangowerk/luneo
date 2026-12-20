@@ -1067,11 +1067,12 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::Music => ("music".into(), "Music: opens the Music app".into(), ""),
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
                 FHit::Agents => ("agents".into(), "Agent sessions (dots): opens the Agents app".into(), ""),
-                FHit::Search => ("search".into(), "App list search".into(), ""),
+                FHit::Search => ("search".into(), "Search: opens the start page's launcher (Super+Space)".into(), ""),
                 FHit::App(id) => match place(*id) {
                     Some(n) => (format!("app:{n}"), format!("{} (place {n})", name(*id)), "click: show it here; shift+click: beside the focused app"),
                     None => (format!("app:{}", crate::wmc::addr(*id)), name(*id), "click: show it here"),
                 },
+                FHit::Close(id) => (format!("close:{}", crate::wmc::addr(*id)), format!("Close {}", name(*id)), "shows while the pointer is over the app"),
                 FHit::Note(id, n) => (
                     format!("note:{}:{}", crate::wmc::addr(*id), n.map_or("new".to_string(), |n| n.to_string())),
                     format!("Note of {}", name(*id)),
