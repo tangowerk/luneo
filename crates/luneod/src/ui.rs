@@ -197,6 +197,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::RecPill(_)
         | Role::CamBubble(_)
         | Role::Preview(_)
+        | Role::Pip(_)
         | Role::Keep(_)
         | Role::BtPrompt(_) => {}
     }

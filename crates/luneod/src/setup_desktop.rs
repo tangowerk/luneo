@@ -17,7 +17,7 @@ use luneo_render::Canvas;
 enum Row {
     LidDocked,
     ZoomStep,
-    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer.
+    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer, 4 preview.
     Agent(usize),
     /// `[agents]` picture size: 0 image_px, 1 action_image_px.
     AgentImg(usize),
@@ -186,14 +186,15 @@ const GAME_TEXTS: [(&str, &str); 5] = [
     ("Tearing when a game asks", "frames go on screen at once instead of at the next refresh (less lag, may tear); window rules per game"),
 ];
 
-const AGENT_KEYS: [&str; 4] = ["toast_waiting", "toast_done", "sound", "show_pointer"];
+const AGENT_KEYS: [&str; 5] = ["toast_waiting", "toast_done", "sound", "show_pointer", "preview"];
 
 fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
     match i {
         0 => c.toast_waiting,
         1 => c.toast_done,
         2 => c.sound,
-        _ => c.show_pointer,
+        3 => c.show_pointer,
+        _ => c.preview,
     }
 }
 
@@ -250,7 +251,7 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "agents" => {
-            let mut v = vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits];
+            let mut v = vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::Agent(4), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits];
             v.extend((0..app.cap.agent.remembered.entries().len()).map(Row::Grant));
             v
         }
@@ -331,11 +332,12 @@ fn texts(r: Row) -> (String, &'static str) {
     }
 }
 
-const AGENT_TEXTS: [(&str, &str); 4] = [
+const AGENT_TEXTS: [(&str, &str); 5] = [
     ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
     ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
     ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
     ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
+    ("Show what agents do on their test monitors", "a small live picture at the bottom right; a click opens it larger"),
 ];
 
 /// Setup search: the rows of `page`.

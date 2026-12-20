@@ -633,7 +633,7 @@ pub fn crop_shot(s: &Shot, (x, y, w, h): (u32, u32, u32, u32)) -> Shot {
 
 /// Pointer / key events while the overlay is open. Returns whether they were ours.
 pub fn input(app: &mut App, ev: &Input) -> bool {
-    if control::input(app, ev) || video::input(app, ev) {
+    if control::input(app, ev) || video::input(app, ev) || preview::input(app, ev) {
         return true;
     }
     if app.cap.sel.is_none() {

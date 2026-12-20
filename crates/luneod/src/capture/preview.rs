@@ -1,13 +1,13 @@
-//! Preview windows of the agents' test monitors (M9d): the user sees what an agent does there.
+//! Previews of the agents' test monitors (M9d): the user sees what an agent does there.
 //!
-//! One xdg toplevel per test monitor (app id `luneo-preview`), opened floating on the user's
-//! current workspace without taking focus (a runtime window rule, sent before each window
-//! opens). Its picture is an output stream (`wl::stream`): a frame when the test monitor changed,
-//! at most five per second, nothing while it is still. Closing the window only hides it; the
-//! agent pill offers it again.
+//! Each new test monitor gets a small live picture at the bottom right of the monitor in use
+//! (`[agents] preview`): a layer surface, so it is no app in the app list and stays over the start
+//! page. Its picture is an output stream (`wl::stream`): a frame when the test monitor changed,
+//! at most five per second, nothing while it is still. Its × hides it (the agent pill offers it
+//! again); a click on the picture opens the mirror.
 //!
-//! The same window is a lane's mirror (B-196 step 2): the person's first click or key in its
-//! picture takes the test monitor over. Their pointer and keys then go to the test monitor's own
+//! The mirror is a normal app (B-196 step 2, app id `luneo-mirror`): the person's first click or
+//! key in its picture takes the test monitor over. Their pointer and keys then go to the test monitor's own
 //! seat (its windows react as to the agent's input), the agent's input there is refused (reading
 //! still works) and its next tool reply says so. "Hand back" in the header or closing the window
 //! gives it back.
@@ -23,13 +23,18 @@ use super::wl::Shot;
 use crate::app::{App, Role, Spec};
 use crate::panel::Hits;
 
-/// App id of the preview windows (window rules match it).
+/// Layer namespace of the small previews.
 pub const APP_ID: &str = "luneo-preview";
 /// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the start page hides
 /// floating apps).
 pub const MIRROR_ID: &str = "luneo-mirror";
-/// Initial width (logical px).
+/// Width of the small preview (logical px); on a monitor narrower than 1600 px a smaller one.
 const WIDTH: u32 = 480;
+const WIDTH_NARROW: u32 = 360;
+/// Its distance from the monitor's right and bottom edges.
+const MARGIN: i32 = 16;
+/// The × at the small preview's header end.
+const CLOSE_W: f32 = 30.0;
 /// A lane's mirror opens larger.
 const MIRROR_WIDTH: u32 = 960;
 /// The header strip above the picture (logical px).
@@ -42,11 +47,14 @@ pub struct Preview {
     stream: Option<u64>,
     /// Latest frame at the test monitor's size (each window size is scaled from it in one step).
     frame: Option<Shot>,
-    /// Texture key; the uploaded size changes with the window.
+    /// Texture key; the uploaded size changes with the window (the small preview's is `key ^ 1`).
     key: u64,
     uploaded: Option<(u32, u32)>,
-    /// The user closed the window (the stream is off too).
+    pip_up: Option<(u32, u32)>,
+    /// The user hid the small preview.
     pub hidden: bool,
+    /// The mirror is open (the small preview is away meanwhile).
+    mirror: bool,
     frames: u64,
     /// The person has taken the test monitor over (their input goes there, the agent's is refused).
     pub taken: bool,
@@ -75,37 +83,99 @@ fn title(app: &App, name: &str) -> String {
     format!("{name} · {agent}")
 }
 
-/// Opens (or shows again) the preview of test monitor `name`.
+fn pip_role(name: &str) -> Role {
+    Role::Pip(name.to_string())
+}
+
+/// The preview's entry, made if it has none.
+fn entry<'a>(app: &'a mut App, name: &str) -> &'a mut Preview {
+    if let Some(i) = app.cap.preview.list.iter().position(|p| p.name == name) {
+        return &mut app.cap.preview.list[i];
+    }
+    app.cap.preview.list.push(Preview {
+        name: name.to_string(),
+        stream: None,
+        frame: None,
+        key: key_of(name),
+        uploaded: None,
+        pip_up: None,
+        hidden: false,
+        mirror: false,
+        frames: 0,
+        taken: false,
+        over_back: false,
+    });
+    app.cap.preview.list.last_mut().expect("pushed")
+}
+
+/// Height for `width` at the test monitor's aspect, header included.
+fn height_for(app: &App, name: &str, width: u32) -> u32 {
+    let geo = app.cap.testmon.mons.iter().find(|m| m.name == name).and_then(|m| m.geo);
+    let aspect = geo.map_or(9.0 / 16.0, |g| g.3 as f64 / g.2.max(1) as f64);
+    ((width as f64 * aspect).round() as u32 + HEAD as u32).max(90)
+}
+
+/// A new test monitor of an agent: its small preview comes up (`[agents] preview`).
+pub fn created(app: &mut App, name: &str) {
+    if app.core.config.agents.preview {
+        open(app, name);
+    }
+}
+
+/// Shows the small preview of test monitor `name` (again) at the bottom right of the monitor in use.
 pub fn open(app: &mut App, name: &str) {
-    open_sized(app, name, WIDTH, APP_ID);
+    let p = entry(app, name);
+    p.hidden = false;
+    if p.mirror {
+        return;
+    }
+    place_pip(app, name);
+    start_stream(app, name);
+}
+
+fn place_pip(app: &mut App, name: &str) {
+    let r = pip_role(name);
+    if app.has_surface(&r) {
+        return;
+    }
+    let out = crate::wmc::active_output(app).or_else(|| app.output.clone()).filter(|o| !super::testmon::is_test(o));
+    let narrow = app.output_size(out.as_deref()).is_some_and(|s| s.0 < 1600.0);
+    let width = if narrow { WIDTH_NARROW } else { WIDTH };
+    let spec = Spec {
+        layer: Layer::Top,
+        anchor: Anchor::BOTTOM | Anchor::RIGHT,
+        size: (width, height_for(app, name, width)),
+        margin: [0, MARGIN, MARGIN, 0],
+        keyboard: KeyboardInteractivity::None,
+        input: true,
+        namespace: APP_ID,
+        output: out,
+        tiny: false,
+    };
+    app.place(r, spec);
+}
+
+/// Takes the small preview off the screen (its picture is dropped).
+fn unplace_pip(app: &mut App, name: &str) {
+    app.destroy(&pip_role(name));
+    if let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name)
+        && let Some((w, h)) = p.pip_up.take()
+    {
+        let k = p.key ^ 1;
+        app.drop_image((k, w, h));
+    }
 }
 
 /// Opens test monitor `name` as a lane's mirror (larger; its keyboard made ready for a takeover).
 pub fn open_mirror(app: &mut App, name: &str) {
-    open_sized(app, name, MIRROR_WIDTH, MIRROR_ID);
-    super::control::vout::mirror_prepare_kb(app, name);
-}
-
-fn open_sized(app: &mut App, name: &str, width: u32, id: &'static str) {
-    let geo = app.cap.testmon.mons.iter().find(|m| m.name == name).and_then(|m| m.geo);
-    let aspect = geo.map_or(9.0 / 16.0, |g| g.3 as f64 / g.2.max(1) as f64);
-    let size = (width, ((width as f64 * aspect).round() as u32 + HEAD as u32).max(90));
     let has = app.has_surface(&role(name));
-    match app.cap.preview.list.iter_mut().find(|p| p.name == name) {
-        Some(p) if !p.hidden && has => return,
-        Some(p) => p.hidden = false,
-        None => app.cap.preview.list.push(Preview {
-            name: name.to_string(),
-            stream: None,
-            frame: None,
-            key: key_of(name),
-            uploaded: None,
-            hidden: false,
-            frames: 0,
-            taken: false,
-            over_back: false,
-        }),
+    let p = entry(app, name);
+    if p.mirror && has {
+        return;
     }
+    p.mirror = true;
+    unplace_pip(app, name);
+    let size = (MIRROR_WIDTH, height_for(app, name, MIRROR_WIDTH));
     let title = title(app, name);
     let spec = Spec {
         layer: Layer::Top,
@@ -115,13 +185,14 @@ fn open_sized(app: &mut App, name: &str, width: u32, id: &'static str) {
         // Keys only matter in a takeover; an xdg toplevel takes the focus when clicked.
         keyboard: KeyboardInteractivity::OnDemand,
         input: true,
-        namespace: id,
+        namespace: MIRROR_ID,
         output: None,
         tiny: false,
     };
     app.place(role(name), spec);
     app.set_title(&role(name), &title);
     start_stream(app, name);
+    super::control::vout::mirror_prepare_kb(app, name);
 }
 
 fn start_stream(app: &mut App, name: &str) {
@@ -131,7 +202,7 @@ fn start_stream(app: &mut App, name: &str) {
 /// A new headless output reaches luneod's registry a moment after the compositor made it: retries
 /// for up to 3 s.
 fn start_stream_try(app: &mut App, name: &str, tries: u32) {
-    if !app.cap.preview.list.iter().any(|p| p.name == name && p.stream.is_none() && !p.hidden) {
+    if !app.cap.preview.list.iter().any(|p| p.name == name && p.stream.is_none() && (p.mirror || !p.hidden)) {
         return;
     }
     if app.output_by_name(name).is_none() && tries < 30 {
@@ -178,10 +249,14 @@ fn stop_stream(app: &mut App, name: &str) {
 fn frame(app: &mut App, name: &str, shot: Shot) {
     let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) else { return };
     p.frame = Some(shot);
+    // The next redraw uploads the new picture (at the same size it replaces the old one).
     p.uploaded = None;
+    p.pip_up = None;
     p.frames += 1;
-    if app.is_mapped(&role(name)) {
-        redraw(app, &role(name));
+    for r in [role(name), pip_role(name)] {
+        if app.is_mapped(&r) {
+            redraw(app, &r);
+        }
     }
 }
 
@@ -189,40 +264,72 @@ fn frame(app: &mut App, name: &str, shot: Shot) {
 pub fn close(app: &mut App, name: &str) {
     hand_back(app, name);
     stop_stream(app, name);
-    let r = role(name);
+    unplace_pip(app, name);
     if let Some(i) = app.cap.preview.list.iter().position(|p| p.name == name) {
         let p = app.cap.preview.list.remove(i);
         if let Some((w, h)) = p.uploaded {
             app.drop_image((p.key, w, h));
         }
     }
-    app.destroy(&r);
+    app.destroy(&role(name));
     super::control::previews_changed(app);
 }
 
-/// The user closed the window: hide it until the pill shows it again (a takeover ends).
+/// The user closed the mirror: the takeover ends, the small preview comes back.
 pub fn closed(app: &mut App, name: &str) {
     hand_back(app, name);
-    stop_stream(app, name);
-    if let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) {
-        p.hidden = true;
+    let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) else { return };
+    p.mirror = false;
+    p.hidden = false;
+    if let Some((w, h)) = p.uploaded.take() {
+        let k = p.key;
+        app.drop_image((k, w, h));
+    }
+    // The mirror's surface may still be listed until the compositor's close is handled.
+    app.destroy(&role(name));
+    open(app, name);
+    super::control::previews_changed(app);
+}
+
+/// The user hid the small preview (its ×): the stream stops until it is shown again.
+fn hide(app: &mut App, name: &str) {
+    unplace_pip(app, name);
+    let Some(p) = app.cap.preview.list.iter_mut().find(|p| p.name == name) else { return };
+    p.hidden = true;
+    if !p.mirror {
         p.frame = None;
-        if let Some((w, h)) = p.uploaded.take() {
-            let k = p.key;
-            app.drop_image((k, w, h));
-        }
+        stop_stream(app, name);
     }
     super::control::previews_changed(app);
 }
 
+/// Clicks on a small preview: its × hides it, anywhere else opens the mirror. An agent's own
+/// clicks do nothing here.
+pub fn input(app: &mut App, ev: &crate::app::Input) -> bool {
+    let crate::app::Input::Click(Role::Pip(n), x, y) = ev else {
+        return matches!(ev, crate::app::Input::Motion(Role::Pip(_), ..) | crate::app::Input::Release(Role::Pip(_), ..));
+    };
+    if super::control::input_origin(app).is_some() {
+        return true;
+    }
+    let n = n.clone();
+    let w = app.surface_size(&pip_role(&n)).map_or(0.0, |s| s.0 as f32);
+    if (*y as f32) < HEAD && *x as f32 >= w - CLOSE_W {
+        hide(app, &n);
+    } else {
+        open_mirror(app, &n);
+    }
+    true
+}
+
 /// Whether some preview is hidden (the pill offers it).
 pub fn any_hidden(app: &App) -> bool {
-    app.cap.preview.list.iter().any(|p| p.hidden)
+    app.cap.preview.list.iter().any(|p| p.hidden && !p.mirror)
 }
 
 /// Shows every hidden preview again.
 pub fn show_hidden(app: &mut App) {
-    let names: Vec<String> = app.cap.preview.list.iter().filter(|p| p.hidden).map(|p| p.name.clone()).collect();
+    let names: Vec<String> = app.cap.preview.list.iter().filter(|p| p.hidden && !p.mirror).map(|p| p.name.clone()).collect();
     for n in names {
         open(app, &n);
     }
@@ -241,22 +348,27 @@ fn picture_rect(w: f32, h: f32, fw: u32, fh: u32) -> (f32, f32, f32, f32) {
 /// Paints a preview: a header (monitor, agent, takeover state), then the latest frame fitted
 /// below it, letterboxed.
 pub fn redraw(app: &mut App, r: &Role) {
-    let Role::Preview(name) = r else { return };
+    let (name, pip) = match r {
+        Role::Preview(n) => (n, false),
+        Role::Pip(n) => (n, true),
+        _ => return,
+    };
     let Some((pw, ph)) = app.surface_px(r) else { return };
     let lw = app.surface_size(r).map_or(pw, |s| s.0.max(1));
     let head_px = (HEAD * pw as f32 / lw as f32).round() as u32;
     let ph = ph.saturating_sub(head_px).max(1);
     let Some(p) = app.cap.preview.list.iter_mut().find(|p| &p.name == name) else { return };
-    let key = p.key;
-    let (taken, over_back) = (p.taken, p.over_back);
+    let key = if pip { p.key ^ 1 } else { p.key };
+    let (taken, over_back) = (p.taken && !pip, p.over_back && !pip);
     let mut img = None;
     if let Some(f) = &p.frame {
         // Fitted into the window, letterboxed; larger than the source too (interpolated).
         let s = (pw as f64 / f.w as f64).min(ph as f64 / f.h as f64);
         let want = (((f.w as f64 * s).round() as u32).clamp(1, pw), ((f.h as f64 * s).round() as u32).clamp(1, ph));
-        if p.uploaded != Some(want) {
+        let up = if pip { &mut p.pip_up } else { &mut p.uploaded };
+        if *up != Some(want) {
             let small = resample(f, want.0, want.1);
-            let old = p.uploaded.replace((small.w, small.h));
+            let old = up.replace((small.w, small.h));
             let sz = (small.w, small.h);
             if let Some((w, h)) = old {
                 app.drop_image((key, w, h));
@@ -265,7 +377,7 @@ pub fn redraw(app: &mut App, r: &Role) {
             app.pin_image((key, sz.0, sz.1));
             img = Some(sz);
         } else {
-            img = p.uploaded;
+            img = *up;
         }
     }
     let t = app.theme;
@@ -279,8 +391,22 @@ pub fn redraw(app: &mut App, r: &Role) {
         let fb = luneo_render::Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
         let cy = HEAD / 2.0;
         let tw = c.text(10.0, cy, &title, fb, t.text);
-        let (state, col) = if taken { ("you have control: the agent's input is refused", t.accent) } else { ("click or type in the picture to take over", t.muted) };
-        c.text(10.0 + tw + 12.0, cy, state, f, col);
+        let (state, col) = if pip {
+            ("click to watch larger", t.muted)
+        } else if taken {
+            ("you have control: the agent's input is refused", t.accent)
+        } else {
+            ("click or type in the picture to take over", t.muted)
+        };
+        let room = w - (10.0 + tw + 12.0) - if pip { CLOSE_W } else { 0.0 };
+        if room > 40.0 {
+            let state = crate::panel::fit(c, state, f, room);
+            c.text(10.0 + tw + 12.0, cy, &state, f, col);
+        }
+        if pip {
+            let cw = c.measure("×", fb);
+            c.text(w - CLOSE_W + (CLOSE_W - cw) / 2.0, cy, "×", fb, t.muted);
+        }
         if taken {
             let bx = w - BACK_W - 6.0;
             c.rrect(bx, 4.0, BACK_W, HEAD - 8.0, 6.0, if over_back { t.accent } else { t.surface_hi });

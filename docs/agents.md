@@ -114,7 +114,8 @@ buttons (`keyboard:down`/`keyboard:up`, `mouse:down`/`mouse:up`, `hold_ms`; rele
 over, the connection ends or after 30 s), lossless PNG files and `screen_file:compare` with a diff
 image, `clipboard:set` and `clipboard:read` (never password-manager entries). `test_monitor`
 creates a virtual monitor of the agent's own (up to 4, `LUNEO-TEST-n`) that the user watches in a
-small preview window: programs started there with `exec workspace=…` can be typed into by window
+small live preview at the bottom right of the monitor in use (`[agents] preview`, default on; its ×
+hides it, a click opens the larger mirror, closing the mirror brings the preview back): programs started there with `exec workspace=…` can be typed into by window
 address while the user keeps working; after a mouse action there the pointer and focus go back
 to the user. It goes when the user ends the grant, or 60 s after the connection closed (a new
 connection of the same agent takes it over); windows the agent didn't start come to the user's

@@ -534,6 +534,8 @@ pub struct AgentsCfg {
     /// Show where an agent works: the pointer glides to its target with the agent's name beside
     /// it, keyboard input frames the window it goes to.
     pub show_pointer: bool,
+    /// A small live picture of each agent's test monitor at the bottom right of the monitor in use.
+    pub preview: bool,
     /// Long edge in pixels of the screenshots agents get (screen:capture, screen:wait …); smaller
     /// pictures cost an AI fewer tokens, screen:zoom still shows any part at full resolution.
     pub image_px: u32,
@@ -548,7 +550,7 @@ pub struct AgentsCfg {
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, preview: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
     }
 }
 
