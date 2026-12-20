@@ -927,6 +927,10 @@ fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> 
         Some(s) if crate::palette::is_open(app) && !s.headless => {
             return text("not done: the user is busy in the panel; try again later", true);
         }
+        // The start page's conversation runs or waits for the user (also with the panel closed).
+        Some(s) if s.chat.is_some() && (s.busy.is_some() || s.pending.is_some()) => {
+            return text("not done: luneo's AI is busy with the user's request; try again later", true);
+        }
         _ => {}
     }
     let id = super::new_session_id(app);
@@ -945,6 +949,8 @@ fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> 
         claude: None,
         agent: Some(agent),
         input_client: None,
+        chat: None,
+        carry: None,
     });
     crate::palette::open_ai(app);
     let timer = app.handle().insert_source(Timer::from_duration(CONFIRM_TIMEOUT), move |_, _, app: &mut App| {

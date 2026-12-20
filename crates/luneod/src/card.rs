@@ -1164,6 +1164,7 @@ fn card_rows(app: &App) -> Vec<Json> {
                 push(format!("panel:window:{a}"), window(a), "On stage", json!({ "click": "show this app" }));
             }
             Hit::Power(call) => push(format!("panel:power:{call}"), format!("System: {call}"), "System", json!({})),
+            Hit::NewChat => push("panel:newchat".into(), "New chat".into(), "Chat", json!({})),
             Hit::Media(cmd) => {
                 let n = format!("{cmd:?}").to_lowercase();
                 push(format!("panel:media:{n}"), n, "Media", json!({}));
@@ -1314,6 +1315,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::Open) => {}
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
+        Some(Hit::NewChat) => {
+            palette::new_chat(app);
+            refresh(app);
+        }
         Some(Hit::Mic) => {
             crate::dictate::mic_toggle(app);
             refresh(app);
@@ -1430,6 +1435,21 @@ pub fn key(app: &mut App, k: KeyIn) {
         p.area = Area::Main;
         app.ui.sel = None;
         app.ui.agent_sel = None;
+    }
+    // The conversation on the start page: ↑ with an empty field (nothing to confirm) goes to
+    // the apps' pictures above it (B-208 step 3).
+    if k.sym == Keysym::Up
+        && !k.shift
+        && palette::chat_page(app, app.ui.pal.open.as_deref().expect("open"))
+        && !palette::ai_has_rows(app)
+        && let Some(first) = first_tile(app)
+    {
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.area = Area::Ws;
+        }
+        app.ui.ov.sel = Some(first);
+        refresh(app);
+        return;
     }
     if palette::dashboard(app, app.ui.pal.open.as_deref().expect("open")) && dash_key(app, &k) {
         refresh(app);

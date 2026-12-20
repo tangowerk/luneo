@@ -80,6 +80,8 @@ pub enum Hit {
     Open,
     /// The start page's System box: a power button (its action, B-199 step 2).
     Power(&'static str),
+    /// The start page's "New chat" (B-208 step 3).
+    NewChat,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

@@ -6,9 +6,12 @@
 //! Mode `auto` continues as a loop (≤ `ai.max_rounds`) only when the model called a read tool or
 //! a call failed; mode `plan` always stops after one model call.
 //!
-//! Sessions live until the palette closes (follow-up questions keep the context). The CLI
-//! (`luneo ask`) runs headless sessions; with `dry_run` nothing changes (calls are dry runs).
+//! The start page's conversation (B-208 step 3) outlives the palette and luneod: it is stored in
+//! [`chatlog`] and continues until "New chat"; a request keeps running when the palette closes
+//! (a toast tells when it is done). The CLI (`luneo ask`) runs headless sessions, not stored;
+//! with `dry_run` nothing changes (calls are dry runs).
 
+pub mod chatlog;
 pub mod claude;
 pub mod llm;
 pub mod mcp;
@@ -74,6 +77,8 @@ pub struct Ai {
     next_id: u64,
     /// Called once the AI has settled (idle, or waiting for the user's confirmation).
     waiters: Vec<Box<dyn FnOnce(&mut App)>>,
+    /// When the start page last closed with a conversation (the "since you left" card).
+    pub left: Option<std::time::Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +185,10 @@ pub struct Session {
     /// MCP connection of this request's Claude Code that got input control (B-040): its grant
     /// ends with the turn.
     pub input_client: Option<u64>,
+    /// The stored conversation ([`chatlog`]); None: headless or an agent's confirmation.
+    pub chat: Option<String>,
+    /// Earlier questions and answers for the next message (the provider changed mid-conversation).
+    pub carry: Option<String>,
 }
 
 impl Session {
@@ -918,19 +927,36 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     if p.model.is_empty() {
         return Err(format!("no model chosen for {name}: Setup → AI"));
     }
+    if headless && app.core.ai.session.as_ref().is_some_and(|s| s.chat.is_some() && (s.busy.is_some() || s.pending.is_some())) {
+        return Err("busy: the start page's conversation is running".into());
+    }
     if is_busy(app) {
         cancel(app);
     }
     decline_pending(app, "the user asked something else instead");
+    if !headless && !new {
+        restore(app);
+    }
     let keep = !new
         && app.core.ai.session.as_ref().is_some_and(|s| {
-            s.provider == name
-                && s.model == p.model
-                && s.headless == headless
-                && s.dry_run == dry_run
-                && s.agent.is_none()
+            s.headless == headless && s.dry_run == dry_run && s.agent.is_none() && (headless || s.chat.is_some())
         });
-    if !keep {
+    if keep {
+        // The start page's conversation goes on with the model chosen now (B-208 step 3, Q3/Q7):
+        // the same provider resumes its session, another one gets the conversation as text.
+        let s = app.core.ai.session.as_mut().expect("kept");
+        if s.provider != name || s.model != p.model {
+            if s.provider != name {
+                s.carry = carry_text(&s.turns);
+                s.messages.clear();
+                s.claude = None;
+                s.provider = name.clone();
+            }
+            s.model = p.model.clone();
+            // A running Claude Code process has the old model.
+            claude::kill(app);
+        }
+    } else {
         // A new conversation: the old one's Claude Code process goes; the warm one takes over.
         claude::kill(app);
         let id = match is_claude.then(|| claude::spare_id(app, &name, dry_run)).flatten() {
@@ -939,6 +965,10 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
                 new_session_id(app)
             }
         };
+        let chat = (!headless).then(chatlog::new_id);
+        if chat.is_some() {
+            chatlog::set_current(chat.as_deref());
+        }
         app.core.ai.session = Some(Session {
             id,
             provider: name,
@@ -954,12 +984,17 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
             claude: None,
             agent: None,
             input_client: None,
+            chat,
+            carry: None,
         });
     }
     let snap = snapshot(app);
     let image = app.core.ai.attachment.take();
     let s = app.core.ai.session.as_mut().expect("just set");
     let mut msg = format!("Desktop state:\n{snap}\nRequest: {text}");
+    if let Some(c) = s.carry.take() {
+        msg = format!("The conversation so far (another model answered it):\n{c}\n\n{msg}");
+    }
     let ask = if image.is_some() { format!("[screenshot] {text}") } else { text.to_string() };
     s.turns.push(Turn { ask, started: Some(std::time::Instant::now()), ..Turn::default() });
     s.round = 0;
@@ -977,6 +1012,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
         }
         None => None,
     };
+    save(app);
     if is_claude {
         let content = match png {
             Some(data) => json!([
@@ -1178,11 +1214,13 @@ fn push_step(app: &mut App, effect: String, ok: bool) {
 /// Queues a confirmation; it becomes `pending` when nothing else waits.
 fn wait_for_user(app: &mut App, p: Pending) {
     let Some(s) = app.core.ai.session.as_mut() else { return };
+    let effect = p.effect.clone();
     if s.pending.is_none() {
         s.pending = Some(p);
     } else {
         s.queue.push_back(p);
     }
+    toast_closed(app, Some(&effect));
     changed(app);
 }
 
@@ -1379,6 +1417,8 @@ fn finish(app: &mut App, error: Option<String>) {
     let done = json!({ "session": id, "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error,
         "first_ms": ms(t.first), "ms": ms(t.took) });
     ipc::broadcast(app, "ai.done", done);
+    save(app);
+    toast_closed(app, None);
     changed(app);
 }
 
@@ -1558,16 +1598,150 @@ pub fn attach_image(app: &mut App, png: Vec<u8>, ocr: Option<String>, size: (u32
     palette::open_ai(app);
 }
 
-/// Drops the conversation (palette closed).
+/// The palette closed. An agent's confirmation is declined; the start page's conversation stays
+/// (a running request goes on, a toast tells when it is done or needs the user).
 pub fn end(app: &mut App) {
-    input_done(app);
     app.core.ai.attachment = None;
+    let Some(s) = app.core.ai.session.as_ref() else { return };
+    if s.headless {
+        return;
+    }
+    if s.chat.is_some() {
+        if s.busy.is_none() {
+            input_done(app);
+        }
+        app.core.ai.left = Some(std::time::Instant::now());
+        if let Some(p) = app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()) {
+            let effect = p.effect.clone();
+            toast_closed(app, Some(&effect));
+        }
+        return;
+    }
+    input_done(app);
     cancel(app);
     decline_pending(app, "the palette was closed");
-    if app.core.ai.session.as_ref().is_some_and(|s| !s.headless) {
+    app.core.ai.session = None;
+    claude::kill(app);
+}
+
+/// Starts a new conversation ("New chat"): the current one stays in the history.
+pub fn new_chat(app: &mut App) {
+    if is_busy(app) {
+        cancel(app);
+    }
+    decline_pending(app, "the user started a new conversation");
+    if app.core.ai.session.as_ref().is_some_and(|s| s.agent.is_none()) {
         app.core.ai.session = None;
         claude::kill(app);
     }
+    chatlog::set_current(None);
+    app.core.ai.left = None;
+    changed(app);
+}
+
+/// Loads the current conversation when none is in memory (after a restart, after `luneo ask`
+/// or an agent's confirmation took the session).
+pub fn restore(app: &mut App) {
+    let free = match app.core.ai.session.as_ref() {
+        None => true,
+        Some(s) => s.chat.is_none() && s.agent.is_none() && s.busy.is_none() && s.pending.is_none(),
+    };
+    if !free {
+        return;
+    }
+    let Some(chat) = chatlog::current().and_then(|id| chatlog::load(&id)) else { return };
+    let mut messages = Vec::new();
+    for t in &chat.turns {
+        messages.push(Msg::User(t.ask.clone()));
+        let answer = if t.answer.is_empty() { t.error.clone().unwrap_or_else(|| "(no answer)".into()) } else { t.answer.clone() };
+        messages.push(Msg::Assistant { text: answer, calls: Vec::new(), raw: None });
+    }
+    let id = new_session_id(app);
+    app.core.ai.session = Some(Session {
+        id,
+        provider: chat.provider.clone(),
+        model: chat.model.clone(),
+        messages,
+        turns: chatlog::display_turns(&chat),
+        busy: None,
+        pending: None,
+        queue: VecDeque::new(),
+        round: 0,
+        dry_run: false,
+        headless: false,
+        claude: chat.claude.clone(),
+        agent: None,
+        input_client: None,
+        chat: Some(chat.id),
+        carry: None,
+    });
+}
+
+/// Whether the start page has a conversation to show.
+pub fn has_chat(app: &App) -> bool {
+    app.core.ai.session.as_ref().is_some_and(|s| s.chat.is_some() && !s.turns.is_empty())
+}
+
+/// The questions and answers so far as plain text (for another provider).
+fn carry_text(turns: &[Turn]) -> Option<String> {
+    let mut out = String::new();
+    for t in turns {
+        let a = if t.answer.trim().is_empty() { t.error.as_deref().unwrap_or("(no answer)") } else { t.answer.trim() };
+        out.push_str(&format!("User: {}\nAssistant: {a}\n\n", t.ask));
+    }
+    // The newest part when it is long.
+    const MAX: usize = 24_000;
+    if out.len() > MAX {
+        let mut i = out.len() - MAX;
+        while !out.is_char_boundary(i) {
+            i += 1;
+        }
+        out = out[i..].to_string();
+    }
+    (!out.trim().is_empty()).then_some(out)
+}
+
+/// Writes the start page's conversation.
+fn save(app: &App) {
+    let Some(s) = app.core.ai.session.as_ref() else { return };
+    let Some(id) = s.chat.as_deref() else { return };
+    let old = chatlog::load(id);
+    let now = crate::items::unix_now();
+    let turns = chatlog::turns_of(s, old.as_ref().map_or(&[][..], |c| &c.turns[..]));
+    chatlog::save(&chatlog::Chat {
+        id: id.to_string(),
+        created: old.as_ref().map_or(now, |c| c.created),
+        updated: now,
+        provider: s.provider.clone(),
+        model: s.model.clone(),
+        claude: s.claude.clone(),
+        turns,
+    });
+}
+
+/// A toast while the start page is closed: the answer came, or a step waits for the user's OK.
+fn toast_closed(app: &mut App, waits: Option<&str>) {
+    if palette::is_open(app) {
+        return;
+    }
+    let Some(s) = app.core.ai.session.as_ref().filter(|s| s.chat.is_some()) else { return };
+    let (title, body) = match waits {
+        Some(effect) => ("luneo needs your OK".to_string(), effect.to_string()),
+        None => {
+            let Some(t) = s.turns.last() else { return };
+            let text = t.error.clone().unwrap_or_else(|| t.answer.clone());
+            let first: String = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(160).collect();
+            ("luneo answered".to_string(), first)
+        }
+    };
+    let mut it = crate::items::needs("luneo-chat", "luneo", title, body, crate::items::Urgency::Normal);
+    it.kind = crate::items::Kind::Notice;
+    it.dismissable = true;
+    it.target = Some(crate::items::Target::Run("panel.show".into(), json!({})));
+    it.action = Some("Open".into());
+    // A fresh toast each time (a replaced item doesn't show again).
+    app.core.items.remove("luneo-chat");
+    crate::status::add_item(app, it);
 }
 
 /// Stores an API key in the Secret Service (worker thread; result via [`palette::key_stored`]).

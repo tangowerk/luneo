@@ -56,6 +56,8 @@ const AI: &[(&str, &str)] = &[
     ("pgup, pgdn", "scroll"),
     ("enter", "confirm a question of the AI · esc skips it"),
     ("esc", "cancel a running request, then back"),
+    ("ctrl+n", "new chat (the conversation stays stored)"),
+    ("↑ (empty field)", "the apps' pictures"),
 ];
 
 const CLIPBOARD: &[(&str, &str)] = &[

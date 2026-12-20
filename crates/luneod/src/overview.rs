@@ -657,7 +657,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             } else {
                 match k.sym {
                     // Below the workspaces: the notifications (else back to the search).
-                    Keysym::Down if crate::ui::feed_len(app) > 0 => {
+                    Keysym::Down
+                        if crate::ui::feed_len(app) > 0
+                            && !app.ui.pal.open.as_deref().is_some_and(|p| crate::palette::chat_page(app, p)) =>
+                    {
                         set_area(app, Area::Right);
                         app.ui.ov.sel = None;
                         app.ui.agent_sel = None;

@@ -207,45 +207,57 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
         c.rect(mx + 20.0, my, x1 - mx - 20.0, 1.0, t.line);
     }
 
-    // Bottom of the column: the input (an accent underline), the hint or note under it.
-    let hy = g.y + g.h - pad * 0.5 - HINT_H;
-    let iy = hy - INPUT_H;
-    palette::paint_input_caret(c, t, p, cx - 8.0, iy, cw + 8.0, INPUT_H, crate::dictate::mic(app), !p.still);
-    c.rect(cx, iy + INPUT_H - 2.0, cw, 1.5, if area == Area::Main && !p.still { t.accent } else { t.line_strong });
-    hits.push(cx, iy, cw, INPUT_H, Hit::Search);
-    if crate::dictate::mic(app).is_some() {
-        hits.push(cx + cw - palette::MIC_W, iy + 4.0, palette::MIC_W, INPUT_H - 8.0, Hit::Mic);
-    }
-    let (mut hint, note, _) = palette::footer(p, ai, area);
-    if area == Area::Ws && app.ui.ov.armed.is_some() {
-        hint = "del again closes the app · any other key keeps it".into();
-    }
-    let ff = panel::ui(t, t.fs_small, false);
-    let (s, col) = match note {
-        Some((s, err)) => (s, if err { t.warn } else { t.accent }),
-        None => (hint, t.faint),
-    };
-    let s = panel::fit(c, &s, ff, cw);
-    c.text(cx, hy + HINT_H / 2.0 + 2.0, &s, ff, col);
-
+    // The conversation (B-208 step 3): with an empty field it fills the column under the strip,
+    // the field at the bottom; while a follow-up is typed with "Ask" chosen it stays, a slim row
+    // of hits above the field (↓ chooses a hit and the full list takes the column).
+    let chat = crate::ai::has_chat(app);
+    let chat_view = chat && palette::chat_page(app, p);
+    let hits_row = if chat && !dash && !chat_view { palette::slim_hits(p) } else { None };
+    let slim = hits_row.is_some();
     let top = my + 30.0;
-    let bottom = iy - 24.0;
-    if !dash {
-        // Typing: the results take the column.
-        block(c, t, cx, top, cw, bottom - top);
-        palette::paint_main(c, t, p, ai, cx, top, cw, bottom - top, &mut hits);
-    } else {
+    let foot = g.y + g.h - pad * 0.5;
+    if dash {
+        // Idle: the strip, the lead or the greeting, the field right under it (the page's middle),
+        // the notifications below.
         let wsel = if area == Area::Ws { app.ui.ov.sel.as_ref() } else { None };
         let mut y = strip(c, t, app, wsel, x0, top, x1 - x0, small, &mut hits) + 36.0;
+        let room = foot - y - INPUT_H - HINT_H;
         match &lead {
             Some(l) => {
-                let lh = ((bottom - y) * 0.62).min(460.0).round();
+                let lh = (room * 0.55).min(460.0).round();
                 paint_lead(c, t, app, l, waits.first(), cx, y, cw, lh, small, &mut hits);
                 y += lh + 20.0;
             }
             None => y = calm(c, t, app, v, cx, y, cw, small) + 28.0,
         }
-        notifications(c, t, app, v, p, cx, y, cw, bottom - y, &mut hits);
+        input(c, t, app, p, ai, cx, y, cw, &mut hits);
+        y += INPUT_H + HINT_H + 18.0;
+        notifications(c, t, app, v, p, cx, y, cw, foot - y, &mut hits);
+    } else if chat_view || slim {
+        let iy = foot - HINT_H - INPUT_H;
+        input(c, t, app, p, ai, cx, iy, cw, &mut hits);
+        app.ui.feed_rect.set([0.0; 4]);
+        let wsel = if area == Area::Ws { app.ui.ov.sel.as_ref() } else { None };
+        let mut y = strip(c, t, app, wsel, x0, top, x1 - x0, small, &mut hits) + 24.0;
+        y = chat_head(c, t, app, cx, y, cw, &mut hits) + 6.0;
+        let mut bottom = iy - 16.0;
+        if slim {
+            bottom = slim_row(c, t, hits_row.as_deref().unwrap_or(&[]), cx, bottom, cw, &mut hits) - 10.0;
+        }
+        if chat_view && let Some(since) = p.brief {
+            bottom = brief(c, t, app, v, since, cx, bottom, cw) - 14.0;
+        }
+        let model = if slim { palette::chat_model(app) } else { None };
+        if let Some(v) = ai.or(model.as_ref()) {
+            palette::paint_main(c, t, p, Some(v), cx, y, cw, bottom - y, &mut hits);
+        }
+    } else {
+        // Typing: the results take the column, the field at the bottom.
+        let iy = foot - HINT_H - INPUT_H;
+        input(c, t, app, p, ai, cx, iy, cw, &mut hits);
+        let bottom = iy - 24.0;
+        block(c, t, cx, top, cw, bottom - top);
+        palette::paint_main(c, t, p, ai, cx, top, cw, bottom - top, &mut hits);
     }
     hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);
@@ -443,6 +455,112 @@ fn strip(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target
         c.text(cx + (tw - w2) / 2.0, y + ph / 2.0, &s, sf, t.muted);
     }
     y + ph + STRIP_CAP
+}
+
+/// The input (an accent underline) at `iy`, the hint or note under it.
+#[allow(clippy::too_many_arguments)]
+fn input(c: &mut Canvas, t: &crate::theme::Theme, app: &App, p: &Palette, ai: Option<&palette::AiView>, cx: f32, iy: f32, cw: f32, hits: &mut Hits) {
+    let area = p.area;
+    palette::paint_input_caret(c, t, p, cx - 8.0, iy, cw + 8.0, INPUT_H, crate::dictate::mic(app), !p.still);
+    c.rect(cx, iy + INPUT_H - 2.0, cw, 1.5, if area == Area::Main && !p.still { t.accent } else { t.line_strong });
+    hits.push(cx, iy, cw, INPUT_H, Hit::Search);
+    if crate::dictate::mic(app).is_some() {
+        hits.push(cx + cw - palette::MIC_W, iy + 4.0, palette::MIC_W, INPUT_H - 8.0, Hit::Mic);
+    }
+    let (mut hint, note, _) = palette::footer(p, ai, area);
+    if area == Area::Ws && app.ui.ov.armed.is_some() {
+        hint = "del again closes the app · any other key keeps it".into();
+    }
+    let ff = panel::ui(t, t.fs_small, false);
+    let (s, col) = match note {
+        Some((s, err)) => (s, if err { t.warn } else { t.accent }),
+        None => (hint, t.faint),
+    };
+    let s = panel::fit(c, &s, ff, cw);
+    let hy = iy + INPUT_H;
+    c.text(cx, hy + HINT_H / 2.0 + 2.0, &s, ff, col);
+}
+
+/// Above the conversation: who answers, and "New chat". Returns the y under it.
+fn chat_head(c: &mut Canvas, t: &crate::theme::Theme, app: &App, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+    const H: f32 = 30.0;
+    let f = panel::num(t, t.fs_small, false);
+    let who = app.core.ai.session.as_ref().map(|s| format!("{} · {}", s.provider, s.model)).unwrap_or_default();
+    let my = y + H / 2.0;
+    c.rrect(x, my - 4.0, 8.0, 8.0, 4.0, t.accent);
+    let ww = c.text(x + 16.0, my, &who.to_uppercase(), f, t.muted);
+    let label = "NEW CHAT  ·  CTRL+N";
+    let lw = c.measure(label, f);
+    let bx = x + w - lw;
+    c.text(bx, my, label, f, t.faint);
+    hits.push(bx - 10.0, y, lw + 20.0, H, Hit::NewChat);
+    if bx - (x + 16.0 + ww) > 60.0 {
+        c.rect(x + 16.0 + ww + 20.0, my, bx - (x + 16.0 + ww) - 40.0, 1.0, t.line);
+    }
+    y + H
+}
+
+/// The slim row of hits while a follow-up is typed (the first hits, "↓ more"); its bottom at
+/// `bottom`. Returns its top.
+fn slim_row(c: &mut Canvas, t: &crate::theme::Theme, row: &[(usize, String)], x: f32, bottom: f32, w: f32, hits: &mut Hits) -> f32 {
+    const H: f32 = 34.0;
+    let y = bottom - H;
+    let f = panel::ui(t, t.fs_small + 1.0, false);
+    let kf = panel::num(t, t.fs_small, false);
+    let my = y + H / 2.0;
+    let more = "↓ MORE";
+    let mw = c.measure(more, kf);
+    let mut cx = x;
+    let end = x + w - mw - 24.0;
+    let mut shown = 0;
+    for (i, name) in row {
+        let i = *i;
+        let title = panel::fit(c, name, f, 260.0);
+        let tw = c.measure(&title, f) + 24.0;
+        if cx + tw > end {
+            break;
+        }
+        c.rrect(cx, y + 2.0, tw, H - 4.0, (H - 4.0) / 2.0, t.surface_hi);
+        c.text(cx + 12.0, my, &title, f, t.text);
+        hits.push(cx, y, tw, H, Hit::Row(i));
+        cx += tw + 8.0;
+        shown += 1;
+    }
+    if shown == 0 {
+        return bottom;
+    }
+    c.text(x + w - mw, my, more, kf, t.faint);
+    y
+}
+
+/// "Since you left": what happened while the conversation was closed (local, not sent to the
+/// model). Its bottom at `bottom`; returns its top.
+#[allow(clippy::too_many_arguments)]
+fn brief(c: &mut Canvas, t: &crate::theme::Theme, app: &App, v: &View, since: std::time::Instant, x: f32, bottom: f32, w: f32) -> f32 {
+    let kf = panel::num(t, t.fs_small, false);
+    let bf = light(t, t.fs_body + 2.0);
+    let line_h = bf.size * 1.5;
+    let mut text = sentence(app, v);
+    let waits = waiting(app);
+    if !waits.is_empty() {
+        let who: Vec<String> = waits.iter().map(|l| format!("{} {}", l.who, l.what)).collect();
+        text = format!("{}. {text}", who.join("; "));
+        text = text.replacen("Nothing needs you. ", "", 1);
+    }
+    let lines = palette::wrap(c, &text, bf, w - 40.0);
+    let n = lines.len().min(4);
+    let h = 20.0 + 18.0 + n as f32 * line_h + 16.0;
+    let y = bottom - h;
+    block(c, t, x, y, w, h);
+    let mins = since.elapsed().as_secs() / 60;
+    let away = if mins < 60 { format!("{mins} MIN") } else { format!("{} H", mins / 60) };
+    c.text(x + 20.0, y + 22.0, &format!("SINCE YOU LEFT  ·  {away}"), kf, t.accent);
+    let mut ly = y + 38.0 + line_h / 2.0;
+    for l in lines.iter().take(4) {
+        c.text(x + 20.0, ly, l, bf, t.text);
+        ly += line_h;
+    }
+    y
 }
 
 /// The notifications under the lead: as high as they need, at most the room left.
