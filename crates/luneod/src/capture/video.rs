@@ -884,12 +884,21 @@ fn show_pill(app: &mut App) {
     let area = r.area.clone();
     let size = pill_size(app);
     let margin = app.theme.pad * 1.5 + 34.0;
-    let Some((out, top, elsewhere)) = pill_place(app, &area, size, margin) else { return };
+    // In a frame column outside the recorded area (the recorded monitor's first), else the old
+    // place: top or bottom centre, or another monitor.
+    let (out, anchor, psize, pmargin, elsewhere) = match column_place(app, &area, size) {
+        Some((out, x, y, w, elsewhere)) => (out, Anchor::TOP | Anchor::LEFT, (w.max(size.0).ceil() as u32, size.1 as u32), [y as i32, 0, 0, x as i32], elsewhere),
+        None => {
+            let Some((out, top, elsewhere)) = pill_place(app, &area, size, margin) else { return };
+            let m = if top { [margin as i32, 0, 0, 0] } else { [0, 0, margin as i32, 0] };
+            (out, if top { Anchor::TOP } else { Anchor::BOTTOM }, (size.0.ceil() as u32, size.1 as u32), m, elsewhere)
+        }
+    };
     let spec = Spec {
         layer: Layer::Overlay,
-        anchor: if top { Anchor::TOP } else { Anchor::BOTTOM },
-        size: (size.0.ceil() as u32, size.1 as u32),
-        margin: if top { [margin as i32, 0, 0, 0] } else { [0, 0, margin as i32, 0] },
+        anchor,
+        size: psize,
+        margin: pmargin,
         keyboard: KeyboardInteractivity::None,
         input: true,
         namespace: "luneo-capture",
@@ -906,6 +915,34 @@ fn show_pill(app: &mut App) {
         draw_pill(app, &role);
     }
     schedule_tick(app);
+    crate::frame::pills_changed(app);
+}
+
+/// A frame column whose pill slot lies outside the recorded area: (output, x, y, width, whether it
+/// is another monitor than the recorded one).
+fn column_place(app: &App, area: &Area, size: (f32, f32)) -> Option<(String, f32, f32, f32, bool)> {
+    let outs: Vec<Out> = super::user_outputs(app);
+    let first = match area {
+        Area::Output(n) => Some(n.clone()),
+        _ => area_frame(&outs, area).map(|(n, _)| n),
+    };
+    let mut order: Vec<String> = first.iter().cloned().collect();
+    order.extend(outs.iter().map(|o| o.name.clone()).filter(|n| Some(n) != first.as_ref()));
+    order.into_iter().find_map(|o| {
+        let (x, y, w) = crate::frame::pill_slot(app, &o, size.1, 0.0)?;
+        if records(app, &o, (x as f64, y as f64, w.max(size.0) as f64, size.1 as f64)) {
+            return None;
+        }
+        let elsewhere = first.as_ref().is_some_and(|f| *f != o);
+        Some((o, x, y, w, elsewhere))
+    })
+}
+
+/// The frame's bottom block moved: a shown pill follows it.
+pub(crate) fn frame_moved(app: &mut App) {
+    if app.cap.video.rec.as_ref().is_some_and(|r| r.pill.is_some()) {
+        show_pill(app);
+    }
 }
 
 fn schedule_tick(app: &mut App) {
@@ -951,6 +988,7 @@ fn hide_pill(app: &mut App) {
             app.unmap(&role);
         }
     }
+    crate::frame::pills_changed(app);
 }
 
 fn draw_pill(app: &mut App, role: &Role) {

@@ -59,7 +59,7 @@ fn item_icon(it: &Item) -> &'static str {
 /// What a click at a spot means.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hit {
-    /// The frame's status line or app list (B-199).
+    /// The frame's column (B-199).
     Frame(crate::frame::FHit),
     Workspace(i64),
     /// Overview: a window rectangle / a minimized window (address).

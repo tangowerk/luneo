@@ -1129,15 +1129,15 @@ pub fn rows(app: &App) -> Vec<Json> {
     out
 }
 
-/// The frame's clickable spots (B-199 status line and app list, Take 9 #63): `panel:frame:…/OUTPUT`
+/// The frame's clickable spots (B-199 column, Take 9 #63): `panel:frame:…/OUTPUT`
 /// on every monitor (Take 10 #77: a name that changed with the active monitor broke sequences);
 /// [`ref_point`] takes the plain form as the active monitor's.
 fn frame_rows(app: &App) -> Vec<Json> {
     use crate::frame::FHit;
     let active = crate::wmc::active_monitor(&app.core.wm);
-    let mut roles: Vec<Role> = app.roles().into_iter().filter(|r| matches!(r, Role::FrameTop(_) | Role::FrameList(_))).collect();
+    let mut roles: Vec<Role> = app.roles().into_iter().filter(|r| matches!(r, Role::FrameList(_))).collect();
     roles.sort_by_key(|r| match r {
-        Role::FrameTop(o) | Role::FrameList(o) => Some(o) != active.as_ref(),
+        Role::FrameList(o) => Some(o) != active.as_ref(),
         _ => true,
     });
     let st = &app.core.wm;
@@ -1146,7 +1146,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for role in roles {
-        let (Role::FrameTop(o) | Role::FrameList(o)) = &role else { continue };
+        let Role::FrameList(o) = &role else { continue };
         if !app.surface_shown(&role) {
             continue;
         }

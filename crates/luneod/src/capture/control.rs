@@ -2543,8 +2543,14 @@ fn refresh_pill(app: &mut App) {
         .filter(|o| {
             let view = pill_view(app, o);
             let (w, h, _) = pill_size(app, &view, chip0);
-            let ow = geo.iter().find(|g| &g.name == *o).map_or(0.0, |g| g.w);
-            !super::video::records(app, o, ((ow - w as f64) / 2.0, (t.pad * 1.5) as f64, w as f64, h as f64))
+            let rect = match pill_slot(app, o, h) {
+                Some((x, y, w)) => (x as f64, y as f64, w as f64, h as f64),
+                None => {
+                    let ow = geo.iter().find(|g| &g.name == *o).map_or(0.0, |g| g.w);
+                    ((ow - w as f64) / 2.0, (t.pad * 1.5) as f64, w as f64, h as f64)
+                }
+            };
+            !super::video::records(app, o, rect)
         })
         .cloned()
         .collect();
@@ -2564,11 +2570,17 @@ fn refresh_pill(app: &mut App) {
         let view = pill_view(app, &out);
         let active = !view.paused;
         let (w, h, _) = pill_size(app, &view, chip);
+        // In the frame's column above its bottom block; on a monitor without one, top centre.
+        let slot = pill_slot(app, &out, h);
+        let (anchor, size, margin) = match slot {
+            Some((x, y, sw)) => (Anchor::TOP | Anchor::LEFT, (sw as u32, h), [y as i32, 0, 0, x as i32]),
+            None => (Anchor::TOP, (w, h), [(t.pad * 1.5) as i32, 0, 0, 0]),
+        };
         let spec = Spec {
             layer: Layer::Overlay,
-            anchor: Anchor::TOP,
-            size: (w, h),
-            margin: [(t.pad * 1.5) as i32, 0, 0, 0],
+            anchor,
+            size,
+            margin,
             keyboard: KeyboardInteractivity::None,
             input: true,
             namespace: "luneo-capture",
@@ -2583,6 +2595,19 @@ fn refresh_pill(app: &mut App) {
             draw_pill(app, &role);
         }
     }
+    crate::frame::pills_changed(app);
+}
+
+/// The agent pill's place in `out`'s frame column: above the recording pill when that is there.
+fn pill_slot(app: &App, out: &str, h: u32) -> Option<(f32, f32, f32)> {
+    let rec = Role::RecPill(out.to_string());
+    let above = if app.is_mapped(&rec) { app.surface_size(&rec).map_or(0.0, |s| s.1 as f32 + 8.0) } else { 0.0 };
+    crate::frame::pill_slot(app, out, h as f32, above)
+}
+
+/// The frame's bottom block moved: the pills follow it.
+pub(crate) fn frame_moved(app: &mut App) {
+    refresh_pill(app);
 }
 
 fn hide_pills(app: &mut App) {
@@ -2591,6 +2616,7 @@ fn hide_pills(app: &mut App) {
             app.unmap(&r);
         }
     }
+    crate::frame::pills_changed(app);
     app.cap.ctl.pill_drawn.clear();
     app.cap.ctl.last_cmd.clear();
     app.cap.ctl.act = None;

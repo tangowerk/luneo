@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Rahmen ohne status line</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+/* app area */
+.app { position: absolute; overflow: hidden; border-radius: 10px; }
+.app.focus { box-shadow: 0 0 0 1px var(--accent); }
+.app.flat { border-radius: 0; }
+.divider { position: absolute; width: 8px; display: flex; align-items: center; justify-content: center; }
+.divider::after { content: ""; width: 3px; height: 44px; border-radius: 2px; background: var(--line2); }
+
+/* fake apps */
+.term { background: #0b0b0b; font: 13px/1.5 var(--mono); color: #cfc8ba; padding: 14px 16px; }
+.term .p { color: var(--accent); } .term .g { color: #7fb069; } .term .d { color: #6d685f; }
+.mail { background: #f6f8fc; color: #202124; font: 14px "Adwaita Sans", sans-serif; }
+.mail .top { height: 56px; display: flex; align-items: center; padding: 0 20px; gap: 16px; border-bottom: 1px solid #e3e6eb; }
+.mail .sbox { flex: 0 1 620px; height: 40px; border-radius: 20px; background: #e9eef6; display: flex; align-items: center; padding: 0 16px; color: #5f6368; }
+.mail .row { display: grid; grid-template-columns: 200px 1fr 70px; gap: 14px; padding: 11px 20px; border-bottom: 1px solid #eceff3; background: #fff; }
+.mail .row.u { font-weight: 700; } .mail .row span:last-child { text-align: right; color: #5f6368; font-size: 12px; }
+.sheet { background: #fff; color: #222; font: 12px sans-serif; }
+.sheet .bar { height: 44px; border-bottom: 1px solid #ddd; display: flex; align-items: center; padding: 0 14px; color: #555; gap: 14px; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet td { border: 1px solid #e2e2e2; padding: 4px 6px; white-space: nowrap; overflow: hidden; max-width: 340px; }
+.sheet tr:first-child td { background: #f3f3f3; font-weight: 600; }
+
+/* glyph tiles: one style for web and local apps */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.mono { font: 700 14px var(--ui); }
+.tile.sm.mono { font-size: 12px; }
+
+/* frame pieces */
+.fr { position: absolute; color: var(--text); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent.vis.other::before { background: var(--line2); }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.needs .s { color: var(--warn); }
+.clock { font: 600 22px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.music { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .a { font-size: 11px; color: var(--muted); }
+.music .pp { font: 14px var(--mono); color: var(--accent); margin-left: 2px; }
+.sec { font-size: 11px; color: var(--muted); margin: 12px 8px 6px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.chipx { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 4px; border-radius: 9px; position: relative; max-width: 220px; }
+.chipx .n { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .tx { min-width: 0; line-height: 1.2; }
+.chipx.vis { background: var(--s3); }
+.chipx.vis::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chipx.vis.other::after { background: var(--line2); }
+.chipx.needs .s { color: var(--warn); }
+.sep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.ann { position: absolute; z-index: 30; font: 11px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+.col { position: absolute; left: 0; top: 0; bottom: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+.col .apps { flex: 1; min-height: 0; overflow: hidden; }
+.col .bottom { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.dots { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.w { background: var(--warn); }
+.chips2 { display: grid; gap: 5px; }
+.chips2 .pill { justify-content: center; padding: 0 6px; }
+.web { font: 13px var(--ui); background: #fff; color: #202122; }
+.web .wt { padding: 18px 28px 0; font: 28px Georgia, serif; border-bottom: 1px solid #a2a9b1; margin: 0 28px; padding-left: 0; }
+.web p { margin: 12px 28px; line-height: 1.6; max-width: 760px; }
+.web .img { float: right; margin: 14px 28px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #ddd, #888 55%, #444); }
+.wb { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); }
+.wb .btns, .wsub .btns { display: flex; gap: 4px; }
+.wb .btns span, .wbar .btns span, .wsub .btns span { width: 26px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font: 12px var(--mono); color: var(--muted); background: var(--s3); }
+.wb .btns span.star, .wbar .btns span.star, .wsub .btns span.star { color: var(--accent); margin-left: auto; }
+.addr { height: 26px; border-radius: 7px; background: var(--s3); border: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; }
+.addr i { font: normal 11px var(--mono); color: var(--ok); }
+.addr .h { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.wsub { margin: 2px 0 4px 40px; display: flex; flex-direction: column; gap: 5px; }
+.wbar { position: absolute; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--s1); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+.wbar .btns { display: flex; gap: 4px; }
+.wbar .addr { flex: 1; max-width: 640px; }
+.toast { position: absolute; width: 340px; background: var(--s3); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--text); box-shadow: 0 6px 20px rgba(0,0,0,.6); }
+.toast b { display: block; margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Variante</span>
+  <button data-v="A" class="on">A · Block in der Spalte</button>
+  <button data-v="B">B · am App-Eintrag</button>
+  <button data-v="C">C · schmale Leiste über dem Tab</button>
+  <span class="lbl">Monitor</span>
+  <button data-m="laptop" class="on">Laptop 1280×800</button>
+  <button data-m="wide">Ultrawide 3440×1440</button>
+  <span class="lbl">Ansicht</span>
+  <button data-d="1" class="on">Browser allein</button>
+  <button data-d="2">Browser + Terminal (dual view)</button>
+</header>
+<div class="intro">
+  <b>Ohne status line:</b> die Apps bekommen die volle Höhe. Links oben Uhr, Datum und Agenten-Punkte, dann Suche und App-Liste,
+  unten Musik und die Status-Chips (auf dem Laptop zwei Zeilen mit Werten). Toasts oben rechts über der App.
+  Offen ist nur, wo die <b>Browser-Steuerung</b> (zurück, vor, neu laden, Adresse, Stern) hinkommt: A, B oder C.
+</div>
+<div class="wrap"><p class="note" id="note"></p><div class="vp" id="vp"><div class="screen" id="scr"></div></div></div>
+<script>
+const APPS = [
+  { n: "Moon – Wikipedia", s: "Chrome · en.wikipedia.org", g: "\uf266", c: "#d0d0d0", web: true },
+  { n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e68e0d" },
+  { n: "Gmail", s: "Posteingang (3)", g: "\uf0e0", c: "#ea4335", badge: 3 },
+  { n: "Backlog", s: "Google Sheets", g: "\uf0ce", c: "#34a853" },
+  { n: "spark-gateway", s: "kitty · nvim", g: "\uf121", c: "#8ab4f8" },
+  { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
+  { n: "Dateien", s: "~/Downloads", g: "\uf07b", c: "#e0b84f" },
+];
+const Q = new URLSearchParams(location.search);
+let V = Q.get("v") || "A", M = Q.get("m") || "laptop", D = +(Q.get("d") || 1);
+const NOTES = {
+  A: "<b>A:</b> Ist ein Browser-Tab fokussiert, erscheint unter der Suche ein Block: Knopfzeile und Adressfeld in Spaltenbreite. Bei anderen Apps fällt der Block weg.",
+  B: "<b>B:</b> Knöpfe und Adresse hängen unter dem Eintrag des fokussierten Browser-Tabs in der App-Liste, eingerückt wie heute die Notizen.",
+  C: "<b>C:</b> Nur über einem Browser-Tab bleibt eine 34 px hohe Leiste in der app area (Knöpfe links, Adresse, Stern rechts); alle anderen Apps bekommen die volle Höhe.",
+};
+const tile = (a) => `<div class="tile" style="--c:${a.c}">${a.g}</div>`;
+const btns = () => `<div class="btns"><span>\uf060</span><span>\uf061</span><span>\uf021</span><span class="star">\uf005</span></div>`;
+const addr = (full) => `<div class="addr"><i>\uf023</i><span class="h">${full ? "en.wikipedia.org/wiki/Moon" : "wikipedia.org/wiki/Moon"}</span></div>`;
+function column(W, H, narrow) {
+  const lw = narrow ? 170 : 244;
+  const browser = APPS[0];
+  let rows = APPS.map((a, i) => {
+    const cls = i === 0 ? "vis" : (D === 2 && i === 1 ? "vis other" : "");
+    const sub = narrow ? "" : `<div class="s">${a.s}</div>`;
+    let e = `<div class="ent ${cls}">${tile(a)}<div class="tx"><div class="n">${a.n}</div>${sub}</div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>`;
+    if (V === "B" && i === 0) e += `<div class="wsub" style="margin-left:${narrow ? 4 : 40}px">${addr(!narrow)}${btns()}</div>`;
+    return e;
+  }).join("");
+  const wb = V === "A" ? `<div class="wb">${btns()}${addr(!narrow)}</div>` : "";
+  const chips = narrow
+    ? `<div class="chips2" style="grid-template-columns:1fr 1fr"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf240</i>72 %</span></div>
+       <div class="chips2" style="grid-template-columns:1fr 1fr 1fr"><span class="pill"><i>\uf1eb</i>WLAN</span><span class="pill"><i>\uf293</i>on</span><span class="pill"><i>\uf0f3</i>3</span></div>`
+    : `<div class="pills"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf293</i>on</span><span class="pill"><i>\uf240</i>72 %</span><span class="pill"><i>\uf0f3</i>3</span></div>`;
+  const music = narrow
+    ? `<div class="music"><div class="art" style="width:22px;height:22px"></div><div class="t" style="flex:1;min-width:0">1994 Hacked successfully</div><span class="pp">\uf04b</span></div>`
+    : `<div class="music"><div class="art"></div><div style="min-width:0;flex:1"><div class="t">1994 Hacked successfully</div><div class="a">Synthwave Mix</div></div><span class="pp">\uf04b</span></div>`;
+  return { lw, html: `<div class="col" style="width:${lw}px">
+    <div style="display:flex;align-items:center;gap:10px;padding:2px 4px"><div class="clock">13:42</div><div class="date">${narrow ? "So<br>20. Dez." : "Sonntag<br>20. Dezember"}</div></div>
+    <div class="dots" style="padding:0 4px"><span class="dot w"></span><span class="dot"></span>${narrow ? "2 Agenten" : "Agenten: 1 wartet, 1 arbeitet"}</div>
+    <div class="srch"><span style="font-family:var(--mono)">\uf002</span>Suche<span class="k">${narrow ? "" : "Super"}</span></div>
+    ${wb}
+    <div class="sec">Apps<span class="r">${APPS.length}</span></div>
+    <div class="apps">${rows}</div>
+    <div class="bottom">${music}${chips}</div>
+  </div>` };
+}
+const webPage = () => `<div class="wt">Moon</div><div class="img"></div>
+  <p>The <b>Moon</b> is Earth's only natural satellite. It orbits around Earth at an average distance of 384,399 km, about 30 times Earth's diameter. Tidal forces have synchronized its orbit with its rotation, so that it always faces Earth with the same side.</p>
+  <p>Its phases, from new moon over the first quarter to full moon and back, follow a cycle of about 29.5 days. The lunar surface is covered in regolith and marked by impact craters, maria of solidified lava and highlands.</p>
+  <p>It was first reached by a spacecraft in 1959; humans landed on it six times between 1969 and 1972.</p>`;
+const term = () => `<div><span class="p">~/projects/luneo</span> $ cargo build --release</div><div class="d">   Compiling luneod v0.5.1</div><div class="g">    Finished release in 41.2s</div><div><span class="p">~/projects/luneo</span> $ claude</div><div class="d">● Reading crates/luneod/src/frame.rs …</div>`;
+function render() {
+  const [W, H] = M === "laptop" ? [1280, 800] : [3440, 1440];
+  const narrow = W < 1600, g = 5;
+  const c = column(W, H, narrow);
+  let x0 = c.lw + g, y0 = g, aw = W - x0 - g, ah = H - 2 * g;
+  let apps = "";
+  const browserBox = (x, y, w, h) => {
+    if (V === "C") {
+      return `<div class="wbar" style="left:${x}px;top:${y}px;width:${w}px;height:34px">${btns().replace('class="btns"', 'class="btns" style="order:0"')}${addr(true)}</div>
+        <div class="app web focus" style="left:${x}px;top:${y + 34}px;width:${w}px;height:${h - 34}px;border-radius:0 0 10px 10px">${webPage()}</div>`;
+    }
+    return `<div class="app web focus" style="left:${x}px;top:${y}px;width:${w}px;height:${h}px">${webPage()}</div>`;
+  };
+  if (D === 1) {
+    let w = aw, x = x0;
+    if (!narrow) { w = Math.min(aw, Math.round(ah * 1.6)); x = x0 + Math.round((aw - w) / 2); }
+    apps = browserBox(x, y0, w, ah);
+  } else {
+    const w1 = Math.round((aw - 8) / 2);
+    apps = browserBox(x0, y0, w1, ah) + `<div class="divider" style="left:${x0 + w1}px;top:${y0}px;height:${ah}px"></div>`
+      + `<div class="app term" style="left:${x0 + w1 + 8}px;top:${y0}px;width:${aw - w1 - 8}px;height:${ah}px">${term()}</div>`;
+  }
+  const toast = `<div class="toast" style="right:${g + 12}px;top:${g + 12}px"><b>Claude Code · luneo</b>wartet auf dich: Allow Edit frame.rs?</div>`;
+  const scr = document.getElementById("scr");
+  scr.style.width = W + "px"; scr.style.height = H + "px";
+  scr.innerHTML = c.html + apps + toast;
+  const vp = document.getElementById("vp");
+  const avail = Math.min(document.querySelector(".wrap").clientWidth - 40, 1500);
+  const s = Math.min(1, avail / W);
+  scr.style.transform = `scale(${s})`;
+  vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+  document.getElementById("note").innerHTML = NOTES[V] + (M === "wide" ? " (Ultrawide verkleinert dargestellt.)" : "");
+}
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  const k = Object.keys(b.dataset)[0];
+  document.querySelectorAll(`header button[data-${k}]`).forEach(x => x.classList.toggle("on", x === b));
+  if (k === "v") V = b.dataset.v; else if (k === "m") M = b.dataset.m; else D = +b.dataset.d;
+  render();
+});
+document.querySelectorAll("header button").forEach(b => { const k = Object.keys(b.dataset)[0]; b.classList.toggle("on", String({v: V, m: M, d: D}[k]) === b.dataset[k]); });
+addEventListener("resize", render);
+render();
+</script>
+</body>
+</html>

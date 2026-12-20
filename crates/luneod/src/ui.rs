@@ -55,7 +55,7 @@ pub struct Ui {
     pub files: crate::files::State,
     /// Hot corners (B-098).
     pub corners: crate::corners::State,
-    /// The frame: status line and app list (B-199).
+    /// The frame: the column with the app list (B-199).
     pub frame: crate::frame::State,
     /// "While you were away" digest (B-060).
     pub digest: crate::notify::digest::State,
@@ -178,7 +178,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::Card | Role::Catcher => card::redraw(app),
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
-        Role::FrameTop(_) | Role::FrameList(_) => crate::frame::redraw(app, role),
+        Role::FrameList(_) => crate::frame::redraw(app, role),
         Role::Page(_) => crate::pages::redraw(app, role),
         Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
         Role::StartShadow(_) => crate::card::shadow::redraw(app, role),

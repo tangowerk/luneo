@@ -110,8 +110,6 @@ pub enum Role {
     FileChooser(String),
     /// A note being written, on an output (crate::appinfo::note).
     NoteEdit(String),
-    /// The frame's status line on top of an output (B-199, crate::frame).
-    FrameTop(String),
     /// The frame's app list on the left of an output (B-199, crate::frame).
     FrameList(String),
     /// A luneo app (B-199 2b, crate::pages): one panel page (Setup, Audio …) as an xdg toplevel.

@@ -1493,3 +1493,9 @@ mod tests {
         assert_eq!(out::clean_ocr("\n\na  \n\n\n\nb\n\u{c}\n"), "a\n\nb");
     }
 }
+
+/// The frame's bottom block moved (music came, chips changed): the pills in its column follow.
+pub fn frame_moved(app: &mut App) {
+    video::frame_moved(app);
+    control::frame_moved(app);
+}

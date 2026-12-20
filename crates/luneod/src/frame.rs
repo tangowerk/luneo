@@ -1,8 +1,8 @@
-//! luneo's frame (B-199 step 1a, mockups/b199-frame D): on every monitor a status line on top
-//! (clock and date, agent sessions, music, status chips) and the app list on the left (search, every
-//! open app with its identity). Both are layer surfaces with an exclusive zone, so windows keep
-//! out of them; the status line is created first and spans the whole width (the compositor
-//! arranges zones in creation order), the list starts below it.
+//! luneo's frame (B-199 step 1a; without a status line since 2026-12-20, mockups/frame-no-top): on
+//! every monitor one column on the left, a layer surface with an exclusive zone, so apps keep out of
+//! it and get the full height. Top: clock and date, the agent sessions' dots, the search, the
+//! browser controls while a browser app is in front; then the app list (every open app with its
+//! identity); bottom: room for the agent and recording pills, music and the status chips.
 //!
 //! Drawn only when what they show changes: the modules that own the data call [`touch`], which
 //! compares each surface's view with the one drawn last at the next idle moment. The clock ticks
@@ -26,8 +26,6 @@ use crate::palette::Mode;
 use crate::theme::Theme;
 use crate::panel::{self, Hit, Hits};
 
-/// Height of the status line (logical px).
-pub const TOP_H: u32 = 40;
 /// Width of the app list; on monitors narrower than [`SMALL_BELOW`] the small one.
 const LIST_W: u32 = 244;
 const LIST_W_SMALL: u32 = 170;
@@ -38,9 +36,15 @@ const SEARCH_H: f32 = 34.0;
 const ROW_H: f32 = 42.0;
 const ROW_GAP: f32 = 2.0;
 const TILE: f32 = 30.0;
-/// Status line chips.
+/// Status chips (bottom of the column).
 const CHIP_H: f32 = 26.0;
-const MUSIC_W: f32 = 260.0;
+const CHIP_GAP: f32 = 5.0;
+/// Clock row, agent dots row, the browser block's rows.
+const CLOCK_H: f32 = 34.0;
+const DOTS_H: f32 = 18.0;
+const WEB_ROW: f32 = 26.0;
+/// Gap between the pills and what is above or below them.
+const PILL_GAP: f32 = 8.0;
 
 const I_SEARCH: &str = "\u{f002}";
 const I_PLAY: &str = "\u{f04b}";
@@ -75,6 +79,9 @@ pub struct State {
     extra: HashMap<String, f32>,
     /// The coding agent running in each terminal window, looked up at most every few seconds.
     agent_in: HashMap<u32, (std::time::Instant, Option<crate::agents::Agent>)>,
+    /// Per output: the app list's visible range (top, bottom) and the bottom block's height.
+    lists: HashMap<String, (f32, f32)>,
+    bottoms: HashMap<String, f32>,
 }
 
 /// What a click on the frame means.
@@ -92,7 +99,7 @@ pub enum FHit {
     App(u32),
     /// A note under the focused app (window id, note id; None: a new one).
     Note(u32, Option<u64>),
-    /// The browser controls in the status line (B-199 step 4b) for this browser app.
+    /// The browser controls under the search (B-199 step 4b) for this browser app.
     WebBack(u32),
     WebForward(u32),
     WebReload(u32),
@@ -157,7 +164,7 @@ struct MusicView {
     cover: Option<u64>,
 }
 
-/// One agent session's dot in the status line (B-189).
+/// One agent session's dot in the frame (B-189).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Dot {
     Waits,
@@ -166,7 +173,7 @@ enum Dot {
     Other,
 }
 
-/// The browser app a monitor shows in front: its controls and address in the status line.
+/// The browser app a monitor shows in front: its controls and address under the search.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WebView {
     win: u32,
@@ -206,20 +213,21 @@ fn small(app: &App, output: &str) -> bool {
 pub fn sync(app: &mut App) {
     let outs = outputs(app);
     for r in app.roles() {
-        if let Role::FrameTop(o) | Role::FrameList(o) = &r
+        if let Role::FrameList(o) = &r
             && !outs.contains(o)
         {
             app.destroy(&r);
             app.ui.frame.drawn.remove(&r);
+            app.ui.frame.bottoms.remove(o);
         }
     }
     for o in &outs {
-        let (top, list) = (Role::FrameTop(o.clone()), Role::FrameList(o.clone()));
-        let lw = if small(app, o) { LIST_W_SMALL } else { LIST_W };
-        let spec = |anchor, size| Spec {
+        let list = Role::FrameList(o.clone());
+        let lw = list_w(app, o);
+        let spec = Spec {
             layer: Layer::Top,
-            anchor,
-            size,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT,
+            size: (lw, 0),
             margin: [0; 4],
             keyboard: KeyboardInteractivity::None,
             input: true,
@@ -227,30 +235,22 @@ pub fn sync(app: &mut App) {
             output: Some(o.clone()),
             tiny: false,
         };
-        app.place(top.clone(), spec(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, TOP_H)));
-        app.set_exclusive_zone(&top, TOP_H as i32);
-        // The status line must be older than the list to span the whole width: a list made
-        // before it (or before it was made again, e.g. once its output got known) is made anew.
-        let roles = app.roles();
-        let at = |r: &Role| roles.iter().position(|x| x == r);
-        if let (Some(t), Some(l)) = (at(&top), at(&list))
-            && l < t
-        {
-            app.destroy(&list);
-            app.ui.frame.drawn.remove(&list);
-        }
-        app.place(list.clone(), spec(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT, (lw, 0)));
+        app.place(list.clone(), spec);
         app.set_exclusive_zone(&list, lw as i32);
     }
     clock_timer(app, !outs.is_empty());
     touch(app);
 }
 
+fn list_w(app: &App, output: &str) -> u32 {
+    if small(app, output) { LIST_W_SMALL } else { LIST_W }
+}
+
 /// The window model changed: fullscreen windows take the frame away, and the list follows.
 pub fn wm_changed(app: &mut App) {
     send_keys(app);
     let want = outputs(app);
-    let have: Vec<String> = app.roles().into_iter().filter_map(|r| if let Role::FrameTop(o) = r { Some(o) } else { None }).collect();
+    let have: Vec<String> = app.roles().into_iter().filter_map(|r| if let Role::FrameList(o) = r { Some(o) } else { None }).collect();
     if want.len() != have.len() || want.iter().any(|o| !have.contains(o)) {
         sync(app);
     } else {
@@ -260,7 +260,7 @@ pub fn wm_changed(app: &mut App) {
 
 /// Something the frame shows may have changed: compared and drawn at the next idle moment.
 pub fn touch(app: &mut App) {
-    if app.ui.frame.due || !app.roles().iter().any(|r| matches!(r, Role::FrameTop(_) | Role::FrameList(_))) {
+    if app.ui.frame.due || !app.roles().iter().any(|r| matches!(r, Role::FrameList(_))) {
         return;
     }
     app.ui.frame.due = true;
@@ -289,7 +289,7 @@ pub fn redraw(app: &mut App, role: &Role) {
 
 fn refresh(app: &mut App) {
     for r in app.roles() {
-        if matches!(r, Role::FrameTop(_) | Role::FrameList(_)) {
+        if matches!(r, Role::FrameList(_)) {
             draw(app, &r);
         }
     }
@@ -328,34 +328,153 @@ fn draw(app: &mut App, role: &Role) {
     if !app.is_mapped(role) && app.surface_size(role).is_none_or(|s| s.0 == 0) {
         return;
     }
+    let Role::FrameList(o) = role else { return };
+    let o = o.clone();
     let t = app.theme;
-    match role {
-        Role::FrameTop(o) => {
-            let v = top_view(app, o);
-            let fp = fingerprint(&v, &t, app.surface_size(role), 0);
-            if app.ui.frame.drawn.get(role) == Some(&fp) {
-                return;
-            }
-            if app.present(role, move |_, c, w, h| paint_top(c, &t, &v, w, h)) {
-                app.ui.frame.drawn.insert(role.clone(), fp);
-            }
+    let top = top_view(app, &o);
+    let v = list_view(app, &o);
+    let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
+    let pills = pills_h(app, &o);
+    let lay = app.measure(1.0, |_, c| layout(c, &t, &top, w, h, pills));
+    let extra: f32 = v.iter().map(|a| a.height() - ROW_H).sum();
+    app.ui.frame.extra.insert(o.clone(), extra);
+    app.ui.frame.lists.insert(o.clone(), (lay.list_top, lay.list_bottom));
+    let bottom = h - lay.bottom_top;
+    let moved = app.ui.frame.bottoms.insert(o.clone(), bottom).is_none_or(|b| (b - bottom).abs() > 0.5);
+    let scroll = app.ui.frame.scroll.get(&o).copied().unwrap_or(0.0);
+    let fp = fingerprint(&(&top, &v), &t, app.surface_size(role), scroll.to_bits() ^ pills.to_bits());
+    if app.ui.frame.drawn.get(role) != Some(&fp) {
+        let compact = small(app, &o);
+        if app.present(role, move |app, c, w, h| paint_col(app, c, &t, &top, &v, &lay, compact, scroll, w, h)) {
+            app.ui.frame.drawn.insert(role.clone(), fp);
         }
-        Role::FrameList(o) => {
-            let v = list_view(app, o);
-            let extra: f32 = v.iter().map(|a| a.height() - ROW_H).sum();
-            app.ui.frame.extra.insert(o.clone(), extra);
-            let scroll = app.ui.frame.scroll.get(o).copied().unwrap_or(0.0);
-            let fp = fingerprint(&v, &t, app.surface_size(role), scroll.to_bits());
-            if app.ui.frame.drawn.get(role) == Some(&fp) {
-                return;
-            }
-            let compact = small(app, o);
-            if app.present(role, move |app, c, w, h| paint_list(app, c, &t, &v, compact, scroll, w, h)) {
-                app.ui.frame.drawn.insert(role.clone(), fp);
-            }
-        }
-        _ => {}
     }
+    // The pills sit on the bottom block: they follow it.
+    if moved {
+        crate::capture::frame_moved(app);
+    }
+}
+
+/// Where a pill of height `h` goes in output `o`'s column, `above` logical px over the lowest
+/// pill slot: (x, y, w) in the output's logical coordinates. None: no column there.
+pub fn pill_slot(app: &App, o: &str, h: f32, above: f32) -> Option<(f32, f32, f32)> {
+    let r = Role::FrameList(o.to_string());
+    if !app.surface_shown(&r) {
+        return None;
+    }
+    let (w, oh) = app.surface_size(&r).map(|s| (s.0 as f32, s.1 as f32))?;
+    let bottom = app.ui.frame.bottoms.get(o).copied()?;
+    Some((PAD, oh - bottom - PILL_GAP - above - h, w - 2.0 * PAD))
+}
+
+/// Height the pills on output `o` take in its column (with their gaps).
+fn pills_h(app: &App, o: &str) -> f32 {
+    app.roles()
+        .iter()
+        .filter(|r| matches!(r, Role::AgentPill(x) | Role::RecPill(x) if x == o) && app.is_mapped(r))
+        .filter_map(|r| app.surface_size(r))
+        .map(|s| s.1 as f32 + PILL_GAP)
+        .sum()
+}
+
+/// A pill came, went or changed size: the list makes room.
+pub fn pills_changed(app: &mut App) {
+    touch(app);
+}
+
+/// Where the column's parts lie (logical px).
+#[derive(Clone, Debug)]
+struct Layout {
+    dots_y: Option<f32>,
+    search_y: f32,
+    web_y: Option<f32>,
+    sec_y: f32,
+    list_top: f32,
+    list_bottom: f32,
+    /// The separator above the bottom block.
+    bottom_top: f32,
+    music_y: Option<f32>,
+    /// Status chips: (index, x, y, w).
+    chips: Vec<(usize, f32, f32, f32)>,
+}
+
+fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) -> Layout {
+    let inner = w - 2.0 * PAD;
+    let mut y = PAD + CLOCK_H + 4.0;
+    let dots_y = (!v.agents.is_empty()).then(|| {
+        let at = y;
+        y += DOTS_H + 6.0;
+        at
+    });
+    let search_y = y;
+    y += SEARCH_H + 8.0;
+    let web_y = v.web.as_ref().map(|_| {
+        let at = y;
+        y += web_h() + 8.0;
+        at
+    });
+    let sec_y = y + 8.0;
+    let list_top = sec_y + 12.0;
+    // Bottom up: chips in rows, music, the separator.
+    let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
+    let mut used = 0.0;
+    if v.small {
+        // Two fixed rows on a narrow column (KC): levels (audio, battery, a download) on top,
+        // connections and notifications below; each row split evenly.
+        let first = |k: &str| matches!(k, "audio" | "battery" | "download");
+        rows = [true, false]
+            .iter()
+            .map(|&top| {
+                let ix: Vec<usize> = v.chips.iter().enumerate().filter(|(_, c)| first(c.key) == top).map(|(i, _)| i).collect();
+                let n = ix.len().max(1) as f32;
+                let cw = (inner - CHIP_GAP * (n - 1.0)) / n;
+                ix.into_iter().map(|i| (i, cw)).collect()
+            })
+            .collect();
+    }
+    for (i, ch) in v.chips.iter().enumerate().filter(|_| !v.small) {
+        let cw = chip_w(c, t, ch, inner);
+        let row = rows.last_mut().expect("one");
+        if !row.is_empty() && used + CHIP_GAP + cw > inner {
+            rows.push(vec![(i, cw)]);
+            used = cw;
+        } else {
+            used += if row.is_empty() { cw } else { CHIP_GAP + cw };
+            row.push((i, cw));
+        }
+    }
+    rows.retain(|r| !r.is_empty());
+    let n = rows.len() as f32;
+    let chips_h = if rows.is_empty() { 0.0 } else { n * CHIP_H + (n - 1.0) * CHIP_GAP };
+    let mut b = h - PAD - chips_h;
+    let mut chips = Vec::new();
+    for (ri, row) in rows.iter().enumerate() {
+        let ry = b + ri as f32 * (CHIP_H + CHIP_GAP);
+        // A row's chips share its width (a full row looks even); a single short chip keeps its size.
+        let sum: f32 = row.iter().map(|(_, w)| *w).sum::<f32>() + CHIP_GAP * (row.len() as f32 - 1.0);
+        let stretch = if row.len() > 1 || rows.len() > 1 { (inner - sum) / row.len() as f32 } else { 0.0 };
+        let mut x = PAD;
+        for (i, cw) in row {
+            let cw = cw + stretch.max(0.0);
+            chips.push((*i, x, ry, cw));
+            x += cw + CHIP_GAP;
+        }
+    }
+    let music_y = v.music.as_ref().map(|_| {
+        b -= music_h(v.small) + 8.0;
+        b
+    });
+    let bottom_top = b - 8.0;
+    let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
+    Layout { dots_y, search_y, web_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
+}
+
+fn web_h() -> f32 {
+    8.0 + WEB_ROW + 6.0 + WEB_ROW + 8.0
+}
+
+fn music_h(small: bool) -> f32 {
+    if small { 26.0 } else { 34.0 }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -370,7 +489,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     if let Some(l) = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output)) {
         chips.push(if l.muted { chip("audio", "\u{f0581}", "muted".into(), true, false) } else { chip("audio", "\u{f057e}", format!("{} %", l.percent), false, false) });
     }
-    if !small {
+    {
         let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
         let (g, text, bad, _vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
         chips.push(chip("network", g, text, false, bad));
@@ -726,11 +845,30 @@ pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool, scroll: f32, w: f32, h: f32) -> Hits {
+fn paint_col(app: &App, c: &mut Canvas, t: &Theme, top: &TopView, v: &[AppView], lay: &Layout, compact: bool, scroll: f32, w: f32, h: f32) -> Hits {
     let mut hits = Hits::default();
     c.rect(0.0, 0.0, w, h, t.surface);
+    paint_head(c, t, top, lay, w, &mut hits);
+    paint_list(app, c, t, v, lay, compact, scroll, w, &mut hits);
+    paint_bottom(c, t, top, lay, w, &mut hits);
+    hits
+}
+
+/// Clock and date, the agent dots, the search and the browser block.
+fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
+    let cy = PAD + CLOCK_H / 2.0;
+    let x0 = PAD + 4.0;
+    let tw = c.text(x0, cy, &v.time, panel::num(t, 22.0, true), if t.accent_figures { t.accent } else { t.text });
+    let (day, rest) = v.date.split_once(' ').unwrap_or((v.date.as_str(), ""));
+    let df = panel::ui(t, 11.0, false);
+    c.text(x0 + tw + 10.0, cy - 7.0, day, df, t.muted);
+    c.text(x0 + tw + 10.0, cy + 7.0, rest, df, t.muted);
+    hits.push(0.0, PAD, w, CLOCK_H, Hit::Frame(FHit::Clock));
+    if let Some(y) = lay.dots_y {
+        paint_dots(c, t, v, x0, y, w, hits);
+    }
     // Search: opens the palette.
-    let (sx, sy, sw) = (PAD, 6.0, w - 2.0 * PAD);
+    let (sx, sy, sw) = (PAD, lay.search_y, w - 2.0 * PAD);
     c.rrect(sx, sy, sw, SEARCH_H, 9.0, t.surface_2);
     c.border(sx, sy, sw, SEARCH_H, 9.0, t.border.max(1.0), t.line);
     let scy = sy + SEARCH_H / 2.0;
@@ -741,16 +879,62 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool
     let kw = c.measure("␣", kf);
     c.text(sx + sw - 10.0 - kw, scy, "␣", kf, t.faint);
     hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
-    // Section line.
-    let ly = sy + SEARCH_H + 20.0;
+    if let (Some(wv), Some(y)) = (&v.web, lay.web_y) {
+        paint_web(c, t, wv, PAD, y, w - 2.0 * PAD, hits);
+    }
+}
+
+/// The agent sessions: one dot each (waiting ones first) and how many; a click opens the Agents app.
+fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, x0: f32, y: f32, w: f32, hits: &mut Hits) {
+    let cy = y + DOTS_H / 2.0;
+    let shown = if v.small { v.agents.len().min(5) } else { v.agents.len().min(9) };
+    let (d, gap) = (8.0, 6.0);
+    for (i, dot) in v.agents.iter().take(shown).enumerate() {
+        let col = match dot {
+            Dot::Waits => t.warn,
+            Dot::Works => t.ok,
+            Dot::Done => t.text,
+            Dot::Other => t.faint,
+        };
+        let dx = x0 + i as f32 * (d + gap);
+        if *dot == Dot::Waits {
+            c.rrect(dx - 3.0, cy - d / 2.0 - 3.0, d + 6.0, d + 6.0, (d + 6.0) / 2.0, mix(t.warn, 0.25));
+        }
+        c.rrect(dx, cy - d / 2.0, d, d, d / 2.0, col);
+    }
+    let waits = v.agents.iter().filter(|d| **d == Dot::Waits).count();
+    let works = v.agents.iter().filter(|d| **d == Dot::Works).count();
+    let n = v.agents.len();
+    let text = if v.small {
+        if waits > 0 { format!("{waits} waits") } else { format!("{n} agent{}", if n == 1 { "" } else { "s" }) }
+    } else {
+        let mut parts = Vec::new();
+        if waits > 0 {
+            parts.push(format!("{waits} waits"));
+        }
+        if works > 0 {
+            parts.push(format!("{works} working"));
+        }
+        if parts.is_empty() { format!("{n} agent session{}", if n == 1 { "" } else { "s" }) } else { parts.join(", ") }
+    };
+    let tx = x0 + shown as f32 * (d + gap) + 4.0;
+    fitted(c, tx, cy, &text, panel::ui(t, 11.0, false), w - PAD - tx, if waits > 0 { t.warn } else { t.muted });
+    hits.push(0.0, y, w, DOTS_H, Hit::Frame(FHit::Agents));
+}
+
+/// The app list between the section line and the bottom block, scrolled.
+#[allow(clippy::too_many_arguments)]
+fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout, compact: bool, scroll: f32, w: f32, hits: &mut Hits) {
+    let ly = lay.sec_y;
     let lf = panel::ui(t, 11.0, false);
     c.text(PAD + 8.0, ly, "Apps", lf, t.muted);
     let count = v.len().to_string();
     let cw = c.measure(&count, lf);
     c.text(w - PAD - 8.0 - cw, ly, &count, lf, t.faint);
-    // Entries, scrolled, clipped below the section line.
-    let top = ly + 12.0;
-    c.clip(0.0, top, w, h - top);
+    // Entries, scrolled, clipped between the section line and the bottom block.
+    let top = lay.list_top;
+    let h = lay.list_bottom;
+    c.clip(0.0, top, w, (h - top).max(0.0));
     let mut y = top - scroll;
     let nf = panel::ui(t, 13.0, false);
     let subf = panel::ui(t, 11.0, false);
@@ -791,13 +975,51 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], compact: bool
             }
             hits.push(x0, y.max(top), rw, (y + ROW_H).min(h) - y.max(top), Hit::Frame(FHit::App(a.id)));
             if a.unfolded() > 0 {
-                paint_notes(c, t, a, x0, y + ROW_H, rw, top, h, &mut hits);
+                paint_notes(c, t, a, x0, y + ROW_H, rw, top, h, hits);
             }
         }
         y += full + ROW_GAP;
     }
     c.unclip();
-    hits
+}
+
+/// The separator, music and the status chips.
+fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
+    c.rect(PAD, lay.bottom_top, w - 2.0 * PAD, t.border.max(1.0), t.line);
+    if let (Some(m), Some(y)) = (&v.music, lay.music_y) {
+        let mh = music_h(v.small);
+        let cy = y + mh / 2.0;
+        let art = if v.small { 22.0 } else { 30.0 };
+        let x = PAD + 2.0;
+        let has_cover = m.cover.is_some_and(|k| c.image(x, cy - art / 2.0, art, art, 6.0, k));
+        if !has_cover {
+            c.rrect(x, cy - art / 2.0, art, art, 6.0, t.surface_hi);
+            let g = "\u{f075a}";
+            let gw = c.measure(g, panel::icon(14.0));
+            c.text(x + (art - gw) / 2.0, cy, g, panel::icon(14.0), t.accent);
+        }
+        let pg = if m.playing { I_PAUSE } else { I_PLAY };
+        let pf = panel::icon(14.0);
+        let pw = c.measure(pg, pf);
+        let px = w - PAD - 4.0 - pw;
+        c.text(px, cy, pg, pf, t.accent);
+        hits.push(px - 8.0, y, pw + 12.0, mh, Hit::Frame(FHit::MusicPlay));
+        let tx = x + art + 9.0;
+        let tw = px - 10.0 - tx;
+        let tf = panel::ui(t, 12.0, false);
+        if v.small {
+            fitted(c, tx, cy, &m.title, tf, tw, t.text);
+        } else {
+            fitted(c, tx, cy - 7.0, &m.title, tf, tw, t.text);
+            fitted(c, tx, cy + 8.0, &m.artist, panel::ui(t, 11.0, false), tw, t.muted);
+        }
+        hits.push(PAD, y, px - 8.0 - PAD, mh, Hit::Frame(FHit::Music));
+    }
+    for &(i, x, y, cw) in &lay.chips {
+        let ch = &v.chips[i];
+        paint_chip(c, t, ch, x, y + CHIP_H / 2.0, cw);
+        hits.push(x, y, cw, CHIP_H, Hit::Frame(FHit::Chip(ch.key)));
+    }
 }
 
 /// The focused app's notes and checklist under its entry; a click on a note opens it.
@@ -833,11 +1055,12 @@ fn paint_notes(c: &mut Canvas, t: &Theme, a: &AppView, x0: f32, y0: f32, rw: f32
     line(c, "", &add, t.faint, Some(FHit::Note(a.id, None)), &mut y);
 }
 
-/// Width of a status chip.
-fn chip_w(c: &mut Canvas, t: &Theme, ch: &ChipView) -> f32 {
+/// Width of a status chip, at most `max`.
+fn chip_w(c: &mut Canvas, t: &Theme, ch: &ChipView, max: f32) -> f32 {
     let tf = panel::ui(t, t.fs_small, false);
-    let text = panel::fit(c, &ch.text, tf, 130.0);
-    9.0 + c.measure(&ch.glyph, panel::icon(14.0)) + 6.0 + c.measure(&text, tf) + 10.0
+    let gw = c.measure(&ch.glyph, panel::icon(14.0));
+    let text = panel::fit(c, &ch.text, tf, (max - 25.0 - gw).max(10.0));
+    (9.0 + gw + 6.0 + c.measure(&text, tf) + 10.0).min(max)
 }
 
 fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32) {
@@ -848,148 +1071,51 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
     let gx = x + 9.0;
     let gw = c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
     let tf = panel::ui(t, t.fs_small, false);
-    fitted(c, gx + gw + 6.0, cy, &ch.text, tf, 130.0, tcol);
+    fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
 }
 
-fn separator(c: &mut Canvas, t: &Theme, x: f32, cy: f32) {
-    c.rect(x, cy - 12.0, t.border.max(1.0), 24.0, t.line);
-}
-
-/// The browser controls after the date: back, forward, reload (stop while loading), the lock
-/// and the address (host bright, the rest muted). Returns where they end.
-#[allow(clippy::too_many_arguments)]
-fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, cy: f32, h: f32, max_w: f32, hits: &mut Hits) -> f32 {
-    let mut x = x0 + 12.0;
-    separator(c, t, x, cy);
-    x += 10.0;
-    let f = panel::icon(14.0);
+/// The browser block under the search: back, forward, reload (accent while loading) and the star
+/// in a row, the address below (lock, host bright, the rest muted).
+fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
+    let bh = web_h();
+    c.rrect(x0, y0, bw, bh, 9.0, t.surface_2);
+    c.border(x0, y0, bw, bh, 9.0, t.border.max(1.0), t.line);
+    let f = panel::icon(13.0);
+    let (bx0, by) = (x0 + 8.0, y0 + 8.0);
     let btn = 28.0;
+    let cy = by + WEB_ROW / 2.0;
+    let mut x = bx0;
     for (g, hit) in [("\u{f060}", FHit::WebBack(v.win)), ("\u{f061}", FHit::WebForward(v.win)), ("\u{f021}", FHit::WebReload(v.win))] {
-        let gw = c.measure(g, f);
-        // Reload in the accent while the page loads.
         let col = if v.loading && matches!(hit, FHit::WebReload(_)) { t.accent } else { t.muted };
+        c.rrect(x, by, btn, WEB_ROW, 6.0, t.surface_hi);
+        let gw = c.measure(g, f);
         c.text(x + (btn - gw) / 2.0, cy, g, f, col);
-        hits.push(x, 0.0, btn, h, Hit::Frame(hit));
-        x += btn;
+        hits.push(x, by, btn, WEB_ROW, Hit::Frame(hit));
+        x += btn + 4.0;
     }
-    x += 6.0;
-    // The address: a field like the search, the host bright, the rest muted.
-    let aw = (max_w - (x - x0)).max(120.0);
-    let ah = CHIP_H;
-    c.rrect(x, cy - ah / 2.0, aw, ah, 7.0, t.surface_hi);
-    let mut tx = x + 9.0;
+    // The star at the row's end: bookmark the page or take its bookmark away.
+    let (sg, scol) = if v.marked { ("\u{f005}", t.accent) } else { ("\u{f006}", t.muted) };
+    let sx = x0 + bw - 8.0 - btn;
+    c.rrect(sx, by, btn, WEB_ROW, 6.0, t.surface_hi);
+    let sw = c.measure(sg, f);
+    c.text(sx + (btn - sw) / 2.0, cy, sg, f, scol);
+    hits.push(sx, by, btn, WEB_ROW, Hit::Frame(FHit::WebStar(v.win)));
+    // The address field.
+    let (ax, ay, aw) = (x0 + 8.0, by + WEB_ROW + 6.0, bw - 16.0);
+    c.rrect(ax, ay, aw, WEB_ROW, 7.0, t.surface_hi);
+    let acy = ay + WEB_ROW / 2.0;
+    let mut tx = ax + 8.0;
     if let Some(sec) = v.secure {
         let (g, col) = if sec { ("\u{f023}", t.ok) } else { ("\u{f09c}", t.warn) };
-        let lf = panel::icon(11.0);
-        tx += c.text(tx, cy, g, lf, col) + 7.0;
+        tx += c.text(tx, acy, g, panel::icon(11.0), col) + 6.0;
     }
-    // The star at the field's end: bookmark the page or take its bookmark away.
-    let star = 26.0;
-    let (sg, scol) = if v.marked { ("\u{f005}", t.accent) } else { ("\u{f006}", t.muted) };
-    let sf = panel::icon(12.0);
-    let sx = x + aw - star;
-    let sw = c.measure(sg, sf);
-    c.text(sx + (star - sw) / 2.0, cy, sg, sf, scol);
     let hf = panel::ui(t, 12.0, false);
-    let room = sx - 4.0 - tx;
-    let hw = fitted(c, tx, cy, &v.host, hf, room, t.text);
-    if !v.rest.is_empty() && room - hw > 30.0 {
-        fitted(c, tx + hw, cy, &v.rest, hf, room - hw, t.muted);
+    let room = ax + aw - 6.0 - tx;
+    let hw = fitted(c, tx, acy, &v.host, hf, room, t.text);
+    if !v.rest.is_empty() && room - hw > 24.0 {
+        fitted(c, tx + hw, acy, &v.rest, hf, room - hw, t.muted);
     }
-    hits.push(x, 0.0, aw - star, h, Hit::Frame(FHit::WebAddress(v.win)));
-    hits.push(sx, 0.0, star, h, Hit::Frame(FHit::WebStar(v.win)));
-    x + aw
-}
-
-fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
-    let mut hits = Hits::default();
-    c.rect(0.0, 0.0, w, h, t.surface);
-    let cy = h / 2.0;
-    // Left: the clock and the date.
-    let x0 = 14.0;
-    let cw = c.text(x0, cy, &v.time, panel::num(t, 17.0, true), if t.accent_figures { t.accent } else { t.text });
-    let dw = c.text(x0 + cw + 10.0, cy, &v.date, panel::ui(t, 11.0, false), t.muted);
-    let mut left_end = x0 + cw + 10.0 + dw;
-    hits.push(0.0, 0.0, left_end + 8.0, h, Hit::Frame(FHit::Clock));
-    if let Some(wv) = &v.web {
-        left_end = paint_web(c, t, wv, left_end, cy, h, (w * 0.42).min(640.0), &mut hits);
-    }
-    let limit = left_end + 24.0;
-    // Right to left: status chips, music, agent sessions.
-    let mut right = w - 14.0;
-    for ch in v.chips.iter().rev() {
-        let cw = chip_w(c, t, ch);
-        if right - cw < limit {
-            return hits;
-        }
-        paint_chip(c, t, ch, right - cw, cy, cw);
-        hits.push(right - cw, 0.0, cw, h, Hit::Frame(FHit::Chip(ch.key)));
-        right -= cw + 6.0;
-    }
-    if !v.small
-        && let Some(m) = &v.music
-        && right - MUSIC_W - 20.0 > limit
-    {
-        right -= 6.0;
-        separator(c, t, right, cy);
-        right -= 12.0;
-        let x = right - MUSIC_W;
-        let art = 26.0;
-        let has_cover = m.cover.is_some_and(|k| c.image(x, cy - art / 2.0, art, art, 6.0, k));
-        if !has_cover {
-            c.rrect(x, cy - art / 2.0, art, art, 6.0, t.surface_hi);
-            let g = "\u{f075a}";
-            let gw = c.measure(g, panel::icon(14.0));
-            c.text(x + (art - gw) / 2.0, cy, g, panel::icon(14.0), t.accent);
-        }
-        let pg = if m.playing { I_PAUSE } else { I_PLAY };
-        let pf = panel::icon(14.0);
-        let pw = c.measure(pg, pf);
-        let px = right - pw;
-        c.text(px, cy, pg, pf, t.accent);
-        hits.push(px - 8.0, 0.0, pw + 16.0, h, Hit::Frame(FHit::MusicPlay));
-        let tx = x + art + 9.0;
-        let tw = px - 10.0 - tx;
-        let tf = panel::ui(t, 12.0, false);
-        let af = panel::ui(t, 11.0, false);
-        fitted(c, tx, cy - 7.0, &m.title, tf, tw, t.text);
-        fitted(c, tx, cy + 8.0, &m.artist, af, tw, t.muted);
-        hits.push(x, 0.0, px - 8.0 - x, h, Hit::Frame(FHit::Music));
-        right = x - 6.0;
-    }
-    if v.agents.is_empty() {
-        return hits;
-    }
-    right -= 6.0;
-    separator(c, t, right, cy);
-    right -= 12.0;
-    // One dot per session in a pill; its edge warns while one waits. A click opens the Agents app.
-    let waits = v.agents.first() == Some(&Dot::Waits);
-    let shown = if v.small { v.agents.len().min(4) } else { v.agents.len().min(12) };
-    let (d, gap) = (8.0, 6.0);
-    let pw = 12.0 + shown as f32 * d + (shown as f32 - 1.0) * gap + 12.0;
-    if right - pw < limit {
-        return hits;
-    }
-    let x = right - pw;
-    let ph = CHIP_H;
-    c.rrect(x, cy - ph / 2.0, pw, ph, 8.0, if waits { mix(t.warn, 0.10) } else { t.surface });
-    c.border(x, cy - ph / 2.0, pw, ph, 8.0, 1.0, if waits { t.warn } else { t.line });
-    for (i, dot) in v.agents.iter().take(shown).enumerate() {
-        let col = match dot {
-            Dot::Waits => t.warn,
-            Dot::Works => t.ok,
-            Dot::Done => t.text,
-            Dot::Other => t.faint,
-        };
-        let dx = x + 12.0 + i as f32 * (d + gap);
-        if *dot == Dot::Waits {
-            c.rrect(dx - 3.0, cy - d / 2.0 - 3.0, d + 6.0, d + 6.0, (d + 6.0) / 2.0, mix(t.warn, 0.25));
-        }
-        c.rrect(dx, cy - d / 2.0, d, d, d / 2.0, col);
-    }
-    hits.push(x, 0.0, pw, h, Hit::Frame(FHit::Agents));
-    hits
+    hits.push(ax, ay, aw, WEB_ROW, Hit::Frame(FHit::WebAddress(v.win)));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -997,7 +1123,7 @@ fn paint_top(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32) -> Hits {
 
 fn output_of(r: &Role) -> Option<&str> {
     match r {
-        Role::FrameTop(o) | Role::FrameList(o) => Some(o),
+        Role::FrameList(o) => Some(o),
         _ => None,
     }
 }
@@ -1038,7 +1164,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Scroll(r @ Role::FrameList(o), dy) => {
             let o = o.clone();
             let n = list_len(app);
-            let avail = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - (6.0 + SEARCH_H + 32.0);
+            let avail = app.ui.frame.lists.get(&o).map_or(0.0, |(t, b)| b - t);
             let extra = app.ui.frame.extra.get(&o).copied().unwrap_or(0.0);
             let max = (n as f32 * (ROW_H + ROW_GAP) + extra - avail).max(0.0);
             let s = app.ui.frame.scroll.entry(o).or_insert(0.0);
@@ -1111,7 +1237,7 @@ fn open_note(app: &mut App, out: &str, id: u32, note: Option<u64>) {
     let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(id, note))).map(|(r, _)| *r));
     let Some(r) = rect else { return };
     let key = crate::appinfo::notes::app_key(app, id);
-    crate::appinfo::note::open(app, out, &key, note, [r[0], TOP_H as f32 + r[1], r[2], r[3]]);
+    crate::appinfo::note::open(app, out, &key, note, [r[0], r[1], r[2], r[3]]);
 }
 
 /// State for `introspect`.
@@ -1122,7 +1248,6 @@ pub fn state(app: &App) -> serde_json::Value {
         .iter()
         .filter_map(|r| {
             let name = match r {
-                Role::FrameTop(o) => format!("{o}:top"),
                 Role::FrameList(o) => format!("{o}:list"),
                 _ => return None,
             };

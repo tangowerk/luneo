@@ -176,7 +176,7 @@ pub fn motion(app: &mut App, out: &str, x: f32, y: f32) -> bool {
     let Some(d) = app.ui.dual.drag.as_ref() else { return false };
     let (out, id) = (d.out.clone(), d.id);
     let Some((zw, zh, w, h)) = area(app, &out) else { return true };
-    // The list lies under the status line: its y is the app area's.
+    // The column spans the monitor's height: its y is the app area's.
     let (ax, ay) = (x - zw, y);
     let at = (ax >= 0.0 && ax < w && ay >= 0.0 && ay < h).then_some((ax, ay));
     let target = match at {
