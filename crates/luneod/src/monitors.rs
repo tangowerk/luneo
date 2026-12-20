@@ -23,7 +23,8 @@ const KEEP_FOR: Duration = Duration::from_secs(15);
 const KEEP_W: f32 = 440.0;
 const KEEP_H: f32 = 156.0;
 /// Fields whose change asks "Keep?".
-const RISKY: [&str; 6] = ["mode", "scale", "transform", "bitdepth", "mirror", "disabled"];
+/// VRR too: a monitor can claim adaptive sync and lose its picture with it (2026-12-20).
+const RISKY: [&str; 7] = ["mode", "scale", "transform", "bitdepth", "mirror", "disabled", "vrr"];
 
 /// A monitor: connected (`name` set) or only remembered in luneo.toml.
 #[derive(Clone, Debug, Default)]
@@ -290,6 +291,7 @@ fn describe(field: &str, v: Option<&Json>) -> String {
         "transform" => "rotation changed".into(),
         "disabled" => if v == "true" { "turned off".into() } else { "turned on".into() },
         "mirror" => format!("mirrors {v}"),
+        "vrr" => format!("variable refresh rate {v}"),
         f => format!("{f} {v}"),
     }
 }

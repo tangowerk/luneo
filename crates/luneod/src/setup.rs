@@ -368,7 +368,7 @@ fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> 
         let cur = rule_s("transform").unwrap_or(json!("normal"));
         v.push(mopt(m, "transform", "Rotation", &head, "Turns the picture for a monitor standing on its side. Asks “Keep?” for 15 s.", Kind::Pick(rot, false), cur, json!("normal")));
         let vrr = vec![("off".to_string(), json!("off")), ("on".to_string(), json!("on")), ("fullscreen only".to_string(), json!("fullscreen"))];
-        v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); applies at once.", Kind::Pick(vrr, true), rule_s("vrr").unwrap_or(json!("fullscreen")), json!("fullscreen")));
+        v.push(mopt(m, "vrr", "Variable refresh rate", &head, "Adaptive sync (FreeSync/G-Sync); asks \"Keep?\" and goes back after 15 s without an answer.", Kind::Pick(vrr, true), rule_s("vrr").unwrap_or(json!("fullscreen")), json!("fullscreen")));
         let others: Vec<(String, Json)> = all
             .iter()
             .filter(|o| o.placed() && o.name != m.name)
