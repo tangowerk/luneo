@@ -67,6 +67,11 @@ pub fn new_id() -> String {
     format!("{now}-{:02x}{:02x}", b[0], b[1])
 }
 
+/// "YYYYMMDD-HHMMSS" (UTC) of unix seconds.
+pub fn stamp(unix: u64) -> String {
+    chrono_like(unix)
+}
+
 /// "YYYYMMDD-HHMMSS" in UTC for unix seconds `s` (no date crate here).
 fn chrono_like(s: u64) -> String {
     let days = (s / 86_400) as i64;
@@ -140,6 +145,29 @@ fn prune() {
     files.sort_by(|a, b| b.0.cmp(&a.0));
     for (_, p) in files.into_iter().skip(KEEP) {
         let _ = std::fs::remove_file(p);
+    }
+}
+
+/// Every stored conversation, the newest change first.
+pub fn list() -> Vec<Chat> {
+    let Ok(rd) = std::fs::read_dir(dir()) else { return Vec::new() };
+    let mut out: Vec<Chat> = rd
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+        .filter_map(|e| serde_json::from_str(&std::fs::read_to_string(e.path()).ok()?).ok())
+        .collect();
+    out.sort_by(|a: &Chat, b: &Chat| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+    out
+}
+
+/// Deletes a stored conversation (the current one too: `current` then names none).
+pub fn delete(id: &str) {
+    if id.contains(['/', '.']) {
+        return;
+    }
+    let _ = std::fs::remove_file(path(id));
+    if current().is_none() {
+        set_current(None);
     }
 }
 

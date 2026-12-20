@@ -143,7 +143,15 @@ pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
 /// Pickers that type into the focused app stay a small card over it (B-199 2c: popups); the System
 /// menu too (B-208: the frame's Power chip, the start page has no System box any more).
 fn picker(mode: palette::Mode) -> bool {
-    matches!(mode, palette::Mode::Emoji | palette::Mode::Clipboard | palette::Mode::Folder | palette::Mode::Menu)
+    matches!(
+        mode,
+        palette::Mode::Emoji
+            | palette::Mode::Clipboard
+            | palette::Mode::Folder
+            | palette::Mode::Menu
+            | palette::Mode::History
+            | palette::Mode::Models
+    )
 }
 
 /// Whether the panel opening on `output` is the start page: luneo's frame is there and the
@@ -1133,6 +1141,8 @@ fn card_rows(app: &App) -> Vec<Json> {
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
             Hit::AskField => push("panel:ask".into(), "Ask luneo field".into(), "Chat", json!({})),
+            Hit::ChatModels => push("panel:chat:models".into(), "Model".into(), "Chat", json!({})),
+            Hit::ChatHistory => push("panel:chat:history".into(), "History".into(), "Chat", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
                 "Dictate: empty field = AI request, a mode = search, an open reply = the reply".into(),
@@ -1316,6 +1326,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::Open) => {}
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
+        Some(h @ (Hit::ChatModels | Hit::ChatHistory)) => {
+            palette::open_chat_picker(app, if h == Hit::ChatModels { palette::Mode::Models } else { palette::Mode::History });
+            refresh(app);
+        }
         Some(Hit::NewChat) => {
             palette::new_chat(app);
             refresh(app);

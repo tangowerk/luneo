@@ -27,6 +27,7 @@ use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
+mod chatpick;
 mod dirs;
 pub use dirs::{DirFor, open_folders};
 
@@ -180,6 +181,10 @@ pub enum Run {
     Bind(String),
     /// A choice for a portal request (question id, row): the user's approval, never an action.
     Portal(u64, usize),
+    /// Continues a stored conversation (History).
+    Chat(String),
+    /// Makes a provider's model the default (Models).
+    Model(String, String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -216,6 +221,10 @@ pub enum Mode {
     Folder,
     /// The Agents app (B-189): every agent session, today's ended ones, a new one.
     Agents,
+    /// The start page chat's stored conversations (B-208 step 3b).
+    History,
+    /// The start page chat's model switcher: every provider's models (B-208 step 3b).
+    Models,
 }
 
 impl Mode {
@@ -240,6 +249,8 @@ impl Mode {
             "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
             "agents" | "agent" | "agenten" | "sessions" => Some(Mode::Agents),
+            "history" | "chathistory" | "verlauf" => Some(Mode::History),
+            "models" | "model" | "modelle" => Some(Mode::Models),
             _ => None,
         }
     }
@@ -918,6 +929,8 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
+        Mode::History => return chatpick::history_entries(app),
+        Mode::Models => return chatpick::model_entries(app),
         Mode::Keys => {
             let mut v = Vec::new();
             if let Some((_, (name, keys))) = app.ui.pal.open.as_ref().and_then(|p| p.help_from) {
@@ -3157,6 +3170,23 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             search(app);
             return false;
         }
+        Run::Chat(id) => {
+            if let Err(e) = crate::ai::open_chat(app, &id) {
+                set_note(app, e, true);
+                return false;
+            }
+            back_to_chat(app);
+            return false;
+        }
+        Run::Model(provider, model) => {
+            if let Err(e) = crate::setup_ai::choose_model(app, &provider, &model) {
+                set_note(app, e, true);
+                return false;
+            }
+            back_to_chat(app);
+            set_note(app, format!("luneo answers with {provider} · {model} now"), false);
+            return false;
+        }
         Run::SecretInput(provider) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.query.clear();
@@ -3728,6 +3758,40 @@ fn focus_key(app: &mut App, k: &KeyIn) -> bool {
     }
 }
 
+/// From History or Models back to the start page, the keyboard in the chat.
+fn back_to_chat(app: &mut App) {
+    switch_mode(app, Mode::All, false);
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.chat = true;
+        p.query.clear();
+        p.cursor = 0;
+        p.area = Area::Main;
+        p.ai_scroll.set(0);
+    }
+    search(app);
+}
+
+/// Opens History or Models from the start page (Esc comes back to it).
+pub fn open_chat_picker(app: &mut App, mode: Mode) {
+    if !is_open(app) {
+        open_mode(app, None, mode);
+        return;
+    }
+    switch_mode(app, mode, true);
+}
+
+/// A provider's model list arrived: the model switcher shows it (and fetches the next).
+pub fn models_arrived(app: &mut App) {
+    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Models) {
+        let base = build_base(app);
+        if let Some(p) = app.ui.pal.open.as_mut() {
+            p.base = base;
+        }
+        search(app);
+        draw(app);
+    }
+}
+
 /// A click on one of the start page's fields: the keyboard goes there (the text moves along).
 pub fn focus_field(app: &mut App, chat: bool) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
@@ -3745,6 +3809,12 @@ pub fn focus_field(app: &mut App, chat: bool) {
 /// Ctrl+N on the start page: a new conversation (the current one stays stored). True: handled.
 fn new_chat_key(app: &mut App, k: &KeyIn) -> bool {
     let on = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::All && p.sub.is_none() && p.secret.is_none());
+    let pick = app.ui.pal.open.as_ref().is_some_and(|p| matches!(p.mode, Mode::All | Mode::History | Mode::Models) && p.secret.is_none());
+    if pick && k.ctrl && matches!(k.sym, Keysym::h | Keysym::H | Keysym::m | Keysym::M) {
+        let mode = if matches!(k.sym, Keysym::h | Keysym::H) { Mode::History } else { Mode::Models };
+        open_chat_picker(app, mode);
+        return true;
+    }
     if !(on && k.ctrl && matches!(k.sym, Keysym::n | Keysym::N) && crate::ai::has_chat(app)) {
         return false;
     }
@@ -4203,6 +4273,21 @@ pub fn key(app: &mut App, k: KeyIn) {
                     close(app);
                 } else {
                     draw(app);
+                }
+            }
+        }
+        Keysym::Delete if p.mode == Mode::History && !in_sub && p.query.is_empty() => {
+            if let Some(Run::Chat(id)) = selected(p).map(|e| e.run.clone()) {
+                let sel = p.sel;
+                crate::ai::delete_chat(app, &id);
+                let base = build_base(app);
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.base = base;
+                    p.note = Some(("conversation deleted".into(), false));
+                }
+                search(app);
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.sel = sel.min(p.results.len().saturating_sub(1));
                 }
             }
         }
@@ -4863,6 +4948,8 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::Chats => "Chats",
         Mode::Emoji => "Emoji",
         Mode::Menu => "System",
+        Mode::History => "History",
+        Mode::Models => "Model",
         Mode::Keys => "Keys",
         Mode::Setup => "Setup",
         Mode::Bluetooth => "Bluetooth",
@@ -4928,6 +5015,8 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Emoji => "\u{f118}",
         Mode::Themes => "\u{f1fc}",
         Mode::Menu => "\u{f011}",
+        Mode::History => "\u{f1da}",
+        Mode::Models => "\u{f2db}",
         Mode::Keys => "\u{f030c}",
         Mode::Setup => "\u{f013}",
         Mode::Bluetooth => "\u{f00af}",
@@ -4976,6 +5065,8 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Clipboard => "Search the clipboard history",
                 Mode::Emoji => "Search emoji (english or german)",
                 Mode::Menu => "Power, toggles, audio, displays",
+                Mode::History => "Search your conversations",
+                Mode::Models => "Pick the model luneo answers with",
                 Mode::Keys => "Search key binds",
                 Mode::Setup => "Filter all settings",
                 Mode::Bluetooth => "Devices: connect, pair, forget",
@@ -5083,7 +5174,7 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents)
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents | Mode::Models)
             || (p.mode == Mode::Keys && p.help_from.is_some())
             || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
@@ -5102,7 +5193,17 @@ pub fn paint_main(
         c.text(x + pad, cy + ROW_H / 2.0, "No matches", ui_font(t, t.fs_body, false), t.muted);
     }
     let lw = match p.mode {
-        Mode::All | Mode::Menu | Mode::Keys | Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder => w,
+        Mode::All
+        | Mode::Menu
+        | Mode::Keys
+        | Mode::Setup
+        | Mode::Bluetooth
+        | Mode::Audio
+        | Mode::Network
+        | Mode::Music
+        | Mode::Folder
+        | Mode::History
+        | Mode::Models => w,
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         Mode::Agents => (w * 0.6).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
@@ -5176,6 +5277,9 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Emoji => format!("enter insert · ctrl+c copy · type to filter · {back}"),
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
+                    Mode::History if !p.query.is_empty() => format!("enter continue · type to filter · {back}"),
+                    Mode::History => format!("enter continue · del delete · type to filter · {back}"),
+                    Mode::Models => format!("enter use it (also from now on) · type to filter · {back}"),
                     Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
                     Mode::Agents if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Agents => format!("enter jumps in · tab: test monitor, folder, new session · type to filter · {back}"),

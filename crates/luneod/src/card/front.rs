@@ -491,22 +491,29 @@ fn input(c: &mut Canvas, t: &crate::theme::Theme, app: &App, p: &Palette, ai: Op
 fn chat_head(c: &mut Canvas, t: &crate::theme::Theme, app: &App, conv: bool, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
     const H: f32 = 30.0;
     let f = panel::num(t, t.fs_small, false);
-    let who = match app.core.ai.session.as_ref().filter(|_| conv) {
-        Some(s) => format!("{} · {}", s.provider, s.model),
-        None => crate::ai::provider_label(app).unwrap_or_else(|e| e),
-    };
+    // Who answers the next question (a switch shows at once, before the next answer).
+    let who = crate::ai::provider_label(app).unwrap_or_else(|e| e);
     let my = y + H / 2.0;
     c.rrect(x, my - 4.0, 8.0, 8.0, 4.0, t.accent);
-    let ww = c.text(x + 16.0, my, &who.to_uppercase(), f, t.muted);
-    let label = if conv { "NEW CHAT  ·  CTRL+N" } else { "" };
-    let lw = c.measure(label, f);
-    let bx = x + w - lw;
-    if conv {
+    let model = format!("{}  ▾", who.to_uppercase());
+    let ww = c.text(x + 16.0, my, &model, f, t.muted);
+    hits.push(x - 6.0, y, ww + 28.0, H, Hit::ChatModels);
+    // Right: History, and New chat while a conversation runs.
+    let mut bx = x + w;
+    let mut button = |c: &mut Canvas, label: &str, hit: Hit, hits: &mut Hits| {
+        let lw = c.measure(label, f);
+        bx -= lw;
         c.text(bx, my, label, f, t.faint);
-        hits.push(bx - 10.0, y, lw + 20.0, H, Hit::NewChat);
+        hits.push(bx - 10.0, y, lw + 20.0, H, hit);
+        bx -= 28.0;
+    };
+    if conv {
+        button(c, "NEW CHAT · CTRL+N", Hit::NewChat, hits);
     }
-    if bx - (x + 16.0 + ww) > 60.0 {
-        c.rect(x + 16.0 + ww + 20.0, my, bx - (x + 16.0 + ww) - 40.0, 1.0, t.line);
+    button(c, "HISTORY · CTRL+H", Hit::ChatHistory, hits);
+    let lx = x + 16.0 + ww + 20.0;
+    if bx - lx > 40.0 {
+        c.rect(lx, my, bx - lx, 1.0, t.line);
     }
     y + H
 }

@@ -57,6 +57,8 @@ const AI: &[(&str, &str)] = &[
     ("enter", "confirm a question of the AI · esc skips it"),
     ("esc", "cancel a running request, then back"),
     ("ctrl+n", "new chat (the conversation stays stored)"),
+    ("ctrl+h", "history: continue or delete a conversation"),
+    ("ctrl+m", "the model luneo answers with"),
     ("↑ (empty field)", "the apps' pictures"),
 ];
 
@@ -108,6 +110,12 @@ const PICKER: &[(&str, &str)] = &[
 ];
 
 const MENU: &[(&str, &str)] = &[("enter", "run / open"), ("type", "filter"), ("esc", "back")];
+
+const HISTORY: &[(&str, &str)] =
+    &[("enter", "continue the conversation"), ("del", "delete it (with an empty filter)"), ("type", "filter by its questions"), ("esc", "back")];
+
+const MODELS: &[(&str, &str)] =
+    &[("enter", "answer with this model (also from now on)"), ("type", "filter"), ("esc", "back")];
 
 const FOLDER: &[(&str, &str)] = &[
     ("enter", "pick the folder (a workspace: move there or merge)"),
@@ -177,6 +185,8 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Setup, _) => ("Setup", SETUP),
         (Mode::Chats, _) if app.ui.chats.focus == crate::chats::Focus::Chat => ("Chat", CHAT),
         (Mode::Chats, _) => ("Chats", CHAT_LIST),
+        (Mode::History, _) => ("History", HISTORY),
+        (Mode::Models, _) => ("Models", MODELS),
         (Mode::Keys, _) => return None,
     })
 }

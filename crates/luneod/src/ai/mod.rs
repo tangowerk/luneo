@@ -1639,6 +1639,36 @@ pub fn new_chat(app: &mut App) {
     changed(app);
 }
 
+/// Continues a stored conversation (History): it becomes the current one.
+pub fn open_chat(app: &mut App, id: &str) -> Result<(), String> {
+    if app.core.ai.session.as_ref().is_some_and(|s| s.chat.as_deref() == Some(id)) {
+        return Ok(());
+    }
+    if is_busy(app) || app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
+        return Err("luneo is still answering: wait or press esc first".into());
+    }
+    if chatlog::load(id).is_none() {
+        return Err("that conversation is gone".into());
+    }
+    if app.core.ai.session.as_ref().is_some_and(|s| s.agent.is_none()) {
+        app.core.ai.session = None;
+        claude::kill(app);
+    }
+    chatlog::set_current(Some(id));
+    restore(app);
+    changed(app);
+    Ok(())
+}
+
+/// Deletes a stored conversation; the current one is dropped from memory too.
+pub fn delete_chat(app: &mut App, id: &str) {
+    if app.core.ai.session.as_ref().is_some_and(|s| s.chat.as_deref() == Some(id)) {
+        new_chat(app);
+    }
+    chatlog::delete(id);
+    changed(app);
+}
+
 /// Loads the current conversation when none is in memory (after a restart, after `luneo ask`
 /// or an agent's confirmation took the session).
 pub fn restore(app: &mut App) {

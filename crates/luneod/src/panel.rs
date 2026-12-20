@@ -84,6 +84,9 @@ pub enum Hit {
     NewChat,
     /// The start page's chat field (a click puts the keyboard there).
     AskField,
+    /// The chat's head row: the model (opens the model switcher) and History.
+    ChatModels,
+    ChatHistory,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

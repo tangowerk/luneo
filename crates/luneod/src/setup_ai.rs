@@ -46,6 +46,8 @@ enum Row {
     Use(usize),
     /// Keep Claude Code started for the next panel question (`ai.warm`).
     Warm,
+    /// The start page chat's stored conversations: how many, delete all (B-208 step 3b).
+    Chats,
 }
 
 #[derive(Default)]
@@ -55,6 +57,8 @@ pub struct Page {
     preset: usize,
     /// Remove asked once for this provider: the next Delete does it.
     armed: Option<String>,
+    /// "Delete all conversations" asked once: the next Delete does it.
+    chats_armed: bool,
     /// Per provider: the last test (when, answer or error, ms).
     tests: HashMap<String, (Instant, Result<(String, u128), String>)>,
     testing: Option<String>,
@@ -106,6 +110,7 @@ fn rows(app: &App) -> Vec<Row> {
     r.push(Row::Add);
     r.extend((0..FUNCS.len()).map(Row::Use));
     r.push(Row::Warm);
+    r.push(Row::Chats);
     r
 }
 
@@ -119,6 +124,7 @@ fn texts(app: &App, r: &Row) -> (String, String) {
         Row::Add => ("Add a provider".into(), "local models or a cloud API".into()),
         Row::Use(f) => (FUNCS[*f].1.into(), FUNCS[*f].2.into()),
         Row::Warm => ("Keep Claude Code ready".into(), "panel questions with the Claude Code provider".into()),
+        Row::Chats => ("Stored conversations".into(), "the start page's chat, the newest 200".into()),
     }
 }
 
@@ -252,6 +258,27 @@ fn fetch_models(name: &str, p: &ProviderCfg) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+/// The model list of a provider if fetched (start page's model switcher, B-208 step 3b).
+pub(crate) fn known_models(app: &App, name: &str) -> Option<Result<Vec<String>, String>> {
+    app.ui.setup.ai.models.get(name).cloned()
+}
+
+/// Fetches a provider's model list unless known or a fetch runs (its end redraws the switcher).
+pub(crate) fn fetch_models_for(app: &mut App, name: &str) {
+    want_models(app, name);
+}
+
+/// Makes `model` of `provider` the default (the start page's model switcher): luneo.toml's
+/// `ai.provider` and the provider's model.
+pub(crate) fn choose_model(app: &mut App, provider: &str, model: &str) -> Result<(), String> {
+    let mut set = |key: String, value: Json| {
+        let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": value }) };
+        crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
+    };
+    set(format!("ai.providers.{provider}.model"), json!(model))?;
+    set("ai.provider".into(), json!(provider))
+}
+
 fn want_models(app: &mut App, name: &str) {
     if app.ui.setup.ai.models.contains_key(name) || app.ui.setup.ai.fetching.is_some() {
         return;
@@ -273,6 +300,7 @@ fn want_models(app: &mut App, name: &str) {
                 if empty && let Some(m) = first {
                     set(app, &format!("ai.providers.{n}.model"), json!(m));
                 }
+                crate::palette::models_arrived(app);
             }
         },
     );
@@ -386,6 +414,7 @@ fn step_func(app: &mut App, f: usize, dir: i32) {
 fn act(app: &mut App, r: &Row, k: Keysym) {
     if !matches!(k, Keysym::Delete) {
         app.ui.setup.ai.armed = None;
+        app.ui.setup.ai.chats_armed = false;
     }
     match (r, k) {
         (Row::Provider(n), Keysym::Return | Keysym::KP_Enter) => test(app, n),
@@ -427,6 +456,16 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
             let on = !app.core.config.ai.warm;
             set(app, "ai.warm", json!(on));
         }
+        (Row::Chats, Keysym::Delete) if !app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = true,
+        (Row::Chats, Keysym::Delete) => {
+            app.ui.setup.ai.chats_armed = false;
+            let list = crate::ai::chatlog::list();
+            let n = list.len();
+            for c in list {
+                crate::ai::delete_chat(app, &c.id);
+            }
+            note(app, &format!("{n} conversation{} deleted", if n == 1 { "" } else { "s" }), false);
+        }
         _ => {}
     }
 }
@@ -440,12 +479,14 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::Down | Keysym::Up => {
             let p = &mut app.ui.setup.ai;
             p.armed = None;
+            p.chats_armed = false;
             p.sel = if k.sym == Keysym::Down { (sel + 1).min(n - 1) } else { sel.saturating_sub(1) };
             if let Some(Row::Provider(name)) = list.get(app.ui.setup.ai.sel) {
                 want_models(app, &name.clone());
             }
         }
         Keysym::Escape if app.ui.setup.ai.armed.is_some() => app.ui.setup.ai.armed = None,
+        Keysym::Escape if app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = false,
         Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m => {
             act(app, &list[sel], k.sym)
         }
@@ -485,6 +526,7 @@ pub fn scroll(app: &mut App, delta: i64) {
     let n = rows(app).len();
     let p = &mut app.ui.setup.ai;
     p.armed = None;
+    p.chats_armed = false;
     p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
 }
 
@@ -495,6 +537,8 @@ pub fn hint(app: &App) -> &'static str {
         Some(Row::Add) => "← → choose · enter add · tab sections",
         Some(Row::Use(_)) => "← → provider · tab sections",
         Some(Row::Warm) => "enter switches · tab sections",
+        Some(Row::Chats) if app.ui.setup.ai.chats_armed => "delete again: delete them all · esc cancel",
+        Some(Row::Chats) => "del deletes them all · ctrl+h on the start page lists them · tab sections",
         None => "tab sections · esc back",
     }
 }
@@ -675,6 +719,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     Some(_) => "the text goes to this provider",
                 };
                 meaning(c, m, t.faint);
+            }
+            Row::Chats => {
+                c.text(lx + 36.0, ly, "Stored conversations", label_f, t.text);
+                what(c, "the start page's chat, the newest 200");
+                let n = crate::ai::chatlog::list().len();
+                c.text(vx, ly, &format!("{n} stored"), ui(t, t.fs_body, is_sel), t.text);
+                let (m, col) = if p.chats_armed {
+                    ("delete again deletes all of them", t.warn)
+                } else {
+                    ("on this computer only · del deletes them all", t.faint)
+                };
+                meaning(c, m, col);
             }
             Row::Warm => {
                 c.text(lx + 36.0, ly, "Keep Claude Code ready", label_f, t.text);
