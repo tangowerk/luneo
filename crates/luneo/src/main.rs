@@ -39,7 +39,9 @@ usage: luneo [--json] <command>   (luneo --version)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
   panel [toggle|show|hide] [MODE] [QUERY]   the panel (default: toggle); MODE: themes |
                                             backgrounds (pickers), clipboard (history) |
-                                            emoji | menu (system) | keys (key binds);
+                                            emoji | menu (system) | keys (key binds) |
+                                            setup | audio | network | bluetooth | music |
+                                            chats | agents | folder | history | models;
                                             QUERY goes into its search (opens it)
   capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
                                             MODE: screenshot | edit | text | ask | explain |
@@ -608,7 +610,7 @@ fn main() -> ExitCode {
                 _ => "toggle",
             };
             let mut p = serde_json::Map::new();
-            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network", "music", "chats"];
+            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network", "music", "chats", "agents", "folder", "history", "models"];
             if let Some(m) = rest.first().copied().filter(|m| MODES.contains(m)) {
                 p.insert("mode".into(), json!(m));
                 rest.remove(0);
