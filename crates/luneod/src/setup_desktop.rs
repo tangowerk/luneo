@@ -358,7 +358,7 @@ const AGENT_TEXTS: [(&str, &str); 6] = [
     ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
     ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
     ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
-    ("Show what agents do on their test monitors", "a small live picture at the bottom right; a click opens it larger"),
+    ("Show what agents do on their test monitors", "a picture-in-picture once an app is there, with the agent's status dot; a click opens it larger"),
     ("Agents may use their test monitor without asking", "coding agents on this computer: their own test monitor only, more is still asked"),
 ];
 

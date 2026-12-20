@@ -94,7 +94,7 @@ pub enum Role {
     CamBubble(String),
     /// Preview window of an agent's test monitor (M9d): an xdg toplevel, not a layer surface.
     Preview(String),
-    /// Small live picture of an agent's test monitor (layer surface at the bottom right, not an app).
+    /// Picture-in-picture of an agent's test monitor (crate::pip; a layer surface, not an app).
     Pip(String),
     /// Picture-in-picture of an app (window id; crate::pip).
     AppPip(u32),
@@ -1478,7 +1478,8 @@ impl App {
                 crate::capture::redraw(self, role)
             }
             Role::AgentPill(_) | Role::AgentRing | Role::AgentTag => crate::capture::control::redraw(self, role),
-            Role::Preview(_) | Role::Pip(_) => crate::capture::preview::redraw(self, role),
+            Role::Preview(_) => crate::capture::preview::redraw(self, role),
+            Role::Pip(_) => crate::pip::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
             Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
             _ => ui::redraw(self, role),

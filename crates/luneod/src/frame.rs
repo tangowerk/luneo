@@ -322,6 +322,7 @@ fn refresh(app: &mut App) {
             draw(app, &r);
         }
     }
+    crate::pip::agents_changed(app);
 }
 
 fn clock_timer(app: &mut App, on: bool) {
@@ -948,6 +949,19 @@ fn dot_colour(t: &Theme, d: Dot, dim: bool) -> Rgba {
         Dot::Done => t.ok,
         Dot::Other => t.faint,
     }
+}
+
+/// An agent session's dot colour now (the PiP of its test monitor shows it too), blink included.
+pub fn phase_colour(app: &App, phase: crate::agents::Phase) -> Rgba {
+    use crate::agents::Phase;
+    let d = match phase {
+        Phase::NeedsYou => Dot::Waits,
+        Phase::Working => Dot::Works,
+        Phase::Done => Dot::Done,
+        Phase::Background => Dot::Bg,
+        Phase::Other => Dot::Other,
+    };
+    dot_colour(&app.theme, d, d.blinks() && app.ui.frame.blink_off)
 }
 
 /// Blinks the dots of waiting agents and of those with a background job; stops when none is left.

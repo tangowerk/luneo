@@ -800,8 +800,13 @@ impl Dispatch2<Wm, App> for GlobalData {
                     Some(t) => *t = w,
                     None => st.test_windows.push(w),
                 }
+                // The first window on an agent's test monitor brings its PiP (B-211).
+                crate::pip::test_sync(app);
             }
-            ev::Event::TestWindowClosed { id } => st.test_windows.retain(|t| t.id != id),
+            ev::Event::TestWindowClosed { id } => {
+                st.test_windows.retain(|t| t.id != id);
+                crate::pip::test_sync(app);
+            }
             ev::Event::Apps { windows } => {
                 st.apps = windows.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
             }
