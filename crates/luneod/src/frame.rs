@@ -481,6 +481,10 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
+    // A coding agent's terminal wears the agent's mark (B-189; drawn by luneo, see agent_mark).
+    let addr = crate::wmc::addr(w.id);
+    let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())).map(|s| s.agent);
+    let icon = agent.map(|a| format!("agent:{}", a.command())).or(icon);
     let terminal = TERMINALS.contains(&w.app_id.to_lowercase().as_str());
     if terminal && let (Some(dir), _) = crate::appinfo::folder::of(app, w) {
         let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&dir).to_string();
@@ -623,6 +627,10 @@ fn mono_colour(name: &str) -> Rgba {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
     let r = (size * 0.27).round();
+    if let Some(a) = icon.and_then(|i| i.strip_prefix("agent:")).and_then(crate::agents::Agent::parse) {
+        agent_mark(c, t, x, y, size, r, a);
+        return;
+    }
     if let Some(i) = icon
         && c.image(x, y, size, size, r, app.images.glyph(i))
     {
@@ -634,6 +642,66 @@ pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f
     let f = panel::ui(t, (size * 0.47).round(), true);
     let w = c.measure(&letter, f);
     c.text(x + (size - w) / 2.0, y + size / 2.0, &letter, f, col);
+}
+
+/// `a` towards `b` by `k` (0: a, 1: b).
+fn blend(a: Rgba, b: Rgba, k: f32) -> Rgba {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
+    Rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), 255)
+}
+
+/// luneo's own mark for a coding agent (B-189, KC: stylised, fitting the theme, no copy of a logo):
+/// a tile tinted with the agent's hue on the theme's surface, a simple line symbol on it.
+pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f32, a: crate::agents::Agent) {
+    use crate::agents::Agent;
+    let hue = match a {
+        Agent::Claude => Rgba(222, 128, 92, 255),
+        Agent::Opencode => Rgba(150, 172, 196, 255),
+        Agent::Agy => Rgba(104, 150, 240, 255),
+        Agent::Codex => Rgba(92, 190, 150, 255),
+    };
+    // The hue softened towards the theme's text, the tile towards its surface: right on dark and light themes.
+    let fg = blend(hue, t.text, 0.25);
+    c.rrect(x, y, s, s, r, blend(t.surface_2, hue, 0.2));
+    let (cx, cy) = (x + s / 2.0, y + s / 2.0);
+    let w = (s * 0.085).max(1.5);
+    match a {
+        // A spark: eight rays, long and short in turn.
+        Agent::Claude => {
+            for i in 0..8 {
+                let ang = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
+                let (r0, r1) = if i % 2 == 0 { (s * 0.07, s * 0.31) } else { (s * 0.07, s * 0.2) };
+                let (dx, dy) = (ang.cos(), ang.sin());
+                c.line(cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1, w, fg);
+            }
+        }
+        // Brackets around a block cursor.
+        Agent::Opencode => {
+            let (h, bw) = (s * 0.27, s * 0.09);
+            for side in [-1.0f32, 1.0] {
+                let ex = cx + side * s * 0.25;
+                c.line(ex, cy - h, ex, cy + h, w, fg);
+                c.line(ex, cy - h, ex - side * bw, cy - h, w, fg);
+                c.line(ex, cy + h, ex - side * bw, cy + h, w, fg);
+            }
+            c.rect(cx - s * 0.06, cy - s * 0.1, s * 0.12, s * 0.2, fg);
+        }
+        // Rising: an arrow up, lifted off the ground line.
+        Agent::Agy => {
+            let top = cy - s * 0.27;
+            c.line(cx, top, cx, cy + s * 0.12, w, fg);
+            c.line(cx, top, cx - s * 0.16, top + s * 0.16, w, fg);
+            c.line(cx, top, cx + s * 0.16, top + s * 0.16, w, fg);
+            c.line(cx - s * 0.24, cy + s * 0.28, cx + s * 0.24, cy + s * 0.28, w, fg);
+        }
+        // A prompt: > and _.
+        Agent::Codex => {
+            let lx = cx - s * 0.22;
+            c.line(lx, cy - s * 0.17, lx + s * 0.17, cy, w, fg);
+            c.line(lx + s * 0.17, cy, lx, cy + s * 0.17, w, fg);
+            c.line(cx + s * 0.02, cy + s * 0.2, cx + s * 0.24, cy + s * 0.2, w, fg);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
