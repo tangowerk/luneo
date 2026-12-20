@@ -258,7 +258,10 @@ pub fn stands(app: &App, name: &str, state: &Json) -> bool {
     let st = &app.core.wm;
     let out = state["monitor"].as_str().unwrap_or_default();
     match name {
-        "app.dual" => state["dual"].as_bool().is_none_or(|d| (tiles(st, out).len() == 2) == d),
+        "app.dual" => state["dual"].as_bool().is_none_or(|d| if d { left_share(st, out).is_some() } else { tiles(st, out).len() != 2 }),
+        // The halves have their new widths (the clients committed them).
+        "app.ratio" => state["ratio"].as_f64().is_none_or(|want| left_share(st, out).is_some_and(|(s, _)| (s - want).abs() < 0.02)),
+        "app.swap" => state["left"].as_u64().is_none_or(|id| tiles(st, out).first() == Some(&(id as u32)) && left_share(st, out).is_some()),
         "app.show" if state["start"].is_boolean() => {
             let on = crate::wmc::view_on(st, out).is_some_and(|v| v.layout == "start");
             on == state["start"].as_bool().unwrap_or(false)
@@ -286,10 +289,12 @@ pub(super) fn app_ratio(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
     }
     let output = active_output(app)?;
     let st = &app.core.wm;
-    let [l, r] = tiles(st, &output)[..] else { return Err(failed(format!("{output} shows no dual view (app:dual)"))) };
-    let (a, b) = (win(st, l).map_or(0, |w| w.place.2) as f64, win(st, r).map_or(0, |w| w.place.2) as f64);
-    let total = (a + b).max(1.0);
-    let cur = a / total;
+    let Some(&l) = tiles(st, &output).first().filter(|_| tiles(st, &output).len() == 2) else {
+        return Err(failed(format!("{output} shows no dual view (app:dual)")));
+    };
+    let Some((cur, total)) = left_share(st, &output) else {
+        return Err(failed(format!("{output}: the dual view is still moving, try again")));
+    };
     let effect = format!("{output}: left half {:.0} % → {:.0} %", cur * 100.0, p.ratio * 100.0);
     if dry {
         return Ok(Outcome { effect: format!("would set {effect}"), inverse: None, key: None, state: Json::Null });
@@ -300,8 +305,22 @@ pub(super) fn app_ratio(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
         effect,
         inverse: Some(call("app.ratio", json!({ "ratio": (cur * 100.0).round() / 100.0 }))),
         key: Some(format!("app.ratio:{output}")),
-        state: Json::Null,
+        state: json!({ "monitor": output, "ratio": p.ratio }),
     })
+}
+
+/// The left half's share of `output`'s dual view and both halves' width. None while there is no
+/// dual view or its geometry is between two states: luneo-wm reports new places at once and new
+/// sizes only when the windows committed them (right after a swap the left half still has the
+/// right one's width), so the left half has to end where the right one starts.
+fn left_share(st: &crate::wmc::State, output: &str) -> Option<(f64, f64)> {
+    let [l, r] = tiles(st, output)[..] else { return None };
+    let (a, b) = (win(st, l)?.place, win(st, r)?.place);
+    if a.0 >= b.0 || (b.0 - (a.0 + a.2)).abs() > 48 {
+        return None;
+    }
+    let total = (a.2 + b.2).max(1) as f64;
+    Some((a.2 as f64 / total, total))
 }
 
 pub(super) fn app_swap(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Error> {
@@ -314,8 +333,9 @@ pub(super) fn app_swap(app: &mut App, _: Json, dry: bool) -> Result<Outcome, Err
     if dry {
         return Ok(Outcome { effect: format!("would {effect}"), inverse: None, key: None, state: Json::Null });
     }
+    let right = tiles(&app.core.wm, &output)[1];
     wm.swap("l".into());
-    Ok(Outcome { effect, inverse: Some(call("app.swap", json!({}))), key: None, state: Json::Null })
+    Ok(Outcome { effect, inverse: Some(call("app.swap", json!({}))), key: None, state: json!({ "monitor": output, "left": right }) })
 }
 
 #[derive(Deserialize, JsonSchema)]
