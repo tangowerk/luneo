@@ -234,9 +234,23 @@ fn substitute(o: &mut serde_json::Map<String, Json>, vars: &HashMap<String, Stri
 
 /// The first window address (0x…) in a step's result.
 fn first_address(text: &str) -> Option<String> {
-    let i = text.find("0x")?;
-    let hex: String = text[i + 2..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
-    (hex.len() >= 6).then(|| format!("0x{hex}"))
+    // luneo-wm's addresses are short (0x2, 0x28; Hyprland's had 6+ digits): a standalone 0x… word,
+    // not part of a size or position ("1280x0", "0x360" after a digit).
+    let b = text.as_bytes();
+    let mut from = 0;
+    while let Some(off) = text[from..].find("0x") {
+        let i = from + off;
+        from = i + 2;
+        if i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b',') {
+            continue;
+        }
+        let hex: String = text[i + 2..].chars().take_while(|c| c.is_ascii_hexdigit()).collect();
+        let next = text[i + 2 + hex.len()..].chars().next();
+        if !hex.is_empty() && hex != "0" && next.is_none_or(|c| !c.is_ascii_alphanumeric()) {
+            return Some(format!("0x{hex}"));
+        }
+    }
+    None
 }
 
 /// Wait before the screenshot a step asked for (like the input tools' own `screenshot`).
@@ -347,6 +361,13 @@ pub fn take_hook(app: &mut App, id: u64) -> Option<Hook> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn short_wm_addresses() {
+        assert_eq!(super::first_address("started kitty; its windows on LUNEO-TEST-1:\n0x2 kitty"), Some("0x2".into()));
+        assert_eq!(super::first_address("window 0x28 at 1280x0, size 0x360"), Some("0x28".into()));
+        assert_eq!(super::first_address("moved to 1280x0"), None);
+    }
+
     use super::*;
 
     #[test]

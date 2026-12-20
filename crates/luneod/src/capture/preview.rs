@@ -366,7 +366,11 @@ pub fn pointer(app: &mut App, name: &str, e: &smithay_client_toolkit::seat::poin
         let (fx, fy) = ((x as f32 - px) / pw, (y as f32 - py) / ph);
         ((0.0..1.0).contains(&fx) && (0.0..1.0).contains(&fy)).then_some((fx as f64, fy as f64))
     });
+    // The agent's own pointer (it just sent input, the person didn't) never takes its test monitor
+    // over: a zoom or a window moved under it locked the agent out (demo Take 9 #71).
+    let agents = super::control::input_origin(app).is_some();
     let r = match e.kind {
+        K::Press { .. } if agents => Ok(()),
         K::Press { button, .. } if back && button == 0x110 => {
             hand_back(app, name);
             Ok(())
@@ -406,6 +410,11 @@ pub fn pointer(app: &mut App, name: &str, e: &smithay_client_toolkit::seat::poin
 /// keys go to the test monitor (the first key takes it over).
 pub fn key(app: &mut App, name: &str, code: u32, down: bool) {
     let Some(map) = app.keymap.clone() else { return };
+    // An agent's key (it just sent input) neither takes over nor reaches the test monitor as the
+    // person's (Take 9 #71: keyboard:press p went in as user input).
+    if super::control::input_origin(app).is_some() && !taken(app, name) {
+        return;
+    }
     if down {
         set_taken(app, name, true);
     } else if !taken(app, name) {

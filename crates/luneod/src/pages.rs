@@ -178,6 +178,11 @@ pub fn open(app: &mut App, mode: Mode, output: Option<String>) {
     };
     app.place(role(mode), spec);
     app.set_title(&role(mode), title(mode));
+    // The Agents app shows the sessions' test monitors live: their streams start with it, not only
+    // with the start page (Take 9 #58: opened from the frame's dots, its picture stayed grey).
+    if mode == Mode::Agents {
+        crate::agents::thumb::sync(app);
+    }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "open": name(mode) }));
 }
 
@@ -208,6 +213,9 @@ pub fn closed(app: &mut App, mode: Mode) {
     }
     app.ui.pages.list.retain(|p| p.mode != mode);
     app.destroy(&role(mode));
+    if mode == Mode::Agents {
+        crate::agents::thumb::sync(app);
+    }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "closed": name(mode) }));
 }
 

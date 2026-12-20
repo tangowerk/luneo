@@ -506,7 +506,9 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
     // A luneo-wm test monitor takes windows of claimed processes only: the script waits for a
     // line on stdin, sent once luneod claimed its pid (testwm::exec).
     let on_wm_test = super::testmon::is_test(&ws);
-    let mut sh = String::from(if on_wm_test { "read -r _go || exit 1\n" } else { "" });
+    // X windows can't go to a test monitor (luneo-wm places Wayland surfaces of claimed processes):
+    // without DISPLAY an X-only program fails instead of opening on the person's screen (Take 9 #56).
+    let mut sh = String::from(if on_wm_test { "read -r _go || exit 1\nunset DISPLAY\n" } else { "" });
     sh += &(String::from("echo $$ > ") + &sh_quote(&pidf.to_string_lossy()) + "\n");
     if let Some(d) = &cwd {
         sh += &format!("cd {} || exit 127\n", sh_quote(&d.to_string_lossy()));

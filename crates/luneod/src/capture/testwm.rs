@@ -31,6 +31,8 @@ const OUTPUT_WAIT: Duration = Duration::from_secs(2);
 /// How long `exec` on a virtual output watches before it replies (its windows can't be seen;
 /// also after the program exited: a background child's window may still come).
 const SETTLE: Duration = Duration::from_millis(2000);
+/// A window on the test monitor answers exec no sooner than this (its first configure settles).
+const SEEN: Duration = Duration::from_millis(600);
 const POLL: Duration = Duration::from_millis(50);
 /// Outputs scripts may hold at once (luneo-wm takes 8 in all; agents have 4).
 const MAX_HELD: usize = 4;
@@ -59,7 +61,8 @@ pub fn describe(m: &Mon) -> String {
          Mouse tools on its screenshot (or global points on it) click there with its own pointer; key_press and type_text \
          with output \"{0}\" (or window=<a window there>) type into its window that has the keyboard focus (a click gives it). Its input never touches \
          the user's pointer or focus and isn't paused while they work; holding keys or buttons doesn't work there. \
-         It has no preview window for the user.",
+         The user sees its live picture in luneo's Agents app and can open it in a window (watch it or take it \
+         over: then your input there is refused until they hand it back; your own pointer never takes it over).",
         m.name
     )
 }
@@ -346,7 +349,7 @@ fn started(app: &mut App, pid: u32, child: std::process::Child, before: std::col
     super::launch::remember_log(app, pid, &s.log);
     let head = format!("started {} (pid {pid}) on test monitor {}; output in {}", s.cmd, s.ws, s.log.display());
     let Some(t) = s.wait else { return reply(app, Ok((head, Vec::new()))) };
-    let w = Watch { pid, before, head, s, start: Instant::now(), until: t.min(SETTLE) };
+    let w = Watch { pid, before, head, s, start: Instant::now(), until: t.max(SETTLE) };
     settle(app, w, reply);
 }
 
@@ -363,12 +366,6 @@ struct Watch {
 /// instance it handed over to) opened in the person's world.
 fn settle(app: &mut App, w: Watch, reply: Reply) {
     let code = std::fs::read_to_string(&w.s.exitf).ok().map(|c| c.trim().to_string());
-    // Also after the start script ended: a program that forks into the background (its window comes
-    // from an orphan, outside the claimed parent chain) opens it a moment later.
-    if w.start.elapsed() < w.until {
-        super::control::later(app, POLL, move |app| settle(app, w, reply));
-        return;
-    }
     let new: Vec<crate::wintypes::Client> =
         super::launch::clients(app).into_iter().filter(|c| c.mapped && !w.before.contains(&c.address)).collect();
     // The program's own: in the script's process tree, or in its process group (left the tree).
@@ -377,6 +374,21 @@ fn settle(app: &mut App, w: Watch, reply: Reply) {
             && (super::launch::descends(c.pid as u32, w.pid)
                 || crate::procid::Proc::of(c.pid as i32).and_then(|p| p.pgrp()) == Some(w.pid as i32))
     };
+    // Windows on the test monitor come as luneo-wm test windows (v27), in no other list.
+    let on_mon: Vec<&crate::wmc::TestWindow> =
+        app.core.wm.test_windows.iter().filter(|t| t.output == w.s.ws && t.pid > 0 && {
+            let p = t.pid as u32;
+            super::launch::descends(p, w.pid) || crate::procid::Proc::of(t.pid as i32).and_then(|x| x.pgrp()) == Some(w.pid as i32)
+        }).collect();
+    // Its first window on the test monitor answers (with its address, for a sequence's `as`), at the
+    // earliest after SEEN; an exit after SETTLE: a program that forks into the background (its window comes from an
+    // orphan, outside the claimed parent chain) opens it a moment later (Take 9 #57).
+    let arrived = !on_mon.is_empty() && w.start.elapsed() >= SEEN;
+    let ended = code.is_some() && w.start.elapsed() >= SETTLE;
+    if !arrived && !ended && w.start.elapsed() < w.until {
+        super::control::later(app, POLL, move |app| settle(app, w, reply));
+        return;
+    }
     let (own, other): (Vec<_>, Vec<_>) = new.iter().partition(|c| ours(c));
     let lines = |v: &[&crate::wintypes::Client]| v.iter().map(|c| super::launch::describe(app, c)).collect::<Vec<_>>().join("\n");
     let mut t = w.head.clone();
@@ -391,6 +403,13 @@ fn settle(app: &mut App, w: Watch, reply: Reply) {
                 w.s.ws
             );
         }
+    }
+    if !on_mon.is_empty() {
+        let wins: Vec<String> = on_mon.iter().map(|t| format!("{} {} \"{}\" (pid {})", crate::wmc::addr(t.id), t.app_id, t.title, t.pid)).collect();
+        t += &format!("\nits windows on {}:\n{}", w.s.ws, wins.join("\n"));
+    }
+    if code.is_some() && on_mon.is_empty() && super::launch::tail(&w.s.log, 20).to_lowercase().contains("display") {
+        t += "\nX11-only programs can't run on a test monitor (it has no X display): start a Wayland build, or run it on the person's screen with their OK.";
     }
     if !own.is_empty() {
         t += &format!(
