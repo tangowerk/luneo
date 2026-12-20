@@ -87,6 +87,10 @@ pub enum Hit {
     /// The chat's head row: the model (opens the model switcher) and History.
     ChatModels,
     ChatHistory,
+    /// The Esc cap of the AI's confirmation: declines it.
+    AiDeny,
+    /// The Undo button of the newest answer's action card.
+    AiUndo,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

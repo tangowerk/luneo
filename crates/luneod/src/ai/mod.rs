@@ -161,7 +161,7 @@ struct Calls {
     more: bool,
 }
 
-const IRREVERSIBLE_DETAIL: &str = "can't be undone · enter runs · esc skips";
+const IRREVERSIBLE_DETAIL: &str = "can't be undone · enter runs · esc not now";
 
 pub struct Session {
     pub id: u64,

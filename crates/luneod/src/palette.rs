@@ -3685,16 +3685,16 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
             }
             true
         }
+        // Enter confirms a question of the AI; an answer's changes are undone only by a click on
+        // its card's button or Ctrl+Z (an Enter on the empty field must not revert them).
         Keysym::Return | Keysym::KP_Enter if empty => {
-            let sel = app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel);
-            match rows.get(sel) {
-                Some(AiRow::Confirm(..)) => crate::ai::confirm(app),
-                Some(AiRow::Undo) => match actions::undo(app, false) {
-                    Ok(r) => set_note(app, format!("undone: {}", r.effect), false),
-                    Err(e) => set_note(app, e.message, true),
-                },
-                None => {}
+            if rows.iter().any(|r| matches!(r, AiRow::Confirm(..))) {
+                crate::ai::confirm(app);
             }
+            true
+        }
+        Keysym::z | Keysym::Z if k.ctrl && empty && rows.iter().any(|r| matches!(r, AiRow::Undo)) => {
+            undo_answer(app);
             true
         }
         _ => false,
@@ -3834,6 +3834,14 @@ pub fn new_chat(app: &mut App) {
         p.chat = true;
     }
     search(app);
+}
+
+/// Reverts every change of the newest answer (its card's Undo, Ctrl+Z).
+pub fn undo_answer(app: &mut App) {
+    match actions::undo(app, false) {
+        Ok(r) => set_note(app, format!("undone: {}", r.effect), false),
+        Err(e) => set_note(app, e.message, true),
+    }
 }
 
 /// Scrolling, search (Ctrl+F) and copy (Ctrl+C) in the AI view. True: handled.
@@ -4436,7 +4444,6 @@ pub struct AiView {
     turn_base: usize,
     pub busy: bool,
     rows: Vec<AiRow>,
-    sel: usize,
     pub provider: String,
 }
 
@@ -4457,7 +4464,6 @@ pub fn chat_model(app: &App) -> Option<AiView> {
         turn_base: n.saturating_sub(MAX_TURNS),
         busy: s.busy.is_some(),
         rows: ai_rows(app),
-        sel: app.ui.pal.open.as_ref().map_or(0, |p| p.ai_sel),
         provider: format!("{} · {}", s.provider, s.model),
     })
 }
@@ -4535,12 +4541,34 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
     let tw = w - 2.0 * pad;
     // (text, font, colour, indent, fold: the tool output this line opens or closes)
     let mut lines: Vec<(String, Font, luneo_render::Rgba, f32, Option<(usize, usize)>)> = Vec::new();
+    // Per line: the answer whose action card it belongs to (B-208 step 4), and the card's Undo line.
+    let mut card_of: Vec<Option<usize>> = Vec::new();
+    let mut undo_line: Option<usize> = None;
+    let undo_row = v.rows.iter().position(|r| matches!(r, AiRow::Undo));
+    let n_turns = v.turns.len();
+    let kf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
     for (i, turn) in v.turns.iter().enumerate() {
+        let mut push = |lines: &mut Vec<_>, l: (String, Font, luneo_render::Rgba, f32, Option<(usize, usize)>), card: Option<usize>| {
+            lines.push(l);
+            card_of.push(card);
+        };
         if i > 0 {
-            lines.push((String::new(), bf, t.muted, 0.0, None));
+            push(&mut lines, (String::new(), bf, t.muted, 0.0, None), None);
         }
         for l in wrap(c, &turn.ask, bf, tw - 16.0) {
-            lines.push((l, bf, t.muted, 0.0, None));
+            push(&mut lines, (l, bf, t.muted, 0.0, None), None);
+        }
+        // What the answer did: one card (its head, the steps, Undo for the newest).
+        if !turn.steps.is_empty() {
+            let ok = turn.steps.iter().filter(|s| s.ok).count();
+            let head = if ok == turn.steps.len() {
+                format!("DONE · {} CHANGE{}", ok, if ok == 1 { "" } else { "S" })
+            } else if ok == 0 {
+                "NOT DONE".to_string()
+            } else {
+                format!("PARTLY DONE · {ok} OF {}", turn.steps.len())
+            };
+            push(&mut lines, (head, kf, t.faint, 28.0, None), Some(i));
         }
         for (si, step) in turn.steps.iter().enumerate() {
             let (mark, col) = match (step.ok, step.irreversible) {
@@ -4550,8 +4578,8 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
             };
             let effect =
                 if step.irreversible { format!("{} · not undoable", step.effect) } else { step.effect.clone() };
-            for (j, l) in wrap(c, &effect, sf, tw - 32.0).into_iter().enumerate() {
-                lines.push((if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 16.0, None));
+            for (j, l) in wrap(c, &effect, sf, tw - 56.0).into_iter().enumerate() {
+                push(&mut lines, (if j == 0 { format!("{mark} {l}") } else { format!("  {l}") }, sf, col, 28.0, None), Some(i));
             }
             // Claude Code's tool output: one fold line, the output below it when unfolded.
             if let Some(out) = step.output.as_deref() {
@@ -4563,27 +4591,31 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
                 } else {
                     format!("+ {n} line{} of output", if n == 1 { "" } else { "s" })
                 };
-                lines.push((head, sf, t.faint, 32.0, Some(key)));
+                push(&mut lines, (head, sf, t.faint, 44.0, Some(key)), Some(i));
                 if open {
-                    for l in wrap(c, out, sf, tw - 48.0) {
-                        lines.push((l, sf, t.muted, 40.0, None));
+                    for l in wrap(c, out, sf, tw - 64.0) {
+                        push(&mut lines, (l, sf, t.muted, 52.0, None), Some(i));
                     }
                 }
             }
         }
+        if !turn.steps.is_empty() && i + 1 == n_turns && undo_row.is_some() {
+            undo_line = Some(lines.len());
+            push(&mut lines, (String::new(), sf, t.text, 28.0, None), Some(i));
+        }
         let answer = turn.answer.trim();
         if !answer.is_empty() {
             for l in wrap(c, answer, af, tw - 16.0) {
-                lines.push((l, af, t.text, 16.0, None));
+                push(&mut lines, (l, af, t.text, 16.0, None), None);
             }
         }
         if let Some(e) = &turn.error {
             for l in wrap(c, e, sf, tw - 16.0) {
-                lines.push((l, sf, t.warn, 16.0, None));
+                push(&mut lines, (l, sf, t.warn, 16.0, None), None);
             }
         }
         if !turn.done && answer.is_empty() && turn.steps.is_empty() {
-            lines.push(("…".into(), af, t.faint, 16.0, None));
+            push(&mut lines, ("…".into(), af, t.faint, 16.0, None), None);
         }
     }
     *p.ai_text.borrow_mut() = lines.iter().map(|l| (l.0.clone(), l.4)).collect();
@@ -4632,6 +4664,23 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
         let hint_w = c.measure("enter next · esc ends", sf);
         c.text(x + pad + tw - hint_w, y + 6.0 + lh / 2.0, "enter next · esc ends", sf, t.faint);
     }
+    // The action cards behind their lines (the visible part of each).
+    let top_y = cy;
+    let mut k = start;
+    while k < end {
+        let Some(card) = card_of[k] else {
+            k += 1;
+            continue;
+        };
+        let a = k;
+        while k < end && card_of[k] == Some(card) {
+            k += 1;
+        }
+        let (y0, y1) = (top_y + (a - start) as f32 * lh - lh / 2.0, top_y + (k - start) as f32 * lh - lh / 2.0);
+        c.rrect(x + pad + 12.0, y0 + 2.0, tw - 12.0, y1 - y0 - 4.0, (t.radius * 0.6).min(8.0), t.surface_2);
+        c.rect(x + pad + 12.0, y0 + 8.0, 2.0, y1 - y0 - 16.0, t.accent.with_alpha(0.7));
+    }
+    let undo_at = undo_line.filter(|&u| u >= start && u < end).map(|u| top_y + (u - start) as f32 * lh);
     for (i, (text, f, col, indent, _)) in lines.into_iter().enumerate().skip(start).take(end - start) {
         if pick.is_some_and(|(a, b)| (a..=b).contains(&i)) {
             c.rrect(x + pad - 4.0, cy - lh / 2.0, tw + 8.0, lh, 4.0, t.accent.with_alpha(0.18));
@@ -4663,17 +4712,29 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
             t.faint,
         );
     }
+    // The newest card's Undo (one for the whole answer): a button in the card; Enter on the
+    // empty field runs it while it is selected.
+    if let (Some(by), Some(_)) = (undo_at, undo_row) {
+        let lf = ui_font(t, t.fs_small, true);
+        let label = "↶  Undo all";
+        let bw = c.measure(label, lf) + 24.0;
+        let bx = x + pad + 28.0;
+        let r = (t.radius * 0.4).min(4.0);
+        c.border(bx, by - 12.0, bw, 24.0, r, 1.0, t.line_strong);
+        c.text(bx + 12.0, by, label, lf, t.text);
+        c.text(bx + bw + 12.0, by, "ctrl+z · reverts every change of this answer", sf, t.faint);
+        hits.push(bx, by - 12.0, bw, 24.0, Hit::AiUndo);
+    }
     let mut ry = y + h - rows_h;
     for (i, r) in v.rows.iter().enumerate() {
         let rh = ai_row_h(r);
-        match r {
-            AiRow::Confirm(effect, detail, _) => paint_confirm(c, t, effect, detail, x, ry, w),
-            AiRow::Undo => {
-                let e = Entry::new(Kind::Undo, "", "Undo this request".to_string(), "reverts all its changes".to_string(), Run::None);
-                let _ = row(c, t, &e, x, ry, w, i == v.sel);
+        if let AiRow::Confirm(effect, detail, _) = r {
+            let deny = paint_confirm(c, t, effect, detail, x, ry, w);
+            hits.push(x, ry, w, rh, Hit::Row(i));
+            if let Some([dx, dy, dw, dh]) = deny {
+                hits.push(dx, dy, dw, dh, Hit::AiDeny);
             }
         }
-        hits.push(x, ry, w, rh, Hit::Row(i));
         ry += rh;
     }
 }
@@ -4684,7 +4745,8 @@ fn ai_row_h(r: &AiRow) -> f32 {
     match r {
         AiRow::Confirm(_, detail, _) if confirm_parts(detail).scopes.is_empty() => 92.0,
         AiRow::Confirm(..) => 124.0,
-        AiRow::Undo => ROW_H,
+        // Drawn in its card.
+        AiRow::Undo => 0.0,
     }
 }
 
@@ -4729,7 +4791,8 @@ fn confirm_parts(detail: &str) -> ConfirmParts {
 }
 
 /// The confirmation block: the question large, the scopes as chips (Tab), Enter and Esc as key caps.
-fn paint_confirm(c: &mut Canvas, t: &Theme, effect: &str, detail: &str, x: f32, y: f32, w: f32) {
+/// Returns the Esc cap's rectangle (a click on it declines).
+fn paint_confirm(c: &mut Canvas, t: &Theme, effect: &str, detail: &str, x: f32, y: f32, w: f32) -> Option<[f32; 4]> {
     let pad = t.pad + 10.0;
     let parts = confirm_parts(detail);
     c.rect(x, y, w, 1.0, t.line);
@@ -4776,12 +4839,15 @@ fn paint_confirm(c: &mut Canvas, t: &Theme, effect: &str, detail: &str, x: f32, 
     };
     let mut cx = x + pad;
     cx += cap(c, cx, "⏎", &parts.allow, true) + 10.0;
-    cx += cap(c, cx, "Esc", &parts.deny, false) + 16.0;
+    let dx = cx;
+    let dw = cap(c, cx, "Esc", &parts.deny, false);
+    cx += dw + 16.0;
     if !parts.info.is_empty() {
         let info = fit(c, &parts.info.join(" · "), kf, x + w - pad - cx);
         let iw = c.measure(&info, kf);
         c.text((x + w - pad - iw).max(cx), cy, &info, kf, t.muted);
     }
+    Some([dx, cy - 14.0, dw, 28.0])
 }
 
 fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {

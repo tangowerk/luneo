@@ -1143,6 +1143,8 @@ fn card_rows(app: &App) -> Vec<Json> {
             Hit::AskField => push("panel:ask".into(), "Ask luneo field".into(), "Chat", json!({})),
             Hit::ChatModels => push("panel:chat:models".into(), "Model".into(), "Chat", json!({})),
             Hit::ChatHistory => push("panel:chat:history".into(), "History".into(), "Chat", json!({})),
+            Hit::AiDeny => push("panel:ai:deny".into(), "Not now".into(), "Chat", json!({})),
+            Hit::AiUndo => push("panel:ai:undo".into(), "Undo all".into(), "Chat", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
                 "Dictate: empty field = AI request, a mode = search, an open reply = the reply".into(),
@@ -1326,6 +1328,14 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::Open) => {}
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
+        Some(Hit::AiUndo) => {
+            palette::undo_answer(app);
+            refresh(app);
+        }
+        Some(Hit::AiDeny) => {
+            crate::ai::decline_one(app, "the user declined");
+            refresh(app);
+        }
         Some(h @ (Hit::ChatModels | Hit::ChatHistory)) => {
             palette::open_chat_picker(app, if h == Hit::ChatModels { palette::Mode::Models } else { palette::Mode::History });
             refresh(app);
