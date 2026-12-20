@@ -5,8 +5,8 @@
 //! part clear and may draw over it), in front of a window's. No copy: the source's buffers are
 //! sampled as they are, each time they change, at the GPU's cost of one scaled quad per surface.
 //!
-//! A window's picture has the window look (rounded corners as `[look] rounding`, a shadow) and
-//! keeps a window the stage hides awake: no `suspended`, frame callbacks from the output showing
+//! A window's picture, and a test monitor's under a layer surface (its PiP, B-211), has the window
+//! look (rounded corners as `[look] rounding`, a shadow); a window's picture also keeps a window the stage hides awake: no `suspended`, frame callbacks from the output showing
 //! the picture (the PiP of an app in the background plays on).
 
 use std::time::Duration;
@@ -171,6 +171,11 @@ fn fit(src: (f64, f64), dst: (f64, f64)) -> (f64, (i32, i32)) {
 /// The live pictures (and shadows) under layer surface `surface` drawn at `loc` (physical,
 /// output-relative) at output scale `os`, front to back.
 pub fn elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, surface: &WlSurface, loc: Point<i32, Physical>, os: f64) -> Vec<MapElement<R>> {
+    views(wm, renderer, surface, loc, os, true)
+}
+
+/// [`elements`]; `look`: a test monitor's picture rounded with a shadow (a window's always is).
+fn views<R: Gfx>(wm: &mut Wm, renderer: &mut R, surface: &WlSurface, loc: Point<i32, Physical>, os: f64, look: bool) -> Vec<MapElement<R>> {
     let mut out = Vec::new();
     let idx: Vec<usize> = (0..wm.live.views.len()).rev().filter(|i| shown(&wm.live.views[*i]) && wm.live.views[*i].surface == *surface).collect();
     for i in idx {
@@ -185,14 +190,8 @@ pub fn elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, surface: &WlSurface, loc:
                 let Some(mode) = src.current_mode() else { continue };
                 // The test monitor's picture in its own physical px (transform: never rotated).
                 let (sw, sh) = (mode.size.w, mode.size.h);
-                let crop: Rectangle<i32, Physical> = Rectangle::new((0, 0).into(), (sw, sh).into());
-                let (f, (dx, dy)) = fit((sw as f64, sh as f64), (dw, dh));
-                let at: Point<i32, Physical> = ((x0.round() as i32) + dx, (y0.round() as i32) + dy).into();
-                for e in crate::vout::surface_elements(wm, renderer, &src) {
-                    let Some(c) = CropRenderElement::from_element(Clip::plain(e), ss, crop) else { continue };
-                    let scaled = RescaleRenderElement::from_element(c, Point::default(), Scale::from(f));
-                    out.push(MapElement::Live(RelocateRenderElement::from_element(scaled, at, Relocate::Relative)));
-                }
+                let elems = crate::vout::surface_elements(wm, renderer, &src);
+                out.extend(picture(wm, renderer, i, elems, ss, (sw, sh), (x0, y0, dw, dh), os, look));
             }
             Source::Window(id) => out.extend(window(wm, renderer, i, id, (x0, y0, dw, dh), os)),
         }
@@ -210,12 +209,31 @@ fn window<R: Gfx>(wm: &mut Wm, renderer: &mut R, i: usize, id: u32, dst: (f64, f
     // The window geometry's top-left at 0,0 (client-side shadows lie outside and are cut away).
     let at: Point<i32, Physical> = (Point::<f64, Logical>::default() - geo.loc.to_f64()).to_physical(os).to_i32_round();
     let (cw, ch) = ((geo.size.w as f64 * os).round() as i32, (geo.size.h as f64 * os).round() as i32);
+    let elems = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, os.into(), 1.0);
+    picture(wm, renderer, i, elems, os, (cw, ch), dst, os, true)
+}
+
+/// Surface elements `elems` (made at scale `es`, the picture `size` physical px from 0,0) fitted
+/// into `dst` (physical, output-relative) for view `i`; `look`: rounded as the windows, with a
+/// shadow.
+#[allow(clippy::too_many_arguments)]
+fn picture<R: Gfx>(
+    wm: &mut Wm,
+    renderer: &mut R,
+    i: usize,
+    elems: Vec<WaylandSurfaceRenderElement<R>>,
+    es: f64,
+    size: (i32, i32),
+    dst: (f64, f64, f64, f64),
+    os: f64,
+    look: bool,
+) -> Vec<MapElement<R>> {
+    let (cw, ch) = size;
     let crop: Rectangle<i32, Physical> = Rectangle::new((0, 0).into(), (cw, ch).into());
     let (f, (dx, dy)) = fit((cw as f64, ch as f64), (dst.2, dst.3));
     let pos: Point<i32, Physical> = ((dst.0.round() as i32) + dx, (dst.1.round() as i32) + dy).into();
-    let elems = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, os.into(), 1.0);
-    // Corners as the windows' (logical px on the screen), in the window's own px.
-    let rounding = wm.conf.cur.look.rounding;
+    // Corners as the windows' (logical px on the screen), in the picture's own px.
+    let rounding = if look { wm.conf.cur.look.rounding } else { 0 };
     let program = R::shade_program(wm, renderer);
     let radius = if f > 0.0 { (rounding as f64 * os / f) as f32 } else { 0.0 };
     let v = &mut wm.live.views[i];
@@ -229,14 +247,14 @@ fn window<R: Gfx>(wm: &mut Wm, renderer: &mut R, i: usize, id: u32, dst: (f64, f
         let sid = e.id().clone();
         let cid = before.iter().find(|(s, _)| *s == sid).map_or_else(Id::new, |(_, c)| c.clone());
         v.ids.push((sid, cid.clone()));
-        let own = e.geometry(Scale::from(os));
+        let own = e.geometry(Scale::from(es));
         let clipped = if rounding > 0 { Clip::rounded(e, cid, own, crop, radius, program.clone()) } else { Clip::plain(e) };
-        let Some(c) = CropRenderElement::from_element(clipped, os, crop) else { continue };
+        let Some(c) = CropRenderElement::from_element(clipped, es, crop) else { continue };
         let scaled = RescaleRenderElement::from_element(c, Point::default(), Scale::from(f));
         out.push(MapElement::Live(RelocateRenderElement::from_element(scaled, pos, Relocate::Relative)));
     }
     // Its shadow right behind it (logical, output-relative).
-    if R::EFFECTS {
+    if look && R::EFFECTS {
         let n = v.n;
         let frame = Rectangle::<f64, Logical>::new(
             (pos.x as f64 / os, pos.y as f64 / os).into(),
@@ -257,7 +275,7 @@ pub fn window_front<R: Gfx>(wm: &mut Wm, renderer: &mut R, window: &smithay::des
     if !wm.live.views.iter().any(|v| v.surface == surface) {
         return Vec::new();
     }
-    elements(wm, renderer, &surface, at, os)
+    views(wm, renderer, &surface, at, os, false)
 }
 
 fn removed(wm: &mut Wm, n: u32) {
