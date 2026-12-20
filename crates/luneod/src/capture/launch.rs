@@ -711,6 +711,43 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
     );
 }
 
+/// After `app:open` (Take 10 #88): the new window the file or page opened in, by address. A browser
+/// may show a window for a moment before it becomes the page's own app: a window gone 0.7 s later
+/// doesn't count, the next new one does.
+pub fn after_open(app: &mut App, before: HashSet<String>, effect: String, reply: Reply) {
+    let started = Instant::now();
+    let want = Want { class: None, title: None, pid: None, before: Some(before.clone()), either: false };
+    wait_for(
+        app,
+        want,
+        Duration::from_secs_f64(WAIT_DEFAULT),
+        None,
+        Box::new(move |app: &mut App, c, _| {
+            let Some(c) = c else {
+                return reply(app, Ok((format!("{effect}\nno new window within {WAIT_DEFAULT:.0} s (it may have opened in a window that was already there)"), Vec::new())));
+            };
+            let addr = c.address.clone();
+            let t = calloop::timer::Timer::from_duration(Duration::from_millis(700));
+            let mut pending = Some((before, effect, reply));
+            let _ = app.handle().insert_source(t, move |_, _, app: &mut App| {
+                let Some((mut before, effect, reply)) = pending.take() else { return calloop::timer::TimeoutAction::Drop };
+                match crate::wmc::any_clients(app).into_iter().find(|w| w.address == addr) {
+                    Some(c) => {
+                        let text = format!("{effect}\n{} (after {:.1} s)", describe(app, &c), started.elapsed().as_secs_f64());
+                        reply(app, Ok((text, Vec::new())));
+                    }
+                    None if started.elapsed() < Duration::from_secs_f64(WAIT_DEFAULT) => {
+                        before.insert(addr.clone());
+                        after_open(app, before, effect, reply);
+                    }
+                    None => reply(app, Ok((format!("{effect}\nits window closed again"), Vec::new()))),
+                }
+                calloop::timer::TimeoutAction::Drop
+            });
+        }),
+    );
+}
+
 /// Whether an app scope luneo started for desktop id `unit_id` still runs
 /// (`app-luneo-<id>-….scope`, see `spawn::scoped`). Unknown (no systemctl) counts as running.
 fn app_scope_running(unit_id: &str) -> bool {

@@ -659,10 +659,24 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         return text("closed the panel; could not schedule the focus", true);
     }
     let launching = info.name == "app.launch";
-    let before = launching.then(|| crate::capture::launch::open_windows(app));
+    let opening = info.name == "file.open" && call.params["folder"].as_bool() != Some(true);
+    let before = (launching || opening).then(|| crate::capture::launch::open_windows(app));
     app.core.journal.set_origin(Some(agent));
     let r = actions::by_agent(|| actions::run(app, call, false, info.class == Class::Irreversible, true));
     app.core.journal.set_origin(None);
+    if opening
+        && let (Some(before), Ok(r)) = (&before, &r)
+    {
+        let reply: crate::capture::agent::Reply = Box::new(move |app: &mut App, r| {
+            let v = match r {
+                Ok((t, _)) => json!({ "text": t, "is_error": false }),
+                Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
+            };
+            crate::ipc::reply(app, client, req, Ok(v));
+        });
+        crate::capture::launch::after_open(app, before.clone(), r.effect.clone(), reply);
+        return None;
+    }
     if let (Some(before), Ok(r)) = (before, &r)
         && r.state["wait_window"].as_bool() == Some(true)
     {

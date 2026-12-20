@@ -155,6 +155,8 @@ pub struct Recording {
     /// Agent connection that started it.
     pub agent: Option<u64>,
     state: State,
+    /// A pause (true) or resume sent to luneo-rec and not answered yet.
+    asked: Option<bool>,
     /// Recorded time so far: accumulated plus the running stretch.
     acc: Duration,
     since: Option<Instant>,
@@ -439,6 +441,7 @@ pub fn start(
         area: area.clone(),
         agent,
         state: State::Starting,
+        asked: None,
         acc: Duration::ZERO,
         since: None,
         pill: None,
@@ -513,15 +516,21 @@ pub fn stop(app: &mut App) -> bool {
 /// Pauses (`pause`) or resumes the running recording. Returns the recorded time so far.
 pub fn set_paused(app: &mut App, pause: bool) -> Result<Duration, String> {
     let r = app.cap.video.rec.as_ref().filter(|r| !r.finished).ok_or("no recording is running")?;
+    // A pause or resume on its way counts (Take 10 #90: a sequence resumed, failed at once and
+    // paused again before luneo-rec answered).
+    let paused = r.asked.unwrap_or(r.state == State::Paused);
     match (r.state, pause) {
         (State::Starting, _) => return Err("the recording is still starting".into()),
-        (State::Paused, true) => return Err("the recording is paused already".into()),
-        (State::Running, false) => return Err("the recording is not paused".into()),
+        (_, true) if paused => return Err("the recording is paused already".into()),
+        (_, false) if !paused => return Err("the recording is not paused".into()),
         _ => {}
     }
     let t = r.elapsed();
     if !send(app, if pause { "pause" } else { "resume" }) {
         return Err("luneo-rec does not answer".into());
+    }
+    if let Some(r) = app.cap.video.rec.as_mut() {
+        r.asked = Some(pause);
     }
     Ok(t)
 }
@@ -569,6 +578,7 @@ fn event(app: &mut App, v: Json) {
         }
         "paused" | "resumed" => {
             let Some(r) = app.cap.video.rec.as_mut() else { return };
+            r.asked = None;
             if kind == "paused" {
                 if let Some(s) = r.since.take() {
                     r.acc += s.elapsed();

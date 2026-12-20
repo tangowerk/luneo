@@ -551,7 +551,7 @@ fn views_changed(app: &mut App) {
     let Some(v) = st.workspaces.iter().find(|w| w.shown && w.active) else { return };
     let empty = !st.windows.iter().any(|w| w.workspace == v.id && !w.hidden && crate::pages::is_app_window(w));
     let out = v.output.clone();
-    if empty && !out.is_empty() && app.frame_zone(Some(&out)) != (0.0, 0.0) {
+    if empty && !out.is_empty() && app.frame_zone(Some(&out)) != (0.0, 0.0) && !crate::pages::pending(app) {
         palette::open(app, Some(out));
     }
 }

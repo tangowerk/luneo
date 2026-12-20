@@ -122,6 +122,13 @@ pub fn is_open(app: &App, mode: Mode) -> bool {
     app.ui.pages.list.iter().any(|p| p.mode == mode)
 }
 
+/// A luneo app was opened and luneo-wm doesn't list its window yet: a monitor that looks empty
+/// is about to show it (Take 10 #79: the start page opened there and hid it).
+pub fn pending(app: &App) -> bool {
+    let own = std::process::id() as i32;
+    app.ui.pages.list.iter().any(|p| !app.core.wm.windows.iter().any(|w| w.pid == own && w.app_id == app_id(p.mode)))
+}
+
 /// Runs `f` with page `mode` as the card's host (its palette in `pal.open`). None: no such page.
 pub fn with<R>(app: &mut App, mode: Mode, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     if app.ui.pages.host == Some(mode) {

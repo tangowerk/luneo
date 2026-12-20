@@ -96,6 +96,9 @@ pub struct Agent {
     /// Steps of running sequences waiting for their reply (request id → sequence).
     pub hooks: HashMap<u64, crate::ai::seq::Hook>,
     pub hook_seq: u64,
+    /// Window addresses kept by sequence steps with `as`, per connection: later sequences of the
+    /// same connection use them too (Take 10 #91).
+    pub seq_vars: HashMap<u64, HashMap<String, String>>,
     /// `mcp.call` requests (client, id) whose reply comes later.
     pub deferred: HashSet<(u64, u64)>,
     /// The MCP request being handled right now: a deferred reply can come before `mcp.call`

@@ -1908,6 +1908,7 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
             (None, _) => crate::agents::first_lines(&s.detail.last, 120).lines().next().unwrap_or("").to_string(),
         };
         let mon = crate::agents::monitor(app, s);
+        let topic = crate::agents::topic(app, s);
         let mut lines = vec![
             format!("{}  ·  {}", s.agent.label(), state),
             format!("Folder: {}", s.dir),
@@ -1935,10 +1936,16 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
         let mut e = Entry::new(
             Kind::Action,
             format!("agent:{}", s.pid),
-            format!("{}  ·  {}", crate::agents::project_of(s), s.agent.label()),
+            match &topic {
+                Some(t) => format!("{}  ·  {}  ·  {t}", crate::agents::project_of(s), s.agent.label()),
+                None => format!("{}  ·  {}", crate::agents::project_of(s), s.agent.label()),
+            },
             format!("{state}{}{step}", if step.is_empty() { "" } else { " · " }),
             Run::Call(call),
         );
+        // The filter finds a session by what names it (project, folder, agent, its title), not by
+        // what it last wrote (Take 10 #87).
+        e = e.hay(format!("{} {} {} {} {}", crate::agents::project_of(s), s.dir, s.agent.label(), s.agent.command(), topic.as_deref().unwrap_or("")));
         e.warn = s.phase == Phase::NeedsYou;
         e.tag = Some("");
         e.glyph = Some(match s.phase {
@@ -1955,7 +1962,10 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
         v.push(e);
     }
     let day = crate::panel::day_start_ms();
-    let ended: Vec<&crate::agents::Ended> = app.core.agents.ended.iter().rev().filter(|e| e.at >= day).collect();
+    // An agent that restarted itself in the same folder (agy after "trust this folder?") is one
+    // session, not an ended one and a new one (Take 10 #94).
+    let replaced = |e: &crate::agents::Ended| list.iter().any(|s| s.agent == e.agent && s.dir == e.dir && s.started + 60_000 >= e.at && s.started <= e.at + 60_000);
+    let ended: Vec<&crate::agents::Ended> = app.core.agents.ended.iter().rev().filter(|e| e.at >= day && !replaced(e)).collect();
     let n0 = v.len();
     for (i, x) in ended.iter().enumerate() {
         let proj = x.dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&x.dir).to_string();
@@ -3947,6 +3957,15 @@ pub fn key(app: &mut App, k: KeyIn) {
         Keysym::Right if k.ctrl => edit_at(app, |q, c| *c = word_end(q, *c)),
         Keysym::Left => edit_at(app, |q, c| *c = prev_char(q, *c)),
         Keysym::Right => edit_at(app, |q, c| *c = next_char(q, *c)),
+        // An empty input: the first or last row (Take 10 #89); with text, the cursor.
+        Keysym::Home | Keysym::End if p.query.is_empty() && p.mode.live() => {
+            let (sel, n) = match &p.sub {
+                Some(s) => (s.sel, s.items.len()),
+                None => (p.sel, p.results.len()),
+            };
+            let to = if k.sym == Keysym::End { n.saturating_sub(1) } else { 0 };
+            move_sel(app, to as i64 - sel as i64);
+        }
         Keysym::Home => edit_at(app, |_, c| *c = 0),
         Keysym::End => edit_at(app, |q, c| *c = q.len()),
         Keysym::e if k.ctrl => edit_at(app, |q, c| *c = q.len()),

@@ -155,6 +155,8 @@ pub struct Control {
     /// Per connection: the user's monitor its last own action touched (Take 10 #89): stage, panel
     /// and toast ops without a monitor go there, not to wherever the user typed last.
     agent_out: HashMap<u64, String>,
+    /// An agent's click with shift held, when: luneo's own surfaces see the modifier by it.
+    shift_click: Option<Instant>,
     /// The user is giving input (resumed, not idle again yet).
     human: bool,
     /// Agent input waits until then.
@@ -1213,6 +1215,7 @@ fn click(app: &mut App, a: &In) -> Result<(String, After), String> {
     if !mods.is_empty() {
         mods_down(app, &mods, true)?;
     }
+    app.cap.ctl.shift_click = mods.contains(&0).then(Instant::now);
     let (p, out, local) = move_to(app, g)?;
     let t = now_ms();
     for i in 0..count {
@@ -1730,15 +1733,19 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
         return Err("keys missing".into());
     }
     let combos: Vec<&str> = spec.split_whitespace().collect();
+    let times = a.repeat.unwrap_or(1).clamp(1, 50);
+    // The reply names a repeat (Take 10 #94: "pressed Up" for eight).
+    let spec_owned = if times > 1 { format!("{spec} ×{times}") } else { spec.to_string() };
     let mut seq = Vec::new();
-    for _ in 0..a.repeat.unwrap_or(1).clamp(1, 50) {
+    for _ in 0..times {
         for c in &combos {
             seq.push(parse_combo(c)?);
         }
     }
+    let shown = spec_owned.as_str();
     if let Some(o) = app.cap.ctl.kb_to.clone() {
         send_keys(app, &seq)?;
-        return Ok((format!("pressed {spec} on test monitor {o} (its window with the keyboard focus)"), After::Output(o)));
+        return Ok((format!("pressed {shown} on test monitor {o} (its window with the keyboard focus)"), After::Output(o)));
     }
     // One combination that is a luneo key bind (Super+2, Super+F …): it runs as if typed on the
     // person's keyboard; the virtual keyboard would hand it to the focused app (B-194).
@@ -1759,14 +1766,14 @@ fn keys(app: &mut App, a: &In) -> Result<(String, After), String> {
         && !focus_for_keys(app, w)?
     {
         to_window(app, w, &seq)?;
-        return Ok((format!("sent {spec} to window {w}"), After::Window(w.clone())));
+        return Ok((format!("sent {shown} to window {w}"), After::Window(w.clone())));
     }
     frame_for_keys(app, a.window.as_deref());
     send_keys(app, &seq)?;
     if let Some(w) = &a.window {
-        return Ok((format!("focused window {w} and pressed {spec} there"), After::Window(w.clone())));
+        return Ok((format!("focused window {w} and pressed {shown} there"), After::Window(w.clone())));
     }
-    Ok((format!("pressed {spec} in the focused window"), After::Focused))
+    Ok((format!("pressed {shown} in the focused window"), After::Focused))
 }
 
 /// A luneo-wm stage key pressed by an agent: the app op that does the same.
@@ -2307,6 +2314,12 @@ pub fn acting(app: &mut App, client: u64, tool: &str, args: &Json) {
         refresh_pill(app);
     });
     refresh_pill(app);
+}
+
+/// An agent clicked with shift held just now (its release reaches luneo's surface after the
+/// modifier went up again).
+pub fn shift_clicked(app: &App) -> bool {
+    app.cap.ctl.shift_click.is_some_and(|t| t.elapsed() < Duration::from_millis(800))
 }
 
 /// The user's monitor connection `client`'s last own action touched, if it still exists.

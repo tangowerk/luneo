@@ -31,7 +31,7 @@ pub fn tool() -> Json {
                 "do": { "type": "string", "description": "group:op, e.g. mouse:click" },
                 "pause_ms": { "type": "number" },
                 "screenshot": { "type": "boolean", "description": "a screenshot after this step, for any op" },
-                "as": { "type": "string", "description": "keep the first window address of this step's result as $<as> for later steps" }
+                "as": { "type": "string", "description": "keep the first window address of this step's result as $<as> for later steps and later sequences of this connection" }
             } } },
             "wait_idle": { "type": "boolean", "description": "default true: input steps wait (≤ 30 s each) while the user is using mouse or keyboard instead of failing" }
         }, "required": ["steps"] }
@@ -55,6 +55,8 @@ struct Run {
     step_at: std::time::Instant,
     /// Window addresses kept by steps with `as`: name → address.
     vars: HashMap<String, String>,
+    /// A step resumed this connection's recording: a failure pauses it again (Take 10 #90).
+    resumed: bool,
 }
 
 /// Starts a sequence (the connection has the grant).
@@ -83,10 +85,25 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
         if o.get("as").is_some_and(|a| !a.as_str().is_some_and(|a| a.starts_with(|c: char| c.is_alphabetic() || c == '_') && a.chars().all(|c| c.is_alphanumeric() || c == '_'))) {
             return finish_with(app, client, req, &format!("step {}: as must be a name (a letter, then letters, digits, _)", i + 1), true);
         }
-        if o.get("do").is_none() && o.keys().any(|k| k != "pause_ms" && k != "screenshot") {
+        if o.get("do").is_none() && o.keys().any(|k| !["pause_ms", "screenshot", "output"].contains(&k.as_str())) {
             return finish_with(app, client, req, &format!("step {}: parameters without \"do\"", i + 1), true);
         }
     }
+    // A pause with a screenshot (Take 10 #81): the pause, then a picture.
+    let steps: Vec<Json> = steps
+        .into_iter()
+        .flat_map(|s| {
+            if s.get("do").is_none() && s.get("screenshot").and_then(Json::as_bool) == Some(true) {
+                let mut shot = json!({ "do": "screen:capture" });
+                if let Some(o) = s.get("output") {
+                    shot["output"] = o.clone();
+                }
+                vec![json!({ "pause_ms": s.get("pause_ms").cloned().unwrap_or(json!(0)) }), shot]
+            } else {
+                vec![s]
+            }
+        })
+        .collect();
     let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone());
     let wait_idle = args.get("wait_idle").and_then(Json::as_bool).unwrap_or(true);
     let params = super::mcp::internal_tools()
@@ -97,7 +114,7 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some((name, keys))
         })
         .collect();
-    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now(), step_at: std::time::Instant::now(), vars: HashMap::new() };
+    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now(), step_at: std::time::Instant::now(), vars: app.cap.agent.seq_vars.get(&client).cloned().unwrap_or_default(), resumed: false };
     step(app, run);
 }
 
@@ -109,8 +126,14 @@ fn done(app: &mut App, run: Run, error: Option<String>) {
     let total = run.steps.len();
     let mut text = run.lines.join("\n");
     let is_error = error.is_some();
+    app.cap.agent.seq_vars.insert(run.client, run.vars.clone());
     if let Some(e) = error {
         text.push_str(&format!("\nstopped: {e}"));
+        // Not a recording of an empty screen while the agent thinks about the failure.
+        let ours = app.cap.video.rec.as_ref().is_some_and(|r| r.agent == Some(run.client));
+        if run.resumed && ours && crate::capture::video::set_paused(app, true).is_ok() {
+            text.push_str("; your recording is paused again (it was resumed in this sequence)");
+        }
         match total - run.next {
             0 => {}
             1 => text.push_str(&format!(" (step {total} not run)")),
@@ -312,6 +335,9 @@ fn stepped(app: &mut App, mut run: Run, what: &str, pause: f64, r: Result<Json, 
     };
     if imgs.as_array().is_some_and(|a| !a.is_empty()) {
         run.images = imgs;
+    }
+    if !is_error && what.starts_with("screen_file:record") && run.steps.get(i).is_some_and(|s| s["action"] == "resume") {
+        run.resumed = true;
     }
     let mut kept = String::new();
     if let Some((_, name)) = what.rsplit_once(" as $")

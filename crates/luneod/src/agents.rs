@@ -875,6 +875,22 @@ pub fn monitor(app: &App, s: &Session) -> Option<String> {
     })
 }
 
+/// What the session is about, from its terminal's title (Claude Code and agy set it to the
+/// conversation's topic, "✳ Mondphasen-Seite …"); None when it only names the program or folder.
+pub fn topic(app: &App, s: &Session) -> Option<String> {
+    let addr = s.window.as_deref()?;
+    let w = crate::wmc::any_clients(app).into_iter().find(|c| c.address == addr)?;
+    let t = w.title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let proj = project_of(s);
+    let plain = t.is_empty()
+        || t.eq_ignore_ascii_case(s.agent.command())
+        || t.eq_ignore_ascii_case(&s.agent.label())
+        || t == proj
+        || t.starts_with('~')
+        || t.starts_with('/');
+    (!plain).then(|| t.to_string())
+}
+
 /// Opens the mirror of the session's test monitor: a luneo app of its own (watch, take over).
 pub fn mirror(app: &mut App, pid: i64) {
     let Some(mon) = app.core.agents.list.iter().find(|s| s.pid == pid).and_then(|s| monitor(app, s)) else {

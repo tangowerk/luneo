@@ -1067,7 +1067,10 @@ fn act(app: &mut App, out: &str, h: FHit) {
             if crate::palette::is_open(app) {
                 crate::card::close(app);
             }
-            crate::wmc::show_app(app, id, out, false);
+            // Shift+click: beside the focused app, like Super+Shift+N (Take 10 #86).
+            // luneo-wm reports the person's keyboard; an agent's shift comes from its own click.
+            let beside = app.core.wm.mods & luneo_wmconf::binds::MOD_SHIFT != 0 || crate::capture::control::shift_clicked(app);
+            crate::wmc::show_app(app, id, out, beside);
         }
         FHit::Note(id, note) => open_note(app, out, id, note),
         FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),

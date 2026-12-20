@@ -279,7 +279,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "file.open",
         class: Class::Reversible,
-        summary: "Open a file with its default app, or the folder it is in (folder: true); nothing to undo",
+        summary: "Open a file with its default app, or the folder it is in (folder: true); answers with the window it opened in (address, place); nothing to undo",
         schema: schema::<FileOpenParams>,
         run: file_open,
     },
@@ -293,7 +293,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "app.show",
         class: Class::Reversible,
-        summary: "Show an app (address or place) on a monitor (an agent's default: the monitor of its last action, else the active one), in place of the focused one or beside it (dual view, side left|right); start: true shows the start page there instead, false its apps again; undo shows the one before. Answers once the monitor shows it",
+        summary: "Show an app (address or place) on a monitor (default: your last action's, else the active one) in place of the focused one or beside it (dual view, side left|right); start true|false: the start page there or its apps again. Answers once shown",
         schema: schema::<stage::ShowParams>,
         run: stage::app_show,
     },
@@ -1703,7 +1703,7 @@ struct ZoomParams {
     x: Option<f64>,
     #[serde(default)]
     y: Option<f64>,
-    /// How long the view glides to x, y (default 450 ms, at most 5000; 0 jumps).
+    /// How long the view glides to x, y (default 450 ms, at most 5000; 0 jumps); the answer comes at once.
     #[serde(default)]
     duration_ms: Option<f64>,
     /// true (default): x, y in the middle of the view. The camera follows the pointer, which
