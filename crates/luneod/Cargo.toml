@@ -38,3 +38,5 @@ zune-jpeg = "0.5.15"
 resvg = { version = "0.50", default-features = false, features = ["svgz"] }
 jpeg-encoder = "0.7.1"
 regex-lite = "0.1"
+# agy (Antigravity CLI) keeps its session state in SQLite: read-only (the workspace builds one libsqlite3-sys: SQLCipher, see crates/wa).
+rusqlite = "0.42"

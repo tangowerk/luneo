@@ -70,9 +70,13 @@ fn wants(tool: &str, target: &str, exact: &str) -> String {
         p.into_iter().rev().collect::<Vec<_>>().join("/")
     };
     match tool {
-        "Bash" => format!("wants to run {}", short(if exact.is_empty() { target } else { exact }, 3)),
-        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" => format!("wants to edit {}", file(target)),
-        "Read" => format!("wants to read {}", file(target)),
+        // Claude Code's tools, and agy's (B-189 step 3).
+        "Bash" | "run_command" => format!("wants to run {}", short(if exact.is_empty() { target } else { exact }, 3)),
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "write_to_file" | "replace_file_content" | "multi_replace_file_content" => {
+            format!("wants to edit {}", file(target))
+        }
+        "Read" | "view_file" => format!("wants to read {}", file(target)),
+        "read_url_content" | "search_web" => format!("wants to look up {}", short(target, 3)),
         "WebFetch" | "WebSearch" => format!("wants to look up {}", short(target, 3)),
         t if t.starts_with("mcp__") => format!("wants to use {}", t.rsplit("__").next().unwrap_or(t)),
         t if target.is_empty() => format!("wants to use {t}"),

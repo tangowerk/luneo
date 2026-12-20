@@ -21,6 +21,7 @@ use serde_json::{Value as Json, json};
 
 use crate::app::App;
 
+pub mod agy;
 pub mod thumb;
 use crate::items::{Item, Kind, Target, Urgency};
 use crate::panel::{self, Hit, Hits};
@@ -160,6 +161,8 @@ pub struct State {
     pub ended: Vec<Ended>,
     /// Re-reads the transcripts while the Agents app is open.
     page_timer: Option<calloop::RegistrationToken>,
+    /// A scan after agy's state changed is scheduled.
+    agy_due: bool,
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
     /// they reached the transcript.
     pub sent: Vec<Sent>,
@@ -318,6 +321,7 @@ pub fn start(app: &mut App) {
     if !crate::guest() {
         drop_permission_hook();
     }
+    watch_agy(app);
     let Some(d) = dir() else { return };
     scan(app, false);
     if !d.is_dir() {
@@ -358,6 +362,49 @@ pub fn start(app: &mut App) {
         Ok(PostAction::Continue)
     });
     app.core.agents.watching = r.is_ok();
+}
+
+/// agy writes its state often while it works: a change schedules one scan 400 ms later.
+fn watch_agy(app: &mut App) {
+    let dirs = agy::watched();
+    if dirs.is_empty() {
+        return;
+    }
+    let Ok(ino) = Inotify::init() else { return };
+    for d in &dirs {
+        if let Err(e) = ino.watches().add(d, WatchMask::MODIFY | WatchMask::CLOSE_WRITE | WatchMask::CREATE | WatchMask::DELETE) {
+            eprintln!("luneod: agents: agy {}: {e}", d.display());
+        }
+    }
+    let mut buf = vec![0u8; 4096];
+    let _ = app.handle().insert_source(Generic::new(ino, Interest::READ, Mode::Level), move |_, ino, app: &mut App| {
+        // SAFETY: reading events does not move or close the fd calloop watches.
+        let ino = unsafe { ino.get_mut() };
+        while let Ok(events) = ino.read_events(&mut buf) {
+            if events.count() == 0 {
+                break;
+            }
+        }
+        if !app.core.agents.agy_due {
+            app.core.agents.agy_due = true;
+            let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(400));
+            let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+                app.core.agents.agy_due = false;
+                scan(app, true);
+                calloop::timer::TimeoutAction::Drop
+            });
+        }
+        Ok(PostAction::Continue)
+    });
+    // An agy started in a terminal shows up once it opens a conversation; a scan every few seconds
+    // also notices agy processes that ended without writing anything.
+    let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(5));
+    let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+        if app.core.agents.list.iter().any(|s| s.agent == Agent::Agy) {
+            scan(app, true);
+        }
+        calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_secs(5))
+    });
 }
 
 /// Start time (clock ticks after boot) of `pid`, field 22 of /proc/<pid>/stat.
@@ -472,6 +519,7 @@ pub fn scan(app: &mut App, notify: bool) {
             window: window_of(f.pid, &windows),
         })
         .collect();
+    list.extend(agy::sessions(app, &windows));
     // Needs you first, then working, then done; newest change first within each.
     let rank = |p: Phase| match p {
         Phase::NeedsYou => 0,
@@ -480,7 +528,8 @@ pub fn scan(app: &mut App, notify: bool) {
     };
     list.sort_by(|a, b| rank(a.phase).cmp(&rank(b.phase)).then(b.since.cmp(&a.since)));
     let old: HashMap<i64, Phase> = app.core.agents.list.iter().map(|s| (s.pid, s.phase)).collect();
-    for s in &mut list {
+    // Claude Code's details come from its transcript, read incrementally: keep what was read.
+    for s in list.iter_mut().filter(|s| s.agent == Agent::Claude) {
         if let Some(o) = app.core.agents.list.iter().find(|o| o.pid == s.pid) {
             s.detail = o.detail.clone();
         }

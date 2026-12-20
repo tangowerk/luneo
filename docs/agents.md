@@ -126,8 +126,11 @@ AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only 
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
 luneo shows what they do and brings the one that waits to the front. Questions are answered in
 the session's own terminal; luneo has no answer buttons. Detected today: Claude Code (its
-`~/.claude/sessions/<pid>.json`, the transcript for the current step); opencode, agy and Codex
-follow.
+`~/.claude/sessions/<pid>.json`, the transcript for the current step) and agy, the Antigravity CLI
+(no hooks needed: the `agy` process holds its conversation open, luneo reads its state read-only
+from `~/.gemini/antigravity-cli` – working, waiting for an approval, done – and the current tool
+call from its transcript); opencode and Codex follow. A terminal running an agent wears the icon
+the agent installed (e.g. `antigravity`), else luneo's own mark.
 
 - Start page: the oldest waiting session is the lead ("CLAUDE CODE · WAITING FOR YOU"), with what
   it asks (the pending tool call), the terminal's picture (click: jump in) and Jump.

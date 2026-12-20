@@ -2035,6 +2035,7 @@ dependencies = [
  "qrcode",
  "regex-lite",
  "resvg",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",
