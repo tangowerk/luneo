@@ -48,6 +48,34 @@ pub struct State {
     pub searching: bool,
     /// Last walk: entries seen, ms.
     walked: (usize, u128),
+    /// The last complete walk's every match: a longer query typed on filters them instead of
+    /// walking again (the matches of "fire" are among those of "fir").
+    cache: Option<Cache>,
+}
+
+struct Cache {
+    words: Vec<String>,
+    cands: Arc<Vec<Cand>>,
+    at: Instant,
+}
+
+/// How long a walk's matches serve longer queries.
+const CACHE_FOR: Duration = Duration::from_secs(20);
+/// More matches than this aren't kept (a short query that matches half the home).
+const CACHE_MAX: usize = 20_000;
+
+/// A walk's match, before ranking.
+#[derive(Clone)]
+pub struct Cand {
+    path: PathBuf,
+    name: String,
+    lower: String,
+    /// The path below its root, lowercase (the query's other words must be in it).
+    rel: String,
+    is_dir: bool,
+    depth: u32,
+    /// Changed within the last week.
+    recent: bool,
 }
 
 /// The full search's query changed (empty, a prefix or too short: no file search).
@@ -62,9 +90,19 @@ pub fn query_changed(app: &mut App, q: &str) {
     let wanted = q.chars().count() >= MIN_CHARS && !matches!(q.chars().next(), Some('=' | '>' | '?' | '<' | '@'));
     if !wanted || !app.core.config.files.enabled {
         st.searching = false;
+        if q.is_empty() {
+            st.cache = None;
+        }
         if !st.hits.is_empty() {
             st.hits.clear();
         }
+        return;
+    }
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    if let Some(c) = st.cache.as_ref().filter(|c| c.at.elapsed() < CACHE_FOR && refines(&c.words, &words)) {
+        st.hits = rank(&c.cands, &words);
+        st.searching = false;
+        crate::palette::files_ready(app);
         return;
     }
     st.searching = true;
@@ -80,11 +118,13 @@ pub fn query_changed(app: &mut App, q: &str) {
         let seq2 = seq.clone();
         let q2 = q.clone();
         let roots = roots.clone();
-        background(app, move || walk(&roots, &q2, hidden, &seq2, g), move |app, (hits, walked)| {
+        background(app, move || collect(&roots, &q2, hidden, &seq2, g), move |app, (cands, walked, complete)| {
             if app.ui.files.seq.load(Ordering::SeqCst) != g {
                 return;
             }
-            app.ui.files.hits = hits;
+            let words: Vec<String> = app.ui.files.query.to_lowercase().split_whitespace().map(str::to_string).collect();
+            app.ui.files.hits = rank(&cands, &words);
+            app.ui.files.cache = (complete && cands.len() <= CACHE_MAX).then(|| Cache { words, cands: Arc::new(cands), at: Instant::now() });
             app.ui.files.walked = walked;
             app.ui.files.searching = false;
             crate::palette::files_ready(app);
@@ -133,15 +173,31 @@ fn name_score(name: &str, word: &str) -> Option<i32> {
     })
 }
 
+/// Whether `new` only narrows `old`: the same words before the last, and the last one longer.
+fn refines(old: &[String], new: &[String]) -> bool {
+    match (old.split_last(), new.split_last()) {
+        (Some((ol, orest)), Some((nl, nrest))) => orest == nrest && nl.contains(ol.as_str()),
+        _ => false,
+    }
+}
+
 /// Walks the roots for entries whose name contains the query's last word and whose path holds
 /// the other words; the best [`KEEP`] by score. Stops when `seq` moves on.
 pub fn walk(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -> (Vec<Hit>, (usize, u128)) {
+    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let (cands, walked, _) = collect(roots, q, hidden, seq, g);
+    (rank(&cands, &words), walked)
+}
+
+/// Every entry under the roots whose name contains the query's last word and whose path holds
+/// the other words; whether the walk went through (not stopped by `seq`, the time or size limit).
+fn collect(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -> (Vec<Cand>, (usize, u128), bool) {
     let t0 = Instant::now();
     let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
-    let Some(last) = words.last().cloned() else { return (Vec::new(), (0, 0)) };
+    let Some(last) = words.last().cloned() else { return (Vec::new(), (0, 0), true) };
     let rest = &words[..words.len() - 1];
     let now = SystemTime::now();
-    let mut found: Vec<(i32, Hit)> = Vec::new();
+    let mut found: Vec<Cand> = Vec::new();
     let mut seen = 0usize;
     for root in roots {
         let mut stack: Vec<(PathBuf, u32)> = vec![(root.clone(), 0)];
@@ -150,10 +206,10 @@ pub fn walk(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -
             for e in rd.flatten() {
                 seen += 1;
                 if seen.is_multiple_of(4096) && (seq.load(Ordering::Relaxed) != g || t0.elapsed() > MAX_TIME) {
-                    return (Vec::new(), (seen, t0.elapsed().as_millis()));
+                    return (Vec::new(), (seen, t0.elapsed().as_millis()), false);
                 }
                 if seen > MAX_ENTRIES {
-                    break;
+                    return (found, (seen, t0.elapsed().as_millis()), false);
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
                 if !hidden && name.starts_with('.') {
@@ -165,23 +221,16 @@ pub fn walk(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -
                     continue;
                 }
                 let lower = name.to_lowercase();
-                if let Some(mut score) = name_score(&lower, &last) {
+                if lower.contains(last.as_str()) {
                     let path = e.path();
                     let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().to_lowercase();
                     if rest.iter().all(|w| rel.contains(w.as_str())) {
-                        score -= 3 * depth as i32;
-                        if is_dir {
-                            score -= 5;
-                        }
                         // Touched lately: likelier what one means.
-                        if let Ok(m) = e.metadata().and_then(|m| m.modified())
-                            && now.duration_since(m).is_ok_and(|d| d < Duration::from_secs(7 * 86400))
-                        {
-                            score += 15;
-                        }
-                        let dir = short(path.parent().unwrap_or(Path::new("/")));
-                        let name_s = name_score(&lower, &last).unwrap_or(0);
-                        found.push((score, Hit { path, name, dir, is_dir, score: name_s }));
+                        let recent = e
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .is_ok_and(|m| now.duration_since(m).is_ok_and(|d| d < Duration::from_secs(7 * 86400)));
+                        found.push(Cand { path, name, lower, rel, is_dir, depth, recent });
                     }
                 }
                 if is_dir && !ft.is_symlink() {
@@ -190,9 +239,34 @@ pub fn walk(roots: &[PathBuf], q: &str, hidden: bool, seq: &AtomicU64, g: u64) -
             }
         }
     }
+    (found, (seen, t0.elapsed().as_millis()), true)
+}
+
+/// The best [`KEEP`] of `cands` for the query `words` (the last one in the name, the others in
+/// the path).
+fn rank(cands: &[Cand], words: &[String]) -> Vec<Hit> {
+    let Some((last, rest)) = words.split_last() else { return Vec::new() };
+    let mut found: Vec<(i32, &Cand, i32)> = cands
+        .iter()
+        .filter(|c| rest.iter().all(|w| c.rel.contains(w.as_str())))
+        .filter_map(|c| {
+            let name_s = name_score(&c.lower, last)?;
+            let score = name_s - 3 * c.depth as i32 - if c.is_dir { 5 } else { 0 } + if c.recent { 15 } else { 0 };
+            Some((score, c, name_s))
+        })
+        .collect();
     found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.path.as_os_str().len().cmp(&b.1.path.as_os_str().len())));
     found.truncate(KEEP);
-    (found.into_iter().map(|(_, h)| h).collect(), (seen, t0.elapsed().as_millis()))
+    found
+        .into_iter()
+        .map(|(_, c, name_s)| Hit {
+            path: c.path.clone(),
+            name: c.name.clone(),
+            dir: short(c.path.parent().unwrap_or(Path::new("/"))),
+            is_dir: c.is_dir,
+            score: name_s,
+        })
+        .collect()
 }
 
 fn short(p: &Path) -> String {
