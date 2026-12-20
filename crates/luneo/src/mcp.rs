@@ -113,6 +113,8 @@ struct Pend {
 
 enum Msg {
     Client(String),
+    /// The client closed stdin.
+    Eof,
     /// A line from luneod on connection `seq`.
     Daemon(u64, Json),
     /// Connection `seq` closed.
@@ -464,7 +466,8 @@ fn guest_socket() -> Result<std::path::PathBuf, String> {
 /// Prepended to the instructions of `luneo mcp --guest`.
 const GUEST_NOTE: &str = "GUEST DESKTOP: these tools act on an isolated nested desktop (luneo-wm via scripts/wm-guest.sh) with its own luneod, not on the user's screen. Its keyboard, pointer and focus are its own: input here never reaches the user, and access needs no grant. Actions that would reach the real system (audio, Bluetooth, network, drives, media, music, power and session, lock, brightness, dictation, WhatsApp, default apps, the user's agent sessions) are refused, and so are commands naming pkexec, sudo or a systemctl/loginctl power verb. Recordings get no desktop sound, microphone or webcam. It is not a sandbox: programs started here (app:exec) run as the user, with the user's files and network. ";
 
-/// How long requests the client sent before closing stdin may still run.
+/// How long requests the client sent before closing stdin may still run (the process ends at once
+/// when none is open).
 const GRACE: Duration = Duration::from_secs(2);
 
 pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> ExitCode {
@@ -493,10 +496,12 @@ pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> Exi
                 return;
             }
         }
+        let _ = tx.send(Msg::Eof);
         std::thread::sleep(GRACE);
         std::process::exit(0);
     });
     let mut out = std::io::stdout().lock();
+    let mut eof = false;
     loop {
         let msg = match srv.next_tick() {
             Some(d) => match rx.recv_timeout(d) {
@@ -512,11 +517,15 @@ pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> Exi
         match msg {
             Some(Msg::Client(line)) if !line.trim().is_empty() => srv.client(&line, &mut out),
             Some(Msg::Client(_)) => {}
+            Some(Msg::Eof) => eof = true,
             Some(Msg::Daemon(seq, v)) => srv.daemon(seq, v, &mut out),
             Some(Msg::Gone(seq)) => srv.gone(seq, &mut out),
             None => {}
         }
         srv.progress(&mut out);
+        if eof && srv.pending.is_empty() {
+            break;
+        }
     }
     ExitCode::SUCCESS
 }
