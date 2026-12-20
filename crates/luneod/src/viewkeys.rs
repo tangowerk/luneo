@@ -58,6 +58,7 @@ const AI: &[(&str, &str)] = &[
     ("ctrl+z", "undo every change of the newest answer"),
     ("esc", "cancel a running request, then back"),
     ("ctrl+n", "new chat (the conversation stays stored)"),
+    ("alt+1 2 3", "attach the last app's picture, the clipboard, the marked text (context chips)"),
     ("ctrl+h", "history: continue or delete a conversation"),
     ("ctrl+m", "the model luneo answers with"),
     ("↑ (empty field)", "the apps' pictures"),

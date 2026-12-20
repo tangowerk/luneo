@@ -79,6 +79,17 @@ pub struct Ai {
     waiters: Vec<Box<dyn FnOnce(&mut App)>>,
     /// When the start page last closed with a conversation (the "since you left" card).
     pub left: Option<std::time::Instant>,
+    /// The chat's context chips for the next question (B-208 step 4).
+    pub context: Option<Context>,
+}
+
+/// Context the user attached to the next question (the chat's chips).
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    /// Shown before the question: what was attached.
+    pub tags: Vec<String>,
+    /// Added to the request.
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -990,12 +1001,22 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     }
     let snap = snapshot(app);
     let image = app.core.ai.attachment.take();
+    let context = app.core.ai.context.take().unwrap_or_default();
     let s = app.core.ai.session.as_mut().expect("just set");
     let mut msg = format!("Desktop state:\n{snap}\nRequest: {text}");
+    if !context.text.is_empty() {
+        msg.push_str(&format!("\n\n{}", context.text));
+    }
     if let Some(c) = s.carry.take() {
         msg = format!("The conversation so far (another model answered it):\n{c}\n\n{msg}");
     }
-    let ask = if image.is_some() { format!("[screenshot] {text}") } else { text.to_string() };
+    let ask = if !context.tags.is_empty() {
+        format!("[{}] {text}", context.tags.join(" · "))
+    } else if image.is_some() {
+        format!("[screenshot] {text}")
+    } else {
+        text.to_string()
+    };
     s.turns.push(Turn { ask, started: Some(std::time::Instant::now()), ..Turn::default() });
     s.round = 0;
     let id = s.id;
@@ -1602,6 +1623,7 @@ pub fn attach_image(app: &mut App, png: Vec<u8>, ocr: Option<String>, size: (u32
 /// (a running request goes on, a toast tells when it is done or needs the user).
 pub fn end(app: &mut App) {
     app.core.ai.attachment = None;
+    app.core.ai.context = None;
     let Some(s) = app.core.ai.session.as_ref() else { return };
     if s.headless {
         return;

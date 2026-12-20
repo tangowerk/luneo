@@ -252,6 +252,10 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
     let conv = palette::chat_model(app).filter(|v| !v.turns.is_empty() && crate::ai::has_chat(app) || in_chat && !v.turns.is_empty());
     let y = chat_head(c, t, app, conv.is_some(), rx, y0, rw, &mut hits) + 6.0;
     let mut bottom = iy - 16.0;
+    let chips = palette::chatctx::chips(app, &p.ctx);
+    if !chips.is_empty() {
+        bottom = chip_row(c, t, &chips, in_chat, rx, iy - 6.0, rw, &mut hits) - 12.0;
+    }
     if let Some(since) = p.brief.filter(|_| conv.is_some()) {
         bottom = brief(c, t, app, v, since, rx, bottom, rw) - 14.0;
     }
@@ -461,6 +465,52 @@ fn strip(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target
         c.text(cx + (tw - w2) / 2.0, y + ph / 2.0, &s, sf, t.muted);
     }
     y + ph + STRIP_CAP
+}
+
+/// The chat's context chips in a row ending at `bottom`; returns the row's top (B-208 step 4).
+#[allow(clippy::too_many_arguments)]
+fn chip_row(c: &mut Canvas, t: &crate::theme::Theme, chips: &[(usize, String, bool)], in_chat: bool, x: f32, bottom: f32, w: f32, hits: &mut Hits) -> f32 {
+    const H: f32 = 28.0;
+    let top = bottom - H;
+    let cy = top + H / 2.0;
+    let lf = panel::ui(t, t.fs_small, false);
+    let kf = Font { family: t.font_num, size: t.fs_small - 1.0, weight: 400 };
+    let gf = Font { family: crate::theme::ICON_FONT, size: t.fs_small + 1.0, weight: 400 };
+    let mut cx = x;
+    let label = "CONTEXT";
+    cx += c.text(cx, cy, label, kf, t.faint) + 12.0;
+    for (i, name, on) in chips {
+        let glyph = match *i {
+            palette::chatctx::APP => "\u{f2d0}",
+            palette::chatctx::CLIP => "\u{f0ea}",
+            _ => "\u{f246}",
+        };
+        let name = palette::fit(c, name, lf, 200.0);
+        let key = if in_chat { format!("alt+{}", i + 1) } else { String::new() };
+        let gw = c.measure(glyph, gf);
+        let nw = c.measure(&name, lf);
+        let kw = if key.is_empty() { 0.0 } else { c.measure(&key, kf) + 8.0 };
+        let cw = 12.0 + gw + 8.0 + nw + kw + 12.0;
+        if cx + cw > x + w {
+            break;
+        }
+        let r = H / 2.0;
+        if *on {
+            c.rrect(cx, top, cw, H, r, t.accent);
+        } else {
+            c.border(cx, top, cw, H, r, 1.0, t.line_strong);
+        }
+        let (fg, dim) = if *on { (t.on_accent, t.on_accent) } else { (t.text, t.faint) };
+        let mut tx = cx + 12.0;
+        tx += c.text(tx, cy, glyph, gf, if *on { fg } else { t.muted }) + 8.0;
+        tx += c.text(tx, cy, &name, lf, fg) + 8.0;
+        if !key.is_empty() {
+            c.text(tx, cy, &key, kf, dim);
+        }
+        hits.push(cx, top, cw, H, Hit::ChatChip(*i));
+        cx += cw + 8.0;
+    }
+    top
 }
 
 /// The input (an accent underline) at `iy`, the hint or note under it.

@@ -611,30 +611,37 @@ pub type Attached = Box<dyn FnOnce(&mut App, Result<(), String>)>;
 
 /// Like [`ask`]; `then` runs after the palette shows the attachment (MCP `capture_ask`).
 pub fn ask_then(app: &mut App, shot: Shot, then: Option<Attached>) {
+    prepare_for_ai(app, shot, move |app: &mut App, r| match r {
+        Ok((png, text, size)) => {
+            crate::ai::attach_image(app, png, text, size);
+            if let Some(t) = then {
+                t(app, Ok(()));
+            }
+        }
+        Err(e) => match then {
+            Some(t) => t(app, Err(e)),
+            None => failed(app, &e),
+        },
+    });
+}
+
+/// A picture made ready for the AI: JPEG, the recognised text for providers without vision, size.
+pub type Prepared = (Vec<u8>, Option<String>, (u32, u32));
+
+/// Shrinks `shot` and encodes it (text-only providers get its OCR text instead), off the loop.
+pub fn prepare_for_ai(app: &mut App, shot: Shot, done: impl FnOnce(&mut App, Result<Prepared, String>) + 'static) {
     let langs = crate::capture::out::ocr_languages(app);
     let vision = crate::ai::vision(app);
     background(
         app,
         "luneo-capture",
-        move || -> Result<(Vec<u8>, Option<String>, (u32, u32)), String> {
+        move || -> Result<Prepared, String> {
             let small = super::agent::fit(&shot, super::agent::LONG_EDGE);
             let data = super::agent::jpeg(&small)?;
-            // Text-only providers get the recognised text instead of the picture.
             let text = if vision { None } else { Some(tesseract(&shot, &langs).unwrap_or_default()) };
             Ok((data, text, (small.w, small.h)))
         },
-        move |app: &mut App, r| match r {
-            Ok((png, text, size)) => {
-                crate::ai::attach_image(app, png, text, size);
-                if let Some(t) = then {
-                    t(app, Ok(()));
-                }
-            }
-            Err(e) => match then {
-                Some(t) => t(app, Err(e)),
-                None => failed(app, &e),
-            },
-        },
+        done,
     );
 }
 

@@ -87,6 +87,8 @@ pub enum Hit {
     /// The chat's head row: the model (opens the model switcher) and History.
     ChatModels,
     ChatHistory,
+    /// A context chip of the chat (palette::chatctx: 0 last app, 1 clipboard, 2 marked text).
+    ChatChip(usize),
     /// The Esc cap of the AI's confirmation: declines it.
     AiDeny,
     /// The Undo button of the newest answer's action card.

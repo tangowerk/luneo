@@ -1144,6 +1144,7 @@ fn card_rows(app: &App) -> Vec<Json> {
             Hit::ChatModels => push("panel:chat:models".into(), "Model".into(), "Chat", json!({})),
             Hit::ChatHistory => push("panel:chat:history".into(), "History".into(), "Chat", json!({})),
             Hit::AiDeny => push("panel:ai:deny".into(), "Not now".into(), "Chat", json!({})),
+            Hit::ChatChip(i) => push(format!("panel:chat:chip:{i}"), "Context chip".into(), "Chat", json!({ "chip": i })),
             Hit::AiUndo => push("panel:ai:undo".into(), "Undo all".into(), "Chat", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
@@ -1328,6 +1329,10 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::Open) => {}
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
+        Some(Hit::ChatChip(i)) => {
+            palette::chatctx::toggle(app, i);
+            refresh(app);
+        }
         Some(Hit::AiUndo) => {
             palette::undo_answer(app);
             refresh(app);

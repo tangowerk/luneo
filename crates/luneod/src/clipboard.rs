@@ -108,6 +108,10 @@ pub struct Clip {
     vkb_mgr: Option<ExtVkbManager>,
     device: Option<ExtDataControlDeviceV1>,
     selection: Option<ExtDataControlOfferV1>,
+    /// The primary selection (marked text), read only for the chat's context chip.
+    primary: Option<ExtDataControlOfferV1>,
+    /// Running read for the chat's context chips.
+    ctx_read: Option<(RegistrationToken, RegistrationToken)>,
     sources: Vec<ExtDataControlSourceV1>,
     vkb: Option<ZwpVirtualKeyboardV1>,
     /// Running read of the selection: fd source and its timeout.
@@ -337,8 +341,8 @@ impl Dispatch2<ExtDataControlDeviceV1, App> for DeviceData {
         match event {
             ext_data_control_device_v1::Event::Selection { id } => selection(app, id),
             ext_data_control_device_v1::Event::PrimarySelection { id } => {
-                if let Some(o) = id {
-                    o.destroy();
+                if let Some(old) = std::mem::replace(&mut app.clip.primary, id) {
+                    old.destroy();
                 }
             }
             ext_data_control_device_v1::Event::Finished => {
@@ -677,6 +681,46 @@ pub fn read_text_started(app: &mut App, done: impl FnOnce(&mut App, String) + 's
         }),
     );
     app.clip.paste_read.is_some()
+}
+
+/// Whether the clipboard (`primary`: the marked text) holds text the chat may take as context
+/// (not a password manager's).
+pub fn has_context_text(app: &App, primary: bool) -> bool {
+    let offer = if primary { app.clip.primary.as_ref() } else { app.clip.selection.as_ref() };
+    let Some(offer) = offer else { return false };
+    let mimes = offer_mimes(offer);
+    !mimes.iter().any(|m| m == SENSITIVE) && TEXT_MIMES.iter().any(|t| mimes.iter().any(|m| m == *t))
+}
+
+/// Reads the clipboard's (`primary`: the marked text's) text for the chat's context; `done`
+/// always runs, with None when there is none or it can't be read.
+pub fn read_context_text(app: &mut App, primary: bool, done: impl FnOnce(&mut App, Option<String>) + 'static) {
+    let offer = if primary { app.clip.primary.clone() } else { app.clip.selection.clone() };
+    let Some(offer) = offer.filter(|_| has_context_text(app, primary)) else { return done(app, None) };
+    let mimes = offer_mimes(&offer);
+    let Some(mime) = TEXT_MIMES.iter().find(|t| mimes.iter().any(|m| m == *t)) else { return done(app, None) };
+    let done = Rc::new(RefCell::new(Some(done)));
+    let d = done.clone();
+    let started = read_offer(
+        app,
+        &offer,
+        mime,
+        MAX_TEXT,
+        Box::new(move |app, data| {
+            app.clip.ctx_read = None;
+            if let Some(f) = d.borrow_mut().take() {
+                f(app, data.map(|d| String::from_utf8_lossy(&d).trim().to_string()).filter(|t| !t.is_empty()));
+            }
+        }),
+    );
+    match started {
+        Some(t) => app.clip.ctx_read = Some(t),
+        None => {
+            if let Some(f) = done.borrow_mut().take() {
+                f(app, None);
+            }
+        }
+    }
 }
 
 /// What a paste into a chat brings: files (copied in a file manager), an image, or text.

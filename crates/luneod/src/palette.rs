@@ -27,6 +27,7 @@ use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
+pub mod chatctx;
 mod chatpick;
 mod dirs;
 pub use dirs::{DirFor, open_folders};
@@ -445,6 +446,8 @@ pub struct Palette {
     /// Opened after ≥ 15 min away from the conversation: when the start page last closed (the
     /// "since you left" card under it, gone once something is typed; B-208 step 3).
     pub brief: Option<std::time::Instant>,
+    /// The chat's context chips (B-208 step 4).
+    pub ctx: chatctx::Ctx,
 }
 
 impl Palette {
@@ -487,6 +490,7 @@ impl Palette {
             ai_text: std::cell::RefCell::new(Vec::new()),
             chat: false,
             brief: None,
+            ctx: chatctx::Ctx::default(),
             all: false,
             nav: None,
             dir_hint: String::new(),
@@ -2757,8 +2761,10 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
             app.items_changed(None);
         }
         let left = app.core.ai.left.filter(|l| l.elapsed() >= BRIEF_AFTER);
+        let ctx = chatctx::Ctx::for_opening(app);
         if let Some(p) = app.ui.pal.open.as_mut() {
             p.brief = left;
+            p.ctx = ctx;
         }
     }
     init_page(app, mode);
@@ -3726,18 +3732,7 @@ fn focus_key(app: &mut App, k: &KeyIn) -> bool {
         }
         Keysym::Return | Keysym::KP_Enter if p.chat && !p.query.trim().is_empty() && !p.query.starts_with('<') => {
             let text = p.query.trim().to_string();
-            match crate::ai::ask(app, &text, false, false, false) {
-                Ok(_) => {
-                    if let Some(p) = app.ui.pal.open.as_mut() {
-                        p.query.clear();
-                        p.cursor = 0;
-                        p.ai_sel = 0;
-                        p.ai_scroll.set(0);
-                        p.ai_find = None;
-                    }
-                }
-                Err(e) => set_note(app, e, true),
-            }
+            chatctx::ask(app, text);
             true
         }
         // A hit's actions: → at the end of the launcher's field (Tab switches fields now).
@@ -4134,7 +4129,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         draw(app);
         return;
     }
-    if secret_key(app, &k) || focus_key(app, &k) || ai_key(app, &k) || new_chat_key(app, &k) {
+    if secret_key(app, &k) || chatctx::key(app, &k) || focus_key(app, &k) || ai_key(app, &k) || new_chat_key(app, &k) {
         if is_open(app) {
             draw(app);
         }
@@ -4879,7 +4874,7 @@ fn text_hl(c: &mut Canvas, x: f32, cy: f32, s: &str, f: Font, col: luneo_render:
 }
 
 /// `s` cut with an ellipsis to fit `max_w`.
-fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
+pub fn fit(c: &mut Canvas, s: &str, f: Font, max_w: f32) -> String {
     if max_w <= 0.0 {
         return String::new();
     }
@@ -5524,6 +5519,7 @@ pub fn state(app: &App) -> Json {
                 Secret::StreamPin(d) => format!("stream pin {d}"),
             }),
             "ai_view": ai_view(app),
+            "chips": chatctx::chips(app, &p.ctx).iter().map(|c| json!({ "chip": c.0, "label": c.1, "on": c.2 })).collect::<Vec<_>>(),
             "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
         }),
     }
