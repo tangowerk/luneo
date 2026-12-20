@@ -473,6 +473,10 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
+    // Hyprland's settings mean nothing on luneo-wm (Take 9 #55: agents read them as current).
+    if let Some(o) = cfg.as_object_mut() {
+        o.remove("hypr");
+    }
     let defaults = json!(crate::config::Config::default());
     let changed = diff(&cfg, &defaults);
     if all_settings {
@@ -501,65 +505,71 @@ enum Names {
     None,
 }
 
-/// [`wm_lines`] of the windows `see` keeps.
+/// [`wm_lines`] of the windows `see` keeps, in luneo-wm's stage terms (B-199: apps in places 1–9,
+/// one view per monitor showing one app or two side by side, or the start page).
 fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> bool, names: Names) -> String {
     let st = &app.core.wm;
-    let used = |id: u32| st.windows.iter().any(|w| w.workspace == id && see(w));
-    let name = |n: &str| if names != Names::None { format!(" \"{n}\"") } else { String::new() };
-    let ws_name = |i: &crate::wmc::Workspace| match names {
-        Names::All => name(&i.name),
-        Names::OfSeen if used(i.id) => name(&i.name),
-        _ => String::new(),
-    };
-    let ws = |id: u32| {
-        st.workspaces
-            .iter()
-            .find(|i| i.id == id)
-            .map_or_else(|| "none (floating)".to_string(), |i| format!("{} {}{} (id {})", i.output, i.slot, ws_name(i), i.id))
-    };
-    let list: Vec<String> = st
-        .workspaces
-        .iter()
-        .filter(|i| i.shown || used(i.id) || (names == Names::All && !i.name.is_empty()))
-        .map(|i| format!("{} {}{} (id {}, {}{})", i.output, i.slot, ws_name(i), i.id, i.layout, if i.shown { ", shown" } else { "" }))
-        .collect();
+    let shown_here = |w: &crate::wmc::Window| names != Names::OfSeen || see(w);
+    let name = |n: &str| if names != Names::None && !n.is_empty() { format!(" \"{n}\"") } else { String::new() };
+    let short = |w: &crate::wmc::Window| format!("0x{:x} {}", w.id, w.app_id);
     let mut s = monitors_line(app, names == Names::All);
-    s.push_str(&format!("Workspaces 1-9 per monitor (luneo-wm), in use: {}\n", list.join(", ")));
-    let placed = crate::capture::wmlayout::wm_clients(app);
+    let mut views = Vec::new();
+    for v in st.workspaces.iter().filter(|v| v.shown && !v.output.is_empty() && !crate::capture::testmon::is_test(&v.output)) {
+        if v.layout == "start" {
+            views.push(format!("{} shows the start page", v.output));
+            continue;
+        }
+        let mut on: Vec<&crate::wmc::Window> =
+            st.windows.iter().filter(|w| w.workspace == v.id && !w.hidden && st.apps.contains(&w.id)).collect();
+        on.sort_by_key(|w| w.place.0);
+        let what: Vec<String> = on.iter().map(|w| if see(w) { short(w) } else { "an app you don't have access to".into() }).collect();
+        views.push(match what.len() {
+            0 => format!("{} shows no app", v.output),
+            2 => format!("{} shows {} | {} (dual view)", v.output, what[0], what[1]),
+            _ => format!("{} shows {}", v.output, what.join(", ")),
+        });
+    }
+    s.push_str(&format!("Stage (luneo-wm: every app has a place 1–9; each monitor shows one app, two in the dual view, or the start page): {}\n", views.join("; ")));
     match st.windows.iter().find(|w| w.id == st.focus.0) {
         Some(w) if see(w) => s.push_str(&format!("Focused window: {}{} (0x{:x})\n", w.app_id, name(&w.title), w.id)),
         Some(_) => s.push_str("Focused window: one you don't have access to\n"),
         None => s.push_str("Focused window: none\n"),
     }
-    s.push_str("Windows:\n");
-    for w in st.windows.iter().filter(|w| see(w)) {
+    let placed = crate::capture::wmlayout::wm_clients(app);
+    let line = |w: &crate::wmc::Window| {
         let title: String = w.title.chars().take(80).collect();
-        s.push_str(&format!("- 0x{:x} {}{} on workspace {}", w.id, w.app_id, name(&title), ws(w.workspace)));
+        let mut l = format!("{}{}, {}", short(w), name(&title), crate::wmc::stage_where(st, w.id));
         let mut flags = Vec::new();
         if w.minimized {
             flags.push("minimized".to_string());
         }
         if detail {
             let c = placed.iter().find(|c| c.address == format!("0x{:x}", w.id));
-            match c.filter(|c| !c.hidden) {
-                Some(c) => flags.push(format!("at {},{} size {}x{}", c.at.0, c.at.1, c.size.0, c.size.1)),
-                None if !w.minimized => flags.push("off screen".into()),
-                None => {}
+            if let Some(c) = c.filter(|c| !c.hidden) {
+                flags.push(format!("at {},{} size {}x{}", c.at.0, c.at.1, c.size.0, c.size.1));
             }
             flags.push(format!("pid {}", w.pid));
-            flags.push(if w.floating { "floating" } else { "tiled" }.into());
         }
         if w.fullscreen {
             flags.push("fullscreen".into());
         } else if w.maximized {
-            flags.push("maximized".into());
-        } else if w.pseudo {
-            flags.push("pseudo fullscreen".into());
+            flags.push("maximized: fills the whole view, also in a dual view".into());
         }
         if !flags.is_empty() {
-            s.push_str(&format!(" ({})", flags.join(", ")));
+            l.push_str(&format!(" ({})", flags.join(", ")));
         }
-        s.push('\n');
+        l
+    };
+    s.push_str("Apps:\n");
+    for id in &st.apps {
+        if let Some(w) = st.windows.iter().find(|w| w.id == *id).filter(|w| see(w) && shown_here(w)) {
+            s.push_str(&format!("- {}\n", line(w)));
+        }
+    }
+    let others: Vec<String> = st.windows.iter().filter(|w| !st.apps.contains(&w.id) && see(w)).map(|w| format!("- {}\n", line(w))).collect();
+    if !others.is_empty() {
+        s.push_str("Other windows (dialogs, popups):\n");
+        s.push_str(&others.concat());
     }
     s
 }

@@ -83,7 +83,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "desktop.agents",
         class: Class::ReadOnly,
-        summary: "The coding-agent sessions (Claude Code) of the agents column: name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
+        summary: "The coding-agent sessions luneo follows (Claude Code, Antigravity, opencode … as in the Agents app): name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
         schema: schema::<AgentsParams>,
         run: desktop_agents,
     },
@@ -769,7 +769,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "keys.bind",
         class: Class::Reversible,
-        summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action, Hyprland dispatcher names), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
+        summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action: window.close, window.fullscreen with mode fullscreen|maximized|pseudo, window.float, window.headers, window.swap, window.resize relative), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
         schema: schema::<KeysBindParams>,
         run: keys_bind,
     },
@@ -1366,7 +1366,7 @@ struct PanelParams {
     /// window's folder: window) as a small card over the focused app, or a luneo app (its own
     /// window in the app list): themes, keys (key binds), setup, bluetooth, audio (outputs,
     /// inputs, apps with volume), network (Wi-Fi, wired, VPN), music (YouTube search and player;
-    /// the query searches) or chats.
+    /// the query searches), chats or agents (the coding-agent sessions with their test monitors).
     mode: Option<String>,
     /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
     /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
@@ -2927,7 +2927,7 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats or folder, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats, agents or folder, got {m:?}"))),
     }
 }
 
