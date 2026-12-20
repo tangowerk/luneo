@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="31">
+  <interface name="luneo_wm_v1" version="32">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -945,6 +945,18 @@
       <arg name="id" type="new_id" interface="luneo_live_view_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
       <arg name="output" type="string"/>
+    </request>
+    <request name="get_window_live_view" since="32">
+      <description summary="a live picture of a window under a layer surface (PiP)">
+        Like get_live_view, with window (a window id) as the source: its window geometry, with the
+        windows' rounded corners and a shadow. While the picture shows, a window the stage hides
+        stays awake (no suspended state, frame callbacks from the output showing the picture).
+        Nothing is shown while the window is unknown; a closed window's picture goes away. Only
+        luneod may ask.
+      </description>
+      <arg name="id" type="new_id" interface="luneo_live_view_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="window" type="uint"/>
     </request>
   </interface>
   <interface name="luneo_live_view_v1" version="1">

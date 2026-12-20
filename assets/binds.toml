@@ -243,6 +243,11 @@ desc = "Ask luneo"
 luneo = "run panel.ask"
 
 [[bind]]
+keys = "SUPER + P"
+desc = "Picture-in-picture of the focused app"
+luneo = "run window.pip"
+
+[[bind]]
 keys = "SUPER + SHIFT + M"
 desc = "Mirror displays on or off"
 luneo = "run display.mirror_toggle"

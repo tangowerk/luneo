@@ -70,8 +70,8 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
-/// the stage: B-199, v31 live views: PiP).
-pub const VERSION: u32 = 31;
+/// the stage: B-199, v31 live views: PiP, v32 window live views).
+pub const VERSION: u32 = 32;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -771,6 +771,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::corners::wm_changed(app);
                 crate::browser::wm_changed(app);
                 crate::frame::wm_changed(app);
+                crate::pip::sync(app);
                 crate::dualview::wm_changed(app);
                 crate::card::stage_changed(app);
                 crate::games::sync(app);

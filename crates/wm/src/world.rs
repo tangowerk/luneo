@@ -484,8 +484,10 @@ impl Wm {
             let window = w.window.clone();
             self.windows_dirty.insert(id);
             if let Some(t) = window.toplevel() {
+                // A window a live view shows (PiP, live.rs) stays awake.
+                let suspend = hide && !crate::live::shows_window(self, id);
                 t.with_pending_state(|s| {
-                    if hide {
+                    if suspend {
                         s.states.set(xdg_toplevel::State::Suspended);
                     } else {
                         s.states.unset(xdg_toplevel::State::Suspended);

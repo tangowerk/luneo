@@ -496,7 +496,7 @@ fn layer_elements<R: Gfx>(
                 };
                 v.extend(elems().into_iter().map(MapElement::from));
                 // A live picture (live.rs) right below the layer's own content.
-                v.extend(live.into_iter().map(MapElement::Live));
+                v.extend(live);
                 if into == 0 && blur && crate::blur::LAYERS.contains(&layer.namespace()) {
                     wants.push((top.len(), elems()));
                 }
@@ -640,6 +640,7 @@ fn send_frames(wm: &mut Wm) {
         }
     }
     crate::worldsurf::send_frames(wm, &output, now, view, all, &mut released);
+    crate::live::send_frames(wm, &output, now);
     let map = layer_map_for_output(&output);
     for layer in map.layers() {
         layer.send_frame(&output, now, throttle, |_, _| Some(output.clone()));

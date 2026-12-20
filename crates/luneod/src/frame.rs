@@ -105,6 +105,8 @@ pub enum FHit {
     App(u32),
     /// The close control on an app's entry (window id).
     Close(u32),
+    /// The picture-in-picture control or mark on an app's entry (window id): toggles its PiP.
+    Pip(u32),
     /// A note under the focused app (window id, note id; None: a new one).
     Note(u32, Option<u64>),
     /// The browser controls under the search (B-199 step 4b) for this browser app.
@@ -141,6 +143,8 @@ struct AppView {
     dim: bool,
     /// The pointer is over its entry: the close control shows.
     hover: bool,
+    /// It has a picture-in-picture (crate::pip): a mark on its entry.
+    pip: bool,
     /// The browser app this monitor shows in front: its controls hang under its entry.
     web: Option<WebView>,
     /// Its notes (id, text) and checklist (title, items), by its identity (B-199 S4).
@@ -775,7 +779,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let list = n.list.map(|l| (l.title, l.items));
         let web = web.clone().filter(|v| v.win == w.id);
         let dim = agent == Some(Dot::Waits) && app.ui.frame.blink_off;
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), web, notes, list });
+        let pip = crate::pip::has(app, w.id);
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, web, notes, list });
     }
     out
 }
@@ -1034,8 +1039,17 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             if close.is_some() {
                 maxw -= 26.0;
             }
+            // The PiP control left of the close control (hovered), else the mark of a PiP.
+            let pip = (a.hover || a.pip).then(|| {
+                let cw = 22.0;
+                let cx = if a.hover { x0 + rw - 6.0 - 22.0 - 4.0 - cw } else { x0 + rw - 6.0 - cw };
+                (cx, cw)
+            });
+            if pip.is_some() {
+                maxw -= 26.0;
+            }
             // A folded entry with notes: their mark and count on the right.
-            if !a.notes.is_empty() && a.unfolded() == 0 && close.is_none() {
+            if !a.notes.is_empty() && a.unfolded() == 0 && close.is_none() && pip.is_none() {
                 let mf = panel::icon(11.0);
                 let s = format!("{}", a.notes.len());
                 let sw = c.measure(&s, subf);
@@ -1067,6 +1081,22 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 let gw = c.measure(g, gf);
                 c.text(cx + (cw - gw) / 2.0, cy, g, gf, t.muted);
                 hits.push(cx, cy - cw / 2.0, cw, cw, Hit::Frame(FHit::Close(a.id)));
+            }
+            if let Some((px, pw)) = pip
+                && cy - pw / 2.0 >= top
+                && cy + pw / 2.0 <= h
+            {
+                // On: accent, a click ends it; off (hovered): muted, a click starts it.
+                if a.pip {
+                    c.rrect(px, cy - pw / 2.0, pw, pw, 6.0, t.accent.with_alpha(0.2));
+                } else {
+                    c.rrect(px, cy - pw / 2.0, pw, pw, 6.0, t.surface_2);
+                }
+                let g = "\u{f2d2}";
+                let gf = panel::icon(11.0);
+                let gw = c.measure(g, gf);
+                c.text(px + (pw - gw) / 2.0, cy, g, gf, if a.pip { t.accent } else { t.muted });
+                hits.push(px, cy - pw / 2.0, pw, pw, Hit::Frame(FHit::Pip(a.id)));
             }
             let mut below = y + ROW_H;
             // The front browser app's controls (back, forward, reload, star, address) hang under it.
@@ -1254,7 +1284,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Motion(r @ Role::FrameList(o), x, y) => {
             let o = o.clone();
             let over = match hit_at(app, r, *x, *y) {
-                Some(FHit::App(id) | FHit::Close(id)) => Some(id),
+                Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id)) => Some(id),
                 _ => None,
             };
             set_hover(app, &o, over);
@@ -1323,6 +1353,11 @@ fn act(app: &mut App, out: &str, h: FHit) {
             crate::wmc::show_app(app, id, out, beside);
         }
         FHit::Note(id, note) => open_note(app, out, id, note),
+        FHit::Pip(id) => {
+            if let Err(e) = crate::pip::set(app, Some(id), None) {
+                eprintln!("luneod: pip: {e}");
+            }
+        }
         FHit::Close(id) => {
             // The person's click is the confirmation (like a header's ×); an agent's click isn't.
             let person = crate::capture::control::input_origin(app).is_none();

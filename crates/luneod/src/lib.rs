@@ -32,6 +32,7 @@ pub mod corners;
 pub mod drives;
 pub mod focusfx;
 pub mod frame;
+pub mod pip;
 pub mod games;
 pub mod saver;
 pub mod shmbuf;

@@ -103,6 +103,7 @@ pub const GROUPS: &[Group] = &[
             ("close_all", "window_close_all"),
             ("wait", "window_wait"),
             ("folder", "window_folder"),
+            ("pip", "window_pip"),
         ],
     },
     Group {
@@ -733,7 +734,7 @@ mod tests {
 
     /// Byte budgets of the tool lists (JSON as sent), see `tool_list_budget`.
     const FULL_BUDGET: usize = 66_000;
-    const CORE_BUDGET: usize = 37_000; // +access (B-187)
+    const CORE_BUDGET: usize = 37_100; // +access (B-187), +window:pip (PiP step 2)
 
     #[test]
     fn every_internal_tool_is_offered_or_excluded() {

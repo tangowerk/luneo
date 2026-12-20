@@ -13,6 +13,7 @@ use crate::audio::{Level, Target};
 use crate::osd::{OsdKind, OsdState};
 use crate::{config, daemon, ipc, items, palette, spawn, status, ui};
 
+mod pip;
 mod stage;
 pub use stage::stands;
 
@@ -473,6 +474,13 @@ pub const ACTIONS: &[Def] = &[
         run: window_focus,
     },
     Def {
+        name: "window.pip",
+        class: Class::Reversible,
+        summary: "Picture-in-picture of an app: state on, off, toggle",
+        schema: schema::<pip::PipParams>,
+        run: pip::window_pip,
+    },
+    Def {
         name: "window.folder",
         class: Class::Reversible,
         summary: "Set the project folder of an app (its identity, notes and git in the app list): dir a path (~/…; in a git checkout its root), empty: found automatically again",
@@ -913,6 +921,7 @@ const GUEST_SAFE: &[&str] = &[
     "desktop.key",
     "window.focus",
     "window.folder",
+    "window.pip",
     "window.set",
     "window.close",
     "window.close_all",

@@ -75,8 +75,8 @@ pub struct Bound {
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199;
-/// v31 live views, PiP).
-pub const VERSION: u32 = 31;
+/// v31 live views, PiP; v32 window live views, PiP step 2).
+pub const VERSION: u32 = 32;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -440,6 +440,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::GetLiveView { id, surface, output } => {
                 let luneod = wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod);
                 crate::live::create(wm, id, surface, output, luneod, _init);
+            }
+            R::GetWindowLiveView { id, surface, window } => {
+                let luneod = wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod);
+                crate::live::create_window(wm, id, surface, window, luneod, _init);
             }
             R::FocusWindow { window } => {
                 // luneod's focus_window is the person's choice (palette, window list).

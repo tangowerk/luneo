@@ -57,6 +57,9 @@ pub struct Ui {
     pub corners: crate::corners::State,
     /// The frame: the column with the app list (B-199).
     pub frame: crate::frame::State,
+    /// Picture-in-picture of apps (crate::pip) and a drag's drop outline (global logical).
+    pub pip: crate::pip::State,
+    pub pip_drop: Option<(i32, i32, u32, u32)>,
     /// "While you were away" digest (B-060).
     pub digest: crate::notify::digest::State,
     /// Quiet notifications shown one by one instead of folded into one line (B-060).
@@ -181,6 +184,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::FrameList(_) => crate::frame::redraw(app, role),
         Role::Page(_) => crate::pages::redraw(app, role),
         Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
+        Role::AppPip(_) => crate::pip::redraw(app, role),
+        Role::PipDrop(_) => crate::pip::redraw_drop(app, role),
         Role::StartShadow(_) => crate::card::shadow::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
@@ -867,6 +872,9 @@ pub fn input(app: &mut App, ev: Input) {
         return;
     }
     if crate::appinfo::note::input(app, &ev) {
+        return;
+    }
+    if crate::pip::input(app, &ev) {
         return;
     }
     if crate::frame::input(app, &ev) {

@@ -96,6 +96,10 @@ pub enum Role {
     Preview(String),
     /// Small live picture of an agent's test monitor (layer surface at the bottom right, not an app).
     Pip(String),
+    /// Picture-in-picture of an app (window id; crate::pip).
+    AppPip(u32),
+    /// Where a dragged PiP would go, over an output.
+    PipDrop(String),
     /// "Keep this display setting?" dialog on an output (M12c).
     Keep(String),
     /// Bluetooth pairing dialog on an output (M11c).

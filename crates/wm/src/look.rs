@@ -618,8 +618,21 @@ pub(crate) struct Shade {
 }
 
 impl<E> Clip<E> {
-    fn plain(inner: E) -> Clip<E> {
+    pub(crate) fn plain(inner: E) -> Clip<E> {
         Clip { inner, look: None }
+    }
+
+    /// Rounded to `clip` (both in the physical space `own` was made in) under render id `id`
+    /// (live.rs: a window's picture).
+    pub(crate) fn rounded(
+        inner: E,
+        id: Id,
+        own: Rectangle<i32, Physical>,
+        clip: Rectangle<i32, Physical>,
+        radius: f32,
+        program: Option<GlesTexProgram>,
+    ) -> Clip<E> {
+        Clip { inner, look: Some(Shade { id, own, clip, radius, dim: 0.0, gray: 0.0, light: 0.0, program }) }
     }
 }
 
