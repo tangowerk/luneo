@@ -222,7 +222,16 @@ struct Slot {
 pub struct ImagePool {
     slots: Vec<Slot>,
     freed: Vec<u64>,
+    /// [`Renderer::try_render_now`]: since when every image of the size is held (it grows after
+    /// [`BUSY_GROW`] instead of blocking).
+    busy_since: Option<std::time::Instant>,
 }
+
+/// How long [`Renderer::try_render_now`] answers Busy before it adds an image anyway.
+const BUSY_GROW: Duration = Duration::from_millis(100);
+/// Images up to this many pixels are added at once when all are held (a third small buffer
+/// costs less than a skipped frame).
+const SMALL_PX: u64 = 1 << 20;
 
 impl ImagePool {
     /// Image ids that are gone: destroy their wl_buffer and timeline.
@@ -480,7 +489,7 @@ impl Renderer {
     /// Renders the canvas content into an image of `pool` (`w`×`h` physical pixels).
     /// GPU work is submitted, not waited for. Panics on GPU errors; prefer [`Renderer::try_render`].
     pub fn render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Frame {
-        self.render_in(pool, w, h, MAX_IMAGES).unwrap_or_else(|e| panic!("luneo-render: {e}"))
+        self.render_in(pool, w, h, MAX_IMAGES, true).unwrap_or_else(|e| panic!("luneo-render: {e}"))
     }
 
     /// Like [`Renderer::render`], but returns GPU errors instead of panicking. When every image of
@@ -489,10 +498,17 @@ impl Renderer {
     /// reports releases must not stop the surface). [`RenderError::Lost`] means the device is gone:
     /// recreate the renderer.
     pub fn try_render(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Result<Frame, RenderError> {
-        self.render_in(pool, w, h, MAX_IMAGES)
+        self.render_in(pool, w, h, MAX_IMAGES, true)
     }
 
-    fn render_in(&mut self, pool: &mut ImagePool, w: u32, h: u32, max: usize) -> Result<Frame, RenderError> {
+    /// Like [`Renderer::try_render`], but never blocks the caller's event loop: with every image
+    /// held, a small surface gets another image at once, a large one answers
+    /// [`RenderError::Busy`] (draw again a moment later) and grows only after 100 ms of that.
+    pub fn try_render_now(&mut self, pool: &mut ImagePool, w: u32, h: u32) -> Result<Frame, RenderError> {
+        self.render_in(pool, w, h, MAX_IMAGES, false)
+    }
+
+    fn render_in(&mut self, pool: &mut ImagePool, w: u32, h: u32, max: usize, block: bool) -> Result<Frame, RenderError> {
         self.flush_uploads();
         Self::upload(&self.gpu, &mut self.glyph_buf, &mut self.glyphs_uploaded, &self.c.vector.data);
         Self::upload(&self.gpu, &mut self.atlas_buf, &mut self.atlas_uploaded, &self.c.atlas.data);
@@ -529,11 +545,17 @@ impl Renderer {
             // compositor that never reports releases (implicit sync in a nested Hyprland) must not
             // stop the surface for good. Below it, a new image is cheaper than tearing.
             // wl_shm: releases come as Wayland events, which can't arrive while we block here.
-            let wait = if gpu.path.present == Present::Shm { Duration::ZERO } else { Duration::from_millis(100) };
+            let wait = if gpu.path.present == Present::Shm || !block { Duration::ZERO } else { Duration::from_millis(100) };
             if gpu.try_wait_free(&pool.slots[i].target, wait)? || n_fit >= max {
                 idx = Some(i);
+            } else if !block && (w as u64 * h as u64) > SMALL_PX {
+                let since = *pool.busy_since.get_or_insert_with(std::time::Instant::now);
+                if since.elapsed() < BUSY_GROW {
+                    return Err(RenderError::Busy);
+                }
             }
         }
+        pool.busy_since = None;
         let (idx, new) = match idx {
             Some(i) => (i, None),
             None => {

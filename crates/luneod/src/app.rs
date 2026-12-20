@@ -1150,7 +1150,7 @@ impl App {
             self.metrics.same_skipped += 1;
             return true;
         }
-        let frame = r.try_render(&mut s.pool, w, h);
+        let frame = r.try_render_now(&mut s.pool, w, h);
         let missing = r.take_missing();
         self.renderer = Some(r);
         let frame = match frame {
@@ -2212,7 +2212,10 @@ impl PointerHandler for App {
             };
             match e.kind {
                 PointerEventKind::Enter { serial } => {
-                    if let Some((_, Some(shape))) = &self.pointer {
+                    // The screensaver shows no pointer (Take 9 #47: it stood still over the picture).
+                    if let (Role::Saver(_), Some((p, _))) = (&role, &self.pointer) {
+                        p.set_cursor(serial, None, 0, 0);
+                    } else if let Some((_, Some(shape))) = &self.pointer {
                         let s = if matches!(role, Role::Capture(_)) {
                             wp_cursor_shape_device_v1::Shape::Crosshair
                         } else {
