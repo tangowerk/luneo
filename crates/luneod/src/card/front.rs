@@ -250,7 +250,7 @@ pub(super) fn paint(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palett
         hits.push(rx, iy, rw, INPUT_H, Hit::AskField);
     }
     let conv = palette::chat_model(app).filter(|v| !v.turns.is_empty() && crate::ai::has_chat(app) || in_chat && !v.turns.is_empty());
-    let y = chat_head(c, t, app, conv.is_some(), rx, y0, rw, &mut hits) + 6.0;
+    let y = chat_head(c, t, app, conv.is_some(), false, rx, y0, rw, &mut hits) + 6.0;
     let mut bottom = iy - 16.0;
     let chips = palette::chatctx::chips(app, &p.ctx);
     if !chips.is_empty() {
@@ -467,6 +467,37 @@ fn strip(c: &mut Canvas, t: &crate::theme::Theme, app: &App, sel: Option<&Target
     y + ph + STRIP_CAP
 }
 
+/// The chat popup over an app (Super+I; B-208 step 4): the head with "Big", the conversation, the
+/// chips and the field.
+pub(super) fn paint_popup(c: &mut Canvas, t: &crate::theme::Theme, g: &Geo, p: &Palette, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
+    let mut hits = Hits::default();
+    let pad = 24.0;
+    let (x, w) = (g.x + pad, g.w - 2.0 * pad);
+    let conv = palette::chat_model(app).filter(|v| !v.turns.is_empty());
+    let y = chat_head(c, t, app, conv.is_some(), true, x, g.y + 14.0, w, &mut hits) + 6.0;
+    let iy = g.y + g.h - HINT_H - INPUT_H - 8.0;
+    input(c, t, app, p, ai, x, iy, w, &mut hits);
+    let mut bottom = iy - 14.0;
+    let chips = palette::chatctx::chips(app, &p.ctx);
+    if !chips.is_empty() {
+        bottom = chip_row(c, t, &chips, true, x, iy - 6.0, w, &mut hits) - 12.0;
+    }
+    match &conv {
+        Some(v) => palette::paint_main(c, t, p, Some(v), x, y, w, bottom - y, &mut hits),
+        None => {
+            let f = light(t, 19.0);
+            let line = "Ask about this app, or anything: luneo knows your desktop and can change it.";
+            for (i, l) in palette::wrap(c, line, f, w).iter().take(3).enumerate() {
+                c.text(x, y + 24.0 + i as f32 * f.size * 1.5, l, f, t.muted);
+            }
+        }
+    }
+    hover_overlay(c, t, app, &hits);
+    card_box(c, t, g, start, &mut hits);
+    panel::leave(c);
+    hits
+}
+
 /// The chat's context chips in a row ending at `bottom`; returns the row's top (B-208 step 4).
 #[allow(clippy::too_many_arguments)]
 fn chip_row(c: &mut Canvas, t: &crate::theme::Theme, chips: &[(usize, String, bool)], in_chat: bool, x: f32, bottom: f32, w: f32, hits: &mut Hits) -> f32 {
@@ -538,7 +569,8 @@ fn input(c: &mut Canvas, t: &crate::theme::Theme, app: &App, p: &Palette, ai: Op
 }
 
 /// Above the conversation: who answers, and "New chat". Returns the y under it.
-fn chat_head(c: &mut Canvas, t: &crate::theme::Theme, app: &App, conv: bool, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn chat_head(c: &mut Canvas, t: &crate::theme::Theme, app: &App, conv: bool, big: bool, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
     const H: f32 = 30.0;
     let f = panel::num(t, t.fs_small, false);
     // Who answers the next question (a switch shows at once, before the next answer).
@@ -557,10 +589,13 @@ fn chat_head(c: &mut Canvas, t: &crate::theme::Theme, app: &App, conv: bool, x: 
         hits.push(bx - 10.0, y, lw + 20.0, H, hit);
         bx -= 28.0;
     };
-    if conv {
-        button(c, "NEW CHAT · CTRL+N", Hit::NewChat, hits);
+    if big {
+        button(c, "BIG · CTRL+B", Hit::ChatBig, hits);
     }
-    button(c, "HISTORY · CTRL+H", Hit::ChatHistory, hits);
+    if conv {
+        button(c, if big { "NEW · CTRL+N" } else { "NEW CHAT · CTRL+N" }, Hit::NewChat, hits);
+    }
+    button(c, if big { "HISTORY" } else { "HISTORY · CTRL+H" }, Hit::ChatHistory, hits);
     let lx = x + 16.0 + ww + 20.0;
     if bx - lx > 40.0 {
         c.rect(lx, my, bx - lx, 1.0, t.line);

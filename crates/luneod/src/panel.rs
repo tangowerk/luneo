@@ -87,6 +87,8 @@ pub enum Hit {
     /// The chat's head row: the model (opens the model switcher) and History.
     ChatModels,
     ChatHistory,
+    /// The chat popup's "Big": the start page instead (B-208 step 4).
+    ChatBig,
     /// A context chip of the chat (palette::chatctx: 0 last app, 1 clipboard, 2 marked text).
     ChatChip(usize),
     /// The Esc cap of the AI's confirmation: declines it.

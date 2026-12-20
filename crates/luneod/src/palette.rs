@@ -448,6 +448,9 @@ pub struct Palette {
     pub brief: Option<std::time::Instant>,
     /// The chat's context chips (B-208 step 4).
     pub ctx: chatctx::Ctx,
+    /// Super+I over a focused app: only the chat, as a popup over it ("Big" makes it the start
+    /// page; B-208 step 4).
+    pub popup: bool,
 }
 
 impl Palette {
@@ -491,6 +494,7 @@ impl Palette {
             chat: false,
             brief: None,
             ctx: chatctx::Ctx::default(),
+            popup: false,
             all: false,
             nav: None,
             dir_hint: String::new(),
@@ -543,6 +547,8 @@ pub struct State {
     pub(crate) frecency: Option<Frecency>,
     /// What the folder mode places (B-159): set before it opens.
     dir_for: Option<DirFor>,
+    /// The next opening is the chat popup over the focused app (B-208 step 4).
+    popup_next: bool,
 }
 
 impl ui::Ui {
@@ -2406,11 +2412,38 @@ fn search(app: &mut App) {
 
 /// Opens the start page with the keyboard in the chat (Super+I, `panel.ask`).
 pub fn open_ask(app: &mut App, output: Option<String>) {
+    // Over a focused app the chat opens as a popup over it, its app chip on; on an empty
+    // desktop (or with the start page already up) it is the start page's chat (B-208 step 4).
+    let start_up = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::All && !p.popup);
+    let focused = app.core.wm.focus.0;
+    let over = (!start_up && focused != 0)
+        .then(|| app.core.wm.windows.iter().find(|w| w.id == focused))
+        .flatten()
+        .map(|w| (crate::wmc::addr(w.id), if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() }));
+    app.ui.pal.popup_next = over.is_some();
     open_mode(app, output, Mode::All);
+    app.ui.pal.popup_next = false;
     if let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.mode == Mode::All) {
         p.chat = true;
         p.area = Area::Main;
+        if p.popup
+            && let Some(o) = over
+        {
+            p.ctx.app = Some(o);
+            p.ctx.on[chatctx::APP] = true;
+        }
     }
+    search(app);
+    draw(app);
+}
+
+/// The chat popup becomes the start page ("Big", Ctrl+B): the conversation, the field's text and
+/// the chips go along.
+pub fn go_big(app: &mut App) {
+    let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.popup) else { return };
+    p.popup = false;
+    let output = app.ui.card.output.clone();
+    crate::card::open(app, output);
     search(app);
     draw(app);
 }
@@ -2754,6 +2787,10 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     app.refresh_icon_theme();
     crate::card::load_lookup(app);
     app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
+    let popup = std::mem::take(&mut app.ui.pal.popup_next) && mode == Mode::All;
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.popup = popup;
+    }
     if mode == Mode::All {
         crate::ai::restore(app);
         // The toast about the conversation has done its job once the start page shows it.
@@ -3605,7 +3642,7 @@ pub fn chat_focus(p: &Palette) -> bool {
 /// The keyboard is in the start page's chat with an empty field.
 pub fn chat_page(app: &App, p: &Palette) -> bool {
     let _ = app;
-    chat_focus(p) && p.query.is_empty()
+    chat_focus(p) && p.query.is_empty() && !p.popup
 }
 
 /// The AI view has a row to confirm or undo (↑↓ move between them).
@@ -3716,6 +3753,12 @@ fn focus_key(app: &mut App, k: &KeyIn) -> bool {
         return false;
     }
     match k.sym {
+        // The popup has only the chat: Ctrl+B makes it the start page, Tab stays in it.
+        Keysym::b | Keysym::B if k.ctrl && p.popup => {
+            go_big(app);
+            true
+        }
+        Keysym::Tab | Keysym::ISO_Left_Tab if p.popup && !(p.query.is_empty() && pending) => true,
         Keysym::Tab | Keysym::ISO_Left_Tab if !k.ctrl && !k.alt => {
             // An agent's grant question in the chat: Tab picks a narrower access (B-187).
             if p.chat && p.query.is_empty() && pending {
@@ -5311,6 +5354,14 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
         Area::Ws => "arrows move · enter switch · tab menu · del close · 0–9 move to workspace · drag onto a workspace".to_string(),
         Area::Left => "enter switch / open · space quick action (mute, Wi-Fi, Bluetooth) · arrows move · esc close".to_string(),
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
+        // The chat popup over an app (B-208 step 4): no launcher, no apps above.
+        Area::Main if p.popup && p.ai_find.is_none() && ai.is_none_or(|v| !v.busy && v.rows.is_empty()) => {
+            let h = "enter asks · alt+1 2 3 context · ctrl+b big · ctrl+n new chat · esc close";
+            match ai {
+                Some(v) => format!("{h}   {}", v.provider),
+                None => h.to_string(),
+            }
+        }
         Area::Main => match ai {
             Some(v) => {
                 let h = if v.busy {

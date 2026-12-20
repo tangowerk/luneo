@@ -122,14 +122,27 @@ impl Geo {
 }
 
 /// Card size on an output of logical size `ow`×`oh`: the fixed card, clipped to outputs smaller than it.
-fn card_size(ow: f32, oh: f32) -> (f32, f32) {
+fn card_size(ow: f32, oh: f32, want_h: f32) -> (f32, f32) {
     let w = CARD_W.min(ow - 2.0 * CARD_MARGIN).max(320.0);
-    let h = CARD_H.min(oh - 2.0 * CARD_MARGIN).max(240.0);
+    let h = want_h.min(oh - 2.0 * CARD_MARGIN).max(240.0);
     (w.round(), h.round())
 }
 
+/// The chat popup over an app (Super+I; B-208 step 4) is a little taller than a picker.
+const POPUP_H: f32 = 600.0;
+
 pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
-    let (w, h) = card_size(ow, oh);
+    geo_h(t, ow, oh, CARD_H)
+}
+
+/// The open picker card's or chat popup's layout.
+fn popup_geo(app: &App, ow: f32, oh: f32) -> Geo {
+    let popup = app.ui.pal.open.as_ref().is_some_and(|p| p.popup);
+    geo_h(&app.theme, ow, oh, if popup { POPUP_H } else { CARD_H })
+}
+
+fn geo_h(t: &Theme, ow: f32, oh: f32, want_h: f32) -> Geo {
+    let (w, h) = card_size(ow, oh, want_h);
     // The shadow room shrinks where the output has no space for it: a surface larger than the
     // output would be clipped (or moved) by the compositor.
     let (side, top, below) = panel::shadow_room(t);
@@ -157,7 +170,7 @@ fn picker(mode: palette::Mode) -> bool {
 /// Whether the panel opening on `output` is the start page: luneo's frame is there and the
 /// palette isn't a picker.
 fn wants_start(app: &App, output: Option<&str>) -> bool {
-    app.frame_zone(output) != (0.0, 0.0) && app.ui.pal.open.as_ref().is_some_and(|p| !picker(p.mode))
+    app.frame_zone(output) != (0.0, 0.0) && app.ui.pal.open.as_ref().is_some_and(|p| !picker(p.mode) && !p.popup)
 }
 
 /// The open card's layout: the start page fills its surface (the app area).
@@ -171,7 +184,7 @@ fn card_geo(app: &App) -> Geo {
     if app.ui.card.start {
         return Geo { x: 0.0, y: 0.0, w: ow, h: oh, below: 0.0, start: true, page: false };
     }
-    geo(&app.theme, ow, oh)
+    popup_geo(app, ow, oh)
 }
 
 /// Surface size for `g`: the card plus shadow room.
@@ -210,7 +223,7 @@ fn spec(app: &App, output: Option<String>) -> Spec {
         };
     }
     let (ow, oh) = out_size(app, output.as_deref());
-    let g = geo(&app.theme, ow, oh);
+    let g = popup_geo(app, ow, oh);
     Spec {
         layer: Layer::Overlay,
         anchor: Anchor::empty(),
@@ -884,6 +897,9 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         return front::paint(c, t, g, p, v, app, start, ai.as_ref());
     }
 
+    if p.popup && p.mode == palette::Mode::All {
+        return front::paint_popup(c, t, g, p, app, start, ai.as_ref());
+    }
     // The picker card (emoji, clipboard, folder; B-199 2c makes them popups): search, list, footer.
     paint_page_list(c, t, g, p, app, start, ai.as_ref())
 }
@@ -1144,6 +1160,7 @@ fn card_rows(app: &App) -> Vec<Json> {
             Hit::ChatModels => push("panel:chat:models".into(), "Model".into(), "Chat", json!({})),
             Hit::ChatHistory => push("panel:chat:history".into(), "History".into(), "Chat", json!({})),
             Hit::AiDeny => push("panel:ai:deny".into(), "Not now".into(), "Chat", json!({})),
+            Hit::ChatBig => push("panel:chat:big".into(), "Big".into(), "Chat", json!({})),
             Hit::ChatChip(i) => push(format!("panel:chat:chip:{i}"), "Context chip".into(), "Chat", json!({ "chip": i })),
             Hit::AiUndo => push("panel:ai:undo".into(), "Undo all".into(), "Chat", json!({})),
             Hit::Mic => push(
@@ -1329,6 +1346,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         }
         Some(Hit::Open) => {}
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
+        Some(Hit::ChatBig) => palette::go_big(app),
         Some(Hit::ChatChip(i)) => {
             palette::chatctx::toggle(app, i);
             refresh(app);
