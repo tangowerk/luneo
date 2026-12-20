@@ -417,6 +417,13 @@ pub const ACTIONS: &[Def] = &[
         run: panel_show,
     },
     Def {
+        name: "panel.ask",
+        class: Class::ReadOnly,
+        summary: "Open the start page to ask luneo (Super+I): \"Ask luneo\" is preselected for whatever is typed",
+        schema: schema::<PanelAskParams>,
+        run: panel_ask,
+    },
+    Def {
         name: "panel.hide",
         class: Class::ReadOnly,
         summary: "Close the panel",
@@ -948,6 +955,7 @@ const GUEST_SAFE: &[&str] = &[
     "panel.toggle",
     "panel.rows",
     "panel.show",
+    "panel.ask",
     "panel.hide",
     "panel.type",
     "panel.snapshot",
@@ -1362,7 +1370,7 @@ struct PanelParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
     /// What opens: all (default: the start page with search, running apps and the day cockpit),
-    /// menu (the start page's System box), the pickers clipboard (history), emoji or folder (a
+    /// menu (the System menu: power, switches, audio, displays), the pickers clipboard (history), emoji or folder (a
     /// window's folder: window) as a small card over the focused app, or a luneo app (its own
     /// window in the app list): themes, keys (key binds), setup, bluetooth, audio (outputs,
     /// inputs, apps with volume), network (Wi-Fi, wired, VPN), music (YouTube search and player;
@@ -3153,6 +3161,22 @@ fn capture_pause(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         }
     };
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PanelAskParams {
+    /// Output name; default: the focused monitor.
+    output: Option<String>,
+}
+
+fn panel_ask(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PanelAskParams = params(p)?;
+    if !dry {
+        crate::corners::explicit_open(app);
+        palette::open_ask(app, p.output);
+    }
+    Ok(Outcome { effect: "start page opened to ask".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

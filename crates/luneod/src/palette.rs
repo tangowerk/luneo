@@ -428,6 +428,8 @@ pub struct Palette {
     pub nav: Option<u32>,
     /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
+    /// Opened to ask (Super+I, panel.ask; B-208 step 2): "Ask luneo" is preselected for any input.
+    pub ask: bool,
 }
 
 impl Palette {
@@ -468,6 +470,7 @@ impl Palette {
             ai_pick: None,
             ai_unfold: std::collections::HashSet::new(),
             ai_text: std::cell::RefCell::new(Vec::new()),
+            ask: false,
             all: false,
             nav: None,
             dir_hint: String::new(),
@@ -2249,6 +2252,8 @@ fn search(app: &mut App) {
     };
     let prefixed = path
         || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'))));
+    // The AI provider for "Ask luneo" (B-208 step 2), read before the palette is borrowed.
+    let ai_label = crate::ai::provider_label(app);
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
@@ -2361,10 +2366,40 @@ fn search(app: &mut App) {
         results = grouped(results);
         files_up(&mut results, &q, app.ui.files.hits.first().map_or(0, |h| h.score));
     }
+    // One field for launching and asking (B-208 step 2): "Ask luneo" on top of every plain search.
+    // Preselected when opened to ask (Super+I) or when the input reads like a question; else the
+    // best hit is, and ↑ reaches the question.
+    let mut sel = 0;
+    if fuzzy && !picker && p.sub.is_none() && p.secret.is_none() {
+        if let Ok(l) = ai_label {
+            let text = q.trim().to_string();
+            let mut e = Entry::new(Kind::Ai, "ai:ask", format!("Ask luneo: {text}"), l, Run::Ai(text.clone()));
+            e.order = 0;
+            let ask = p.ask || reads_as_question(&text, results.is_empty());
+            results.insert(0, e);
+            sel = if ask || results.len() == 1 { 0 } else { 1 };
+        }
+    }
     p.results = results;
-    p.sel = 0;
+    p.sel = sel;
     p.scroll = 0;
     skip_idle(p);
+}
+
+/// Whether a plain search reads like a question rather than a name to launch: a question mark,
+/// three words or more, or nothing found for it.
+fn reads_as_question(q: &str, no_hits: bool) -> bool {
+    q.ends_with('?') || q.split_whitespace().count() >= 3 || no_hits
+}
+
+/// Opens the start page to ask (Super+I, `panel.ask`): "Ask luneo" is preselected for any input.
+pub fn open_ask(app: &mut App, output: Option<String>) {
+    open_mode(app, output, Mode::All);
+    if let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.mode == Mode::All) {
+        p.ask = true;
+    }
+    search(app);
+    draw(app);
 }
 
 /// Rows of bookmarks and of history pages a search shows at most.
@@ -4787,6 +4822,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
             }
             let hint = match p.mode {
+                Mode::All if p.ask => "Ask luneo …",
                 Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
                 Mode::Clipboard => "Search the clipboard history",

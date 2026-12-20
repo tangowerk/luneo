@@ -29,6 +29,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
+    ("panel_ask", "the user's Super+I; panel:show opens the same start page, panel:ask asks about the screen"),
 ];
 
 /// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
