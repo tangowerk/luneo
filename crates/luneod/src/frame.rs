@@ -145,6 +145,8 @@ struct AppView {
     hover: bool,
     /// It has a picture-in-picture (crate::pip): a mark on its entry.
     pip: bool,
+    /// It can have one (crate::pip::can): the control shows on hover.
+    pip_ok: bool,
     /// The browser app this monitor shows in front: its controls hang under its entry.
     web: Option<WebView>,
     /// Its notes (id, text) and checklist (title, items), by its identity (B-199 S4).
@@ -780,7 +782,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let web = web.clone().filter(|v| v.win == w.id);
         let dim = agent == Some(Dot::Waits) && app.ui.frame.blink_off;
         let pip = crate::pip::has(app, w.id);
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, web, notes, list });
+        let pip_ok = crate::pip::can(w);
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, web, notes, list });
     }
     out
 }
@@ -1040,7 +1043,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 maxw -= 26.0;
             }
             // The PiP control left of the close control (hovered), else the mark of a PiP.
-            let pip = (a.hover || a.pip).then(|| {
+            let pip = (a.hover && a.pip_ok || a.pip).then(|| {
                 let cw = 22.0;
                 let cx = if a.hover { x0 + rw - 6.0 - 22.0 - 4.0 - cw } else { x0 + rw - 6.0 - cw };
                 (cx, cw)

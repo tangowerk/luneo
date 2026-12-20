@@ -17,6 +17,8 @@ use luneo_render::Canvas;
 enum Row {
     LidDocked,
     ZoomStep,
+    /// `[desktop]` picture-in-picture: 0 pip_corner, 1 pip_width.
+    Pip(usize),
     /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer, 4 preview.
     Agent(usize),
     /// `[agents]` picture size: 0 image_px, 1 action_image_px.
@@ -200,6 +202,17 @@ fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
 
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
 const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
+const PIP_CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
+const PIP_WIDTHS: [u32; 6] = [320, 400, 480, 560, 640, 800];
+
+fn pip_corner_label(v: &str) -> &'static str {
+    match v {
+        "top-left" => "Top left",
+        "top-right" => "Top right",
+        "bottom-left" => "Bottom left",
+        _ => "Bottom right",
+    }
+}
 
 /// Long edges offered for agents' screenshots (`[agents] image_px`, `action_image_px`).
 const IMAGE_PX: [u32; 5] = [512, 768, 1024, 1280, 1568];
@@ -247,6 +260,8 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::Notif(1),
             Row::Notif(2),
             Row::ZoomStep,
+            Row::Pip(0),
+            Row::Pip(1),
         ],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
@@ -270,6 +285,8 @@ fn changed(app: &App, r: Row) -> bool {
     match r {
         Row::LidDocked => c.lid_docked != d.lid_docked,
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
+        Row::Pip(0) => c.pip_corner != d.pip_corner,
+        Row::Pip(_) => c.pip_width != d.pip_width,
         Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
         Row::AgentImg(i) => image_val(&app.core.config.agents, i) != image_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
@@ -301,6 +318,8 @@ fn texts(r: Row) -> (String, &'static str) {
     match r {
         Row::LidDocked => s("Lid closed, with an external monitor", "e.g. at the desk"),
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
+        Row::Pip(0) => s("Picture-in-picture corner", "where a new one starts (Super+P)"),
+        Row::Pip(_) => s("Picture-in-picture width", "how wide a new one starts"),
         Row::Agent(i) => s(AGENT_TEXTS[i].0, AGENT_TEXTS[i].1),
         Row::AgentImg(0) => s("Screenshot size for agents", "smaller pictures cost an AI fewer tokens"),
         Row::AgentImg(_) => s("Screenshot size after an agent's click or key", "the check picture of input calls"),
@@ -400,6 +419,14 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
             set_field(app, "zoom_step", json!(v), json!(def.zoom_step));
+        }
+        Row::Pip(0) => {
+            let cur = PIP_CORNERS.iter().copied().find(|x| *x == c.pip_corner).unwrap_or("bottom-right");
+            set_field(app, "pip_corner", json!(cycle(&PIP_CORNERS, cur, d)), json!(def.pip_corner));
+        }
+        Row::Pip(_) => {
+            let near = *PIP_WIDTHS.iter().min_by_key(|x| x.abs_diff(c.pip_width)).unwrap_or(&480);
+            set_field(app, "pip_width", json!(cycle(&PIP_WIDTHS, near, d)), json!(def.pip_width));
         }
         Row::AgentImg(i) => {
             let cur = image_val(&app.core.config.agents, i);
@@ -524,6 +551,8 @@ fn reset(app: &mut App, r: Row) {
         Row::Grant(_) => return revoke(app, r),
         Row::LidDocked => "lid_docked",
         Row::ZoomStep => "zoom_step",
+        Row::Pip(0) => "pip_corner",
+        Row::Pip(_) => "pip_width",
         Row::AgentImg(i) => {
             set(app, &format!("agents.{}", IMAGE_KEYS[i]), None);
             note(app, "back to luneo's default", false);
@@ -709,6 +738,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let head_of = |r: &Row| match r {
         Row::LidDocked => Some("Lid"),
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
+        Row::Pip(0) => Some("Picture-in-picture · Super+P"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
         Row::PanelViz => Some("Panel"),
         Row::Notif(0) => Some("Notifications in the panel"),
@@ -789,6 +819,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "how much one press zooms in or out");
                 chooser(c, &format!("×{}", c_.zoom_step).replace('.', ","));
                 meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
+            }
+            Row::Pip(0) => {
+                c.text(lx + 36.0, ly, "Corner", label_f, t.text);
+                what(c, "where a new picture starts");
+                chooser(c, pip_corner_label(&c_.pip_corner));
+                meaning(c, "a drag moves it to another corner; luneo keeps that until you change this");
+            }
+            Row::Pip(_) => {
+                c.text(lx + 36.0, ly, "Width", label_f, t.text);
+                what(c, "how wide a new picture starts");
+                chooser(c, &format!("{} px", c_.pip_width));
+                meaning(c, "the wheel or a drag on its inner edge sizes it; luneo keeps that too");
             }
             Row::AgentImg(i) => {
                 let label = if i == 0 { "Screenshot size" } else { "After a click or key" };
@@ -1002,6 +1044,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let (l1, l2) = match list.get(sel) {
         Some(Row::LidDocked) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
+        Some(Row::Pip(_)) => (
+            "A small live picture of an app that stays while other apps are in front (Super+P, or the app tile).",
+            "←→ choose (open pictures move at once) · del: luneo's default",
+        ),
         Some(Row::Automount) => (
             "Only removable drives and disk images you set up; internal disks are never touched.",
             "space on/off · del: luneo's default",

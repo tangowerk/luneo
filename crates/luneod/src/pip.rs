@@ -7,7 +7,8 @@
 //! Super+P toggles it for the focused app, the frame's app tiles offer it under the pointer and
 //! mark it, agents use window:pip. It starts at the bottom right (~480 px wide); a drag snaps it
 //! to the nearest corner, the wheel or a drag on its inner edge sizes it; corner and width are
-//! remembered (`$XDG_STATE_HOME/luneo/pip.json`). Several PiPs stack at the corner. It hides
+//! remembered (`$XDG_STATE_HOME/luneo/pip.json`) until Setup's default (`[desktop] pip_corner`,
+//! `pip_width`) changes. Several PiPs stack at the corner. It hides
 //! while its app shows on that monitor anyway or a fullscreen app is in front, and ends with ×,
 //! Super+P again or when the app closes. A click on the picture brings the app to the front.
 
@@ -32,7 +33,6 @@ const LARGER_W: f32 = 64.0;
 const EDGE: f32 = 10.0;
 /// A press becomes a drag after this many px.
 const DRAG_START: f32 = 6.0;
-const DEFAULT_W: u32 = 480;
 const MIN_W: u32 = 200;
 /// Wheel steps change the width by this factor.
 const WHEEL_STEP: f32 = 1.1;
@@ -69,7 +69,10 @@ impl Corner {
             (true, true) => Corner::BottomRight,
         }
     }
-    fn name(self) -> &'static str {
+    pub fn parse(s: &str) -> Option<Corner> {
+        [Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight].into_iter().find(|c| c.name() == s)
+    }
+    pub fn name(self) -> &'static str {
         match self {
             Corner::TopLeft => "top-left",
             Corner::TopRight => "top-right",
@@ -86,9 +89,20 @@ struct Saved {
     width: u32,
 }
 
-impl Default for Saved {
-    fn default() -> Self {
-        Saved { corner: Corner::BottomRight, width: DEFAULT_W }
+/// pip.json: the remembered place and the Setup default it was remembered under (it counts only
+/// while that default stays; files from before 2026-12-20 have none: luneo's own default).
+#[derive(Serialize, Deserialize)]
+struct File {
+    #[serde(flatten)]
+    at: Saved,
+    #[serde(default)]
+    base: Option<Saved>,
+}
+
+impl Saved {
+    /// Setup's default (`[desktop] pip_corner`, `pip_width`).
+    fn configured(c: &crate::config::DesktopCfg) -> Saved {
+        Saved { corner: Corner::parse(&c.pip_corner).unwrap_or(Corner::BottomRight), width: c.pip_width.max(MIN_W) }
     }
 }
 
@@ -159,8 +173,28 @@ fn path() -> std::path::PathBuf {
     base.join("luneo/pip.json")
 }
 
+/// Corner and width now: the remembered place, else Setup's default.
+fn load(app: &App) -> Saved {
+    app.ui.pip.saved.unwrap_or_else(|| {
+        let s = std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let def = Saved::configured(&app.core.config.desktop);
+        s.filter(|f: &File| f.base.unwrap_or_else(|| Saved::configured(&Default::default())) == def).map_or(def, |f| f.at)
+    })
+}
+
 fn saved(app: &mut App) -> Saved {
-    *app.ui.pip.saved.get_or_insert_with(|| std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default())
+    let s = load(app);
+    app.ui.pip.saved = Some(s);
+    s
+}
+
+/// Setup's default changed: the remembered place no longer counts (see [`File`]), open PiPs move
+/// to the new default.
+pub fn forget(app: &mut App) {
+    app.ui.pip.saved = None;
+    if !app.ui.pip.list.is_empty() {
+        sync(app);
+    }
 }
 
 fn save(app: &mut App, s: Saved) {
@@ -169,7 +203,8 @@ fn save(app: &mut App, s: Saved) {
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    if let Ok(b) = serde_json::to_vec(&s)
+    let file = File { at: s, base: Some(Saved::configured(&app.core.config.desktop)) };
+    if let Ok(b) = serde_json::to_vec(&file)
         && let Err(e) = std::fs::write(&p, b)
     {
         eprintln!("luneod: pip: {}: {e}", p.display());
@@ -181,12 +216,18 @@ pub fn has(app: &App, win: u32) -> bool {
     app.ui.pip.list.iter().any(|p| p.win == win)
 }
 
+/// Whether window `w` can have a PiP: apps, luneo's own apps (Setup, Music, Agents …) included;
+/// not luneod's other surfaces, nor the test-monitor mirror (its preview is a PiP already).
+pub fn can(w: &crate::wmc::Window) -> bool {
+    crate::pages::is_app_window(w) && w.app_id != crate::capture::preview::MIRROR_ID && !(w.workspace == 0 && !w.hidden)
+}
+
 /// Super+P and the frame: a PiP of app `win` (default the focused one) on, off or toggled. Err:
 /// no such app.
 pub fn set(app: &mut App, win: Option<u32>, on: Option<bool>) -> Result<bool, String> {
     let win = win.or_else(|| Some(app.core.wm.focus.0).filter(|f| *f != 0)).ok_or("no focused app")?;
     let w = crate::wmc::window(&app.core.wm, win).ok_or("no such window")?;
-    if !crate::pages::is_app_window(w) || crate::pages::is_page_window(w) || w.workspace == 0 && !w.hidden {
+    if !can(w) {
         return Err("not an app".into());
     }
     let on = on.unwrap_or(!has(app, win));
@@ -600,7 +641,7 @@ fn finish_drag(app: &mut App, d: Drag) {
 
 /// For desktop_state / introspect: each PiP's app, monitor, place.
 pub fn state(app: &App) -> Json {
-    let s = app.ui.pip.saved.unwrap_or_default();
+    let s = load(app);
     let list: Vec<Json> = app
         .ui
         .pip
@@ -609,4 +650,23 @@ pub fn state(app: &App) -> Json {
         .map(|p| json!({ "address": crate::wmc::addr(p.win), "output": p.output, "shown": p.at.is_some(), "rect": p.at.map(|a| [a.0, a.1, a.2 as i32, a.3 as i32]) }))
         .collect();
     json!({ "corner": s.corner.name(), "width": s.width, "pips": list })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_keeps_old_format_and_base() {
+        let old: File = serde_json::from_str(r#"{"corner":"top-left","width":500}"#).unwrap();
+        assert_eq!(old.at, Saved { corner: Corner::TopLeft, width: 500 });
+        assert!(old.base.is_none());
+        let def = Saved::configured(&Default::default());
+        assert_eq!(def, Saved { corner: Corner::BottomRight, width: 480 });
+        let new = File { at: old.at, base: Some(def) };
+        let back: File = serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
+        assert_eq!((back.at, back.base), (old.at, Some(def)));
+        let odd = crate::config::DesktopCfg { pip_corner: "middle".into(), pip_width: 10, ..Default::default() };
+        assert_eq!(Saved::configured(&odd), Saved { corner: Corner::BottomRight, width: MIN_W });
+    }
 }

@@ -231,6 +231,11 @@ pub struct DesktopCfg {
     /// Terminal luneo opens for shells and terminal apps (binary name, e.g. `kitty`); empty: the
     /// first one installed (B-121, Setup → Default apps).
     pub terminal: String,
+    /// Where a picture-in-picture starts (Super+P): top-left, top-right, bottom-left or
+    /// bottom-right. A drag moves it and luneo remembers that place until this changes.
+    pub pip_corner: String,
+    /// Width of a picture-in-picture in px (logical) until a drag or the wheel sizes it.
+    pub pip_width: u32,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -561,6 +566,8 @@ impl Default for DesktopCfg {
             zoom_step: 1.0,
             app_scopes: true,
             terminal: String::new(),
+            pip_corner: "bottom-right".into(),
+            pip_width: 480,
         }
     }
 }
@@ -2127,6 +2134,7 @@ mod tests {
         ("corners.top_left", false, "off | panel | a panel mode"),
         ("corners.top_right", false, "off | panel | a panel mode"),
         ("desktop.lid_docked", false, "a lid policy name"),
+        ("desktop.pip_corner", false, "a corner name"),
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
         ("dictation.endpoint", false, "where audio goes (sensitive in ai::mcp)"),
         ("dictation.language", false, "a language code"),

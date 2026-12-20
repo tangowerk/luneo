@@ -106,6 +106,10 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     crate::spawn::set_terminal(&cfg.desktop.terminal);
     let old = std::mem::replace(&mut app.core.config, cfg);
     crate::wmc::config_changed(app);
+    let (a, b) = (&old.desktop, &app.core.config.desktop);
+    if (&a.pip_corner, a.pip_width) != (&b.pip_corner, b.pip_width) {
+        crate::pip::forget(app);
+    }
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
     }
