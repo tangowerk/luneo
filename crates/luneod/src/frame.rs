@@ -85,6 +85,9 @@ pub struct State {
     bottoms: HashMap<String, f32>,
     /// The app entry under the pointer per output (its close control shows).
     hover: HashMap<String, u32>,
+    /// While an agent waits for the user its dots blink (KC): the timer and the phase.
+    blink: Option<RegistrationToken>,
+    blink_off: bool,
 }
 
 /// What a click on the frame means.
@@ -134,6 +137,8 @@ struct AppView {
     needs: bool,
     /// The coding agent in it: busy, idle or waiting for the user (a dot on its tile).
     agent: Option<Dot>,
+    /// A waiting agent's dot in its dark blink phase.
+    dim: bool,
     /// The pointer is over its entry: the close control shows.
     hover: bool,
     /// The browser app this monitor shows in front: its controls hang under its entry.
@@ -207,6 +212,8 @@ struct TopView {
     music: Option<MusicView>,
     /// Agent sessions, waiting ones first.
     agents: Vec<Dot>,
+    /// Waiting dots in their dark blink phase.
+    dim: bool,
     small: bool,
 }
 
@@ -299,6 +306,8 @@ pub fn redraw(app: &mut App, role: &Role) {
 }
 
 fn refresh(app: &mut App) {
+    let waiting = app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou);
+    sync_blink(app, waiting);
     for r in app.roles() {
         if matches!(r, Role::FrameList(_)) {
             draw(app, &r);
@@ -550,7 +559,8 @@ fn top_view(app: &App, output: &str) -> TopView {
         })
         .collect();
     agents.sort_by_key(|d| *d as u8);
-    TopView { time, date, chips, music, agents, small }
+    let dim = app.ui.frame.blink_off && agents.contains(&Dot::Waits);
+    TopView { time, date, chips, music, agents, dim, small }
 }
 
 /// `s` cut to `n` characters with an ellipsis.
@@ -764,7 +774,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let notes = n.notes.iter().map(|n| (n.id, n.text.lines().next().unwrap_or_default().to_string())).collect();
         let list = n.list.map(|l| (l.title, l.items));
         let web = web.clone().filter(|v| v.win == w.id);
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, hover: hover == Some(w.id), web, notes, list });
+        let dim = agent == Some(Dot::Waits) && app.ui.frame.blink_off;
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), web, notes, list });
     }
     out
 }
@@ -909,20 +920,49 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
 }
 
+/// An agent's dot colour (KC 2026-12-20): green idle / ready / finished, red working, red blinking
+/// when it asks the user (`dim`: the blink's dark phase).
+fn dot_colour(t: &Theme, d: Dot, dim: bool) -> Rgba {
+    match d {
+        Dot::Waits if dim => mix(t.warn, 0.25),
+        Dot::Waits | Dot::Works => t.warn,
+        Dot::Done => t.ok,
+        Dot::Other => t.faint,
+    }
+}
+
+/// Blinks the waiting agents' dots while one waits; stops when none does.
+fn sync_blink(app: &mut App, waiting: bool) {
+    if !waiting {
+        if let Some(tk) = app.ui.frame.blink.take() {
+            app.handle().remove(tk);
+        }
+        app.ui.frame.blink_off = false;
+        return;
+    }
+    if app.ui.frame.blink.is_some() {
+        return;
+    }
+    const HALF: Duration = Duration::from_millis(600);
+    app.ui.frame.blink = app
+        .handle()
+        .insert_source(Timer::from_duration(HALF), |_, _, app: &mut App| {
+            app.ui.frame.blink_off = !app.ui.frame.blink_off;
+            touch(app);
+            TimeoutAction::ToDuration(HALF)
+        })
+        .ok();
+}
+
 /// The agent sessions: one dot each (waiting ones first) and how many; a click opens the Agents app.
 fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, x0: f32, y: f32, w: f32, hits: &mut Hits) {
     let cy = y + DOTS_H / 2.0;
     let shown = if v.small { v.agents.len().min(5) } else { v.agents.len().min(9) };
     let (d, gap) = (8.0, 6.0);
     for (i, dot) in v.agents.iter().take(shown).enumerate() {
-        let col = match dot {
-            Dot::Waits => t.warn,
-            Dot::Works => t.ok,
-            Dot::Done => t.text,
-            Dot::Other => t.faint,
-        };
+        let col = dot_colour(t, *dot, v.dim);
         let dx = x0 + i as f32 * (d + gap);
-        if *dot == Dot::Waits {
+        if *dot == Dot::Waits && !v.dim {
             c.rrect(dx - 3.0, cy - d / 2.0 - 3.0, d + 6.0, d + 6.0, (d + 6.0) / 2.0, mix(t.warn, 0.25));
         }
         c.rrect(dx, cy - d / 2.0, d, d, d / 2.0, col);
@@ -975,14 +1015,10 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             let tx = x0 + 8.0;
             let ty = y + (ROW_H - TILE) / 2.0;
             tile(app, c, t, tx, ty, TILE, a.icon.as_deref(), &a.name);
-            // A coding agent's state: a small dot on the tile's corner (green busy, amber waits,
-            // grey idle), ringed in the column's colour.
+            // A coding agent's state: a small dot on the tile's corner, ringed in the column's
+            // colour (KC: green idle, red busy, red blinking = it asks the user).
             if let Some(d) = a.agent {
-                let col = match d {
-                    Dot::Waits => t.warn,
-                    Dot::Works => t.ok,
-                    _ => t.faint,
-                };
+                let col = dot_colour(t, d, a.dim);
                 let (dx, dy, r) = (tx + TILE - 4.0, ty + TILE - 4.0, 4.5);
                 let ring = if matches!(a.seen, Seen::Here | Seen::Focused) { t.surface_hi } else { t.surface };
                 c.rrect(dx - r - 2.0, dy - r - 2.0, 2.0 * r + 4.0, 2.0 * r + 4.0, r + 2.0, ring);
