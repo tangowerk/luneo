@@ -73,6 +73,8 @@ pub struct State {
     scroll: HashMap<String, f32>,
     /// Height the unfolded notes add to each output's list (scroll range).
     extra: HashMap<String, f32>,
+    /// The coding agent running in each terminal window, looked up at most every few seconds.
+    agent_in: HashMap<u32, (std::time::Instant, Option<crate::agents::Agent>)>,
 }
 
 /// What a click on the frame means.
@@ -483,7 +485,23 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
     // A coding agent's terminal wears the agent's mark (B-189; drawn by luneo, see agent_mark).
     let addr = crate::wmc::addr(w.id);
-    let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())).map(|s| s.agent);
+    let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())).map(|s| s.agent).or_else(|| {
+        // Agents luneo doesn't follow yet: the program running in the terminal.
+        if !TERMINALS.contains(&w.app_id.to_lowercase().as_str()) || w.pid <= 0 {
+            return None;
+        }
+        let now = std::time::Instant::now();
+        match app.ui.frame.agent_in.get(&w.id) {
+            Some((at, a)) if now.duration_since(*at) < std::time::Duration::from_secs(3) => *a,
+            _ => {
+                let a = crate::agents::in_terminal(w.pid as i64);
+                let alive: Vec<u32> = app.core.wm.windows.iter().map(|x| x.id).collect();
+                app.ui.frame.agent_in.retain(|id, _| alive.contains(id));
+                app.ui.frame.agent_in.insert(w.id, (now, a));
+                a
+            }
+        }
+    });
     let icon = agent.map(|a| format!("agent:{}", a.command())).or(icon);
     let terminal = TERMINALS.contains(&w.app_id.to_lowercase().as_str());
     if terminal && let (Some(dir), _) = crate::appinfo::folder::of(app, w) {
@@ -628,7 +646,10 @@ fn mono_colour(name: &str) -> Rgba {
 pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
     let r = (size * 0.27).round();
     if let Some(a) = icon.and_then(|i| i.strip_prefix("agent:")).and_then(crate::agents::Agent::parse) {
-        agent_mark(c, t, x, y, size, r, a);
+        // The icon the agent installed on the system, else luneo's own mark.
+        if !a.icon_names().iter().any(|n| c.image(x, y, size, size, r, app.images.glyph(n))) {
+            agent_mark(c, t, x, y, size, r, a);
+        }
         return;
     }
     if let Some(i) = icon

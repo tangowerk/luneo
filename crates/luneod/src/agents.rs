@@ -90,6 +90,17 @@ impl Agent {
         Agent::ALL.into_iter().find(|a| a.command() == s || a.label().to_ascii_lowercase() == s)
     }
 
+    /// Icon names the agent's own package may install (icon theme or /usr/share/pixmaps): luneo shows
+    /// the agent's own icon when it brought one, else its own mark (frame::agent_mark).
+    pub fn icon_names(self) -> &'static [&'static str] {
+        match self {
+            Agent::Claude => &["claude-code", "claude"],
+            Agent::Opencode => &["opencode"],
+            Agent::Agy => &["antigravity-cli", "antigravity"],
+            Agent::Codex => &["codex", "openai-codex"],
+        }
+    }
+
     /// Its program, if installed (PATH or ~/.local/bin).
     pub fn program(self) -> Option<PathBuf> {
         let p = crate::ai::claude::find_command(self.command());
@@ -354,6 +365,36 @@ fn proc_start(pid: i64) -> Option<String> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &s[s.rfind(')')? + 1..];
     rest.split_whitespace().nth(19).map(str::to_string)
+}
+
+/// The coding agent running below `pid` (a terminal), by program name; a breadth-first walk of
+/// its child processes, a few levels and processes deep.
+pub fn in_terminal(pid: i64) -> Option<Agent> {
+    let mut queue = vec![(pid, 0u8)];
+    let mut seen = 0;
+    while let Some((p, depth)) = queue.pop() {
+        seen += 1;
+        if seen > 64 {
+            break;
+        }
+        if p != pid {
+            let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+            let exe = std::fs::read_link(format!("/proc/{p}/exe")).ok();
+            let exe_name = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if let Some(a) = Agent::ALL.into_iter().find(|a| comm.trim() == a.command() || exe_name == a.command()) {
+                return Some(a);
+            }
+        }
+        if depth >= 4 {
+            continue;
+        }
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{p}/task")) else { continue };
+        for t in tasks.flatten() {
+            let kids = std::fs::read_to_string(t.path().join("children")).unwrap_or_default();
+            queue.extend(kids.split_whitespace().filter_map(|k| k.parse().ok()).map(|k| (k, depth + 1)));
+        }
+    }
+    None
 }
 
 fn ppid(pid: i64) -> Option<i64> {
