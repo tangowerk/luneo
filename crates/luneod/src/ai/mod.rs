@@ -57,6 +57,9 @@ const CANNOT: &str = "cannot_do";
 
 #[derive(Default)]
 pub struct Ai {
+    /// When the palette's last turn ended (panel:ai_wait tells a request that finished before
+    /// the wait from none at all, Take 9 #51).
+    pub turn_done: Option<std::time::Instant>,
     /// A screenshot waiting for the next question: PNG, recognised text for providers
     /// without vision, size.
     pub attachment: Option<(Vec<u8>, Option<String>, (u32, u32))>,
@@ -1352,6 +1355,7 @@ fn after_calls(app: &mut App, p: Calls) {
 /// Ends the current turn.
 fn finish(app: &mut App, error: Option<String>) {
     input_done(app);
+    app.core.ai.turn_done = Some(std::time::Instant::now());
     let Some(s) = app.core.ai.session.as_mut() else { return };
     s.busy = None;
     let id = s.id;

@@ -1805,6 +1805,8 @@ struct ItemParams {
     dismissable: bool,
     /// How long its toast stays on screen in ms (500–60000; default the user's panel.toast_ms).
     toast_ms: Option<u32>,
+    /// The monitor for its toast (default: the one the user works on).
+    output: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -1898,6 +1900,8 @@ struct NotifySendParams {
     urgency: Option<String>,
     /// Remove after this many ms (default: stays until dismissed).
     timeout_ms: Option<u32>,
+    /// The monitor for its toast (default: the one the user works on).
+    output: Option<String>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -3207,8 +3211,22 @@ fn panel_snapshot(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect: format!("{} file(s) in {}", files.len(), p.dir), inverse: None, key: None, state: json!({ "files": files }) })
 }
 
+/// A toast's monitor asked by an agent: it must exist.
+fn toast_output(app: &mut App, output: Option<&str>, dry: bool) -> Result<(), Error> {
+    let Some(o) = output.map(str::trim).filter(|o| !o.is_empty()) else { return Ok(()) };
+    if !app.core.wm.workspaces.iter().any(|w| w.output == o) {
+        return Err(Error::new(code::INVALID_PARAMS, format!("no monitor {o:?}")));
+    }
+    if !dry {
+        app.ui.toast_to = Some(o.to_string());
+    }
+    Ok(())
+}
+
 fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ItemParams = params(p)?;
+    toast_output(app, p.output.as_deref(), dry)?;
+    let urgent = p.urgency == items::Urgency::Urgent;
     if p.source.trim().is_empty() || p.title.trim().is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "source and title must not be empty"));
     }
@@ -3244,6 +3262,8 @@ fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
                 effect.push_str(&format!(" (toast on {o} for {:.1} s)", ms as f64 / 1000.0));
             }
             None if crate::card::is_open(app) => effect.push_str(" (no toast: the panel is open, the item is in its list)"),
+            None if !urgent && app.core.config.notify.dnd => effect.push_str(" (no toast: do not disturb is on; urgency urgent shows anyway)"),
+            None if !urgent && crate::games::quiet(app) => effect.push_str(" (no toast: game mode keeps it quiet)"),
             None => effect.push_str(" (no toast: an unchanged item or a quieter replacement)"),
         }
     }
@@ -3431,6 +3451,7 @@ fn notify_mute(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
 fn notify_send(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NotifySendParams = params(p)?;
     notify_on(app)?;
+    toast_output(app, p.output.as_deref(), dry)?;
     if p.summary.trim().is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "summary must not be empty"));
     }

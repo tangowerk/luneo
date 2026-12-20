@@ -64,6 +64,8 @@ pub struct Ui {
     /// Selected feed row (index into the sorted items) while the card's selection is there.
     pub sel: Option<usize>,
     toasts: Vec<Toast>,
+    /// The monitor an agent asked the next toast for (panel:item_add / notify:send `output`).
+    pub toast_to: Option<String>,
     toast_timer: Option<RegistrationToken>,
     toast_phase: Phase,
     toast_anim: Option<RegistrationToken>,
@@ -313,7 +315,9 @@ fn sync_toasts(app: &mut App) {
     }
     // Stay on the output the toast is on while visible; new stacks go to the focused one.
     let shown = matches!(app.ui.toast_phase, Phase::Shown | Phase::Entering(_));
-    let output = if shown && app.has_surface(&Role::Toast) {
+    let output = if let Some(o) = app.ui.toast_to.take() {
+        Some(o)
+    } else if shown && app.has_surface(&Role::Toast) {
         app.surface_output(&Role::Toast).map(String::from).or(app.output.clone())
     } else {
         app.output.clone()

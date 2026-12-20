@@ -150,12 +150,28 @@ impl Want {
         {
             return false;
         }
-        let class = self.class.as_ref().map(|w| c.class.eq_ignore_ascii_case(w));
+        let class = self.class.as_ref().map(|w| same_app(w, &c.class));
         let pid = self.pid.map(|p| c.pid > 0 && descends(c.pid as u32, p));
         match (self.either, class, pid) {
             (true, Some(a), Some(b)) => a || b,
             (_, a, b) => a.unwrap_or(true) && b.unwrap_or(true),
         }
+    }
+}
+
+/// Whether window class `got` belongs to the app whose class is `want`: the same class, or a
+/// Chromium browser's app and extension windows (`chrome-<id>-Default`, `crx_<id>`: luneo's browser
+/// apps; Take 9 #62: app:launch google-chrome missed its window, the launcher had handed the request
+/// to the running browser).
+fn same_app(want: &str, got: &str) -> bool {
+    if got.eq_ignore_ascii_case(want) {
+        return true;
+    }
+    let w = want.to_ascii_lowercase();
+    let chromium = ["google-chrome", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"];
+    chromium.iter().any(|b| w.starts_with(b)) && {
+        let g = got.to_ascii_lowercase();
+        g.starts_with("chrome-") || g.starts_with("crx_") || g.starts_with("brave-") || g.starts_with("msedge-")
     }
 }
 
@@ -713,6 +729,15 @@ fn app_scope_running(unit_id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_app_windows_count_for_the_browser() {
+        assert!(same_app("google-chrome", "Google-chrome"));
+        assert!(same_app("google-chrome", "chrome-abcdefghijklmnop-Default"));
+        assert!(same_app("chromium", "crx_abcdefghijklmnop"));
+        assert!(!same_app("kitty", "chrome-abcdefghijklmnop-Default"));
+        assert!(!same_app("google-chrome", "kitty"));
+    }
 
     #[test]
     fn own_process_descends_from_itself_and_its_parent() {

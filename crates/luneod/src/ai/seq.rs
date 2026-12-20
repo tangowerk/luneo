@@ -25,7 +25,7 @@ pub type Hook = Box<dyn FnOnce(&mut App, Result<Json, Error>)>;
 pub fn tool() -> Json {
     json!({
         "name": TOOL,
-        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms just waits. Any step may take screenshot: true (a picture of the monitor ~0.4 s after it, `output` to pick one) whether or not its op has that field. Input steps wait for the user's input pause (wait_idle) unless the sequence or the step says wait_idle: false. A step with \"as\": \"name\" keeps the first window address its result names (app:exec, window:wait, window:find …); later steps use it as \"$name\" in any string parameter (e.g. \"window\": \"$term\"). Stops at the first failing step. Returns every step's whole result (each capped at 80 lines, the last step complete) and the images of the last step that returned some. At most 60 steps, pause_ms ≤ 15000.",
+        "description": "Run several tool calls one after another inside luneo, with pauses, without a model round trip between them (smooth demos and flows: move, click, type, zoom, wait). steps: [{\"do\": \"group:op\" (e.g. \"mouse:move\", \"keyboard:type\", \"desktop:zoom\", \"panel:show\") plus that op's parameters, \"pause_ms\": wait after it}]; a step with only pause_ms (no do) just waits. Any step may take screenshot: true (a picture of the monitor ~0.4 s after it, after its glide when it has duration_ms; `output` to pick one) whether or not its op has that field. Each step's line says how long it took. Input steps wait for the user's input pause (wait_idle) unless the sequence or the step says wait_idle: false. A step with \"as\": \"name\" keeps the first window address its result names (app:exec, window:wait, window:find …); later steps use it as \"$name\" in any string parameter (e.g. \"window\": \"$term\"). Stops at the first failing step. Returns every step's whole result (each capped at 80 lines, the last step complete) and the images of the last step that returned some. At most 60 steps, pause_ms ≤ 15000.",
         "inputSchema": { "type": "object", "properties": {
             "steps": { "type": "array", "items": { "type": "object", "properties": {
                 "do": { "type": "string", "description": "group:op, e.g. mouse:click" },
@@ -51,6 +51,8 @@ struct Run {
     lines: Vec<String>,
     images: Json,
     start: std::time::Instant,
+    /// When the running step began (its duration goes into its line, Take 9 #65).
+    step_at: std::time::Instant,
     /// Window addresses kept by steps with `as`: name → address.
     vars: HashMap<String, String>,
 }
@@ -72,6 +74,9 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some(Some(d)) if d == TOOL || d.starts_with("sequence:") => {
                 return finish_with(app, client, req, &format!("step {}: no sequence inside a sequence", i + 1), true);
             }
+            Some(Some(d)) if !d.contains(':') && ["pause", "pause_ms", "wait", "sleep", "delay"].contains(&d) => {
+                return finish_with(app, client, req, &format!("step {}: a pause step is {{\"pause_ms\": N}} without \"do\"", i + 1), true);
+            }
             Some(Some(_)) | None => {}
             Some(None) => return finish_with(app, client, req, &format!("step {}: do must be a string", i + 1), true),
         }
@@ -92,7 +97,7 @@ pub fn start(app: &mut App, client: u64, req: u64, args: Json) {
             Some((name, keys))
         })
         .collect();
-    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now(), vars: HashMap::new() };
+    let run = Run { client, wait_idle, params, req, agent, steps, next: 0, lines: Vec::new(), images: json!([]), start: std::time::Instant::now(), step_at: std::time::Instant::now(), vars: HashMap::new() };
     step(app, run);
 }
 
@@ -128,6 +133,7 @@ fn step(app: &mut App, mut run: Run) {
         return done(app, run, Some("cancelled by the client".into()));
     }
     let i = run.next;
+    run.step_at = std::time::Instant::now();
     let mut s = run.steps[i].clone();
     let pause = s.get("pause_ms").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, MAX_PAUSE_MS);
     let obj = s.as_object_mut().expect("checked in start");
@@ -157,8 +163,11 @@ fn step(app: &mut App, mut run: Run) {
     let internal = super::surface::resolve(&tool, args.clone(), super::surface::Profile::Full).map(|(t, _)| t).ok();
     let has = |k: &str| internal.as_ref().and_then(|t| run.params.get(t)).is_some_and(|p| p.contains(k));
     let mut shot = None;
+    // A gliding step (zoom, move with duration_ms) is photographed when it has arrived, not
+    // in mid-glide (Take 9 #68): the sequence takes that picture even when the op has its own.
+    let glide = args.get("duration_ms").and_then(Json::as_f64).unwrap_or(0.0).clamp(0.0, MAX_PAUSE_MS);
     if let Some(o) = args.as_object_mut() {
-        if !has("screenshot") && o.remove("screenshot").and_then(|v| v.as_bool()) == Some(true) {
+        if (!has("screenshot") || glide > 0.0) && o.remove("screenshot").and_then(|v| v.as_bool()) == Some(true) {
             let out = if has("output") { None } else { o.remove("output").and_then(|v| v.as_str().map(String::from)) };
             shot = Some(out);
         }
@@ -176,6 +185,7 @@ fn step(app: &mut App, mut run: Run) {
         Some(name) => format!("{what} as ${name}"),
         None => what,
     };
+    let shot = shot.map(|o| (o, glide));
     let slot = std::rc::Rc::new(std::cell::RefCell::new(Some((run, what.clone(), pause, shot))));
     let s2 = slot.clone();
     app.cap.agent.hooks.insert(
@@ -257,11 +267,16 @@ fn first_address(text: &str) -> Option<String> {
 const SETTLE_SHOT: Duration = Duration::from_millis(400);
 
 /// A step's screenshot, for ops that have no `screenshot` field of their own.
-fn then_shot(app: &mut App, run: Run, what: String, pause: f64, shot: Option<Option<String>>, r: Result<Json, Error>) {
+/// `shot`: the output (None: the active one) and the step's glide in ms (the picture waits for its
+/// end; that wait counts against the step's pause).
+fn then_shot(app: &mut App, run: Run, what: String, pause: f64, shot: Option<(Option<String>, f64)>, r: Result<Json, Error>) {
     let failed = !matches!(&r, Ok(v) if v["is_error"].as_bool() != Some(true));
-    let Some(out) = shot.filter(|_| !failed) else { return stepped(app, run, &what, pause, r) };
+    let Some((out, glide)) = shot.filter(|_| !failed) else { return stepped(app, run, &what, pause, r) };
     let Ok(mut v) = r else { unreachable!("checked above") };
-    crate::capture::control::later(app, SETTLE_SHOT, move |app| {
+    // The step's own time has passed already; the glide's rest plus a moment to settle.
+    let wait = Duration::from_secs_f64((glide / 1000.0 - run.step_at.elapsed().as_secs_f64()).max(0.0)) + SETTLE_SHOT;
+    let pause = (pause - wait.as_secs_f64() * 1000.0).max(0.0);
+    crate::capture::control::later(app, wait, move |app| {
         let args = match out {
             Some(o) => json!({ "target": "monitor", "output": o }),
             None => json!({ "target": "monitor" }),
@@ -318,7 +333,8 @@ fn stepped(app: &mut App, mut run: Run, what: &str, pause: f64, r: Result<Json, 
     let last = run.next == run.steps.len() || is_error;
     let all: Vec<&str> = text.lines().collect();
     let keep = if last { all.len() } else { all.len().min(STEP_LINES) };
-    let mut line = format!("{}. {what}{kept}: {}", i + 1, all.first().copied().unwrap_or(""));
+    let took = run.step_at.elapsed().as_secs_f64();
+    let mut line = format!("{}. {what}{kept} ({took:.1} s): {}", i + 1, all.first().copied().unwrap_or(""));
     for l in all.iter().take(keep).skip(1) {
         line.push_str("\n   ");
         line.push_str(l);

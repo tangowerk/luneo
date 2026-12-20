@@ -425,6 +425,9 @@ fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::In
             let ran = turns0.1 || palette_turns(app).0 != turns0.0;
             let head = if timed_out {
                 format!("still working after {secs:.0} s\n")
+            } else if !ran && let Some(ago) = app.core.ai.turn_done.map(|t| t.elapsed()).filter(|d| *d < Duration::from_secs(120)) {
+                // Asked and answered before this wait began (a pause in between).
+                format!("the last request had finished before the wait ({:.0} s ago): its answer is below\n", ago.as_secs_f64())
             } else if !ran {
                 // Nothing was asked: the panel was closed, or the text went somewhere else.
                 "no AI request ran while waiting (nothing reached the palette's AI; anything below is older)\n".to_string()
