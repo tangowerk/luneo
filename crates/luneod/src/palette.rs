@@ -269,9 +269,10 @@ pub enum Preview {
     Text(String),
     /// Emoji large, with its name and keywords.
     Emoji(String, String, String),
-    /// An agent session (B-189): its test monitor's live picture (image key, w, h) with a
-    /// caption above the text.
-    Session(String, Option<(u64, u32, u32)>, String),
+    /// An agent session (B-189): its test monitor's picture (image key, w, h) with a caption above
+    /// the text. With a monitor name luneo-wm draws the picture live (key unused, w × h the
+    /// monitor's size; PiP step 3).
+    Session(String, Option<(u64, u32, u32)>, String, Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -392,6 +393,9 @@ pub struct Palette {
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
     pub rows: Cell<usize>,
+    /// The live picture the painted preview wants (set while painting): test monitor and its
+    /// rectangle (surface-local logical px).
+    pub live_pic: std::cell::RefCell<Option<(String, [f32; 4])>>,
     /// The mode was entered from inside the card (F1, a menu entry): Esc returns to the search.
     back: bool,
     /// Keys mode opened with F1 from this view: its keys come first, Esc goes back to it.
@@ -467,6 +471,7 @@ impl Palette {
             still: false,
             left_sel: 0,
             rows: Cell::new(ROWS),
+            live_pic: Default::default(),
             back: false,
             help_from: None,
             base: Vec::new(),
@@ -1986,9 +1991,14 @@ fn agent_app_entries(app: &App) -> Vec<Entry> {
             Phase::Other => "\u{f0a7a}",
         });
         e.group = format!("Running · {}", list.len());
-        let pic = mon.as_deref().and_then(|m| crate::agents::thumb::image(app, m));
+        let live = mon.as_deref().and_then(|m| crate::agents::thumb::live_size(app, m));
+        let pic = match live {
+            Some((w, h)) => Some((0, w, h)),
+            None => mon.as_deref().and_then(|m| crate::agents::thumb::image(app, m)),
+        };
+        let live = live.and(mon.clone());
         let cap = format!("{} · live · tab: watch it", mon.unwrap_or_default());
-        e.preview = Some((Preview::Session(lines.join("\n"), pic, cap), Vec::new()));
+        e.preview = Some((Preview::Session(lines.join("\n"), pic, cap, live), Vec::new()));
         e.order = i as i64;
         v.push(e);
     }
@@ -5328,12 +5338,18 @@ pub fn paint_main(
         }
         cy += ROW_H;
     }
+    let mut live = None;
     if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
-            paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
+            let rect = Cell::new(None);
+            paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0, &rect);
+            if let (Preview::Session(_, _, _, Some(mon)), Some(r)) = (pv, rect.get()) {
+                live = Some((mon.clone(), r));
+            }
         }
     }
+    *p.live_pic.borrow_mut() = live;
 }
 
 /// Footer of the card for the palette state: (hint, note, count).
@@ -5422,9 +5438,10 @@ const PICK_LIST_W: f32 = 250.0;
 /// Clipboard entries are text: a wider list.
 const CLIP_LIST_W: f32 = 330.0;
 
-/// Picker preview: the background (cover, 16:10) with the theme's colours below.
+/// Picker preview: the background (cover, 16:10) with the theme's colours below. `live`: where a
+/// live picture goes (set for a session's live picture).
 #[allow(clippy::too_many_arguments)]
-fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rgba], x: f32, y: f32, w: f32, h: f32) {
+fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rgba], x: f32, y: f32, w: f32, h: f32, live: &Cell<Option<[f32; 4]>>) {
     let m = 14.0;
     let (bx, bw) = (x + m * 0.5, w - m * 1.5);
     let by = y + m * 0.5;
@@ -5453,7 +5470,7 @@ fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rg
             }
             return;
         }
-        Preview::Session(text, pic, caption) => {
+        Preview::Session(text, pic, caption, mon) => {
             let bh = h - m;
             c.rrect(bx, by, bw, bh, r, t.surface_2);
             let mut ty = by;
@@ -5462,12 +5479,19 @@ fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rg
                 let ih = (iw * ph.max(1) as f32 / pw.max(1) as f32).min(bh * 0.55);
                 let iw = ih * pw.max(1) as f32 / ph.max(1) as f32;
                 c.rrect(bx + 11.0, by + 11.0, iw + 2.0, ih + 2.0, 4.0, t.line);
-                c.image(bx + 12.0, by + 12.0, iw, ih, 3.0, k);
+                if mon.is_some() {
+                    // luneo-wm draws the picture over this (whole px: its rectangle is integral).
+                    let (ix, iy) = ((bx + 12.0).round(), (by + 12.0).round());
+                    c.rect(ix, iy, iw.round(), ih.round(), luneo_render::Rgba(0, 0, 0, 255));
+                    live.set(Some([ix, iy, iw.round(), ih.round()]));
+                } else {
+                    c.image(bx + 12.0, by + 12.0, iw, ih, 3.0, k);
+                }
                 let lf = ui_font(t, t.fs_small, false);
                 c.text(bx + 12.0, by + 12.0 + ih + 14.0, caption, lf, t.muted);
                 ty = by + ih + 34.0;
             }
-            paint_preview(c, t, &Preview::Text(text.clone()), sw, x, ty - y + y, w, h - (ty - by));
+            paint_preview(c, t, &Preview::Text(text.clone()), sw, x, ty - y + y, w, h - (ty - by), live);
             return;
         }
         Preview::Contain(k) => {

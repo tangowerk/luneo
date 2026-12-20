@@ -70,8 +70,8 @@ const WS_SHOWN: u32 = 2;
 const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
-/// the stage: B-199, v31 live views: PiP, v32 window live views).
-pub const VERSION: u32 = 32;
+/// the stage: B-199, v31 live views: PiP, v32 window live views, v33 live views in luneod's windows).
+pub const VERSION: u32 = 33;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {

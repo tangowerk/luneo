@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="32">
+  <interface name="luneo_wm_v1" version="33">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -939,8 +939,13 @@
         of surface, scaled to fit whole and centred, right below the surface's own content: the
         client leaves that part of its buffer clear and may draw over it. Nothing is copied: the
         picture is the source's own buffers, drawn anew whenever they change. Nothing is shown
-        until set_rect gives a size, and nothing while surface is not a mapped layer surface or the
-        output is unknown. Only luneod may ask; other clients' views stay empty.
+        until set_rect gives a size, and nothing while surface is not mapped or the output is
+        unknown. Only luneod may ask; other clients' views stay empty.
+
+        Since v33 surface may also be the main surface of one of luneod's xdg toplevels: there the
+        picture lies in front of the window's content (the client paints a placeholder under it),
+        without the window's rounded corners or focus tones, and not while the window grows or
+        shrinks in an animation.
       </description>
       <arg name="id" type="new_id" interface="luneo_live_view_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>

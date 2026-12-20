@@ -446,6 +446,9 @@ pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec
     let window = w.window.clone();
     let loc = wm.space.element_location(&window).unwrap_or_default() - window.geometry().loc - out_geo.loc;
     let at = loc.to_physical_precise_round(os);
+    if !wm.live.is_empty() {
+        out.extend(crate::live::window_front(wm, renderer, &window, at, os));
+    }
     out.extend(
         window
             .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, UScale::from(os), 1.0)
@@ -575,6 +578,10 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         });
         if let Some((id, frame, alpha)) = frame {
             out.extend(R::focus_frame(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
+        }
+        // A live picture (live.rs) in front of one of luneod's windows (not while it grows).
+        if k == 1.0 && !wm.live.is_empty() {
+            out.extend(crate::live::window_front(wm, renderer, window, at, os));
         }
         let elems = crate::look::window_elements(wm, renderer, window, at, os);
         let geo = window.geometry();

@@ -735,7 +735,10 @@ pub fn refresh(app: &mut App) -> bool {
 /// Paints the hosting luneo app (inside `pages::with`) once its toplevel is configured.
 pub fn paint_page(app: &mut App) -> bool {
     let host = crate::pages::host(app);
-    app.surface_logical(&host).is_some_and(|(w, h)| w > 0 && h > 0) && is_open(app) && paint_now(app, 1.0)
+    let drew = app.surface_logical(&host).is_some_and(|(w, h)| w > 0 && h > 0) && is_open(app) && paint_now(app, 1.0);
+    // The Agents app's live picture goes where the preview painted its place.
+    crate::agents::thumb::live_sync(app);
+    drew
 }
 
 /// Paints card and catcher at `v`. Returns whether the card drew.

@@ -1,9 +1,9 @@
 //! Live views (luneo_live_view_v1; SPEC 2026-12-20 "Picture-in-picture"): luneod asks for the
 //! live picture of a test monitor (v31) or of a window (v32) in a rectangle of one of its layer
-//! surfaces, and luneo-wm draws the source's own surfaces there, scaled to fit whole and centred,
-//! right below the layer surface's content (the client leaves that part clear and may draw over
-//! it). No copy: the source's buffers are sampled as they are, each time they change, at the GPU's
-//! cost of one scaled quad per surface.
+//! surfaces or (v33) of its own windows, and luneo-wm draws the source's own surfaces there,
+//! scaled to fit whole and centred: right below a layer surface's content (the client leaves that
+//! part clear and may draw over it), in front of a window's. No copy: the source's buffers are
+//! sampled as they are, each time they change, at the GPU's cost of one scaled quad per surface.
 //!
 //! A window's picture has the window look (rounded corners as `[look] rounding`, a shadow) and
 //! keeps a window the stage hides awake: no `suspended`, frame callbacks from the output showing
@@ -245,6 +245,19 @@ fn window<R: Gfx>(wm: &mut Wm, renderer: &mut R, i: usize, id: u32, dst: (f64, f
         out.extend(R::shadow(wm, renderer, SHADOW_ID | n, frame.to_i32_round(), 1.0).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
     }
     out
+}
+
+/// The live pictures in a window of luneod's (an xdg toplevel: the Agents app, a test monitor's
+/// mirror) whose surface tree starts at `at` (physical, output-relative), front to back. Unlike a
+/// layer surface's they lie in front of the window's content (the client paints a placeholder
+/// there; it need not leave a hole): rounding and focus tones don't reach them.
+pub fn window_front<R: Gfx>(wm: &mut Wm, renderer: &mut R, window: &smithay::desktop::Window, at: Point<i32, Physical>, os: f64) -> Vec<MapElement<R>> {
+    use smithay::wayland::seat::WaylandFocus;
+    let Some(surface) = window.wl_surface().map(|s| s.into_owned()) else { return Vec::new() };
+    if !wm.live.views.iter().any(|v| v.surface == surface) {
+        return Vec::new();
+    }
+    elements(wm, renderer, &surface, at, os)
 }
 
 fn removed(wm: &mut Wm, n: u32) {

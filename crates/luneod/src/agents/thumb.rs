@@ -6,6 +6,10 @@
 //! start page is closed or the monitors are still. The renderer keys images by their drawn size:
 //! the start page draws [`PX`], the Agents app larger; every size asked for is served from the
 //! newest frame ([`serve`], Take 10 #78: the Agents app's picture stayed grey).
+//!
+//! On luneo-wm (PiP step 3) nothing streams: the Agents app's preview asks for a live view of the
+//! selected session's test monitor in front of its window ([`live_sync`] after each paint), drawn
+//! by luneo-wm at the monitor's own rate without a copy. The streams remain the fallback.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -39,6 +43,63 @@ struct Thumb {
 #[derive(Default)]
 pub struct State {
     list: Vec<Thumb>,
+    /// The Agents app's live picture: its test monitor, the view and the rectangle it has.
+    live: Option<Live>,
+}
+
+struct Live {
+    mon: String,
+    surface: wayland_client::protocol::wl_surface::WlSurface,
+    obj: crate::wmc::proto::luneo_live_view_v1::LuneoLiveViewV1,
+    rect: (i32, i32, u32, u32),
+}
+
+impl Drop for Live {
+    fn drop(&mut self) {
+        self.obj.destroy();
+    }
+}
+
+/// Whether luneo-wm draws the pictures (live views): no streams then.
+fn live_ok(app: &App) -> bool {
+    app.core.wm.wm.is_some()
+}
+
+/// The size of `mon` in px when the Agents app shows it live (luneo-wm draws it).
+pub fn live_size(app: &App, mon: &str) -> Option<(u32, u32)> {
+    if !live_ok(app) {
+        return None;
+    }
+    let o = crate::capture::testwm::out(app, mon)?;
+    Some(((o.w * o.scale).round().max(1.0) as u32, (o.h * o.scale).round().max(1.0) as u32))
+}
+
+/// After the Agents app painted (it hosts the card code): its live picture follows what the
+/// preview asked for (another session, another place, none).
+pub fn live_sync(app: &mut App) {
+    if crate::pages::hosting(app) != Some(crate::palette::Mode::Agents) {
+        return;
+    }
+    let want = app.ui.pal.open.as_deref().and_then(|p| p.live_pic.borrow().clone());
+    let surface = app.wl_surface(&crate::pages::host(app));
+    let (Some((mon, r)), Some(surface)) = (want, surface) else {
+        app.core.agents.thumbs.live = None;
+        return;
+    };
+    let rect = (r[0].round() as i32, r[1].round() as i32, r[2].round().max(1.0) as u32, r[3].round().max(1.0) as u32);
+    let same = app.core.agents.thumbs.live.as_ref().is_some_and(|l| l.mon == mon && l.surface == surface);
+    if !same {
+        app.core.agents.thumbs.live = None;
+        let Some(wm) = app.core.wm.wm.as_ref() else { return };
+        let obj = wm.get_live_view(&surface, mon.clone(), &app.qh(), crate::app::GlobalData);
+        app.core.agents.thumbs.live = Some(Live { mon, surface, obj, rect: (0, 0, 0, 0) });
+    }
+    if let Some(l) = app.core.agents.thumbs.live.as_mut()
+        && l.rect != rect
+    {
+        l.obj.set_rect(rect.0, rect.1, rect.2, rect.3);
+        l.rect = rect;
+    }
 }
 
 fn key_of(mon: &str) -> u64 {
@@ -50,7 +111,7 @@ fn key_of(mon: &str) -> u64 {
 
 /// The monitors that should stream now: every session's, while the start page or the Agents app is open.
 fn wanted(app: &App) -> Vec<String> {
-    if !crate::card::is_open(app) && !crate::pages::is_open(app, crate::palette::Mode::Agents) {
+    if live_ok(app) || (!crate::card::is_open(app) && !crate::pages::is_open(app, crate::palette::Mode::Agents)) {
         return Vec::new();
     }
     let mut v: Vec<String> = app.core.agents.list.iter().filter_map(|s| super::monitor(app, s)).collect();
@@ -62,6 +123,9 @@ fn wanted(app: &App) -> Vec<String> {
 /// Starts and stops streams after the start page or the Agents app opened or closed, or sessions and their monitors
 /// changed.
 pub fn sync(app: &mut App) {
+    if !crate::pages::is_open(app, crate::palette::Mode::Agents) {
+        app.core.agents.thumbs.live = None;
+    }
     let want = wanted(app);
     let gone: Vec<String> = app.core.agents.thumbs.list.iter().filter(|t| !want.contains(&t.mon)).map(|t| t.mon.clone()).collect();
     for m in gone {
@@ -234,7 +298,11 @@ pub fn image(app: &App, mon: &str) -> Option<(u64, u32, u32)> {
 
 /// For introspection: the streaming monitors and whether each has a picture.
 pub fn state(app: &App) -> serde_json::Value {
-    serde_json::json!(app.core.agents.thumbs.list.iter().map(|t| serde_json::json!({
-        "monitor": t.mon, "streaming": t.stream.is_some(), "picture": t.img.is_some(),
-    })).collect::<Vec<_>>())
+    let live = app.core.agents.thumbs.live.as_ref().map(|l| serde_json::json!({ "monitor": l.mon, "rect": [l.rect.0, l.rect.1, l.rect.2, l.rect.3] }));
+    serde_json::json!({
+        "streams": app.core.agents.thumbs.list.iter().map(|t| serde_json::json!({
+            "monitor": t.mon, "streaming": t.stream.is_some(), "picture": t.img.is_some(),
+        })).collect::<Vec<_>>(),
+        "live": live,
+    })
 }
