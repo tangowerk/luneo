@@ -137,8 +137,11 @@ pub struct State {
     pub ov: Ov,
     pub sel: Option<Target>,
     pub drag: Option<Drag>,
-    /// Snapshot key per window address (taken on open, dropped on close).
+    /// Snapshot key per window address (taken on open, dropped a minute after close: the start
+    /// page opened again soon shows the last pictures at once, Take 9 V5).
     snaps: HashMap<String, u64>,
+    /// Drops `snaps` a while after the close.
+    snaps_drop: Option<calloop::RegistrationToken>,
     /// Terminal identity per address (read on open and for new windows).
     idents: HashMap<String, Option<String>>,
     /// Windows still to snapshot: (address, stable id). One grab at a time keeps the peak low.
@@ -171,8 +174,14 @@ pub fn opened(app: &mut App) {
     st.sel = None;
     st.drag = None;
     st.queue.clear();
-    if !st.snaps.is_empty() {
-        st.snaps.clear();
+    // The last pictures stay until new ones replace them (windows that went drop theirs).
+    if let Some(t) = st.snaps_drop.take() {
+        app.handle().remove(t);
+    }
+    let live: std::collections::HashSet<String> = crate::capture::wmlayout::wm_clients(app).into_iter().map(|c| c.address).collect();
+    let n = app.ui.ov.snaps.len();
+    app.ui.ov.snaps.retain(|a, _| live.contains(a));
+    if app.ui.ov.snaps.len() != n {
         app.gc_raw_images();
     }
     refresh(app);
@@ -227,10 +236,26 @@ pub fn release(app: &mut App) {
     if st.open {
         return;
     }
-    st.snaps.clear();
     st.ov = Ov::default();
-    app.gc_raw_images();
+    if st.snaps.is_empty() || st.snaps_drop.is_some() {
+        return;
+    }
+    let t = calloop::timer::Timer::from_duration(SNAPS_KEPT);
+    app.ui.ov.snaps_drop = app
+        .handle()
+        .insert_source(t, |_, _, app: &mut App| {
+            app.ui.ov.snaps_drop = None;
+            if !app.ui.ov.open {
+                app.ui.ov.snaps.clear();
+                app.gc_raw_images();
+            }
+            calloop::timer::TimeoutAction::Drop
+        })
+        .ok();
 }
+
+/// How long the start page's pictures outlive its close.
+const SNAPS_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 
 fn next_grab(app: &mut App) {
     if app.ui.ov.grabbing || !app.ui.ov.open {

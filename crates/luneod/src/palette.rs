@@ -1351,6 +1351,16 @@ fn music_entries(app: &App) -> Vec<Entry> {
             e.tag = Some("playing");
             e
         }
+        // Another player (a browser tab, Spotify …) has a title, as the frame shows it: Enter
+        // plays or pauses it (Take 9: the app said "Nothing playing" next to a paused title).
+        None if let Some(v) = crate::media::view(app) => {
+            let what = if v.artist.is_empty() { v.title.clone() } else { format!("{} · {}", v.title, v.artist) };
+            let (title, tag) = if v.playing { ("Pause", "playing") } else { ("Play", "paused") };
+            let detail = format!("{tag} in {}: {what}", v.player);
+            let mut e = Entry::new(Kind::System, "music:other", title, detail, call("media.control", json!({ "cmd": "play-pause" })));
+            e.tag = Some(tag);
+            e
+        }
         None => {
             let mut e = Entry::new(Kind::System, "music:idle", "Nothing playing", "a result plays from there on", Run::None);
             e.tag = Some("");
