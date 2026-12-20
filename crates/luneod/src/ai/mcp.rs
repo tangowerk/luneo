@@ -328,6 +328,18 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
+    // A coding agent on this computer using its own test monitor (B-211, `[agents]
+    // test_monitor_free`): nothing reaches the person's monitors, and the PiP shows what it does.
+    if scope == Scope::TestMonitor
+        && app.core.config.agents.test_monitor_free
+        && let Some(found) = local_agent(app, client)
+    {
+        eprintln!("luneod: agent {agent} ({found}): test monitor granted without asking");
+        let pid = crate::ipc::peer_agent_pid(app, client);
+        app.cap.agent.grant(client, agent, scope, pid);
+        crate::capture::control::sync(app);
+        return granted_call(app, client, req, &p.tool, args);
+    }
     // Tests without a person at the keyboard (debug builds only).
     #[cfg(debug_assertions)]
     if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
@@ -348,6 +360,19 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         remember: false,
     };
     ask_external(app, Pending { effect, detail, kind }, agent, ask)
+}
+
+/// The coding agent behind a connection, when it is one luneo knows (by its process: Claude Code,
+/// opencode, agy, Codex) and runs as the user: its program name.
+fn local_agent(app: &App, client: u64) -> Option<String> {
+    let pid = crate::ipc::peer_agent_pid(app, client)?;
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::agents::Agent::ALL
+        .into_iter()
+        .find(|a| comm.trim() == a.command() || exe == a.command())
+        .map(|a| format!("{} pid {pid}", a.command()))
 }
 
 /// A connection without a grant gets the one the user remembered for its program in its folder

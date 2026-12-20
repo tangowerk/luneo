@@ -547,6 +547,10 @@ pub struct AgentsCfg {
     /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
     /// click or key did what it should; smaller than `image_px` by default).
     pub action_image_px: u32,
+    /// Coding agents found on this computer (Claude Code, opencode, agy, Codex, by their process)
+    /// may use their own test monitor without asking: create it, start and drive programs there,
+    /// nothing on the person's monitors (B-211). Anything more is still asked.
+    pub test_monitor_free: bool,
     /// How many test monitors agents may have at once (1–16).
     pub max_test_monitors: u32,
     /// Folder whose direct subfolders are the projects a new agent session can start in; `~/` allowed.
@@ -555,7 +559,7 @@ pub struct AgentsCfg {
 
 impl Default for AgentsCfg {
     fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, preview: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
+        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, preview: true, test_monitor_free: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
     }
 }
 
