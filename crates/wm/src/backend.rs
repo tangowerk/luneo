@@ -225,6 +225,7 @@ smithay::backend::renderer::element::render_elements! {
     ScaledGhost=RescaleRenderElement<crate::look::Clip<smithay::backend::renderer::element::texture::TextureRenderElement<<R as smithay::backend::renderer::RendererSuper>::TextureId>>>,
     Shadow=crate::shadow::Shadow<R>,
     Backdrop=crate::blur::Backdrop<R>,
+    Live=crate::live::LiveElement<R>,
 }
 
 /// Renders the output if anything changed, then lets the clients draw their next frame. During a
@@ -482,6 +483,11 @@ fn layer_elements<R: Gfx>(
             for layer in crate::layers::stack(&layers, which, &wm.mapped_layers).iter().rev() {
                 let Some(geo) = layers.layer_geometry(layer) else { continue };
                 let loc = geo.loc.to_physical_precise_round(os);
+                let live = if into == 0 && !wm.live.is_empty() {
+                    crate::live::elements(wm, renderer, layer.wl_surface(), loc, os)
+                } else {
+                    Vec::new()
+                };
                 let mut elems = || layer.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, loc, UScale::from(os), 1.0);
                 let v = match into {
                     0 => &mut top,
@@ -489,6 +495,8 @@ fn layer_elements<R: Gfx>(
                     _ => &mut background,
                 };
                 v.extend(elems().into_iter().map(MapElement::from));
+                // A live picture (live.rs) right below the layer's own content.
+                v.extend(live.into_iter().map(MapElement::Live));
                 if into == 0 && blur && crate::blur::LAYERS.contains(&layer.namespace()) {
                     wants.push((top.len(), elems()));
                 }

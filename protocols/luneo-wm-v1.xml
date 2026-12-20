@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="30">
+  <interface name="luneo_wm_v1" version="31">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -930,6 +930,36 @@
       </description>
       <arg name="window" type="uint"/>
       <arg name="parent" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+    <request name="get_live_view" since="31">
+      <description summary="a live picture of a test monitor under a layer surface (PiP)">
+        luneo-wm draws what output shows (a virtual output: its windows and layers) in a rectangle
+        of surface, scaled to fit whole and centred, right below the surface's own content: the
+        client leaves that part of its buffer clear and may draw over it. Nothing is copied: the
+        picture is the source's own buffers, drawn anew whenever they change. Nothing is shown
+        until set_rect gives a size, and nothing while surface is not a mapped layer surface or the
+        output is unknown. Only luneod may ask; other clients' views stay empty.
+      </description>
+      <arg name="id" type="new_id" interface="luneo_live_view_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="output" type="string"/>
+    </request>
+  </interface>
+  <interface name="luneo_live_view_v1" version="1">
+    <description summary="a live picture drawn by luneo-wm (luneo_wm_v1.get_live_view)"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="the picture goes away"/>
+    </request>
+
+    <request name="set_rect">
+      <description summary="where the picture goes in the surface (surface-local logical px)">
+        width or height 0: hidden. Applies at once, without a commit of the surface.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
     </request>

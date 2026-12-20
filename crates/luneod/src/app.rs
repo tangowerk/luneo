@@ -523,6 +523,11 @@ impl App {
         self.surfs.iter().position(|s| &s.role == role)
     }
 
+    /// The wl_surface of a role's surface (luneo-wm requests about it: live views).
+    pub fn wl_surface(&self, role: &Role) -> Option<wl_surface::WlSurface> {
+        self.idx(role).map(|i| self.surfs[i].shell.wl_surface().clone())
+    }
+
     pub fn has_surface(&self, role: &Role) -> bool {
         self.idx(role).is_some()
     }

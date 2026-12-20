@@ -39,6 +39,7 @@ mod constraints;
 mod keycap;
 mod layers;
 mod mirror;
+mod live;
 mod msg;
 mod msglayer;
 mod msgseats;

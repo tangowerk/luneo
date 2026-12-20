@@ -157,6 +157,8 @@ pub struct Wm {
     pub test_mods: u32,
     /// luneod's surfaces in the world (W3).
     pub world: crate::worldsurf::World,
+    /// Live pictures of test monitors under luneod's layer surfaces (live.rs, v31).
+    pub live: crate::live::Live,
     /// Screen capture sessions and toplevel handles (W7).
     pub capture: crate::capture::Capture,
 
@@ -308,6 +310,7 @@ impl Wm {
             held: None,
             test_mods: 0,
             world: Default::default(),
+            live: Default::default(),
             capture: Default::default(),
             compositor_state: CompositorState::new::<Wm>(&dh),
             xdg_shell_state: XdgShellState::new::<Wm>(&dh),
@@ -520,7 +523,7 @@ impl CompositorHandler for Wm {
         }
         // A window of a virtual output (A-13) repaints no real output (also its first commit, when
         // it just went there).
-        if !crate::vout::owns(self, &root) {
+        if !crate::vout::owns(self, &root) || crate::live::shows_root(self, &root) {
             self.schedule_redraw();
         }
     }
