@@ -152,10 +152,24 @@ pub struct VOuts {
     pool: Vec<PoolSeat>,
     /// Clients tagged with a test seat (state::insert_client): a seat is given to a new output
     /// only once none of them is left.
-    tagged: Vec<(u64, std::sync::Weak<crate::state::ClientState>)>,
+    tagged: Vec<Tagged>,
     /// Counts handouts (least recently used seat first).
     handouts: u64,
 }
+
+/// A client tagged with test seat `seat` (its process `pid`).
+struct Tagged {
+    seat: u64,
+    state: std::sync::Weak<crate::state::ClientState>,
+    client: smithay::reexports::wayland_server::backend::ClientId,
+    pid: i32,
+}
+
+/// A removed output's clients still connected this long after (they ignored the close and
+/// luneod's SIGTERM/SIGKILL of the programs it started, or left that process group) are
+/// disconnected: each held the output's test seat, so the pool ran dry over a day of test
+/// monitors and new ones got no input (funsuburbs 2026-12-20, B-211).
+const LINGER: Duration = Duration::from_secs(5);
 
 /// A test seat of the pool: id, seat, whether an output has it, when it was last handed out.
 struct PoolSeat {
@@ -193,16 +207,16 @@ impl VOuts {
     }
 
     /// A client tagged with test seat `id` connected.
-    pub fn tagged(&mut self, id: u64, client: &std::sync::Arc<crate::state::ClientState>) {
-        self.tagged.retain(|(_, w)| w.strong_count() > 0);
-        self.tagged.push((id, std::sync::Arc::downgrade(client)));
+    pub fn tagged(&mut self, id: u64, state: &std::sync::Arc<crate::state::ClientState>, client: smithay::reexports::wayland_server::backend::ClientId, pid: i32) {
+        self.tagged.retain(|t| t.state.strong_count() > 0);
+        self.tagged.push(Tagged { seat: id, state: std::sync::Arc::downgrade(state), client, pid });
     }
 
     /// A free test seat for an output of client `owner` (no output has it, no client tagged with
     /// it is left, not shown to another client that still lives), least recently used.
     fn take_seat(&mut self, owner: Option<&ClientId>, alive: impl Fn(&ClientId) -> bool) -> Option<(u64, Seat<Wm>)> {
-        self.tagged.retain(|(_, w)| w.strong_count() > 0);
-        let tagged: Vec<u64> = self.tagged.iter().map(|t| t.0).collect();
+        self.tagged.retain(|t| t.state.strong_count() > 0);
+        let tagged: Vec<u64> = self.tagged.iter().map(|t| t.seat).collect();
         let blocked = |p: &PoolSeat| p.shown_to.as_ref().is_some_and(|c| Some(c) != owner && alive(c));
         let pool: Vec<(u64, bool, u64)> = self.pool.iter().map(|p| (p.id, p.used || blocked(p), p.last)).collect();
         let id = pick_seat(&pool, &tagged)?;
@@ -510,6 +524,11 @@ fn drop_at(wm: &mut Wm, i: usize) {
         seat.remove_keyboard();
         seat.remove_pointer();
         wm.vouts.give_back(v.seat_id);
+        let (id, name) = (v.seat_id, v.output.name());
+        let _ = wm.handle.insert_source(Timer::from_duration(LINGER), move |_, _, wm: &mut Wm| {
+            disconnect_lingering(wm, id, &name);
+            TimeoutAction::Drop
+        });
     }
     // Disabled now, destroyed a little later: clients bound to it see it go first.
     if let Some(g) = v.global.take() {
@@ -520,6 +539,23 @@ fn drop_at(wm: &mut Wm, i: usize) {
             TimeoutAction::Drop
         });
     }
+}
+
+/// Disconnects the clients still tagged with test seat `id` once its output `name` is gone (and
+/// no output has the seat again: a tagged seat isn't handed out).
+fn disconnect_lingering(wm: &mut Wm, id: u64, name: &str) {
+    if wm.vouts.pool.iter().any(|p| p.id == id && p.used) {
+        return;
+    }
+    wm.vouts.tagged.retain(|t| t.state.strong_count() > 0);
+    let gone: Vec<(smithay::reexports::wayland_server::backend::ClientId, i32)> =
+        wm.vouts.tagged.iter().filter(|t| t.seat == id).map(|t| (t.client.clone(), t.pid)).collect();
+    for (client, pid) in gone {
+        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+        eprintln!("luneo-wm: virtual output {name} is gone: disconnecting its client of process {pid} ({}) that kept its test seat", comm.trim());
+        wm.dh.backend_handle().kill_client(client, smithay::reexports::wayland_server::backend::DisconnectReason::ConnectionClosed);
+    }
+    wm.vouts.tagged.retain(|t| t.seat != id);
 }
 
 /// A new toplevel's first commit (still in `wins`, not placed): when its process is claimed by a

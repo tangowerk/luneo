@@ -1387,7 +1387,7 @@ pub fn insert_client(wm: &mut Wm, stream: std::os::unix::net::UnixStream) {
             if let Some((id, name)) = crate::vout::claimed_by(wm, pid) {
                 eprintln!("luneo-wm: client of process {pid} sees only the test seat of {name}");
                 let _ = data.vout.set(id);
-                wm.vouts.tagged(id, &data);
+                wm.vouts.tagged(id, &data, client.id(), pid);
             }
         }
         Err(e) => eprintln!("luneo-wm: client refused: {e}"),
