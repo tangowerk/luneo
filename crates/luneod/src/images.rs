@@ -274,7 +274,7 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
     let mut next = rx.recv().ok();
     while let Some(job) = next {
         let (w, h) = (job.key.1, job.key.2);
-        let px = load(&mut themes, &job, w, h).map_err(|e| eprintln!("luneod: image: {e}")).ok();
+        let px = load(&mut themes, &job, w, h).map_err(|e| if !e.is_empty() { eprintln!("luneod: image: {e}") }).ok();
         if events.send(Done { key: job.key, px }).is_err() {
             return;
         }
@@ -304,7 +304,9 @@ fn load(themes: &mut Themes, job: &Job, w: u32, h: u32) -> Result<Vec<u8>, Strin
         Src::File(p) => p.clone(),
         Src::Icon(name) => {
             themes.set(&job.theme);
-            themes.find(name, w.max(h)).ok_or_else(|| format!("icon {name}: not found"))?
+            // Logged once per name (an app's tiles ask at several sizes).
+            let known = themes.missing(name);
+            themes.find(name, w.max(h)).ok_or_else(|| if known { String::new() } else { format!("icon {name}: not found") })?
         }
     };
     let mut data = read_limited(&path)?;
@@ -812,9 +814,21 @@ impl Themes {
         if let Some(r) = self.memo.get(&(name.to_string(), px)) {
             return r.clone();
         }
+        // A name missing at one size misses at every size (the search walks the same folders).
+        if self.missing(name) {
+            return None;
+        }
         let r = fallbacks(name).iter().find_map(|n| self.search(n, px));
         self.memo.insert((name.to_string(), px), r.clone());
+        if r.is_none() {
+            self.memo.insert((name.to_string(), 0), None);
+        }
         r
+    }
+
+    /// Whether `name` was looked for already and isn't in the theme chain.
+    fn missing(&self, name: &str) -> bool {
+        matches!(self.memo.get(&(name.to_string(), 0)), Some(None))
     }
 
     fn search(&self, name: &str, px: u32) -> Option<PathBuf> {
