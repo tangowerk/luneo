@@ -307,6 +307,11 @@ async function onCmd(m) {
       case "cancel-download":
         await chrome.downloads.cancel(m.download);
         break;
+      case "clear-history":
+        // Setup → Privacy (B-201): the whole browsing history; bookmarks stay.
+        await chrome.history.deleteAll();
+        await sendHistory();
+        break;
       case "reload-extension":
         // luneod wrote a newer version of this extension: load it (the tabs stay).
         chrome.runtime.reload();

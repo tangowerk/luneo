@@ -1370,7 +1370,7 @@ struct PanelParams {
     mode: Option<String>,
     /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
     /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
-    /// idle, power, battery; Assistants ai, agents, dictation, whatsapp; System apps, time, printers, session,
+    /// idle, power, battery; Assistants ai, agents, dictation, whatsapp; System apps, time, printers, session, privacy,
     /// autostart, env, fingerprint, updates, system. A query searches
     /// every setting (the rows of luneo's own pages too: Enter opens the page on that row).
     page: Option<String>,

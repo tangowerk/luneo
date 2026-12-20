@@ -62,6 +62,14 @@ impl Frecency {
         self.map.iter().filter_map(|(k, u)| Some((k.strip_prefix(prefix)?.to_string(), u.n, u.last))).collect()
     }
 
+    /// Forgets every use (Setup → Privacy). Returns how many keys were known.
+    pub fn clear(&mut self) -> usize {
+        let n = self.map.len();
+        self.map.clear();
+        self.save();
+        n
+    }
+
     pub fn bump(&mut self, key: &str) {
         let now = unix_now();
         let u = self.map.entry(key.to_string()).or_insert(Use { n: 0, last: now });

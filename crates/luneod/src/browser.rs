@@ -198,6 +198,18 @@ pub fn setup(app: &mut App) {
     }
 }
 
+/// Deletes Chrome's browsing history through the extension and luneod's copy of it (Setup →
+/// Privacy, B-201). False: the extension isn't connected, Chrome's history stays.
+pub fn clear_history(app: &mut App) -> bool {
+    app.ui.browser.pages.history.clear();
+    crate::palette::pages_changed(app);
+    if !app.ui.browser.connected {
+        return false;
+    }
+    cmd(app, json!({ "cmd": "clear-history" }));
+    true
+}
+
 /// Sends a command to the extension.
 pub fn cmd(app: &mut App, c: Json) {
     crate::ipc::broadcast(app, "browser.cmd", c);
