@@ -12,17 +12,21 @@ use super::Conn;
 pub const USAGE: &str = "\
 usage: luneo test-output create NAME WxH [--scale S] [--app-id A] [--ready FILE] [--pid P]… [--exec CMD…]
        luneo test-output shot NAME FILE.png
+       luneo test-output check
 
   create   a virtual output NAME (LUNEO-TEST-…) on luneo-wm, held until this command ends;
            windows of the processes given with --pid, and with --exec of CMD (run as a child,
            its end ends this command with its status), go there; --app-id: only windows with
            this app id; --ready writes NAME to FILE once the output exists
-  shot     a PNG of a test output held with create (by any script) through luneod's capture";
+  shot     a PNG of a test output held with create (by any script) through luneod's capture
+  check    whether create is allowed here (luneo's development only: refused below a coding
+           agent of another project, which uses its own test monitor)";
 
 pub fn run(args: &[String]) -> ExitCode {
     let r = match args.first().map(String::as_str) {
         Some("create") => create(&args[1..]),
         Some("shot") => shot(&args[1..]),
+        Some("check") => check(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -35,6 +39,11 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn check() -> Result<(), String> {
+    let mut conn = Conn::open()?;
+    call(&mut conn, json!({ "action": "check", "name": "" })).map(|_| ())
 }
 
 fn call(conn: &mut Conn, params: Json) -> Result<Json, String> {

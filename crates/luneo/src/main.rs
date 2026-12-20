@@ -420,7 +420,13 @@ fn main() -> ExitCode {
     }
     if args[0] == "mcp" {
         let flag = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-        return mcp::serve(flag("--profile"), flag("--scope"), args.iter().any(|a| a == "--guest"));
+        let guest = args.iter().any(|a| a == "--guest");
+        // The guest desktop is for luneo's development only (B-211): its MCP too.
+        if guest && let Some((agent, dir)) = luneo_proto::devonly::outside_agent(std::process::id() as i32) {
+            eprintln!("luneo mcp: {}", luneo_proto::devonly::refusal("the luneo guest desktop", &agent, &dir));
+            return ExitCode::FAILURE;
+        }
+        return mcp::serve(flag("--profile"), flag("--scope"), guest);
     }
     if args[0] == "claude-statusline" {
         return statusline::run();

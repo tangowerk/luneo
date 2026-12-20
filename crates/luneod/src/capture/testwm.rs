@@ -463,15 +463,37 @@ pub fn ipc(app: &mut App, client: u64, id: u64, params: Json) {
     };
     match a.action.as_str() {
         "create" => ipc_create(app, client, a, Box::new(done)),
+        // scripts/wm-guest.sh asks first: its holder runs as a systemd unit, where the agent that
+        // started the script is no longer above it (B-211).
+        "check" => {
+            let r = dev_only(app, client).map(|()| Json::Null);
+            done(app, r)
+        }
         "shot" => shot(app, a, Box::new(done)),
-        other => done(app, Err(format!("action {other:?}: create or shot"))),
+        other => done(app, Err(format!("action {other:?}: create, check or shot"))),
     }
 }
 
 type JsonDone = Box<dyn FnOnce(&mut App, Result<Json, String>)>;
 
+/// Script-held test outputs (the guest desktop) are for luneo's development: refused to a
+/// coding agent of another project (luneo_proto::devonly).
+fn dev_only(app: &App, client: u64) -> Result<(), String> {
+    let Some(pid) = crate::ipc::peer_pid(app, client) else { return Ok(()) };
+    match luneo_proto::devonly::outside_agent(pid) {
+        Some((agent, dir)) => {
+            eprintln!("luneod: test output refused: {agent} works in {dir} (not a luneo checkout)");
+            Err(luneo_proto::devonly::refusal("a script-held test output (the luneo guest desktop)", &agent, &dir))
+        }
+        None => Ok(()),
+    }
+}
+
 fn ipc_create(app: &mut App, client: u64, a: IpcArgs, done: JsonDone) {
     if let Err(e) = wm(app) {
+        return done(app, Err(e));
+    }
+    if let Err(e) = dev_only(app, client) {
         return done(app, Err(e));
     }
     let name = a.name;

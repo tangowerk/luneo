@@ -90,6 +90,12 @@ start_wm_on_wm() {
     # luneo-wm gives virtual outputs to luneod only (B-11): through the host's luneod when it
     # runs, else straight (a debug host with LUNEO_WM_VOUT_ANY=1).
     if host_luneod; then
+        # The guest is for luneo's development only (B-211): the host's luneod refuses it to a
+        # coding agent of another project (asked here: below systemd-run the agent isn't visible).
+        # An older luneod without the check answers otherwise: go on.
+        why=$(WAYLAND_DISPLAY="$H_WD" "$BIN/luneo" test-output check 2>&1) || case $why in
+            *"development only"*) echo "$why" >&2; exit 1 ;;
+        esac
         holder="$BIN/luneo test-output create"
     else
         holder="$BIN/luneo-wm msg virtual-output"

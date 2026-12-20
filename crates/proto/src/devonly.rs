@@ -1,0 +1,71 @@
+//! luneo's development tools (the guest desktop of scripts/wm-guest.sh, script-held test
+//! outputs, `luneo mcp --guest`) are for work on luneo itself (B-211, KC 2026-12-20). A coding
+//! agent of another project uses its own test monitor instead (MCP test_monitor, no grant needed):
+//! enforced here, not left to a CLAUDE.md rule.
+//!
+//! The check walks up from a process to the first coding agent (Claude Code, opencode, agy,
+//! Codex, by program name) and looks at that agent's own working directory: a `cd` in a script
+//! doesn't change it. No agent above: a person (a terminal) or a service, allowed.
+
+use std::path::Path;
+
+/// Programs of coding agents (as `luneod::agents::Agent::command`).
+const AGENTS: [&str; 4] = ["claude", "opencode", "agy", "codex"];
+
+/// The coding agent above `pid` (`pid` itself included) whose working directory is not a luneo
+/// checkout: its program and directory. None: no agent above, or one working on luneo.
+pub fn outside_agent(pid: i32) -> Option<(String, String)> {
+    let mut p = pid;
+    for _ in 0..64 {
+        if p <= 1 {
+            return None;
+        }
+        let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
+        let exe = std::fs::read_link(format!("/proc/{p}/exe")).ok();
+        let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Some(a) = AGENTS.iter().find(|a| comm.trim() == **a || exe == **a) {
+            let cwd = std::fs::read_link(format!("/proc/{p}/cwd")).ok()?;
+            return (!is_checkout(&cwd)).then(|| (a.to_string(), cwd.to_string_lossy().into_owned()));
+        }
+        p = parent(p)?;
+    }
+    None
+}
+
+/// Whether `dir` is (inside) a luneo source checkout: a folder up from it holds crates/wm and
+/// crates/luneod.
+pub fn is_checkout(dir: &Path) -> bool {
+    dir.ancestors().any(|d| d.join("crates/wm/Cargo.toml").is_file() && d.join("crates/luneod/Cargo.toml").is_file())
+}
+
+/// The refusal for `agent` working in `dir`.
+pub fn refusal(what: &str, agent: &str, dir: &str) -> String {
+    format!(
+        "{what} is for luneo's own development only, and {agent} works in {dir}. Use your own test monitor instead: \
+         luneo's MCP test_monitor (create), then app:exec with its workspace; coding agents get it without asking"
+    )
+}
+
+fn parent(pid: i32) -> Option<i32> {
+    let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkout_is_found_from_inside() {
+        let d = std::env::temp_dir().join(format!("luneo-devonly-{}", std::process::id()));
+        for c in ["wm", "luneod"] {
+            std::fs::create_dir_all(d.join("crates").join(c)).unwrap();
+            std::fs::write(d.join("crates").join(c).join("Cargo.toml"), "").unwrap();
+        }
+        std::fs::create_dir_all(d.join("scripts")).unwrap();
+        assert!(is_checkout(&d));
+        assert!(is_checkout(&d.join("scripts")));
+        assert!(!is_checkout(&std::env::temp_dir()));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

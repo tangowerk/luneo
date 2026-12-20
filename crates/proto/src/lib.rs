@@ -16,6 +16,7 @@ pub const MAX_LINE: usize = 64 * 1024;
 /// Methods besides the actions themselves.
 pub mod claude;
 pub mod cond;
+pub mod devonly;
 pub mod doctor;
 pub mod session;
 pub mod spawn;
