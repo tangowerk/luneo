@@ -82,6 +82,8 @@ pub enum Hit {
     Power(&'static str),
     /// The start page's "New chat" (B-208 step 3).
     NewChat,
+    /// The start page's chat field (a click puts the keyboard there).
+    AskField,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.

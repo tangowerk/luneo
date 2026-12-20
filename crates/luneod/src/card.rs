@@ -1132,6 +1132,7 @@ fn card_rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
+            Hit::AskField => push("panel:ask".into(), "Ask luneo field".into(), "Chat", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
                 "Dictate: empty field = AI request, a mode = search, an open reply = the reply".into(),
@@ -1323,14 +1324,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             crate::dictate::mic_toggle(app);
             refresh(app);
         }
-        Some(Hit::Search) => {
-            if let Some(p) = app.ui.pal.open.as_mut()
-                && p.area != Area::Main
-            {
-                p.area = Area::Main;
-                refresh(app);
-            }
-        }
+        Some(h @ (Hit::Search | Hit::AskField)) => palette::focus_field(app, h == Hit::AskField),
         Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);

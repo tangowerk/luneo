@@ -428,8 +428,9 @@ pub struct Palette {
     pub nav: Option<u32>,
     /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
-    /// Opened to ask (Super+I, panel.ask; B-208 step 2): "Ask luneo" is preselected for any input.
-    pub ask: bool,
+    /// The start page's keyboard is in the chat (right) instead of the launcher (left): Tab
+    /// switches, the typed text moves along (B-208, KC 2026-12-20).
+    pub chat: bool,
     /// Opened after ≥ 15 min away from the conversation: when the start page last closed (the
     /// "since you left" card under it, gone once something is typed; B-208 step 3).
     pub brief: Option<std::time::Instant>,
@@ -473,7 +474,7 @@ impl Palette {
             ai_pick: None,
             ai_unfold: std::collections::HashSet::new(),
             ai_text: std::cell::RefCell::new(Vec::new()),
-            ask: false,
+            chat: false,
             brief: None,
             all: false,
             nav: None,
@@ -2257,12 +2258,17 @@ fn search(app: &mut App) {
     let prefixed = path
         || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'))));
     // The AI provider for "Ask luneo" (B-208 step 2), read before the palette is borrowed.
-    let ai_label = crate::ai::provider_label(app);
-    let chat = crate::ai::has_chat(app);
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     if !q.is_empty() {
         p.brief = None;
+    }
+    // The chat's field: its text is a question, not a search.
+    if p.chat && p.mode == Mode::All && p.sub.is_none() {
+        p.results.clear();
+        p.sel = 0;
+        p.scroll = 0;
+        return;
     }
     let mut scored: Vec<(f32, usize)> = Vec::new();
     if prefixed {
@@ -2374,37 +2380,19 @@ fn search(app: &mut App) {
         results = grouped(results);
         files_up(&mut results, &q, app.ui.files.hits.first().map_or(0, |h| h.score));
     }
-    // One field for launching and asking (B-208 step 2): "Ask luneo" on top of every plain search.
-    // Preselected when opened to ask (Super+I) or when the input reads like a question; else the
-    // best hit is, and ↑ reaches the question.
-    let mut sel = 0;
-    if fuzzy && !picker && p.sub.is_none() && p.secret.is_none() {
-        if let Ok(l) = ai_label {
-            let text = q.trim().to_string();
-            let mut e = Entry::new(Kind::Ai, "ai:ask", format!("Ask luneo: {text}"), l, Run::Ai(text.clone()));
-            e.order = 0;
-            let ask = p.ask || chat || reads_as_question(&text, results.is_empty());
-            results.insert(0, e);
-            sel = if ask || results.len() == 1 { 0 } else { 1 };
-        }
-    }
+    let sel = 0;
     p.results = results;
     p.sel = sel;
     p.scroll = 0;
     skip_idle(p);
 }
 
-/// Whether a plain search reads like a question rather than a name to launch: a question mark,
-/// three words or more, or nothing found for it.
-fn reads_as_question(q: &str, no_hits: bool) -> bool {
-    q.ends_with('?') || q.split_whitespace().count() >= 3 || no_hits
-}
-
-/// Opens the start page to ask (Super+I, `panel.ask`): "Ask luneo" is preselected for any input.
+/// Opens the start page with the keyboard in the chat (Super+I, `panel.ask`).
 pub fn open_ask(app: &mut App, output: Option<String>) {
     open_mode(app, output, Mode::All);
     if let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.mode == Mode::All) {
-        p.ask = true;
+        p.chat = true;
+        p.area = Area::Main;
     }
     search(app);
     draw(app);
@@ -2756,11 +2744,8 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
             app.items_changed(None);
         }
         let left = app.core.ai.left.filter(|l| l.elapsed() >= BRIEF_AFTER);
-        let chat = crate::ai::has_chat(app);
         if let Some(p) = app.ui.pal.open.as_mut() {
             p.brief = left;
-            // In a conversation the field asks first ("Ask luneo" chosen, its placeholder).
-            p.ask |= chat;
         }
     }
     init_page(app, mode);
@@ -2989,8 +2974,15 @@ pub fn open_ai(app: &mut App) {
     } else if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != Mode::All) {
         switch_mode(app, Mode::All, false);
     }
-    set_query(app, "<");
-    search(app); // also when the query was "<" already (the attachment changes the entry)
+    // The start page's chat takes it (B-208); the field stays as typed.
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.chat = true;
+        if p.query.starts_with('<') {
+            p.query.clear();
+            p.cursor = 0;
+        }
+    }
+    search(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.ai_sel = 0;
         p.area = Area::Main;
@@ -3156,7 +3148,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                 // The start page shows the conversation under an empty field (B-208 step 3).
                 let all = p.mode == Mode::All;
                 p.query = if all { String::new() } else { "<".into() };
-                p.ask |= all;
+                p.chat |= all;
                 p.cursor = p.query.len();
                 p.ai_sel = 0;
                 p.ai_scroll.set(0);
@@ -3561,31 +3553,23 @@ enum AiRow {
     Undo,
 }
 
-/// The list area shows the AI conversation: the query starts with `<` and there is one, or the
-/// start page with an empty field and a conversation (B-208 step 3).
+/// The AI conversation takes the keys (and, outside the start page's chat, the list area): the
+/// query starts with `<` and there is one, or the keyboard is in the start page's chat.
 fn ai_view(app: &App) -> bool {
     let Some(p) = app.ui.pal.open.as_ref() else { return false };
-    p.secret.is_none()
-        && (p.query.trim_start().starts_with('<')
-            && app.core.ai.session.as_ref().is_some_and(|s| !s.headless && !s.turns.is_empty())
-            || chat_page(app, p))
+    let session = app.core.ai.session.as_ref().is_some_and(|s| !s.headless && !s.turns.is_empty());
+    p.secret.is_none() && session && (p.query.trim_start().starts_with('<') || chat_focus(p))
 }
 
-/// The start page shows its conversation (full search, nothing typed, one exists).
+/// The keyboard is in the start page's chat.
+pub fn chat_focus(p: &Palette) -> bool {
+    p.chat && p.mode == Mode::All && p.sub.is_none() && p.secret.is_none()
+}
+
+/// The keyboard is in the start page's chat with an empty field.
 pub fn chat_page(app: &App, p: &Palette) -> bool {
-    p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && crate::ai::has_chat(app)
-}
-
-/// While a follow-up is typed on the start page with "Ask luneo" chosen: the first hits for the
-/// slim row under the conversation (index, title). None: the full list shows.
-pub fn slim_hits(p: &Palette) -> Option<Vec<(usize, String)>> {
-    let ask = p.mode == Mode::All
-        && p.sub.is_none()
-        && p.secret.is_none()
-        && p.sel == 0
-        && !p.query.trim_start().starts_with('<')
-        && p.results.first().is_some_and(|e| e.key == "ai:ask");
-    ask.then(|| p.results.iter().enumerate().skip(1).take(5).map(|(i, e)| (i, e.title.clone())).collect())
+    let _ = app;
+    chat_focus(p) && p.query.is_empty()
 }
 
 /// The AI view has a row to confirm or undo (↑↓ move between them).
@@ -3687,6 +3671,77 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
     }
 }
 
+/// The start page's two fields (B-208): Tab switches between the launcher and the chat (the text
+/// moves along), Enter in the chat asks. True: handled.
+fn focus_key(app: &mut App, k: &KeyIn) -> bool {
+    let pending = app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some());
+    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    if p.mode != Mode::All || p.sub.is_some() || p.secret.is_some() || p.area != Area::Main {
+        return false;
+    }
+    match k.sym {
+        Keysym::Tab | Keysym::ISO_Left_Tab if !k.ctrl && !k.alt => {
+            // An agent's grant question in the chat: Tab picks a narrower access (B-187).
+            if p.chat && p.query.is_empty() && pending {
+                return false;
+            }
+            p.chat = !p.chat;
+            if !p.chat && p.query.starts_with('<') {
+                p.query.clear();
+                p.cursor = 0;
+            }
+            p.note = None;
+            search(app);
+            true
+        }
+        Keysym::Return | Keysym::KP_Enter if p.chat && !p.query.trim().is_empty() && !p.query.starts_with('<') => {
+            let text = p.query.trim().to_string();
+            match crate::ai::ask(app, &text, false, false, false) {
+                Ok(_) => {
+                    if let Some(p) = app.ui.pal.open.as_mut() {
+                        p.query.clear();
+                        p.cursor = 0;
+                        p.ai_sel = 0;
+                        p.ai_scroll.set(0);
+                        p.ai_find = None;
+                    }
+                }
+                Err(e) => set_note(app, e, true),
+            }
+            true
+        }
+        // A hit's actions: → at the end of the launcher's field (Tab switches fields now).
+        Keysym::Right if !p.chat && !k.ctrl && p.cursor >= p.query.len() && !p.results.is_empty() => {
+            let Some(e) = p.results.get(p.sel).cloned() else { return false };
+            let items = sub_actions(&e, app);
+            if items.is_empty() {
+                return false;
+            }
+            if let Some(p) = app.ui.pal.open.as_mut() {
+                p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
+                p.confirm = None;
+                p.note = None;
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// A click on one of the start page's fields: the keyboard goes there (the text moves along).
+pub fn focus_field(app: &mut App, chat: bool) {
+    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let changed = p.area != Area::Main || (p.mode == Mode::All && p.chat != chat);
+    p.area = Area::Main;
+    if p.mode == Mode::All && p.sub.is_none() {
+        p.chat = chat;
+    }
+    if changed {
+        search(app);
+        crate::card::refresh(app);
+    }
+}
+
 /// Ctrl+N on the start page: a new conversation (the current one stays stored). True: handled.
 fn new_chat_key(app: &mut App, k: &KeyIn) -> bool {
     let on = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::All && p.sub.is_none() && p.secret.is_none());
@@ -3706,7 +3761,7 @@ pub fn new_chat(app: &mut App) {
         p.ai_scroll.set(0);
         p.note = Some(("new chat · the last one is stored".into(), false));
         p.area = Area::Main;
-        p.ask = false;
+        p.chat = true;
     }
     search(app);
 }
@@ -4001,7 +4056,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         draw(app);
         return;
     }
-    if secret_key(app, &k) || ai_key(app, &k) || new_chat_key(app, &k) {
+    if secret_key(app, &k) || focus_key(app, &k) || ai_key(app, &k) || new_chat_key(app, &k) {
         if is_open(app) {
             draw(app);
         }
@@ -4334,7 +4389,8 @@ pub fn ai_model(app: &App) -> Option<AiView> {
 
 /// The main area shows the dashboard (empty query in the full search).
 pub fn dashboard(app: &App, p: &Palette) -> bool {
-    p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && !crate::ai::has_chat(app)
+    let _ = app;
+    p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && !p.chat
 }
 
 /// Splits `text` into lines that fit `w` (words; long words are cut).
@@ -4838,6 +4894,17 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
     paint_input_caret(c, t, p, x, y, w, h, mic, true)
 }
 
+/// The start page's other field while the keyboard is in this one: its placeholder, dimmed.
+pub fn paint_idle_field(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, text: &str, key: &str) {
+    let qf = ui_font(t, t.fs_large, false);
+    let kf = ui_font(t, t.fs_small, false);
+    let cy = y + h / 2.0;
+    let shown = fit(c, text, qf, w - 80.0);
+    c.text(x + 8.0, cy, &shown, qf, t.faint);
+    let kw = c.measure(key, kf);
+    c.text(x + w - kw - 8.0, cy, key, kf, t.faint);
+}
+
 /// `caret`: the field takes typed text (false while another input of the card has it, e.g. a chat's).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>, caret: bool) {
@@ -4903,7 +4970,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
             }
             let hint = match p.mode {
-                Mode::All if p.ask => "Ask luneo …",
+                Mode::All if p.chat => "Ask luneo …",
                 Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
                 Mode::Clipboard => "Search the clipboard history",
@@ -5089,7 +5156,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                 } else if p.ai_find.is_some() {
                     "type to find · enter/↓ next · ↑ previous · esc ends"
                 } else if v.rows.is_empty() && p.query.is_empty() {
-                    "follow-up + enter · ↑ apps · shift+↑↓ pick lines · ctrl+c copy · ctrl+f find · ctrl+n new chat · esc close"
+                    "follow-up + enter · tab launcher · ↑ apps · shift+↑↓ pick lines · ctrl+c copy · ctrl+n new chat · esc close"
                 } else if v.rows.is_empty() {
                     "follow-up + enter · shift+↑↓ or click pick lines · ctrl+c copy · ctrl+f find · esc back"
                 } else {
@@ -5124,10 +5191,9 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
-                    Mode::All if p.query.is_empty() => "↑↓←→ move · enter open · tab actions · type to search · F1 keys · esc close".to_string(),
-                    Mode::All if slim_hits(p).is_some_and(|h| !h.is_empty()) => "enter asks luneo · ↓ the hits · esc clear".to_string(),
-                    Mode::All if slim_hits(p).is_some() => "enter asks luneo · esc clear".to_string(),
-                    Mode::All => "enter run · tab actions · ←→ cursor · esc clear".to_string(),
+                    Mode::All if p.query.is_empty() => "type to search · tab ask luneo · ↑↓→ the apps and notifications · F1 keys · esc close".to_string(),
+                    Mode::All if p.chat => "enter asks luneo · tab back to the launcher · esc clear".to_string(),
+                    Mode::All => "enter run · → actions · tab ask luneo · esc clear".to_string(),
                 }
             }
         },
