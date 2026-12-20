@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Startseite als Chat</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; min-height: 40px; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; width: 1920px; height: 1280px; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+.abs { position: absolute; }
+
+/* frame column */
+.col { position: absolute; left: 0; top: 0; bottom: 0; width: 240px; display: flex; flex-direction: column; padding: 14px 10px 10px; gap: 8px; }
+.clock { font: 600 24px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.dots { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.w { background: var(--warn); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.sec { font-size: 11px; color: var(--muted); margin: 10px 8px 4px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 22px; height: 22px; border-radius: 6px; font-size: 12px; }
+.bottom { margin-top: auto; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.chips2 { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.pw { color: var(--muted); }
+
+/* start page */
+.top { position: absolute; left: 290px; right: 50px; top: 22px; height: 34px; display: flex; align-items: center; gap: 14px; font-size: 12px; color: var(--muted); letter-spacing: .4px; }
+.top .rule { flex: 1; height: 1px; background: var(--line); }
+.btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line2); color: var(--text); font-size: 12px; letter-spacing: 0; white-space: nowrap; }
+.btn i { font: normal 12px var(--mono); color: var(--accent); }
+.btn.ghost { border-color: transparent; color: var(--muted); }
+.model { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 8px; background: var(--s3); border: 1px solid var(--line); color: var(--text); font-size: 12px; letter-spacing: 0; }
+.model .d { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.model .v { color: var(--faint); font-family: var(--mono); }
+
+.strip { position: absolute; left: 290px; right: 50px; top: 76px; height: 132px; display: flex; gap: 14px; align-items: flex-start; }
+.thumb { width: 196px; flex: none; }
+.thumb .pic { height: 104px; border-radius: 8px; border: 1px solid var(--line); overflow: hidden; position: relative; background: #0b0b0b; }
+.thumb .pic .ln { position: absolute; left: 8px; right: 8px; height: 3px; border-radius: 2px; background: #2b2823; }
+.thumb .lab { display: flex; align-items: baseline; gap: 7px; margin-top: 6px; font-size: 12px; white-space: nowrap; overflow: hidden; }
+.thumb .lab b { font: 300 15px var(--ui); color: var(--muted); }
+.thumb .lab span { overflow: hidden; text-overflow: ellipsis; }
+.thumb.w .pic { border-color: var(--warn); }
+.thumb.add .pic { display: flex; align-items: center; justify-content: center; border-style: dashed; color: var(--faint); font: 20px var(--mono); background: none; }
+
+.conv { position: absolute; left: 650px; width: 860px; top: 236px; bottom: 190px; display: flex; flex-direction: column; justify-content: flex-end; gap: 22px; overflow: hidden; }
+.msg { font-size: 16px; line-height: 1.6; color: var(--text); }
+.msg .who { font-size: 11px; color: var(--faint); letter-spacing: .5px; margin-bottom: 4px; display: flex; gap: 8px; align-items: center; }
+.msg .who .sp { color: var(--accent); font: 13px var(--mono); }
+.msg p { margin: 0 0 8px; }
+.msg.me { align-self: flex-end; max-width: 620px; background: var(--s3); border: 1px solid var(--line); border-radius: 14px 14px 4px 14px; padding: 10px 14px; font-size: 15px; }
+.msg.me .ctx { display: flex; gap: 6px; margin-bottom: 6px; }
+.hello { font: 300 40px var(--ui); color: var(--text); letter-spacing: -.5px; margin-bottom: 6px; }
+.hello em { font-style: normal; color: var(--accent); }
+.brief { display: grid; grid-template-columns: 22px 1fr auto; gap: 8px 10px; align-items: center; margin: 10px 0 4px; font-size: 14.5px; }
+.brief .ic { font: 13px var(--mono); color: var(--muted); text-align: center; }
+.brief .ic.w { color: var(--warn); } .brief .ic.ok { color: var(--ok); }
+.brief .x { font-size: 12px; color: var(--faint); }
+.card { border: 1px solid var(--line2); border-radius: 12px; padding: 12px 14px; background: var(--s2); display: flex; gap: 12px; align-items: center; margin: 8px 0; }
+.card.w { border-color: color-mix(in srgb, var(--warn) 60%, #000); }
+.card .tx { flex: 1; min-width: 0; font-size: 14px; }
+.card .tx .s { font-size: 12px; color: var(--muted); }
+.card .b { display: flex; gap: 6px; }
+.b1 { height: 30px; padding: 0 12px; border-radius: 8px; display: inline-flex; align-items: center; font-size: 13px; border: 1px solid var(--line2); color: var(--text); }
+.b1.p { background: var(--accent); border-color: var(--accent); color: #000; }
+.cchip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px 0 4px; border-radius: 7px; background: var(--hi); font-size: 12px; color: var(--text); }
+.cchip.off { background: none; border: 1px dashed var(--line2); color: var(--muted); padding-left: 8px; }
+code { font: 13.5px var(--mono); background: var(--s3); padding: 1px 5px; border-radius: 4px; }
+
+.input { position: absolute; left: 650px; width: 860px; bottom: 64px; border: 1px solid var(--line2); border-radius: 16px; background: var(--s2); padding: 10px 12px 10px 16px; }
+.input.focus { border-color: var(--accent); }
+.input .ctx { display: flex; gap: 6px; margin-bottom: 8px; align-items: center; }
+.input .row { display: flex; align-items: center; gap: 10px; }
+.input .f { flex: 1; font-size: 19px; color: var(--faint); }
+.input .f.t { color: var(--text); }
+.input .f .cur { display: inline-block; width: 2px; height: 22px; background: var(--accent); vertical-align: -4px; margin-left: 1px; }
+.input .ico { font: 16px var(--mono); color: var(--muted); }
+.input .send { width: 34px; height: 34px; border-radius: 10px; background: var(--hi); display: flex; align-items: center; justify-content: center; font: 15px var(--mono); color: var(--muted); }
+.input .send.on { background: var(--accent); color: #000; }
+.hints { position: absolute; left: 666px; bottom: 34px; font-size: 12px; color: var(--faint); }
+
+.res { position: absolute; left: 650px; width: 860px; bottom: 182px; border: 1px solid var(--line2); border-radius: 14px; background: var(--s2); padding: 8px; box-shadow: 0 10px 40px rgba(0,0,0,.7); }
+.res .g { font-size: 11px; color: var(--faint); margin: 8px 10px 4px; letter-spacing: .4px; }
+.res .r { display: flex; gap: 12px; align-items: center; padding: 8px 10px; border-radius: 9px; font-size: 14px; }
+.res .r .s { color: var(--muted); font-size: 12px; margin-left: auto; }
+.res .r.sel { background: var(--hi); }
+.res .r.ask { border: 1px solid color-mix(in srgb, var(--accent) 50%, #000); }
+.res .r .kk { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--line2); border-radius: 4px; padding: 0 5px; }
+
+/* popup state */
+.appw { position: absolute; left: 250px; top: 10px; right: 10px; bottom: 10px; border-radius: 10px; overflow: hidden; background: #0b0b0b; font: 14px/1.55 var(--mono); color: #cfc8ba; padding: 18px 22px; }
+.appw .p { color: var(--accent); } .appw .d { color: #6d685f; } .appw .g { color: var(--ok); }
+.pop { position: absolute; width: 760px; height: 600px; left: calc(250px + (1660px - 760px)/2); top: 340px; border: 1px solid var(--line2); border-radius: 14px; background: var(--s1); box-shadow: 0 20px 60px rgba(0,0,0,.8); }
+.pop .ph { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.pop .pb { position: absolute; left: 22px; right: 22px; top: 64px; bottom: 128px; display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; overflow: hidden; }
+.pop .pb .msg { font-size: 14.5px; }
+.pop .input { left: 14px; right: 14px; width: auto; bottom: 14px; }
+.pop .input .f { font-size: 16px; }
+
+.ann { position: absolute; z-index: 30; font: 12px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 7px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Zustand</span>
+  <button data-s="idle" class="on">1 · Ruhig (nur Überblick)</button>
+  <button data-s="chat">2 · Gespräch</button>
+  <button data-s="launch">3a · Super+Space „fir“</button>
+  <button data-s="type">3b · Super+Space, Satz</button>
+  <button data-s="pop">4 · Super+A über einer App</button>
+  <button data-s="follow">5 · Rückfrage im Gespräch</button>
+  <span class="lbl">Hinweise</span>
+  <button id="ann" class="on">an</button>
+</header>
+<div class="intro">
+  <b>Startseite = Gespräch mit luneo.</b> Der Rahmen links steuert und wechselt (Apps, Status, Suche springt ins Feld unten).
+  Die Startseite hat nur noch: eine Kopfzeile (Modell, neues Gespräch, Verlauf), einen kleinen Filmstreifen der Apps und den Chat.
+  Weg sind System-Box, Agents-Karte, Benachrichtigungs-Spalte, zweite Suche und die großen Bilder. Monitor: 1920×1280 (dein QHX, Skala 2).
+</div>
+<div class="wrap"><p class="note" id="note"></p><div class="vp" id="vp"><div class="screen" id="scr"></div></div></div>
+<script>
+const APPS = [
+  { n: "luneo", s: "Claude Code · monitor fix", g: "\uf069", c: "#e68e0d" },
+  { n: "garden", s: "Claude Code · next step", g: "\uf069", c: "#e68e0d", w: true },
+  { n: "Test monitor", s: "mirror of LUNEO-TEST-1", g: "T", c: "#7fb069" },
+];
+const NOTES = {
+  idle: "<b>Ruhig:</b> Beim Öffnen steht nur der Überblick als erste Nachricht von luneo – kurz, mit Sprüngen. Ein wartender Agent wird eine Karte mit Knopf. Benachrichtigungen sind eine Zeile (Klick öffnet sie). Lock/Log out/Restart/Shut down sitzen unten im Rahmen hinter ⏻.",
+  chat: "<b>Gespräch:</b> Klassischer Chat, Spalte 860 px mittig. Kontext-Chips (aktuelle App mit Bild, Zwischenablage) hängen am Feld und an der Frage. Will die KI etwas am System tun, kommt eine Aktionskarte (Ausführen / danach Rückgängig über luneo undo).",
+  type: "<b>Super+Space, aber ein Satz:</b> Mehrere Wörter, „?“ oder kein guter Treffer – die Vorwahl rutscht auf „luneo fragen“, Enter fragt. Treffer bleiben darunter (↓). Die Suche im Rahmen springt in dasselbe Feld.",
+  launch: "<b>Super+Space = starten:</b> Das Feld öffnet als Launcher, der beste Treffer ist vorgewählt – „fir“ + Enter startet Firefox, blind per Muskelgedächtnis, auch während ein Gespräch läuft. „luneo fragen“ steht oben, ist aber nicht gewählt. Tab schaltet um.",
+  follow: "<b>Rückfrage im Gespräch</b> (Super+A, Klick ins Feld oder Weitertippen nach einer Antwort): Enter schickt die Frage. Treffer nur als schmale Zeile mit 2–3 Top-Treffern über dem Feld, ↓ öffnet die volle Liste, Tab wählt den ersten Treffer.",
+  pop: "<b>Super+A:</b> Dasselbe Gespräch als Popup über der App (Größe wie die anderen Popups), die App hängt als Kontext dran. „Groß“ öffnet die Startseite mit demselben Verlauf.",
+};
+let S = "idle", ANN = true;
+const scr = document.getElementById("scr");
+
+function col(focusSearch) {
+  return `<div class="col">
+    <div style="display:flex;gap:10px;align-items:baseline;padding:0 4px"><span class="clock">16:41</span><span class="date">Sun<br>20 Dec</span></div>
+    <div class="dots" style="padding:0 4px"><span class="dot"></span><span class="dot w"></span> 1 working · 1 waits</div>
+    <div class="srch" ${focusSearch ? 'style="border-color:var(--accent)"' : ""}><span style="font-family:var(--mono)">\uf002</span> Search or ask <span class="k">Super ␣</span></div>
+    <div class="sec">Apps <span class="r">3</span></div>
+    ${APPS.map((a, i) => `<div class="ent ${S === "pop" && i === 0 ? "vis" : ""}"><span class="tile" style="--c:${a.c}">${a.g}</span><div class="tx"><div class="n">${a.n}</div><div class="s" ${a.w ? 'style="color:var(--warn)"' : ""}>${a.w ? "waits for you" : a.s}</div></div><span class="no">${i + 1}</span></div>`).join("")}
+    <div class="bottom">
+      <div class="chips2"><span class="pill"><i>\uf028</i>95 %</span><span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf293</i>on</span><span class="pill"><i>\uf240</i>71 %</span><span class="pill"><i>\uf0f3</i>2</span><span class="pill pw"><i>\uf011</i>Power</span></div>
+    </div>
+  </div>`;
+}
+
+function topBar() {
+  return `<div class="top"><span>SUNDAY 20 DECEMBER</span><span class="rule"></span>
+    <span class="model"><span class="d"></span>Claude Sonnet 5.5 <span class="v">▾</span></span>
+    <span class="btn"><i>\uf067</i>New chat</span><span class="btn ghost"><i style="color:var(--muted)">\uf1da</i>History</span></div>`;
+}
+
+function strip() {
+  const t = (a, i, lines) => `<div class="thumb ${a.w ? "w" : ""}"><div class="pic">${lines.map((y, k) => `<span class="ln" style="top:${y}px;width:${40 + ((k * 37 + i * 13) % 50)}%;${k % 4 === 2 ? "background:#2d3a24" : ""}"></span>`).join("")}</div>
+    <div class="lab"><b>${i + 1}</b><span>${a.n}</span></div></div>`;
+  const L = [10, 20, 30, 44, 54, 64, 78, 88];
+  return `<div class="strip">${APPS.map((a, i) => t(a, i, i === 2 ? [] : L)).join("")}<div class="thumb add"><div class="pic">+</div><div class="lab"><span style="color:var(--faint)">open app …</span></div></div></div>`;
+}
+
+function brief(short) {
+  return `<div class="msg"><div class="who"><span class="sp">\uf069</span>LUNEO · 16:41</div>
+    ${short ? "" : `<div class="hello">Good afternoon<em>.</em></div>`}
+    <p>Since you left 20 min ago:</p>
+    <div class="brief">
+      <span class="ic w">●</span><span><b>garden</b> waits for your answer: “Keep the old API or switch now?”</span><span class="x">2 min</span>
+      <span class="ic ok">●</span><span><b>luneo</b> finished: lid hold during restart-wm, committed, not pushed</span><span class="x">4 min</span>
+      <span class="ic">\uf0f3</span><span>2 notifications, both from these sessions</span><span class="x">open</span>
+    </div>
+    ${short ? "" : `<div class="card w"><span class="tile" style="--c:#e68e0d">\uf069</span><div class="tx">garden · Claude Code<div class="s">Asks: Keep the old API or switch now? (2 options)</div></div><div class="b"><span class="b1 p">Go to session</span></div></div>`}
+  </div>`;
+}
+
+function chat() {
+  return `${brief(true)}
+  <div class="msg me"><div class="ctx"><span class="cchip"><span class="tile sm" style="--c:#7fb069">T</span>Test monitor</span></div>Why is the test monitor preview black? Fix it if it's something simple.</div>
+  <div class="msg"><div class="who"><span class="sp">\uf069</span>CLAUDE SONNET 5.5</div>
+    <p>The mirror shows LUNEO-TEST-1, but nothing runs there any more: the session that claimed it ended its leader at 16:31 and 4 of its processes stay claimed, without a window. The picture is black because the monitor is empty, not broken.</p>
+    <p>I can release the monitor, so the preview goes away until an agent uses it again:</p>
+    <div class="card"><span style="font:16px var(--mono);color:var(--accent)">\uf013</span><div class="tx">test_monitor.release · LUNEO-TEST-1<div class="s">Ends the virtual monitor; undo brings it back</div></div><div class="b"><span class="b1">Not now</span><span class="b1 p">Run</span></div></div>
+  </div>`;
+}
+
+function input(text, focus) {
+  return `<div class="input ${focus ? "focus" : ""}">
+    <div class="ctx"><span class="cchip"><span class="tile sm" style="--c:#e68e0d">\uf069</span>luneo (last app)</span><span class="cchip off">Clipboard</span><span class="cchip off">+ File</span></div>
+    <div class="row"><span class="f ${text ? "t" : ""}">${text || "Ask luneo, or search apps, windows, settings …"}${focus ? '<span class="cur"></span>' : ""}</span>
+    <span class="ico">\uf130</span><span class="send ${text ? "on" : ""}">\uf062</span></div></div>
+    <div class="hints">${S === "type" ? "enter ask · ↓ results · tab switch · esc clear" : S === "launch" ? "enter open · ↑↓ move · tab ask instead · esc close" : "enter send · shift+enter new line · ↑ edit last · super+a anywhere · F1 keys"}</div>`;
+}
+
+function launchRes() {
+  const r = (g, n, s, sel) => `<div class="r ${sel ? "sel" : ""}"><span class="tile sm" style="--c:${g[1]}">${g[0]}</span><span>${n}</span><span class="s">${s}</span>${sel ? '<span class="kk">enter</span>' : ""}</div>`;
+  return `<div class="res">
+    <div class="r ask"><span style="font:15px var(--mono);color:var(--accent)">\uf069</span><span style="color:var(--muted)">Ask luneo: “fir”</span><span class="s">tab</span></div>
+    <div class="g">APPS</div>
+    ${r(["\uf269", "#ff7139"], "<b>Fir</b>efox", "app", true)}
+    ${r(["\uf269", "#ff7139"], "<b>Fir</b>efox – private window", "action", false)}
+    <div class="g">SETTINGS</div>
+    ${r(["\uf0ac", "#8a8477"], "Network → <b>Fir</b>ewall", "off", false)}
+  </div>`;
+}
+
+function followRow() {
+  return `<div class="res" style="padding:6px 8px;display:flex;gap:8px;align-items:center;bottom:182px">
+    <span style="font-size:11px;color:var(--faint);margin:0 6px">also</span>
+    <span class="cchip"><span class="tile sm" style="--c:#7fb069">T</span>Test monitor</span>
+    <span class="cchip" style="background:none;border:1px solid var(--line2)">action · test_monitor.release</span>
+    <span class="cchip" style="background:none;border:1px solid var(--line2)">setting · Monitors → LUNEO-TEST-1</span>
+    <span style="margin-left:auto;font:11px var(--mono);color:var(--faint)">↓ all · tab first</span></div>`;
+}
+
+function results() {
+  return `<div class="res">
+    <div class="r sel ask"><span style="font:15px var(--mono);color:var(--accent)">\uf069</span><span>Ask luneo: “<b>monitor refresh rate</b>”</span><span class="s">Claude Sonnet 5.5</span><span class="kk">enter</span></div>
+    <div class="g">SETTINGS</div>
+    <div class="r"><span style="font:14px var(--mono);color:var(--muted)">\uf108</span><span>Monitors → DP-2 → Refresh rate</span><span class="s">60 Hz</span></div>
+    <div class="r"><span style="font:14px var(--mono);color:var(--muted)">\uf108</span><span>Monitors → DP-2 → Variable refresh (VRR)</span><span class="s">off</span></div>
+    <div class="g">ACTIONS</div>
+    <div class="r"><span style="font:14px var(--mono);color:var(--muted)">\uf0e7</span><span>Set refresh rate …</span><span class="s">display.mode</span></div>
+  </div>`;
+}
+
+function popup() {
+  return `<div class="appw"><div><span class="p">❯</span> cargo build --release -p luneod</div><div class="d">   Compiling luneo-proto v0.1.0</div><div class="d">   Compiling luneod v0.1.0</div><div class="g">    Finished release in 27.98s</div><div><span class="p">❯</span> journalctl --user -u luneod -f</div><div class="d">luneod: listening on /run/user/…/luneo-wayland-1.sock</div><div class="d">luneod: dictation: server warmed up in 3239 ms</div></div>
+  <div class="pop"><div class="ph"><span class="sp" style="font:13px var(--mono);color:var(--accent)">\uf069</span>luneo <span class="model" style="margin-left:6px"><span class="d"></span>Claude Sonnet 5.5 <span class="v">▾</span></span><span style="margin-left:auto" class="btn ghost">⤢ Big</span><span class="btn ghost">esc</span></div>
+    <div class="pb">
+      <div class="msg me" style="font-size:14px"><div class="ctx"><span class="cchip"><span class="tile sm" style="--c:#e68e0d">\uf069</span>luneo · terminal</span></div>What does “dictation warmed up in 3239 ms” cost me at login?</div>
+      <div class="msg"><div class="who"><span class="sp">\uf069</span>CLAUDE SONNET 5.5</div><p>About 3 s of NPU work once, in the background: luneod sends half a second of silence so the first real dictation answers at once. Login itself doesn't wait for it.</p></div>
+    </div>
+    <div class="input focus"><div class="ctx"><span class="cchip"><span class="tile sm" style="--c:#e68e0d">\uf069</span>luneo · terminal</span><span class="cchip off">Clipboard</span></div><div class="row"><span class="f">Ask about this app …<span class="cur"></span></span><span class="ico">\uf130</span><span class="send">\uf062</span></div></div>
+  </div>`;
+}
+
+function ann() {
+  if (!ANN) return "";
+  const a = (x, y, t) => `<div class="ann" style="left:${x}px;top:${y}px">${t}</div>`;
+  if (S === "pop") return a(1000, 300, "Popup 760×600, App bleibt sichtbar dahinter") + a(70, 120, "Suche im Rahmen = dasselbe Feld");
+  const base = [a(1400, 62, "Modell wählen · neues Gespräch · Verlauf"), a(1180, 108, "Filmstreifen ~105 px, Nummern = Super+1–9"), a(250, 1240, "← Lock/Logout/Restart/Shutdown hinter Power")];
+  if (S === "idle") base.push(a(1530, 760, "Überblick ersetzt Agents-Karte + Benachrichtigungen"));
+  if (S === "chat") base.push(a(1530, 960, "Aktion als Karte, danach rückgängig"));
+  if (S === "type") base.push(a(1530, 860, "Satz → Frage vorgewählt, Treffer darunter"));
+  if (S === "launch") base.push(a(1530, 900, "Super+Space → bester Treffer vorgewählt"));
+  if (S === "follow") base.push(a(1530, 1060, "Im Gespräch: nur eine Trefferzeile"));
+  return base.join("");
+}
+
+function render() {
+  document.getElementById("note").innerHTML = NOTES[S];
+  if (S === "pop") scr.innerHTML = col(false) + popup() + ann();
+  else scr.innerHTML = col(S === "type" || S === "launch") + topBar() + strip()
+    + `<div class="conv" ${S === "follow" ? 'style="bottom:250px"' : ""}>${S === "chat" || S === "follow" ? chat() : brief(false)}</div>`
+    + (S === "type" ? results() : S === "launch" ? launchRes() : S === "follow" ? followRow() : "")
+    + input(S === "type" ? "monitor refresh rate" : S === "launch" ? "fir" : S === "follow" ? "and why does the preview stay when the monitor is empty" : "", S !== "idle") + ann();
+  fit();
+}
+function fit() {
+  const vp = document.getElementById("vp"), w = vp.clientWidth, k = w / 1920;
+  scr.style.transform = `scale(${k})`; vp.style.height = 1280 * k + "px";
+}
+document.querySelectorAll("[data-s]").forEach(b => b.onclick = () => {
+  document.querySelectorAll("[data-s]").forEach(x => x.classList.remove("on")); b.classList.add("on"); S = b.dataset.s; render();
+});
+document.getElementById("ann").onclick = e => { ANN = !ANN; e.target.classList.toggle("on", ANN); e.target.textContent = ANN ? "an" : "aus"; render(); };
+addEventListener("resize", fit);
+render();
+</script>
+</body>
+</html>
