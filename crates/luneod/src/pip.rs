@@ -238,6 +238,8 @@ pub fn set(app: &mut App, win: Option<u32>, on: Option<bool>) -> Result<bool, St
         let output = output_of(app, win).or_else(|| crate::wmc::active_output(app)).unwrap_or_default();
         let size = (w.place.2, w.place.3);
         app.ui.pip.list.push(Pip { win, output, live: None, at: None, size, hover: false, over: None });
+        // A luneo app hidden behind others may have missed repaints (pages::refresh_all).
+        crate::pages::wm_changed(app);
     } else {
         end(app, win);
     }

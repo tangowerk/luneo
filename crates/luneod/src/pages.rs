@@ -27,6 +27,8 @@ pub struct State {
     host: Option<Mode>,
     /// The page the last button press went to (a release elsewhere ends its drag).
     pub press: Option<Mode>,
+    /// Pages whose content changed while luneo-wm hid them: painted when they show again.
+    stale: Vec<Mode>,
 }
 
 /// Modes that are luneo apps; the rest (search, pickers, system menu) stay on the start page or
@@ -257,12 +259,44 @@ pub fn redraw(app: &mut App, r: &Role) {
     }
 }
 
-/// Repaints every mapped page except the host (content they show changed elsewhere: levels,
-/// devices, new messages). Unchanged frames are dropped by the image pool's fingerprint.
+/// Repaints every page on screen except the host (content they show changed elsewhere: levels,
+/// devices, new messages). Unchanged frames are dropped by the image pool's fingerprint. A page
+/// luneo-wm hides (another app in front) only notes it and paints once it shows again
+/// ([`wm_changed`]): the stress test found every refresh painting all open pages (~25 ms with 8).
 pub fn refresh_all(app: &mut App) {
     let modes: Vec<Mode> = app.ui.pages.list.iter().map(|p| p.mode).filter(|m| Some(*m) != app.ui.pages.host).collect();
     for m in modes {
-        if app.surface_shown(&role(m)) {
+        if !app.surface_shown(&role(m)) {
+            continue;
+        }
+        if on_screen(app, m) {
+            with(app, m, |app| {
+                crate::card::paint_page(app);
+            });
+        } else if !app.ui.pages.stale.contains(&m) {
+            app.ui.pages.stale.push(m);
+        }
+    }
+}
+
+/// Whether page `mode`'s window shows: on a shown view and not hidden, or as a picture-in-picture.
+fn on_screen(app: &App, mode: Mode) -> bool {
+    let own = std::process::id() as i32;
+    let st = &app.core.wm;
+    let Some(w) = st.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == own) else { return true };
+    let shown = !w.hidden && st.workspaces.iter().any(|v| v.id == w.workspace && v.shown);
+    shown || crate::pip::has(app, w.id)
+}
+
+/// luneo-wm's views changed: pages that missed a repaint while hidden and show now paint.
+pub fn wm_changed(app: &mut App) {
+    if app.ui.pages.stale.is_empty() {
+        return;
+    }
+    let due: Vec<Mode> = app.ui.pages.stale.iter().copied().filter(|m| on_screen(app, *m)).collect();
+    app.ui.pages.stale.retain(|m| !due.contains(m));
+    for m in due {
+        if app.surface_shown(&role(m)) && Some(m) != app.ui.pages.host {
             with(app, m, |app| {
                 crate::card::paint_page(app);
             });

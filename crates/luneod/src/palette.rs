@@ -3062,17 +3062,9 @@ pub fn toggle(app: &mut App, output: Option<String>) {
         // Shared mode, a window has the keyboard: the hotkey brings the panel back into focus.
         crate::card::take_keyboard(app);
     } else if is_open(app) && !crate::card::quiet(app) {
-        let t = std::time::Instant::now();
-        close(app);
-        if crate::audit::on() {
-            eprintln!("luneod: audit palette close {:?}", t.elapsed());
-        }
+        close(app)
     } else {
-        let t = std::time::Instant::now();
-        open(app, output);
-        if crate::audit::on() {
-            eprintln!("luneod: audit palette open {:?}", t.elapsed());
-        }
+        open(app, output)
     }
 }
 

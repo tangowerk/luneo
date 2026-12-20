@@ -775,6 +775,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::dualview::wm_changed(app);
                 crate::card::stage_changed(app);
                 crate::settle::wm_changed(app);
+                crate::pages::wm_changed(app);
                 crate::games::sync(app);
                 crate::stream::games_sync(app);
                 app.core.wm.minimized_changed = false;

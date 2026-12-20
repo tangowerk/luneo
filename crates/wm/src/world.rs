@@ -549,6 +549,12 @@ impl Wm {
         if !self.wins.iter().any(|w| w.placed && !w.hidden && resized(w)) {
             return;
         }
+        if crate::audit::on() {
+            for w in self.wins.iter().filter(|w| w.placed && !w.hidden && resized(w)) {
+                let old = was.iter().find(|x| x.0 == w.id).and_then(|x| x.3);
+                eprintln!("luneo-wm: audit resize {} ({}) {:?} -> {:?}", w.id, w.app_id, old, configured(&w.window));
+            }
+        }
         let until = std::time::Instant::now() + hold_time();
         let mut any = false;
         let waits: Vec<u32> = self.wins.iter().filter(|w| resized(w)).map(|w| w.id).collect();
