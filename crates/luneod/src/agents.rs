@@ -22,6 +22,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 
 pub mod agy;
+pub mod codex;
 pub mod opencode;
 pub mod thumb;
 use crate::items::{Item, Kind, Target, Urgency};
@@ -176,6 +177,8 @@ pub struct State {
     scan_due: bool,
     /// What opencode's background service told (B-189 step 2).
     pub opencode: opencode::State,
+    /// What Codex's rollouts said when last read (B-189 step 4).
+    pub codex: codex::Cache,
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
     /// they reached the transcript.
     pub sent: Vec<Sent>,
@@ -379,16 +382,18 @@ pub fn start(app: &mut App) {
     app.core.agents.watching = r.is_ok();
 }
 
-/// agy writes its state often while it works: a change schedules one scan 400 ms later.
+/// agy writes its state often while it works, Codex its prompt history: a change schedules one
+/// scan 400 ms later.
 fn watch_agy(app: &mut App) {
-    let dirs = agy::watched();
+    let mut dirs = agy::watched();
+    dirs.extend(codex::watched());
     if dirs.is_empty() {
         return;
     }
     let Ok(ino) = Inotify::init() else { return };
     for d in &dirs {
         if let Err(e) = ino.watches().add(d, WatchMask::MODIFY | WatchMask::CLOSE_WRITE | WatchMask::CREATE | WatchMask::DELETE) {
-            eprintln!("luneod: agents: agy {}: {e}", d.display());
+            eprintln!("luneod: agents: watch {}: {e}", d.display());
         }
     }
     let mut buf = vec![0u8; 4096];
@@ -405,15 +410,17 @@ fn watch_agy(app: &mut App) {
     });
 }
 
-/// agy and opencode processes can end without writing anything: while one is listed, a scan every
-/// few seconds notices it (and an agy that just opened its conversation).
+/// agy, opencode and Codex processes can end without writing anything: while one is listed, a scan
+/// every few seconds notices it (and an agy that just opened its conversation). A working Codex is
+/// read every second: its rollout lies in a dated folder luneod doesn't watch.
 fn liveness_scan(app: &mut App) {
     let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(5));
     let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
-        if app.core.agents.list.iter().any(|s| matches!(s.agent, Agent::Agy | Agent::Opencode)) {
+        if app.core.agents.list.iter().any(|s| matches!(s.agent, Agent::Agy | Agent::Opencode | Agent::Codex)) {
             scan(app, true);
         }
-        calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_secs(5))
+        let next = if codex::working(app) { 1 } else { 5 };
+        calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_secs(next))
     });
 }
 
@@ -545,6 +552,7 @@ pub fn scan(app: &mut App, notify: bool) {
         .collect();
     list.extend(agy::sessions(app, &windows));
     list.extend(opencode::sessions(app, &windows));
+    list.extend(codex::sessions(app, &windows));
     // Needs you first, then working, then done; newest change first within each.
     let rank = |p: Phase| match p {
         Phase::NeedsYou => 0,
