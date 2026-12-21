@@ -132,6 +132,19 @@ workspace. `desktop_state` also shows luneo's own panel and toasts and the panel
 `panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly, `panel:ai_wait`
 returns its answer.
 
+## Events instead of polling (B-191)
+`event:wait` answers with the first matching event (default 60 s, at most 30 min; clients that send a
+progressToken get progress notifications meanwhile): `notification` (`app`, `text`: regexes on the app name and
+on summary + body), `window` (`change` opened / closed / title; `app` on the class, `text` on the title, `pid`),
+`process` (a `pid` ends: with its exit code when `app:exec` started it, otherwise only that it ended; one that has
+already ended answers at once) and `state` (`cond` as in `luneo wait`: `PATH OP VALUE` on the introspect state,
+checked four times a second; one that holds already answers at once).
+`luneo events [kind …]` follows them as one JSON line each, for example under Claude Code's Monitor tool. Texts,
+titles and state values need read access (`read` or `desktop`); without it an agent gets the structure (kind, app,
+address, pid). `luneo events` run under a coding agent (any ancestor process: claude, opencode, agy, codex) asks
+the user once for read access and sends the structure until then. Run by the user, outside an agent, it sends
+everything. luneo watches nothing while nobody waits or follows.
+
 ## Coding-agent sessions (B-189)
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
 luneo shows what they do and brings the one that waits to the front. Questions are answered in

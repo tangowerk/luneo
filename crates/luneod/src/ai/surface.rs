@@ -39,7 +39,7 @@ pub const READ_ONLY: &[&str] = &[
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
     "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
-    "whatsapp_status", "wait", "app_list",
+    "whatsapp_status", "wait", "app_list", "event_wait",
 ];
 
 /// Internal tools that may destroy something besides the actions without undo (MCP `destructiveHint`).
@@ -307,6 +307,11 @@ pub const GROUPS: &[Group] = &[
         name: "ui_edit",
         intro: "Act on app content through accessibility (AT-SPI): press, focus, fill in, select elements by ref.",
         ops: &[("act", "window_act")],
+    },
+    Group {
+        name: "event",
+        intro: "Wait for desktop events instead of polling: a notification, a window, a process ending, a state condition.",
+        ops: &[("wait", "event_wait")],
     },
     Group {
         name: "access",
@@ -745,7 +750,7 @@ mod tests {
     use super::*;
 
     /// Byte budgets of the tool lists (JSON as sent), see `tool_list_budget`.
-    const FULL_BUDGET: usize = 66_000;
+    const FULL_BUDGET: usize = 66_900; // +event:wait (B-191)
     const CORE_BUDGET: usize = 37_100; // +access (B-187), +window:pip (PiP step 2)
 
     #[test]

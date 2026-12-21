@@ -357,6 +357,7 @@ fn started(app: &mut App, pid: u32, child: std::process::Child, before: std::col
         child,
         Some(Box::new(move |app: &mut App, code| {
             app.cap.launch.exited.insert(pid, code);
+            crate::events::exec_ended(app, pid, code);
         })),
     );
     if let Some(m) = app.cap.testmon.mons.iter_mut().find(|m| m.name == s.ws) {

@@ -248,6 +248,7 @@ fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
     crate::ai::mcp::client_gone(app, id);
     crate::browser::client_gone(app, id);
+    crate::events::client_gone(app, id);
     if c.subscribed.is_some() {
         crate::state::subs_changed(app);
     }
@@ -319,6 +320,39 @@ pub fn wants(app: &App, event: &str) -> bool {
     ipc.clients.values().any(|c| {
         c.subscribed.as_ref().is_some_and(|f| f.is_empty() || f.iter().any(|p| event.starts_with(p.as_str()) || p.starts_with(event)))
     })
+}
+
+/// Whether client `id` is still connected.
+pub fn connected(app: &App, id: u64) -> bool {
+    app.core.ipc.as_ref().is_some_and(|i| i.clients.contains_key(&id))
+}
+
+/// Clients whose subscription takes event `event` (they get it through [`send_event`]).
+pub fn subscribers(app: &App, event: &str) -> Vec<u64> {
+    let Some(ipc) = &app.core.ipc else { return Vec::new() };
+    ipc.clients
+        .iter()
+        .filter(|(_, c)| c.subscribed.as_ref().is_some_and(|f| f.is_empty() || f.iter().any(|p| event.starts_with(p.as_str()))))
+        .map(|(id, _)| *id)
+        .collect()
+}
+
+/// Sends one event to one client (per-client content: B-191 events).
+pub fn send_event(app: &mut App, id: u64, event: &str, data: Json) {
+    send(app, id, &Event { event: event.into(), data });
+}
+
+/// Adds `prefix` to a client's subscription.
+pub fn subscribe_to(app: &mut App, client: u64, prefix: &str) {
+    if let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.get_mut(&client)) {
+        match &mut c.subscribed {
+            None => c.subscribed = Some(vec![prefix.to_string()]),
+            // Empty: everything already.
+            Some(s) if s.is_empty() || s.iter().any(|p| p == prefix) => {}
+            Some(s) => s.push(prefix.to_string()),
+        }
+    }
+    crate::state::subs_changed(app);
 }
 
 /// Sends an event to every subscribed client whose filter matches.

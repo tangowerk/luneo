@@ -79,6 +79,9 @@ usage: luneo [--json] <command>   (luneo --version)
                          'ui.search.results.0.title ~= Daumen', 'ui.panel.open == false';
                          OP: == != ~= (contains) > >= < <=; no OP: truthy
   subscribe [prefix …]   print events until interrupted
+  events [kind …]        follow desktop events as JSON lines (notification, window, process);
+                         under a coding agent luneo asks once for read access (until then no
+                         texts or titles). For Claude Code's Monitor tool
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes]
@@ -483,6 +486,9 @@ fn main() -> ExitCode {
     if args[0] == "wait" {
         return wait(&args[1..], raw_json);
     }
+    if args[0] == "events" {
+        return events(&args[1..]);
+    }
     // Without luneod a launch bind still opens its program (B-132: a fresh install whose luneod
     // doesn't come up must not leave the user without a terminal).
     if args[0] == "launch" && !dry_run && Conn::open().is_err() {
@@ -804,6 +810,51 @@ fn ask(text: &str, dry_run: bool, new: bool, raw_json: bool) -> ExitCode {
         Err(e) => {
             eprintln!("luneo: {e}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// `luneo events`: desktop events (B-191) as one JSON line each on stdout; notes on stderr.
+fn events(kinds: &[String]) -> ExitCode {
+    for k in kinds {
+        if !matches!(k.as_str(), "notification" | "window" | "process") {
+            eprintln!("luneo events: unknown kind {k:?} (notification, window, process)");
+            return ExitCode::from(2);
+        }
+    }
+    let mut conn = match Conn::open() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("luneo: {e}");
+            return ExitCode::from(3);
+        }
+    };
+    if let Err(e) = conn.send(method::MCP_CALL, json!({ "tool": "event_follow", "agent": "luneo-events" })) {
+        eprintln!("luneo: {e}");
+        return ExitCode::from(3);
+    }
+    let mut out = std::io::stdout().lock();
+    loop {
+        let v = match conn.read() {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("luneo events: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        match v["event"].as_str() {
+            Some(name) => {
+                let Some(kind) = name.strip_prefix("event.") else { continue };
+                if kinds.is_empty() || kinds.iter().any(|k| k == kind) {
+                    let _ = writeln!(out, "{}", v["data"]);
+                    let _ = out.flush();
+                }
+            }
+            // The answer to the follow request (or to its access question).
+            None => {
+                let text = v["result"]["text"].as_str().or(v["error"]["message"].as_str()).unwrap_or("");
+                eprintln!("luneo events: {text}");
+            }
         }
     }
 }

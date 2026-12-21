@@ -87,6 +87,7 @@ pub fn internal_tools() -> Vec<Json> {
     v.extend(crate::capture::testmon::tools());
     v.extend(crate::a11y::tools());
     v.extend(crate::diag::tools());
+    v.push(crate::events::tool());
     v.push(super::seq::tool());
     v.push(super::scope::tool());
     v.push(json!({
@@ -160,6 +161,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         Err(e) => return Some(Err(Error::new(code::INVALID_PARAMS, e.to_string()))),
     };
     let args = if p.args.is_null() { json!({}) } else { std::mem::take(&mut p.args) };
+    // `luneo events` (B-191): not an MCP tool; it may ask for read access.
+    if p.tool == crate::events::FOLLOW {
+        let under = crate::ipc::peer_pid(app, client).is_none_or(crate::events::under_agent);
+        return crate::events::follow(app, client, req, p.agent.take(), under);
+    }
     // The panel AI's own connection (Some(live)), by the process behind it; a `session` value from
     // anyone else counts for nothing.
     let panel = panel_connection(app, client);
@@ -208,6 +214,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     if p.tool == READ_APPS {
         return text(find_apps(app, args["query"].as_str().unwrap_or("")), false);
+    }
+    // Waiting for an event changes nothing; what it shows follows the access (B-191).
+    if p.tool == crate::events::WAIT {
+        crate::events::wait(app, client, req, args, panel.is_some());
+        return None;
     }
     // Waiting for a window and diagnosis change nothing: free like the other read tools.
     if p.tool == crate::capture::launch::WINDOW_WAIT || crate::diag::is_tool(&p.tool) {
@@ -364,7 +375,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
 
 /// The coding agent behind a connection, when it is one luneo knows (by its process: Claude Code,
 /// opencode, agy, Codex) and runs as the user: its program name.
-fn local_agent(app: &App, client: u64) -> Option<String> {
+pub(crate) fn local_agent(app: &App, client: u64) -> Option<String> {
     let pid = crate::ipc::peer_agent_pid(app, client)?;
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();

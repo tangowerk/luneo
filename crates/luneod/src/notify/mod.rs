@@ -596,6 +596,7 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     if rule.hide {
         return nid;
     }
+    crate::events::notification(app, nid, &req.app, &req.summary, &req.body);
     let (icon, image) = images_of(app, &mut req);
     let Some(n) = &mut app.core.notify else { return 0 };
     let (spans, plain) = markup::parse(&req.body);

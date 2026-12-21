@@ -369,6 +369,11 @@ pub fn exit_of(app: &App, pid: u32) -> Option<Option<i32>> {
     app.cap.launch.exited.get(&pid).copied()
 }
 
+/// Whether `exec` started `pid` (its end comes with an exit code, B-191 events).
+pub fn is_own(app: &App, pid: u32) -> bool {
+    app.cap.launch.logs.contains_key(&pid) || app.cap.launch.placed.contains(&pid)
+}
+
 pub fn log_folder() -> PathBuf {
     log_dir()
 }
@@ -459,6 +464,7 @@ fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
                 ex.clear();
             }
             ex.insert(pid, code);
+            crate::events::exec_ended(app, pid, code);
         })),
     );
     remember_log(app, pid, &log);

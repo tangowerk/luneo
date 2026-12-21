@@ -37,6 +37,8 @@ access:request asks for another. \
 screen looks (capture, zoom, ocr, wait), screen_file saves, compares, annotates and records, mouse and keyboard act like a person at the desk (coordinates are \
 pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and ui_edit \
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
+event:wait waits for a notification, a window, a process ending or a state instead of polling; `luneo events` \
+follows them in the background (one JSON line each). \
 test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \
 While the user is using mouse or keyboard, input on their screens is refused for a few seconds: look again before retrying. Input on your test monitor isn't paused by the user's work.";

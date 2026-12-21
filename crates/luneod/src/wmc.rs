@@ -767,6 +767,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::card::refresh(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));
+                crate::events::wm_changed(app);
                 // Agents find their windows by process: again when windows came or went.
                 if std::mem::take(&mut app.core.wm.windows_changed) {
                     crate::agents::scan(app, false);

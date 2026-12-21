@@ -155,6 +155,7 @@ pub mod chatmenu;
 pub mod chatsel;
 pub mod chatview;
 pub mod dnd;
+pub mod events;
 pub mod polkit;
 pub mod panel;
 pub mod psi;
