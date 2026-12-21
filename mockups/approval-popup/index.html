@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – ein Freigabe-Popup für alles (B-215)</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl .lbl { color: #888; margin: 0 4px 0 10px; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl button.major::after { content: " ●"; color: var(--accent); }
+header.ctl button.on.major::after { color: #000; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; min-height: 40px; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; width: 1600px; height: 900px; max-width: 100%; }
+.screen { position: absolute; inset: 0; background: var(--bg); color: var(--text); overflow: hidden; }
+i.g { font: normal 16px var(--mono); font-style: normal; }
+
+/* luneo frame + an app behind */
+.col { position: absolute; left: 0; top: 0; bottom: 0; width: 244px; display: flex; flex-direction: column; padding: 14px 10px 10px; gap: 6px; }
+.clock { display: flex; gap: 10px; align-items: baseline; }
+.clock b { font: 600 24px var(--ui); color: var(--accent); }
+.clock span { font-size: 11px; color: var(--muted); line-height: 1.2; }
+.sec { font-size: 11px; color: var(--muted); margin: 8px 8px 2px; }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent .n { font-size: 13px; } .ent .s { font-size: 11px; color: var(--muted); }
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--accent) 16%, #000); color: var(--accent); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-left: auto; }
+.bottom { margin-top: auto; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.waiting { display: none; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 9px; color: var(--accent); font-size: 12px; cursor: pointer; }
+.waiting.show { display: flex; }
+.waiting .t { margin-left: auto; color: var(--muted); }
+.chips { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+.pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 26px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; }
+.app { position: absolute; left: 252px; top: 8px; right: 8px; bottom: 8px; border-radius: 10px; background: #101214; overflow: hidden; font: 13px/1.6 var(--mono); color: #b9c2b0; padding: 14px 18px; }
+.app .bar { color: var(--muted); font: 12px var(--ui); margin-bottom: 10px; }
+
+/* ---- the popup: one template for every question ---- */
+.scrim { position: absolute; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; }
+.scrim.off { display: none; }
+.pop { width: 620px; background: var(--s2); border: 1px solid var(--line2); border-radius: 14px; box-shadow: 0 24px 80px rgba(0,0,0,.7); overflow: hidden; }
+.band { display: none; }
+.head { display: flex; align-items: center; gap: 12px; padding: 18px 22px 0; }
+.head .tile { width: 40px; height: 40px; border-radius: 10px; font-size: 20px; }
+.who { font-size: 13px; color: var(--muted); line-height: 1.35; }
+.who b { color: var(--text); font-weight: 600; }
+.count { margin-left: auto; align-self: flex-start; font-size: 11px; color: var(--faint); border: 1px solid var(--line); border-radius: 10px; padding: 2px 8px; }
+.q { font: 500 22px/1.3 var(--ui); padding: 14px 22px 0; }
+.box { margin: 12px 22px 0; padding: 10px 12px; background: var(--s3); border-radius: 9px; display: grid; grid-template-columns: 74px 1fr; gap: 6px 12px; line-height: 1.45; }
+.box .k { font-size: 11px; color: var(--muted); padding-top: 2px; }
+.box .v { font-size: 14px; }
+.box .v .code { font: 600 28px var(--mono); letter-spacing: 4px; color: var(--accent); }
+.box .v .pin { display: inline-flex; gap: 6px; }
+.box .v .pin span { width: 36px; height: 42px; border: 1px solid var(--line2); border-radius: 7px; display: inline-flex; align-items: center; justify-content: center; font: 600 20px var(--mono); }
+.box .v .pin span.cur { border-color: var(--accent); }
+.known { margin: 6px 22px 0; font-size: 11px; color: var(--faint); }
+.btns { display: flex; gap: 10px; padding: 16px 22px 0; }
+.btn { height: 38px; padding: 0 16px; border-radius: 9px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line2); font-size: 14px; background: var(--s3); color: var(--text); position: relative; overflow: hidden; }
+.btn kbd { font: 11px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; }
+.btn.yes { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 600; }
+.btn.yes kbd { color: var(--on-accent); border-color: rgba(0,0,0,.35); }
+.btn.later { margin-left: auto; }
+.foot { display: flex; gap: 14px; align-items: center; padding: 12px 22px 14px; margin-top: 16px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); min-height: 46px; }
+.foot .scope { display: inline-flex; gap: 4px; }
+.foot .scope span { padding: 2px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.foot .scope span.on { border-color: var(--accent); color: var(--accent); }
+.foot .r { margin-left: auto; color: var(--faint); }
+
+/* significant approvals: accent frame, a band that names why, the yes button held */
+.pop.major { border: 2px solid var(--accent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 14%, transparent), 0 24px 80px rgba(0,0,0,.7); }
+.pop.major .band { display: flex; align-items: center; gap: 10px; background: var(--accent); color: var(--on-accent); font: 600 12px var(--ui); letter-spacing: .6px; text-transform: uppercase; padding: 8px 22px; }
+.pop.major .band i { font-size: 14px; }
+.pop.major .btn.yes { background: var(--s3); color: var(--accent); border: 1px solid var(--accent); }
+.pop.major .btn.yes kbd { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+.pop.major .btn.yes .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: color-mix(in srgb, var(--accent) 28%, transparent); }
+.pop.major .btn.yes span.l { position: relative; }
+
+.toast { position: absolute; right: 18px; top: 18px; width: 380px; background: var(--s2); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--muted); display: none; line-height: 1.5; }
+.toast.show { display: block; }
+.toast b { color: var(--text); }
+.toast code { font: 12px var(--mono); color: var(--text); }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Frage:</span>
+  <button data-v="grant" class="on">Agent: Testmonitor</button>
+  <button data-v="grantall" class="major">Agent: ganzer Desktop</button>
+  <button data-v="agentcall" class="major">Agent: unumkehrbar</button>
+  <button data-v="missing">Agent ohne Angaben</button>
+  <button data-v="panel" class="major">Panel: luneo-wm neu starten</button>
+  <button data-v="ai">KI im Panel</button>
+  <button data-v="share" class="major">Bildschirmfreigabe</button>
+  <button data-v="bt">Bluetooth</button>
+  <button data-v="moon">Moonlight</button>
+  <button data-v="delete" class="major">Setup: Löschen</button>
+  <button data-v="later">nach „Nicht jetzt“</button>
+</header>
+<div class="intro">
+  <b>B-215, Fassung 2: eine Vorlage für alle Fragen.</b> Immer derselbe Aufbau: Kopf (Symbol, wer fragt), die Frage,
+  ein Kasten mit den Angaben (Name links, Wert rechts), die graue Zeile mit dem, was luneo selbst weiß, die Knöpfe (Akzent = Ja,
+  dann Nein, bei Agenten rechts „Not now“) und eine Fußzeile.<br>
+  <b>Bedeutsame Freigaben</b> (●: ganzer Desktop, Unumkehrbares, Bildschirm teilen, Löschen, luneo-wm neu starten):
+  Akzentrahmen mit Leuchtsaum, ein Band oben sagt <i>warum</i>, und „Ja“ ist kein gefüllter Knopf, sondern muss
+  <b>gehalten</b> werden (Enter 1 s, der Knopf füllt sich), damit ein schnelles Enter nichts auslöst.
+</div>
+<div class="wrap">
+  <p class="note" id="note"></p>
+  <div class="vp"><div class="screen">
+    <div class="col">
+      <div class="clock"><b>16:12</b><span>Mon<br>21 Dec</span></div>
+      <div class="sec">Apps</div>
+      <div class="ent vis"><div class="tile"><i class="g">&#xf489;</i></div><div><div class="n">kitty</div><div class="s">~/projects/luneo</div></div><span class="dot"></span></div>
+      <div class="ent"><div class="tile"><i class="g">&#xf268;</i></div><div><div class="n">Chrome</div><div class="s">docs.rs</div></div></div>
+      <div class="ent"><div class="tile"><i class="g">&#xf001;</i></div><div><div class="n">Music</div><div class="s">luneo</div></div></div>
+      <div class="bottom">
+        <div class="waiting" id="waiting"><i class="g">&#xf0f3;</i> 1 question waiting <span class="t">16:17</span></div>
+        <div class="chips"><span class="pill">15 %</span><span class="pill">Ethernet</span><span class="pill">on</span></div>
+        <div class="chips"><span class="pill">79 %</span><span class="pill">1</span><span class="pill">Power</span></div>
+      </div>
+    </div>
+    <div class="app">
+      <div class="bar">kitty · claude · ~/projects/luneo</div>
+      ● I'll run the music page tests on my test monitor.<br>
+      &nbsp;&nbsp;⎿ luneo access:request scope=testmonitor<br>
+      &nbsp;&nbsp;&nbsp;&nbsp;project="luneo" reason="Run the music page tests …"<br>
+      <span style="color:#6b6b6b">&nbsp;&nbsp;&nbsp;&nbsp;waiting for the user …</span>
+    </div>
+    <div class="toast" id="toast"></div>
+    <div class="scrim" id="scrim"><div class="pop" id="pop"></div></div>
+  </div></div>
+</div>
+<script>
+const G = { agent: '&#xf489;', luneo: '&#xf2f1;', ai: '&#xf0eb;', chrome: '&#xf268;', bt: '&#xf293;', display: '&#xf108;', setup: '&#xf013;' };
+const AGENT = { glyph: G.agent, who: '<b>Claude Code</b>', count: '1 of 2', known: 'luneo sees: claude (pid 48211) · ~/projects/luneo' };
+const V = {
+  grant: { ...AGENT, who: '<b>Claude Code</b> asks for access',
+    note: '<b>Agent fragt nach Zugriff</b> (normale Freigabe): gefüllter Akzentknopf, Enter genügt.',
+    q: 'Use its own test monitor and run programs there?',
+    rows: [['Project', 'luneo'], ['Reason', 'Run the music page tests in the guest and compare screenshots.'],
+           ['Allows', 'Programs it starts there run as you, with your files and network (not sandboxed); nothing of your screens, settings or devices.']],
+    yes: 'Allow', no: 'Deny', later: true,
+    foot: '<span class="scope"><span>read</span><span class="on">test monitor</span><span>app</span><span>desktop</span></span><span>☐ remember · Ctrl+R</span><span class="r">tab: narrower</span>' },
+  grantall: { ...AGENT, who: '<b>Claude Code</b> asks for access', major: 'Your whole desktop: every screen, window and setting',
+    note: '<b>Bedeutsam:</b> Zugriff auf den ganzen Desktop. Akzentrahmen, Band, und „Allow“ wird gehalten.',
+    q: 'See and control your whole desktop?',
+    rows: [['Project', 'luneo'], ['Reason', 'Reproduce the dual view bug with your real windows on DP-2.'],
+           ['Allows', 'Everything you can do: windows, input, settings, apps, files it opens.']],
+    yes: 'Hold to allow', no: 'Deny', later: true,
+    foot: '<span class="scope"><span>read</span><span>test monitor</span><span>app</span><span class="on">desktop</span></span><span>☐ remember · Ctrl+R</span><span class="r">tab: narrower</span>' },
+  agentcall: { ...AGENT, count: '', who: '<b>Claude Code</b> wants to act', major: "Can't be undone",
+    note: '<b>Bedeutsam:</b> ein unumkehrbarer Aufruf eines Agenten. Gleiche Vorlage, der Aufruf steht im Kasten.',
+    q: 'Clear all notifications?',
+    rows: [['Project', 'luneo'], ['Reason', 'Start the test from an empty list, so the new notification is the only one.'], ['Call', '<code>notify:clear</code>']],
+    yes: 'Hold to run', no: 'Deny', later: true,
+    foot: '<span>This call only; the agent\'s access stays as it is.</span>' },
+  missing: { note: '<b>Agent ohne Projekt oder Zweck:</b> kein Popup; der Agent bekommt sofort die Antwort rechts.',
+    toast: '<b>Answer to the agent</b> (no popup):<br><code>not asked: give project and reason (access:request with scope, project, reason)</code>' },
+  panel: { glyph: G.luneo, who: '<b>luneo</b> · you chose this', major: 'Closes every window',
+    note: '<b>Bedeutsam, selbst ausgelöst:</b> nur Ja/Nein (kein „Not now“), aber gehalten.',
+    q: 'Restart luneo-wm?',
+    rows: [['Effect', 'All windows close; unsaved work is lost. luneo-wm and luneod start again.']],
+    known: 'from the start page · Power → Restart luneo-wm',
+    yes: 'Hold to restart', no: 'Cancel',
+    foot: '<span>luneo comes back in about 2 s.</span>' },
+  ai: { glyph: G.ai, who: '<b>luneo AI</b> · Claude · Opus', count: '1 of 3',
+    note: '<b>Die KI im Panel</b> für deine eigene Anfrage: normale Freigabe (in den Papierkorb lässt sich zurückholen).',
+    q: 'Move 23 files from Downloads to the trash?',
+    rows: [['Request', '“tidy up Downloads”'], ['Step', '1 of 3 · then rename 4 screenshots, then empty a folder']],
+    known: 'action file.trash · undo: restore from the trash',
+    yes: 'Run', no: 'Skip',
+    foot: '<span>Ctrl+Enter: run all 3</span>' },
+  share: { glyph: G.chrome, who: '<b>Chrome</b> · meet.google.com', major: 'Others will see this monitor',
+    note: '<b>Bedeutsam:</b> eine App will den Bildschirm teilen. Läuft nach 120 s ab, daher kein „Not now“.',
+    q: 'Share monitor “DP-2”?',
+    rows: [['Shares', 'Everything on DP-2 while it lasts; a dot in the frame shows it.'], ['Pick', '←→ another monitor or a window']],
+    known: 'asked through the screen-cast portal by chrome (pid 3120)',
+    yes: 'Hold to share', no: 'Deny',
+    foot: '<span class="r">expires in 1:54</span>' },
+  bt: { glyph: G.bt, who: '<b>Bluetooth</b> · a device wants to pair',
+    note: '<b>Bluetooth-Kopplung:</b> normale Freigabe; der Code steht im Kasten, groß.',
+    q: 'Pair with “WH-1000XM5”?',
+    rows: [['Code', '<span class="code">482 913</span>'], ['Check', 'The device shows the same code.']],
+    known: 'BlueZ · audio device',
+    yes: 'Pair', no: 'Deny',
+    foot: '<span class="r">expires in 0:24</span>' },
+  moon: { glyph: G.display, who: '<b>Network display</b> · a device wants to pair',
+    note: '<b>Moonlight-Kopplung:</b> normale Freigabe mit PIN-Feld im Kasten.',
+    q: 'Pair “iPad” as a display?',
+    rows: [['PIN', '<span class="pin"><span>4</span><span>7</span><span class="cur"></span><span></span></span>'], ['Check', 'Type the PIN the iPad shows.']],
+    known: 'Moonlight · on the local network',
+    yes: 'Pair', no: 'Deny',
+    foot: '<span class="r">expires in 1:30</span>' },
+  delete: { glyph: G.setup, who: '<b>Setup</b> · Privacy', major: "Can't be undone",
+    note: '<b>Bedeutsam:</b> Löschen in Setup. Der Kasten sagt, was weggeht.',
+    q: 'Delete personal history?',
+    rows: [['Deletes', "Chrome's history (bookmarks stay), the search's memory, the clipboard, notifications, the AI conversation, ended agent sessions."]],
+    yes: 'Hold to delete', no: 'Cancel',
+    foot: '<span>Settings, chats and remembered grants stay.</span>' },
+  later: { note: '<b>Nach „Not now“:</b> Popup weg, der Agent hat sofort die Antwort rechts. Unten im Rahmen „1 question waiting“ (Klick holt sie gleich). Um 16:17 kommt das Popup wieder.',
+    waiting: true,
+    toast: '<b>Answer to the agent:</b><br><code>postponed: the user decides at 16:17; once allowed, your next call passes (event:wait can wait for it)</code>' },
+};
+function render(v) {
+  const btn = (cls, label, key) => `<span class="btn ${cls}">${cls === 'yes' && v.major ? '<span class="fill"></span>' : ''}<span class="l">${label}</span> <kbd>${key}</kbd></span>`;
+  return `<div class="band"><i class="g">&#xf071;</i>${v.major || ''}</div>
+    <div class="head"><div class="tile"><i class="g">${v.glyph}</i></div><div class="who">${v.who}</div>${v.count ? `<span class="count">${v.count}</span>` : ''}</div>
+    <div class="q">${v.q}</div>
+    <div class="box">${v.rows.map(([k, x]) => `<div class="k">${k}</div><div class="v">${x}</div>`).join('')}</div>
+    ${v.known ? `<div class="known">${v.known}</div>` : ''}
+    <div class="btns">${btn('yes', v.yes, v.major ? 'hold Enter' : 'Enter')}${btn('', v.no, 'Esc')}${v.later ? btn('later', 'Not now · 5 min', 'N') : ''}</div>
+    <div class="foot">${v.foot || ''}</div>`;
+}
+function show(k) {
+  const v = V[k];
+  document.querySelectorAll('header.ctl button').forEach(b => b.classList.toggle('on', b.dataset.v === k));
+  document.getElementById('note').innerHTML = v.note;
+  document.getElementById('scrim').classList.toggle('off', !v.q);
+  const pop = document.getElementById('pop');
+  pop.className = 'pop' + (v.major ? ' major' : '');
+  pop.innerHTML = v.q ? render(v) : '';
+  document.getElementById('waiting').classList.toggle('show', !!v.waiting);
+  const t = document.getElementById('toast');
+  t.classList.toggle('show', !!v.toast); t.innerHTML = v.toast || '';
+}
+document.querySelectorAll('header.ctl button').forEach(b => b.onclick = () => show(b.dataset.v));
+show(V[location.hash.slice(1)] ? location.hash.slice(1) : 'grant');
+</script>
+</body>
+</html>
