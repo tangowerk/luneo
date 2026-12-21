@@ -1070,7 +1070,6 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::Music => ("music".into(), "Music: opens the Music app".into(), ""),
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
                 FHit::Agents => ("agents".into(), "Agent sessions (dots): opens the Agents app".into(), ""),
-                FHit::Search => ("search".into(), "Search: opens the start page's launcher (Super+Space)".into(), ""),
                 FHit::App(id) => match place(*id) {
                     Some(n) => (format!("app:{n}"), format!("{} (place {n})", name(*id)), "click: show it here; shift+click: beside the focused app"),
                     None => (format!("app:{}", crate::wmc::addr(*id)), name(*id), "click: show it here"),

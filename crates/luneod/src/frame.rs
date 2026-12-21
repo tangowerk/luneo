@@ -1,7 +1,6 @@
 //! luneo's frame (B-199 step 1a; without a status line since 2026-12-20, mockups/frame-no-top): on
 //! every monitor one column on the left, a layer surface with an exclusive zone, so apps keep out of
-//! it and get the full height. Top: clock and date, the agent sessions' dots, the search (opens the
-//! start page's launcher); then the app list (every open app with its identity, a coding agent's
+//! it and get the full height. Top: clock and date, the agent sessions' dots; then the app list (every open app with its identity, a coding agent's
 //! state as a dot on its tile, a close control under the pointer, the browser controls under the
 //! browser app in front); bottom: room for the agent and recording pills, music and the status chips.
 //!
@@ -33,7 +32,6 @@ const LIST_W_SMALL: u32 = 170;
 const SMALL_BELOW: f32 = 1600.0;
 /// App list geometry.
 const PAD: f32 = 10.0;
-const SEARCH_H: f32 = 34.0;
 const ROW_H: f32 = 42.0;
 const ROW_GAP: f32 = 2.0;
 const TILE: f32 = 30.0;
@@ -47,7 +45,6 @@ const WEB_ROW: f32 = 26.0;
 /// Gap between the pills and what is above or below them.
 const PILL_GAP: f32 = 8.0;
 
-const I_SEARCH: &str = "\u{f002}";
 const I_PLAY: &str = "\u{f04b}";
 const I_PAUSE: &str = "\u{f04c}";
 const I_BELL: &str = "\u{f009a}";
@@ -100,7 +97,6 @@ pub enum FHit {
     MusicPlay,
     /// The agent sessions' dots: the Agents app.
     Agents,
-    Search,
     /// An app (window id).
     App(u32),
     /// The close control on an app's entry (window id).
@@ -109,7 +105,7 @@ pub enum FHit {
     Pip(u32),
     /// A note under the focused app (window id, note id; None: a new one).
     Note(u32, Option<u64>),
-    /// The browser controls under the search (B-199 step 4b) for this browser app.
+    /// The browser controls under the browser app's entry (B-199 step 4b).
     WebBack(u32),
     WebForward(u32),
     WebReload(u32),
@@ -198,7 +194,7 @@ enum Dot {
     Other,
 }
 
-/// The browser app a monitor shows in front: its controls and address under the search.
+/// The browser app a monitor shows in front: its controls and address under its entry in the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WebView {
     win: u32,
@@ -416,7 +412,6 @@ pub fn pills_changed(app: &mut App) {
 #[derive(Clone, Debug)]
 struct Layout {
     dots_y: Option<f32>,
-    search_y: f32,
     sec_y: f32,
     list_top: f32,
     list_bottom: f32,
@@ -435,8 +430,6 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
         y += DOTS_H + 6.0;
         at
     });
-    let search_y = y;
-    y += SEARCH_H + 8.0;
     let sec_y = y + 8.0;
     let list_top = sec_y + 12.0;
     // Bottom up: chips in rows, music, the separator.
@@ -490,7 +483,7 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     });
     let bottom_top = b - 8.0;
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { dots_y, search_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
+    Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
 }
 
 fn web_h() -> f32 {
@@ -903,7 +896,7 @@ fn paint_col(app: &App, c: &mut Canvas, t: &Theme, top: &TopView, v: &[AppView],
     hits
 }
 
-/// Clock and date, the agent dots, the search and the browser block.
+/// Clock and date, the agent dots.
 fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
     let cy = PAD + CLOCK_H / 2.0;
     let x0 = PAD + 4.0;
@@ -916,18 +909,6 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     if let Some(y) = lay.dots_y {
         paint_dots(c, t, v, x0, y, w, hits);
     }
-    // Search: opens the palette.
-    let (sx, sy, sw) = (PAD, lay.search_y, w - 2.0 * PAD);
-    c.rrect(sx, sy, sw, SEARCH_H, 9.0, t.surface_2);
-    c.border(sx, sy, sw, SEARCH_H, 9.0, t.border.max(1.0), t.line);
-    let scy = sy + SEARCH_H / 2.0;
-    let gw = c.text(sx + 11.0, scy, I_SEARCH, panel::icon(13.0), t.muted);
-    let sf = panel::ui(t, 13.0, false);
-    c.text(sx + 11.0 + gw + 8.0, scy, "Search", sf, t.muted);
-    let kf = panel::ui(t, 11.0, false);
-    let kw = c.measure("␣", kf);
-    c.text(sx + sw - 10.0 - kw, scy, "␣", kf, t.faint);
-    hits.push(sx, sy, sw, SEARCH_H, Hit::Frame(FHit::Search));
 }
 
 impl Dot {
@@ -1234,7 +1215,7 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
     fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
 }
 
-/// The browser block under the search: back, forward, reload (accent while loading) and the star
+/// The browser block under the browser app's entry: back, forward, reload (accent while loading) and the star
 /// in a row, the address below (lock, host bright, the rest muted).
 fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
     let bh = web_h();
@@ -1421,7 +1402,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::Agents => crate::pages::open(app, Mode::Agents, Some(out.to_string())),
-        FHit::Clock | FHit::Search | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
+        FHit::Clock | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
         FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),
     }
