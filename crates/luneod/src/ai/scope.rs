@@ -84,7 +84,7 @@ impl Scope {
     pub fn label(&self, app: &App) -> String {
         match self {
             Scope::Read => "see the screen (read only)".into(),
-            Scope::TestMonitor => "use its own test monitor".into(),
+            Scope::TestMonitor => "use its own test monitor and run programs there as you".into(),
             Scope::App(a) => format!("use {a} (its windows only)"),
             Scope::Window(w) => match window(app, w) {
                 Some(x) => format!("use the window {} \"{}\"", x.app_id, x.title.chars().take(40).collect::<String>()),
@@ -109,7 +109,7 @@ impl Scope {
     pub fn detail(&self) -> &'static str {
         match self {
             Scope::Read => "screenshots, OCR, accessibility, window titles, clipboard and notifications; no input, no changes",
-            Scope::TestMonitor => "only its own invisible test monitor and the programs it starts there; nothing of your screens, settings or devices",
+            Scope::TestMonitor => "its own invisible test monitor; programs it starts there run as you, with your files and network (not sandboxed); nothing of your screens, settings or devices",
             Scope::App(_) => "screenshots of and input into that app's windows only (its dialogs too); nothing else",
             Scope::Window(_) => "screenshots of and input into that window and its dialogs only; nothing else",
             Scope::Desktop => {
