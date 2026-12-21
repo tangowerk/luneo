@@ -41,7 +41,7 @@ const CHIP_GAP: f32 = 5.0;
 /// Clock row, agent dots row, the browser block's rows.
 const CLOCK_H: f32 = 34.0;
 const DOTS_H: f32 = 18.0;
-const WEB_ROW: f32 = 26.0;
+pub(crate) const WEB_ROW: f32 = 26.0;
 /// Gap between the pills and what is above or below them.
 const PILL_GAP: f32 = 8.0;
 
@@ -1265,6 +1265,13 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
     fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
 }
 
+/// Where the frame on `output` shows browser app `win`'s address field (x, y, width; output
+/// coordinates: the list lies at the output's top left), if it is in view.
+pub fn address_rect(app: &App, output: &str, win: u32) -> Option<(f32, f32, f32)> {
+    let hits = app.hits(&Role::FrameList(output.to_string()))?;
+    hits.regions().iter().find(|(_, h)| *h == Hit::Frame(FHit::WebAddress(win))).map(|(r, _)| (r[0], r[1], r[2]))
+}
+
 /// The browser block under the browser app's entry: back, forward, reload (accent while loading) and the star
 /// in a row, the address below (lock, host bright, the rest muted).
 fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
@@ -1442,10 +1449,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
                 let _ = crate::actions::run(app, luneo_proto::Call { name: "file.open".into(), params: serde_json::json!({ "path": f, "folder": true }) }, false, false, false);
             }
         }
-        FHit::WebAddress(id) => {
-            let url = crate::browser::tab_of(app, id).map(|(_, t)| t.url.clone()).unwrap_or_default();
-            crate::palette::edit_address(app, Some(out.to_string()), id, &url);
-        }
+        FHit::WebAddress(id) => crate::browser::addr::open(app, crate::browser::addr::Kind::Address, id, Some(out.to_string())),
         FHit::MusicPlay | FHit::MusicPrev | FHit::MusicNext => {
             let cmd = match h {
                 FHit::MusicPrev => crate::media::Cmd::Previous,

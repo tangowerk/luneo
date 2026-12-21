@@ -37,7 +37,7 @@ pub struct State {
 
 /// The browser app with the keyboard (None: another app, or luneo's search has it).
 fn focused(app: &App) -> Option<u32> {
-    if crate::palette::is_open(app) && !crate::card::quiet(app) {
+    if (crate::palette::is_open(app) && !crate::card::quiet(app)) || crate::browser::addr::is_open(app) {
         return None;
     }
     let id = app.core.wm.focus.0;
@@ -70,11 +70,8 @@ pub fn pressed(app: &mut App, id: u32) -> bool {
     let st = &app.core.wm;
     let out = crate::wmc::window(st, win).and_then(|w| st.workspaces.iter().find(|v| v.id == w.workspace)).map(|v| v.output.clone());
     match key {
-        Key::Address => {
-            let url = crate::browser::tab_of(app, win).map(|(_, t)| t.url.clone()).unwrap_or_default();
-            crate::palette::edit_address(app, out, win, &url);
-        }
-        Key::New => crate::palette::open(app, out),
+        Key::Address => crate::browser::addr::open(app, crate::browser::addr::Kind::Address, win, out),
+        Key::New => crate::browser::addr::open(app, crate::browser::addr::Kind::New, win, out),
         Key::Close => crate::browser::tab_cmd(app, win, "close"),
         Key::Next | Key::Prev => {
             // The browser apps in the list's order, round from the focused one.

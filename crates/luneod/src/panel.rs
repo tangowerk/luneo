@@ -176,6 +176,8 @@ pub enum Hit {
     ApproveLater,
     ApproveScope,
     ApproveRemember,
+    /// A row of the browser address popup (crate::browser::addr).
+    AddrRow(usize),
     KeepRevert,
 }
 

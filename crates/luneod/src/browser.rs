@@ -16,6 +16,7 @@ use serde_json::{Value as Json, json};
 
 use crate::app::App;
 
+pub mod addr;
 pub mod keys;
 pub mod links;
 pub mod pages;
@@ -47,6 +48,7 @@ pub struct State {
     /// luneo-wm windows already laid over their opener's app.
     parented: Vec<u32>,
     pub keys: keys::State,
+    pub addr: addr::State,
     pub pages: pages::State,
     pub warm: warm::State,
 }
@@ -392,6 +394,7 @@ pub fn wm_changed(app: &mut App) {
     if !app.ui.browser.pending.is_empty() {
         match_windows(app);
     }
+    addr::wm_changed(app);
     keys::sync(app);
 }
 
@@ -533,6 +536,7 @@ pub fn state(app: &App) -> Json {
         "history": st.pages.history.len(),
         "downloads": st.pages.downloads.len(),
         "warm": warm::state(app),
+        "address": addr::state(app),
     })
 }
 

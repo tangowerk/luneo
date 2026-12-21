@@ -207,7 +207,9 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::Pip(_)
         | Role::Keep(_)
         | Role::BtPrompt(_)
-        | Role::Approve(_) => {}
+        | Role::Approve(_)
+        | Role::BrowserAddr(_)
+        | Role::AddrCatcher(_) => {}
     }
 }
 
@@ -666,7 +668,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
-        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember => {}
+        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) => {}
     }
     card::refresh(app);
 }
@@ -963,6 +965,13 @@ pub fn input(app: &mut App, ev: Input) {
         Input::Click(ref r @ Role::Approve(_), x, y) => crate::approve::click(app, &r.clone(), x, y),
         Input::Release(Role::Approve(_), ..) => crate::approve::pointer_up(app),
         Input::Leave(Role::Approve(_)) | Input::Enter(Role::Approve(_)) | Input::Motion(Role::Approve(_), ..) | Input::Scroll(Role::Approve(_), _) => {}
+        Input::Key(ref k) if crate::browser::addr::is_open(app) => crate::browser::addr::key(app, k),
+        Input::Click(ref r @ (Role::BrowserAddr(_) | Role::AddrCatcher(_)), x, y) => crate::browser::addr::click(app, &r.clone(), x, y),
+        Input::Leave(Role::BrowserAddr(_) | Role::AddrCatcher(_))
+        | Input::Enter(Role::BrowserAddr(_) | Role::AddrCatcher(_))
+        | Input::Motion(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
+        | Input::Release(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
+        | Input::Scroll(Role::BrowserAddr(_) | Role::AddrCatcher(_), _) => {}
         Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
             crate::bluetooth::prompt_key(app, k);
         }

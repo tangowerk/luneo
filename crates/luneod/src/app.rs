@@ -106,6 +106,10 @@ pub enum Role {
     BtPrompt(String),
     /// The approval popup on an output (B-215).
     Approve(String),
+    /// A browser app's address popup on an output (Ctrl+L / Ctrl+T, crate::browser::addr).
+    BrowserAddr(String),
+    /// The transparent surface under it: a click beside the popup closes it.
+    AddrCatcher(String),
     /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(String, u8),
     /// Screensaver of an output (B-059).
@@ -1316,6 +1320,7 @@ impl App {
                 crate::pages::refresh_all(app);
                 crate::filechooser::image_done(app);
                 crate::frame::images_loaded(app);
+                crate::browser::addr::images_loaded(app);
                 TimeoutAction::Drop
             });
             if t.is_err() {
@@ -1485,6 +1490,7 @@ impl App {
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
             Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
             Role::Approve(_) => crate::approve::draw(self, role),
+            Role::BrowserAddr(_) | Role::AddrCatcher(_) => crate::browser::addr::draw(self, role),
             _ => ui::redraw(self, role),
         }
     }

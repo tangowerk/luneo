@@ -2912,20 +2912,6 @@ pub fn hide(app: &mut App) {
     crate::card::closed(app, p);
 }
 
-/// The search with a browser app's address, all of it selected (Ctrl+L, a click on the address):
-/// typing replaces it, an address opens in that app first.
-pub fn edit_address(app: &mut App, output: Option<String>, win: u32, url: &str) {
-    open_mode(app, output, Mode::All);
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.nav = Some(win);
-    }
-    set_query(app, url);
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.all = true;
-    }
-    draw(app);
-}
-
 /// Replaces the query (MCP `panel_show` with `query`).
 pub fn set_query(app: &mut App, q: &str) {
     crate::capture::portal::palette_closed(app);
@@ -3057,7 +3043,7 @@ fn shell(app: &mut App, cmd: &str, terminal: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn url_encode(s: &str) -> String {
+pub(crate) fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         match b {
