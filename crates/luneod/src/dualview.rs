@@ -4,6 +4,8 @@
 //! puts it there (beside the shown app, or in place of the half under the pointer). A shown half
 //! dragged back onto the list leaves the other alone; a double click on an app in the list shows
 //! it alone (KC 2026-12-19: ending the dual view with the mouse; the divider's × is luneo-wm's).
+//! A website app dropped on another in the list joins it as tabs; a tab row dragged out of the
+//! frame (crate::tabdrag) lands here as an app of its own (B-217 step 2).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -49,6 +51,8 @@ struct Drag {
     /// The pointer in the app area (None: over the list or outside).
     at: Option<(f32, f32)>,
     target: Option<Target>,
+    /// A tab row (crate::tabdrag): it leaves its app when dropped.
+    tab: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +65,8 @@ enum Target {
     Swap,
     /// A shown half back onto the list: this other half stays alone.
     Alone(u32),
+    /// Onto this website app in the list: it joins its tabs (B-217 step 2).
+    Merge(u32),
 }
 
 /// The app area of `out` in output pixels: left, top, width, height.
@@ -171,24 +177,30 @@ pub fn motion(app: &mut App, out: &str, x: f32, y: f32) -> bool {
         if o != out || (x - px).hypot(y - py) < DRAG_START {
             return false;
         }
-        app.ui.dual.drag = Some(Drag { out: o, id, at: None, target: None });
+        app.ui.dual.drag = Some(Drag { out: o, id, at: None, target: None, tab: false });
     }
     let Some(d) = app.ui.dual.drag.as_ref() else { return false };
-    let (out, id) = (d.out.clone(), d.id);
+    let (out, id, tab) = (d.out.clone(), d.id, d.tab);
     let Some((zw, zh, w, h)) = area(app, &out) else { return true };
     // The column spans the monitor's height: its y is the app area's.
     let (ax, ay) = (x - zw, y);
     let at = (ax >= 0.0 && ax < w && ay >= 0.0 && ay < h).then_some((ax, ay));
     let target = match at {
         Some((ax, ay)) => target(app, &out, id, ax, ay),
-        // Over the list: a half of a dual view leaves it.
-        None if ax < 0.0 => alone_target(app, &out, id),
+        // Over the list (a tab row: crate::tabdrag's): onto a website app it joins it, a half
+        // of a dual view leaves it.
+        None if ax < 0.0 && tab => None,
+        None if ax < 0.0 => merge_target(app, &out, id, x, y).or_else(|| alone_target(app, &out, id)),
         None => None,
     };
     let d = app.ui.dual.drag.as_mut().expect("drag");
     let changed = d.at != at || d.target != target;
+    let merge = d.target != target && (matches!(d.target, Some(Target::Merge(_))) || matches!(target, Some(Target::Merge(_))));
     d.at = at;
     d.target = target;
+    if merge {
+        crate::frame::touch(app);
+    }
     let role = Role::DualDrop(out.clone());
     if !app.has_surface(&role) {
         app.place(
@@ -211,6 +223,38 @@ pub fn motion(app: &mut App, out: &str, x: f32, y: f32) -> bool {
         redraw(app, &role);
     }
     true
+}
+
+/// A tab row dragged out of the frame's list into `out`'s app area (crate::tabdrag): from now on
+/// it is dragged as an app.
+pub fn start_tab(app: &mut App, out: &str, id: u32) {
+    app.ui.dual.press = None;
+    app.ui.dual.drag = Some(Drag { out: out.to_string(), id, at: None, target: None, tab: true });
+}
+
+/// Whether a drag goes on.
+pub fn dragging(app: &App) -> bool {
+    app.ui.dual.drag.is_some()
+}
+
+/// The website app in `out`'s list a dragged app would join (the frame marks its entry).
+pub fn merging(app: &App, out: &str) -> Option<u32> {
+    let d = app.ui.dual.drag.as_ref().filter(|d| d.out == out)?;
+    match d.target {
+        Some(Target::Merge(o)) => Some(o),
+        _ => None,
+    }
+}
+
+/// App `id` held over list point x, y: onto another website app's entry it would join it.
+fn merge_target(app: &App, out: &str, id: u32, x: f32, y: f32) -> Option<Target> {
+    let role = Role::FrameList(out.to_string());
+    let Some(crate::panel::Hit::Frame(crate::frame::FHit::App(o) | crate::frame::FHit::Close(o) | crate::frame::FHit::Pip(o))) =
+        app.hits(&role).and_then(|h| h.at(x, y)).cloned()
+    else {
+        return None;
+    };
+    crate::browser::tabs::can_merge(app, o, id).then_some(Target::Merge(o))
 }
 
 /// App `id` dropped on the list: when it is a half of `out`'s dual view, the other stays alone.
@@ -271,9 +315,16 @@ pub fn release(app: &mut App) -> Option<(String, u32)> {
             app.destroy(&r);
         }
     }
-    let Some(t) = d.target else { return None };
+    if matches!(d.target, Some(Target::Merge(_))) {
+        crate::frame::touch(app);
+    }
+    let t = d.target?;
     if crate::palette::is_open(app) {
         crate::card::close(app);
+    }
+    // A tab row leaves its app first (luneo-wm takes the requests in order).
+    if d.tab {
+        crate::browser::tabs::detach(app, d.id, None);
     }
     drop_at(app, &d.out, d.id, t);
     None
@@ -281,6 +332,9 @@ pub fn release(app: &mut App) -> Option<(String, u32)> {
 
 /// Puts app `id` where it was dropped (luneo-wm requests in order: show, then swap).
 fn drop_at(app: &mut App, out: &str, id: u32, t: Target) {
+    if let Target::Merge(o) = t {
+        return crate::browser::tabs::merge(app, id, o, out);
+    }
     let Some(wm) = app.core.wm.wm.clone() else { return };
     match t {
         Target::Beside(left) => {
@@ -300,6 +354,7 @@ fn drop_at(app: &mut App, out: &str, id: u32, t: Target) {
             wm.show_app(id, out.to_string(), 0);
             wm.swap("l".into());
         }
+        Target::Merge(_) => {}
         Target::Alone(keep) => {
             // Shown (and focused, the view's last), it stays when the dual view ends.
             wm.show_app(keep, out.to_string(), 0);
@@ -326,8 +381,10 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::DualDrop(out) => {
             let out = out.clone();
             let Some(d) = app.ui.dual.drag.as_ref() else { return };
-            let (id, at, target) = (d.id, d.at, d.target.clone());
+            let (id, at, target, tab) = (d.id, d.at, d.target.clone(), d.tab);
             let name = app.core.wm.windows.iter().find(|w| w.id == id).cloned().map(|w| crate::frame::name_of(app, &w)).unwrap_or_default();
+            // A tab row by its page's title.
+            let name = crate::browser::tab_of(app, id).map(|(_, t)| t.title.clone()).filter(|t| tab && !t.trim().is_empty()).unwrap_or(name);
             let tiles = tiles(app, &out);
             let other = |app: &mut App, tid: u32| {
                 app.core.wm.windows.iter().find(|w| w.id == tid).cloned().map(|w| crate::frame::name_of(app, &w)).unwrap_or_default()
@@ -338,7 +395,7 @@ pub fn redraw(app: &mut App, role: &Role) {
                 Some(Target::Beside(_)) => format!("Drop {name} here: beside {}", tiles.first().map(|t| other(app, t.0)).unwrap_or_default()),
                 Some(Target::Swap) => "Drop here: the halves change sides".to_string(),
                 Some(Target::Alone(keep)) => format!("Let go: {} stays alone", other(app, *keep)),
-                None => String::new(),
+                Some(Target::Merge(_)) | None => String::new(),
             };
             app.present(role, |app, c, w, h| {
                 let t = &app.theme;
@@ -352,7 +409,7 @@ pub fn redraw(app: &mut App, role: &Role) {
                     Some(Target::Replace(tid)) => tiles.iter().find(|x| x.0 == *tid).map(|x| x.1).or(Some([0.0, 0.0, w, h])),
                     Some(Target::Swap) => at.and_then(|(ax, _)| tiles.iter().find(|x| ax >= x.1[0] && ax < x.1[0] + x.1[2]).map(|x| x.1)),
                     Some(Target::Alone(keep)) => tiles.iter().find(|x| x.0 == *keep).map(|x| x.1),
-                    None => None,
+                    Some(Target::Merge(_)) | None => None,
                 };
                 if let Some([x, y, zw, zh]) = zone {
                     let (x, y, zw, zh) = (x + 6.0, y + 6.0, zw - 12.0, zh - 12.0);

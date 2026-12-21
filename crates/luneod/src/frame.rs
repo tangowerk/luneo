@@ -123,6 +123,9 @@ pub enum FHit {
     WebTabClose(u32),
     WebNewTab(u32),
     WebMore(u32),
+    /// A tab row's menu (right-click, B-217 step 2): "Open as own app", "Close".
+    TabOwn(u32),
+    TabMenuClose(u32),
 }
 
 /// Whether an app shows, and where.
@@ -160,6 +163,18 @@ struct AppView {
     /// Its notes (id, text) and checklist (title, items), by its identity (B-199 S4).
     notes: Vec<(u64, String)>,
     list: Option<(String, Vec<String>)>,
+    /// A drag over the list marks where it goes (B-217 step 2).
+    mark: Option<Mark>,
+}
+
+/// Where a dragged app or tab row goes, on an entry of the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Mark {
+    /// It joins this website app's tabs.
+    Join,
+    /// An app of its own before / after this entry.
+    Before,
+    After,
 }
 
 impl AppView {
@@ -223,6 +238,10 @@ struct WebView {
     /// The app's tabs (B-217; empty: one tab), at most TABS_SHOWN, and how many more it has.
     tabs: Vec<TabRow>,
     more: usize,
+    /// A tab row dragged (crate::tabdrag): the tab and where it would go.
+    drag: Option<(u32, Option<crate::tabdrag::Target>)>,
+    /// The tab whose menu is open.
+    menu: Option<u32>,
 }
 
 /// A tab row in the browser block (B-217, mockups/browser-tabs variant A).
@@ -673,7 +692,9 @@ fn web_view(app: &App, output: &str) -> Option<WebView> {
         }
     }
     let more = if tabs.is_empty() { 0 } else { all.len() - tabs.len() };
-    Some(WebView { win: id, host, rest, secure, loading: t.loading, marked, tabs, more })
+    let drag = crate::tabdrag::view(app, output);
+    let menu = crate::tabdrag::menu(app, output).filter(|m| tabs.iter().any(|r| r.win == *m));
+    Some(WebView { win: id, host, rest, secure, loading: t.loading, marked, tabs, more, drag, menu })
 }
 
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
@@ -810,6 +831,12 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
     let focused = app.core.wm.focus.0;
     let web = web_view(app, output);
     let hover = app.ui.frame.hover.get(output).copied();
+    // A drag's goal (B-217 step 2): a website app to join, or a place of its own.
+    let drop = crate::tabdrag::view(app, output).and_then(|(_, t)| t);
+    let join = match drop {
+        Some(crate::tabdrag::Target::Join(a)) => Some(a),
+        _ => crate::dualview::merging(app, output),
+    };
     let mut out = Vec::new();
     for w in &wins {
         let ws = app.core.wm.workspaces.iter().find(|s| s.id == w.workspace);
@@ -846,7 +873,13 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let dim = agent.is_some_and(Dot::blinks) && app.ui.frame.blink_off;
         let pip = crate::pip::has(app, w.id);
         let pip_ok = crate::pip::can(w);
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, web, notes, list });
+        let mark = match drop {
+            _ if join == Some(w.id) => Some(Mark::Join),
+            Some(crate::tabdrag::Target::Own(Some(b))) if b == w.id => Some(Mark::Before),
+            Some(crate::tabdrag::Target::Own(None)) if wins.last().is_some_and(|l| l.id == w.id) => Some(Mark::After),
+            _ => None,
+        };
+        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, web, notes, list, mark });
     }
     out
 }
@@ -1083,6 +1116,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
     let h = lay.list_bottom;
     c.clip(0.0, top, w, (h - top).max(0.0));
     let mut y = top - scroll;
+    let mut menu = None;
     let nf = panel::ui(t, 13.0, false);
     let subf = panel::ui(t, 11.0, false);
     for a in v {
@@ -1093,6 +1127,16 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 c.rrect(x0, y, rw, full, 8.0, t.surface_hi);
                 let bar = if a.seen == Seen::Focused { t.accent } else { t.line_strong };
                 c.rrect(x0 - 6.0, y + 9.0, 3.0, ROW_H - 18.0, 1.5, bar);
+            }
+            match a.mark {
+                Some(Mark::Join) => {
+                    let ac = t.accent;
+                    c.rrect(x0, y, rw, ROW_H, 8.0, Rgba(ac.0, ac.1, ac.2, 30));
+                    c.border(x0, y, rw, ROW_H, 8.0, 2.0, ac);
+                }
+                Some(Mark::Before) => c.rrect(x0 + 4.0, y - ROW_GAP / 2.0 - 1.0, rw - 8.0, 2.0, 1.0, t.accent),
+                Some(Mark::After) => c.rrect(x0 + 4.0, y + full + ROW_GAP / 2.0 - 1.0, rw - 8.0, 2.0, 1.0, t.accent),
+                None => {}
             }
             let tx = x0 + 8.0;
             let ty = y + (ROW_H - TILE) / 2.0;
@@ -1179,7 +1223,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             // The front browser app's controls (back, forward, reload, star, address) hang under it.
             if let Some(wv) = &a.web {
                 if below >= top && below + web_h(wv) <= h {
-                    paint_web(app, c, t, wv, x0 + 4.0, below, rw - 8.0, hits);
+                    menu = paint_web(app, c, t, wv, x0 + 4.0, below, rw - 8.0, hits).or(menu);
                 }
                 below += web_h(wv) + 4.0;
             }
@@ -1188,6 +1232,10 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             }
         }
         y += full + ROW_GAP;
+    }
+    // A tab row's menu over everything after it (its regions win).
+    if let Some((mx, my, mw, win)) = menu {
+        paint_tab_menu(c, t, mx, my, mw, win, hits);
     }
     c.unclip();
 }
@@ -1322,7 +1370,8 @@ pub fn address_rect(app: &App, output: &str, win: u32) -> Option<(f32, f32, f32)
 /// The browser block under the browser app's entry: back, forward, reload (accent while loading) and the star
 /// in a row, the address below (lock, host bright, the rest muted).
 #[allow(clippy::too_many_arguments)]
-fn paint_web(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
+/// Returns where an open tab menu goes (x, y, width, tab): painted after the list.
+fn paint_web(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) -> Option<(f32, f32, f32, u32)> {
     let bh = web_h(v);
     c.rrect(x0, y0, bw, bh, 9.0, t.surface_2);
     c.border(x0, y0, bw, bh, 9.0, t.border.max(1.0), t.line);
@@ -1363,22 +1412,33 @@ fn paint_web(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32
     }
     hits.push(ax, ay, aw, WEB_ROW, Hit::Frame(FHit::WebAddress(v.win)));
     if !v.tabs.is_empty() {
-        paint_tabs(app, c, t, v, ax, ay + WEB_ROW + 6.0, aw, hits);
+        return paint_tabs(app, c, t, v, ax, ay + WEB_ROW + 6.0, aw, hits);
     }
+    None
 }
 
 /// The app's tab rows under the address (B-217): tile and title, the shown one marked with its ×;
 /// a dot while loading, a speaker while playing sound; "+ N more", "+ New tab".
 #[allow(clippy::too_many_arguments)]
-fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, w: f32, hits: &mut Hits) {
+fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, w: f32, hits: &mut Hits) -> Option<(f32, f32, f32, u32)> {
     let tf = panel::ui(t, 12.0, false);
     let gf = panel::icon(10.0);
     let mut y = y0;
+    let (dragged, goal) = v.drag.unwrap_or((0, None));
+    let line = |c: &mut Canvas, y: f32| c.rrect(x0 + 4.0, y - 1.0, w - 8.0, 2.0, 1.0, t.accent);
+    let mut menu_y = None;
     for r in &v.tabs {
         let cy = y + TAB_H / 2.0;
-        if r.on {
+        if v.menu == Some(r.win) {
+            menu_y = Some(y + TAB_H);
+        }
+        if r.on && r.win != dragged {
             c.rrect(x0, y, w, TAB_H, 6.0, t.surface_hi);
             c.rect(x0, y + 4.0, 2.0, TAB_H - 8.0, t.accent);
+        }
+        if r.win == dragged || v.menu == Some(r.win) {
+            // The dragged row stays as an outline where it was; the row whose menu is open too.
+            c.border(x0, y, w, TAB_H, 6.0, 1.0, t.line_strong);
         }
         // The row (a tab); its × goes on top (the last region pushed wins).
         hits.push(x0, y, w, TAB_H, Hit::Frame(FHit::WebTab(r.win)));
@@ -1403,8 +1463,15 @@ fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f3
             right -= 6.0 + 6.0;
         }
         let tx = x0 + 6.0 + isz + 7.0;
-        fitted(c, tx, cy, &r.title, tf, (right - tx).max(0.0), if r.on { t.text } else { t.muted });
+        let col = if r.win == dragged { t.faint } else if r.on { t.text } else { t.muted };
+        fitted(c, tx, cy, &r.title, tf, (right - tx).max(0.0), col);
+        if goal == Some(crate::tabdrag::Target::Before(r.win)) {
+            line(c, y);
+        }
         y += TAB_H;
+    }
+    if goal == Some(crate::tabdrag::Target::End) {
+        line(c, y);
     }
     let mut extra = |c: &mut Canvas, y: f32, g: &str, label: String, key: &str, hit: FHit| {
         let cy = y + TAB_H / 2.0;
@@ -1424,6 +1491,28 @@ fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f3
         y += TAB_H;
     }
     extra(c, y, "\u{f067}", "New tab".into(), "Ctrl+T", FHit::WebNewTab(v.win));
+    Some((x0 + 12.0, menu_y? - 2.0, w - 12.0, v.menu?))
+}
+
+/// A tab row's menu (right-click, B-217 step 2), under the row over the ones below.
+#[allow(clippy::too_many_arguments)]
+fn paint_tab_menu(c: &mut Canvas, t: &Theme, x0: f32, y0: f32, w: f32, win: u32, hits: &mut Hits) {
+    let items = [("\u{f2d2}", "Open as own app", FHit::TabOwn(win)), ("\u{f00d}", "Close", FHit::TabMenuClose(win))];
+    let h = items.len() as f32 * TAB_H + 8.0;
+    c.rrect(x0 + 1.0, y0 + 2.0, w, h, 8.0, Rgba(0, 0, 0, 60));
+    c.rrect(x0, y0, w, h, 8.0, t.surface);
+    c.border(x0, y0, w, h, 8.0, 1.0, t.line_strong);
+    let tf = panel::ui(t, 12.0, false);
+    let gf = panel::icon(10.0);
+    let mut y = y0 + 4.0;
+    for (g, label, hit) in items {
+        let cy = y + TAB_H / 2.0;
+        let gw = c.measure(g, gf);
+        c.text(x0 + 8.0 + (14.0 - gw) / 2.0, cy, g, gf, t.muted);
+        fitted(c, x0 + 8.0 + 14.0 + 7.0, cy, label, tf, w - 37.0, t.text);
+        hits.push(x0, y, w, TAB_H, Hit::Frame(hit));
+        y += TAB_H;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1448,12 +1537,34 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(r, x, y) if output_of(r).is_some() => {
             let out = output_of(r).unwrap_or_default().to_string();
-            match hit_at(app, r, *x, *y) {
+            let h = hit_at(app, r, *x, *y);
+            // An open tab menu: its entries act, a click anywhere else only closes it.
+            if crate::tabdrag::menu(app, &out).is_some() {
+                match h {
+                    Some(h @ (FHit::TabOwn(_) | FHit::TabMenuClose(_))) => crate::tabdrag::menu_act(app, &out, &h),
+                    _ => {
+                        crate::tabdrag::close_menu(app);
+                    }
+                }
+                return true;
+            }
+            match h {
                 // An app shows on release: a press that moves on drags it into the app area
-                // (B-199 3, crate::dualview).
+                // (B-199 3, crate::dualview); a tab row likewise (crate::tabdrag).
                 Some(FHit::App(id)) => crate::dualview::press(app, &out, id, *x, *y),
+                Some(FHit::WebTab(w)) => crate::tabdrag::press(app, &out, w, *x, *y),
                 Some(h) => act(app, &out, h),
                 None => {}
+            }
+            true
+        }
+        Input::RightClick(r, x, y) if output_of(r).is_some() => {
+            let out = output_of(r).unwrap_or_default().to_string();
+            match hit_at(app, r, *x, *y) {
+                Some(FHit::WebTab(w) | FHit::WebTabClose(w)) => crate::tabdrag::open_menu(app, &out, w),
+                _ => {
+                    crate::tabdrag::close_menu(app);
+                }
             }
             true
         }
@@ -1464,15 +1575,22 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 _ => None,
             };
             set_hover(app, &o, over);
-            crate::dualview::motion(app, &o, *x, *y);
+            if !crate::tabdrag::motion(app, &o, *x, *y) {
+                crate::dualview::motion(app, &o, *x, *y);
+            }
             true
         }
         Input::Leave(Role::FrameList(o)) => {
             let o = o.clone();
             set_hover(app, &o, None);
+            crate::tabdrag::close_menu(app);
             true
         }
         Input::Release(r, ..) if output_of(r).is_some() => {
+            let out = output_of(r).unwrap_or_default().to_string();
+            if crate::tabdrag::release(app, &out) {
+                return true;
+            }
             if let Some((out, id)) = crate::dualview::release(app) {
                 act(app, &out, FHit::App(id));
             }
@@ -1550,6 +1668,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             crate::wmc::show_tab(app, w);
         }
         FHit::WebTabClose(w) => crate::browser::close_tab(app, w),
+        FHit::TabOwn(w) => crate::browser::tabs::own_app(app, w, out),
+        FHit::TabMenuClose(w) => crate::browser::close_tab(app, w),
         FHit::WebNewTab(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::New, w, Some(out.to_string())),
         FHit::WebMore(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::Tabs, w, Some(out.to_string())),
         FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),
@@ -1594,6 +1714,11 @@ fn open_note(app: &mut App, out: &str, id: u32, note: Option<u64>) {
     let Some(r) = rect else { return };
     let key = crate::appinfo::notes::app_key(app, id);
     crate::appinfo::note::open(app, out, &key, note, [r[0], r[1], r[2], r[3]]);
+}
+
+/// The app list's visible range (top, bottom) on output `o` (list-local px).
+pub fn list_range(app: &App, o: &str) -> Option<(f32, f32)> {
+    app.ui.frame.lists.get(o).copied()
 }
 
 /// State for `introspect`.

@@ -278,6 +278,13 @@ pub fn set_tab(app: &App, id: u32, group: u32, show: bool) {
     }
 }
 
+/// App `id` moves to place `n` of the list (1-based).
+pub fn move_place(app: &App, id: u32, n: u32) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.move_place(id, n);
+    }
+}
+
 /// The app with hidden tab `id` shows it (v35, B-217).
 pub fn show_tab(app: &App, id: u32) {
     if let Some(wm) = &app.core.wm.wm {

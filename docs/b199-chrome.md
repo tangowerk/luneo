@@ -45,7 +45,14 @@ force-install policy is planned, not built (see the end).
   - Link tabs go right after the tab they came from. Chrome reports a middle click like any link in a
     new tab, so every link tab shows at once for now.
   - Nothing is saved: groups come back after a luneod restart (the extension still knows each tab's
-    opener), not after a Chrome restart.
+    opener), not after a Chrome restart. Tabs moved by hand go back to their opener's app then.
+  - With the mouse (step 2, `tabdrag.rs`, `browser/tabs.rs`): a tab row dragged within the rows moves
+    the tab; onto another website app in the list it joins that app (shown there); onto another
+    app's entry or below the list it becomes an app of its own at that place (hidden); out into the
+    app area it becomes an app of its own shown there (the dual view's drop zones). A website app
+    dragged onto another joins it with all its tabs. A row's right-click menu: "Open as own app"
+    (shown in its place), "Close". The menu closes on any other click or when the pointer leaves
+    the frame.
 - `window.open` with a size of the page's (a login popup) lies over the app it came from (luneo_wm_v1
   v30 `set_parent`: a dialog of that window). It doesn't appear in the list, shows and hides with its
   app, and closes with it. Size: the page's own.

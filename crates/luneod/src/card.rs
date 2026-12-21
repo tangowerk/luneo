@@ -1106,6 +1106,8 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::WebTabClose(w) => (format!("web:tab-close:{}", crate::wmc::addr(*w)), "Close this tab".into(), ""),
                 FHit::WebNewTab(_) => ("web:new-tab".into(), "New tab (address popup)".into(), ""),
                 FHit::WebMore(_) => ("web:more-tabs".into(), "All tabs of this app (address popup)".into(), ""),
+                FHit::TabOwn(w) => (format!("web:tab-own:{}", crate::wmc::addr(*w)), "Open as own app (tab menu)".into(), ""),
+                FHit::TabMenuClose(w) => (format!("web:tab-menu-close:{}", crate::wmc::addr(*w)), "Close (tab menu)".into(), ""),
             };
             let rf = format!("panel:frame:{key}{suffix}");
             if !seen.insert(rf.clone()) {
