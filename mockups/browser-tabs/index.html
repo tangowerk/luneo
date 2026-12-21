@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Tabs für Website-Apps</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+/* app area */
+.app { position: absolute; overflow: hidden; border-radius: 10px; }
+.app.focus { box-shadow: 0 0 0 1px var(--accent); }
+.app.flat { border-radius: 0; }
+.divider { position: absolute; width: 8px; display: flex; align-items: center; justify-content: center; }
+.divider::after { content: ""; width: 3px; height: 44px; border-radius: 2px; background: var(--line2); }
+
+/* fake apps */
+.term { background: #0b0b0b; font: 13px/1.5 var(--mono); color: #cfc8ba; padding: 14px 16px; }
+.term .p { color: var(--accent); } .term .g { color: #7fb069; } .term .d { color: #6d685f; }
+.mail { background: #f6f8fc; color: #202124; font: 14px "Adwaita Sans", sans-serif; }
+.mail .top { height: 56px; display: flex; align-items: center; padding: 0 20px; gap: 16px; border-bottom: 1px solid #e3e6eb; }
+.mail .sbox { flex: 0 1 620px; height: 40px; border-radius: 20px; background: #e9eef6; display: flex; align-items: center; padding: 0 16px; color: #5f6368; }
+.mail .row { display: grid; grid-template-columns: 200px 1fr 70px; gap: 14px; padding: 11px 20px; border-bottom: 1px solid #eceff3; background: #fff; }
+.mail .row.u { font-weight: 700; } .mail .row span:last-child { text-align: right; color: #5f6368; font-size: 12px; }
+.sheet { background: #fff; color: #222; font: 12px sans-serif; }
+.sheet .bar { height: 44px; border-bottom: 1px solid #ddd; display: flex; align-items: center; padding: 0 14px; color: #555; gap: 14px; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet td { border: 1px solid #e2e2e2; padding: 4px 6px; white-space: nowrap; overflow: hidden; max-width: 340px; }
+.sheet tr:first-child td { background: #f3f3f3; font-weight: 600; }
+
+/* glyph tiles: one style for web and local apps */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.mono { font: 700 14px var(--ui); }
+.tile.sm.mono { font-size: 12px; }
+
+/* frame pieces */
+.fr { position: absolute; color: var(--text); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent.vis.other::before { background: var(--line2); }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.needs .s { color: var(--warn); }
+.clock { font: 600 22px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.music { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .a { font-size: 11px; color: var(--muted); }
+.music .pp { font: 14px var(--mono); color: var(--accent); margin-left: 2px; }
+.sec { font-size: 11px; color: var(--muted); margin: 12px 8px 6px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.chipx { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 4px; border-radius: 9px; position: relative; max-width: 220px; }
+.chipx .n { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .tx { min-width: 0; line-height: 1.2; }
+.chipx.vis { background: var(--s3); }
+.chipx.vis::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chipx.vis.other::after { background: var(--line2); }
+.chipx.needs .s { color: var(--warn); }
+.sep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.ann { position: absolute; z-index: 30; font: 11px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+.col { position: absolute; left: 0; top: 0; bottom: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+.col .apps { flex: 1; min-height: 0; overflow: hidden; }
+.col .bottom { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.dots { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.w { background: var(--warn); }
+.chips2 { display: grid; gap: 5px; }
+.chips2 .pill { justify-content: center; padding: 0 6px; }
+.web { font: 13px var(--ui); background: #fff; color: #202122; }
+.web .wt { padding: 18px 28px 0; font: 28px Georgia, serif; border-bottom: 1px solid #a2a9b1; margin: 0 28px; padding-left: 0; }
+.web p { margin: 12px 28px; line-height: 1.6; max-width: 760px; }
+.web .img { float: right; margin: 14px 28px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #ddd, #888 55%, #444); }
+.wb { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); }
+.wb .btns, .wsub .btns { display: flex; gap: 4px; }
+.wb .btns span, .wbar .btns span, .wsub .btns span { width: 26px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font: 12px var(--mono); color: var(--muted); background: var(--s3); }
+.wb .btns span.star, .wbar .btns span.star, .wsub .btns span.star { color: var(--accent); margin-left: auto; }
+.addr { height: 26px; border-radius: 7px; background: var(--s3); border: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; }
+.addr i { font: normal 11px var(--mono); color: var(--ok); }
+.addr .h { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.wsub { margin: 2px 0 4px 40px; display: flex; flex-direction: column; gap: 5px; }
+.wbar { position: absolute; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--s1); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+.wbar .btns { display: flex; gap: 4px; }
+.wbar .addr { flex: 1; max-width: 640px; }
+.toast { position: absolute; width: 340px; background: var(--s3); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--text); box-shadow: 0 6px 20px rgba(0,0,0,.6); }
+.toast b { display: block; margin-bottom: 2px; }
+/* the popup */
+.dim { position: absolute; background: rgba(0,0,0,.45); border-radius: 10px; }
+.pop { position: absolute; z-index: 20; background: var(--s2); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.7); overflow: hidden; color: var(--text); }
+.pop.bar { border-radius: 10px 10px 12px 12px; }
+.inp { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.inp i { font: normal 14px var(--mono); color: var(--ok); }
+.inp i.q { color: var(--muted); }
+.inp .v { flex: 1; white-space: nowrap; overflow: hidden; }
+.inp .sel { background: color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 2px; }
+.inp .ph { color: var(--faint); }
+.inp .caret { display: inline-block; width: 1.5px; height: 18px; background: var(--accent); vertical-align: -3px; margin-left: 1px; }
+.inp .mode { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--line2); border-radius: 5px; padding: 1px 6px; }
+.grp { font-size: 11px; color: var(--muted); padding: 8px 14px 3px; }
+.row { display: flex; align-items: center; gap: 10px; padding: 6px 14px; font-size: 13px; }
+.row .tile { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.row .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.row .u { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.row .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
+.row.on { background: var(--s3); box-shadow: inset 3px 0 0 var(--accent); }
+.row.on .k { color: var(--accent); }
+.foot { display: flex; gap: 14px; padding: 7px 14px; border-top: 1px solid var(--line); font: 11px var(--ui); color: var(--faint); }
+.foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+/* compact (B, KC 2026-12-21) */
+.pop.anch { border-radius: 9px; }
+.pop.anch .inp { height: 32px; padding: 0 9px; gap: 7px; font-size: 12.5px; }
+.pop.anch .inp i { font-size: 11px; }
+.pop.anch .inp .caret { height: 14px; }
+.pop.anch .grp { padding: 5px 9px 1px; font-size: 10.5px; }
+.pop.anch .row { padding: 3px 9px; gap: 7px; font-size: 12px; }
+.pop.anch .row .tile { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.pop.anch .row .u { font-size: 11px; }
+.pop.anch .row .k { font-size: 10px; }
+.pop.anch .foot { padding: 4px 9px; gap: 10px; font-size: 10px; }
+.pop.anch .foot kbd { font-size: 9.5px; }
+.addr.edit { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* tabs */
+.tabs { display: flex; flex-direction: column; gap: 1px; margin-top: 2px; }
+.tab { display: flex; align-items: center; gap: 7px; height: 24px; padding: 0 6px; border-radius: 6px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.tab .tile { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
+.tab .t { overflow: hidden; text-overflow: ellipsis; flex: 1; min-width: 0; }
+.tab .x { font: 10px var(--mono); color: var(--faint); visibility: hidden; }
+.tab.on { background: var(--s3); color: var(--text); box-shadow: inset 2px 0 0 var(--accent); }
+.tab.on .x { visibility: visible; }
+.tab.add { color: var(--faint); }
+.tab.add i { font: normal 10px var(--mono); width: 16px; text-align: center; }
+.tab .ld { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.hstrip { position: absolute; display: flex; align-items: flex-end; gap: 2px; padding: 0 6px; background: var(--s1); border-radius: 10px 10px 0 0; }
+.hstrip .tab { height: 26px; border-radius: 7px 7px 0 0; flex: 0 1 200px; min-width: 60px; }
+.hstrip .tab.on { box-shadow: inset 0 -2px 0 var(--accent); background: var(--s3); }
+.hstrip .tab .x { visibility: visible; }
+.hstrip .tab.add { flex: none; min-width: 0; padding: 0 9px; }
+.cnt { display: flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; border-radius: 6px; font-size: 11.5px; color: var(--muted); background: var(--s3); }
+.cnt b { color: var(--text); font-weight: 600; }
+.cnt .k { margin-left: auto; font: 10px var(--mono); color: var(--faint); }
+.favs { display: flex; gap: 4px; align-items: center; }
+.favs .fv { position: relative; width: 26px; height: 24px; border-radius: 6px; display: flex; align-items: center; justify-content: center; background: var(--s3); }
+.favs .fv .tile { width: 16px; height: 16px; border-radius: 4px; font-size: 9px; }
+.favs .fv.on { box-shadow: inset 0 -2px 0 var(--accent); background: var(--hi); }
+.favs .fv.plus { font: 10px var(--mono); color: var(--faint); background: none; border: 1px dashed var(--line2); }
+.favs .tt { font-size: 11.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 4px; }
+.sw .row .tile { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Variante</span>
+  <button data-v="A">A · Unter-Zeilen im Rahmen</button>
+  <button data-v="B">B · horizontale Leiste</button>
+  <button data-v="C">C · Zähler + Umschalter</button>
+  <button data-v="D">D · Favicon-Reihe (Idee)</button>
+  <span class="lbl">Tabs</span>
+  <button data-n="3">3</button>
+  <button data-n="9">9 (Überlauf)</button>
+  <span class="lbl">Umschalter (Strg+Tab)</span>
+  <button data-s="0">zu</button>
+  <button data-s="1">offen</button>
+  <span class="lbl">Monitor</span>
+  <button data-m="laptop">Laptop 1280×800</button>
+  <button data-m="wide">Ultrawide 3440×1440</button>
+</header>
+<div class="intro">
+  <b>Neu:</b> Eine Website bleibt eine App in der Liste. Strg+T und Links „in neuem Tab“ öffnen einen <b>Tab dieser App</b>,
+  Strg+N weiterhin eine eigene App. luneo zeichnet die Tabs selbst (jeder Tab bleibt intern ein randloses Chrome-Fenster, luneo zeigt immer einen).
+  Strg+Tab / Strg+Umschalt+Tab wechselt die Tabs der App, Strg+W schließt den aktiven Tab.
+  Offen ist, <b>wo</b> die Tabs zu sehen sind: A, B, C oder D. Der „Umschalter“ (Strg+Tab gedrückt halten) passt zu jeder Variante.
+</div>
+<div class="wrap"><p class="note" id="note"></p><div class="vp" id="vp"><div class="screen" id="scr"></div></div></div>
+<script>
+const APPS = [
+  { n: "Wikipedia", s: "Moon – Wikipedia", g: "\uf266", c: "#d0d0d0" },
+  { n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e68e0d" },
+  { n: "Gmail", s: "Posteingang (3)", g: "\uf0e0", c: "#ea4335", badge: 3 },
+  { n: "Backlog", s: "Google Sheets", g: "\uf0ce", c: "#34a853" },
+  { n: "spark-gateway", s: "kitty · nvim", g: "\uf121", c: "#8ab4f8" },
+  { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
+];
+const W_ = { g: "\uf266", c: "#d0d0d0" }, NASA = { g: "\uf135", c: "#5aa0ff" }, TAD = { g: "\uf186", c: "#e0b84f" }, YT = { g: "\uf167", c: "#ff4e45" }, GH = { g: "\uf09b", c: "#ddd" };
+const ALL = [
+  { t: "Moon – Wikipedia", u: "en.wikipedia.org/wiki/Moon", i: W_ },
+  { t: "Mondphasen Dezember 2026", u: "timeanddate.de/mond/phasen", i: TAD, ld: 1 },
+  { t: "Moon: NASA Science", u: "science.nasa.gov/moon", i: NASA },
+  { t: "Apollo 11 – Wikipedia", u: "en.wikipedia.org/wiki/Apollo_11", i: W_ },
+  { t: "Lunar regolith – Wikipedia", u: "en.wikipedia.org/wiki/Lunar_regolith", i: W_ },
+  { t: "Moon landing footage – YouTube", u: "youtube.com/watch?v=…", i: YT },
+  { t: "Artemis program – Wikipedia", u: "en.wikipedia.org/wiki/Artemis_program", i: W_ },
+  { t: "moon-phase · GitHub", u: "github.com/…/moon-phase", i: GH },
+  { t: "Tides – Wikipedia", u: "en.wikipedia.org/wiki/Tide", i: W_ },
+];
+const Q = new URLSearchParams(location.search);
+let V = Q.get("v") || "A", N = +(Q.get("n") || 3), S = +(Q.get("s") || 0), M = Q.get("m") || "laptop";
+const ACT = 0;
+const NOTES = {
+  A: "<b>A · Unter-Zeilen im Rahmen:</b> Die Tabs stehen im Browser-Block der fokussierten Website-App, unter Knöpfen und Adresse: Favicon + Titel, der aktive markiert, ganz unten „+ Neuer Tab“. Kein Platz über der Seite. Andere Website-Apps in der Liste zeigen nur „· 3 Tabs“. Überlauf: höchstens 6 Zeilen, darunter „+ 3 weitere“ (öffnet den Umschalter).",
+  B: "<b>B · horizontale Leiste:</b> Klassisch, schmale von luneo gezeichnete Leiste (26 px) direkt über der Seite, nur bei mehr als einem Tab. Vertraut, Klickziele groß; kostet Höhe und doppelt sich mit dem Browser-Block links. Überlauf: Tabs werden schmal, dann nur Favicons.",
+  C: "<b>C · Zähler + Umschalter:</b> Im Browser-Block nur eine Zeile „3 Tabs · Strg+Tab“. Strg+Tab (gehalten) oder ein Klick öffnet einen kompakten Umschalter am Block, wie das Adress-Popup: Tabs mit Titel und Adresse, Loslassen wechselt. Am ruhigsten, aber Tabs nie auf einen Blick sichtbar.",
+  D: "<b>D · Favicon-Reihe (Idee):</b> Kompromiss aus A und C: im Browser-Block eine Reihe kleiner Favicon-Kacheln, darunter der Titel des aktiven Tabs. Eine Zeile Höhe, trotzdem sieht man Anzahl und Herkunft der Tabs; Klick wechselt, Mittelklick schließt. Gleiche Seiten (3× Wikipedia) sind nur am Titel unterscheidbar. Überlauf: „+3“-Kachel öffnet den Umschalter.",
+};
+const tile = (a, cls = "") => `<div class="tile ${cls}" style="--c:${a.c}">${a.g}</div>`;
+const tabs = () => ALL.slice(0, N);
+const tabRow = (x, i) => `<div class="tab${i === ACT ? " on" : ""}">${tile(x.i)}<span class="t">${x.t}</span>${x.ld ? `<span class="ld"></span>` : ""}<span class="x">\uf00d</span></div>`;
+const btns = () => `<div class="btns"><span>\uf060</span><span>\uf061</span><span>\uf021</span><span class="star">\uf005</span></div>`;
+function block(narrow) {
+  const addr = `<div class="addr"><i>\uf023</i><span class="h">${narrow ? "wikipedia.org/wiki/Moon" : "en.wikipedia.org/wiki/Moon"}</span></div>`;
+  let t = "";
+  if (V === "A") {
+    const max = 6, list = tabs();
+    t = `<div class="tabs">${list.slice(0, max).map(tabRow).join("")}${list.length > max ? `<div class="tab add"><i>\uf141</i>${list.length - max} weitere</div>` : ""}<div class="tab add"><i>\uf067</i>Neuer Tab<span style="margin-left:auto;font:10px var(--mono)">Strg+T</span></div></div>`;
+  } else if (V === "C") {
+    t = `<div class="cnt"><b>${N} Tabs</b><span class="k">Strg+Tab</span></div>`;
+  } else if (V === "D") {
+    const max = narrow ? 5 : 7, list = tabs();
+    t = `<div class="favs">${list.slice(0, max).map((x, i) => `<span class="fv${i === ACT ? " on" : ""}">${tile(x.i)}</span>`).join("")}${list.length > max ? `<span class="fv plus">+${list.length - max}</span>` : `<span class="fv plus">\uf067</span>`}</div><div class="tt">${ALL[ACT].t}</div>`;
+  }
+  return `<div class="wb" id="wb">${btns()}${addr}${t}</div>`;
+}
+function column(narrow) {
+  const lw = narrow ? 190 : 260;
+  const rws = APPS.map((a, i) => {
+    const sub = i === 0 ? (V === "C" || V === "D" ? `${ALL[ACT].t} · ${N} Tabs` : ALL[ACT].t) : (i === 5 ? "Synthwave Mix · 2 Tabs" : a.s);
+    return `<div class="ent ${i === 0 ? "vis" : ""}">${tile(a)}<div class="tx"><div class="n">${a.n}</div>${narrow ? "" : `<div class="s">${sub}</div>`}</div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>` + (i === 0 ? `<div style="margin:2px 0 6px 0">${block(narrow)}</div>` : "");
+  }).join("");
+  const chips = narrow
+    ? `<div class="chips2" style="grid-template-columns:1fr 1fr"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf240</i>72 %</span></div>`
+    : `<div class="pills"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf240</i>72 %</span><span class="pill"><i>\uf0f3</i>3</span></div>`;
+  return { lw, html: `<div class="col" style="width:${lw}px">
+    <div style="display:flex;align-items:center;gap:10px;padding:2px 4px"><div class="clock">17:42</div><div class="date">${narrow ? "Mo<br>21. Dez." : "Montag<br>21. Dezember"}</div></div>
+    <div class="dots" style="padding:0 4px"><span class="dot"></span>${narrow ? "1 Agent" : "Agenten: 1 arbeitet"}</div>
+    <div class="srch"><span style="font-family:var(--mono)">\uf002</span>Suche<span class="k">${narrow ? "" : "Super"}</span></div>
+    <div class="sec">Apps<span class="r">${APPS.length}</span></div>
+    <div class="apps">${rws}</div>
+    <div class="bottom">${chips}</div>
+  </div>` };
+}
+const webPage = () => `<div class="wt">Moon</div><div class="img"></div>
+  <p>The <b>Moon</b> is Earth's only natural satellite. It orbits around Earth at an average distance of 384,399 km, about 30 times Earth's diameter. Tidal forces have synchronized its orbit with its rotation, so that it always faces Earth with the same side.</p>
+  <p>Its phases, from new moon over the first quarter to full moon and back, follow a cycle of about 29.5 days. The lunar surface is covered in regolith and marked by impact craters, maria of solidified lava and highlands.</p>
+  <p>It was first reached by a spacecraft in 1959; humans landed on it six times between 1969 and 1972.</p>`;
+function switcher(narrow) {
+  const rows = tabs().map((x, i) => `<div class="row${i === (ACT + 1) % N ? " on" : ""}">${tile(x.i)}<span class="t">${x.t}</span><span class="u">${x.u}</span>${i === ACT ? `<span class="k">aktiv</span>` : ""}</div>`).join("");
+  return `<div class="pop anch sw" id="sw" style="left:10px;top:0;width:${narrow ? 420 : 460}px"><div class="grp" style="padding-top:7px">Tabs von Wikipedia · ${N}</div>${rows}<div class="row" style="color:var(--faint)"><span style="width:18px;text-align:center;font:10px var(--mono)">\uf067</span><span class="t">Neuer Tab</span><span class="k">Strg+T</span></div><div class="foot"><span><kbd>Strg+Tab</kbd>weiter</span><span><kbd>loslassen</kbd>wechseln</span><span><kbd>W</kbd>schließen</span><span><kbd>Esc</kbd>zurück</span></div></div>`;
+}
+function render() {
+  const [W, H] = M === "laptop" ? [1280, 800] : [3440, 1440];
+  const narrow = W < 1600, g = 5;
+  const c = column(narrow);
+  const x0 = c.lw + g, y0 = g, aw = W - x0 - g, ah = H - 2 * g;
+  let w = aw, x = x0;
+  if (!narrow) { w = Math.min(aw, Math.round(ah * 1.6)); x = x0 + Math.round((aw - w) / 2); }
+  let html = c.html, top = y0, h = ah;
+  if (V === "B" && N > 1) {
+    const sh = 30;
+    const list = tabs(), squeeze = N > 6;
+    html += `<div class="hstrip" style="left:${x}px;top:${y0}px;width:${w}px;height:${sh}px">${list.map((t, i) => `<div class="tab${i === ACT ? " on" : ""}"${squeeze ? ' style="flex-basis:120px"' : ""}>${tile(t.i)}<span class="t">${t.t}</span>${t.ld ? `<span class="ld"></span>` : ""}<span class="x">\uf00d</span></div>`).join("")}<div class="tab add"><i>\uf067</i></div></div>`;
+    top = y0 + sh; h = ah - sh;
+  }
+  html += `<div class="app web focus${V === "B" && N > 1 ? " flat" : ""}" style="left:${x}px;top:${top}px;width:${w}px;height:${h}px;${V === "B" && N > 1 ? "border-radius:0 0 10px 10px" : ""}">${webPage()}</div>`;
+  if (S) html += switcher(narrow);
+  const scr = document.getElementById("scr");
+  scr.style.width = W + "px"; scr.style.height = H + "px";
+  scr.innerHTML = html;
+  const sw = scr.querySelector("#sw"), wb = scr.querySelector("#wb");
+  if (sw && wb) { const r = wb.getBoundingClientRect(), s0 = scr.getBoundingClientRect(), k = r.width / wb.offsetWidth; sw.style.top = Math.round((r.top - s0.top) / k) + "px"; sw.style.left = Math.round((r.left - s0.left) / k) + "px"; }
+  const vp = document.getElementById("vp");
+  const avail = Math.min(document.querySelector(".wrap").clientWidth - 40, 1500);
+  const s = Math.min(1, avail / W);
+  scr.style.transform = `scale(${s})`;
+  vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+  document.getElementById("note").innerHTML = NOTES[V] + (S ? " <b>Umschalter offen</b>: erscheint am Browser-Block, wie das Adress-Popup." : "") + (M === "wide" ? " (Ultrawide verkleinert dargestellt.)" : "");
+}
+const ST = () => ({ v: V, n: String(N), s: String(S), m: M });
+function marks() { document.querySelectorAll("header button").forEach(b => { const k = Object.keys(b.dataset)[0]; b.classList.toggle("on", ST()[k] === b.dataset[k]); }); }
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  const k = Object.keys(b.dataset)[0], v = b.dataset[k];
+  if (k === "v") V = v; else if (k === "n") N = +v; else if (k === "s") S = +v; else M = v;
+  history.replaceState(null, "", "?" + new URLSearchParams(ST())); marks(); render();
+});
+addEventListener("resize", render);
+marks(); render();
+</script>
+</body>
+</html>
