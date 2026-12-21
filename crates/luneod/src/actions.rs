@@ -3263,7 +3263,12 @@ fn capture_edit(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         (f, None)
     };
     if !dry {
-        crate::capture::edit::open(app, &file, out, None).map_err(failed)?;
+        // From the clipboard: the result goes back there (saving or closing with changes).
+        match out {
+            Some(o) => crate::capture::edit::open_clipboard(app, &file, o),
+            None => crate::capture::edit::open(app, &file, None, None),
+        }
+        .map_err(failed)?;
     }
     Ok(Outcome { effect: format!("editor opened for {}", file.display()), inverse: None, key: None, state: Json::Null })
 }

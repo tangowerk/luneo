@@ -1,10 +1,12 @@
 //! luneo-edit: annotate a screenshot (M8i).
 //!
-//! `luneo-edit FILE [--out PATH] [--objects JSON-FILE] [--theme T] [--override K=V]… [--scale120 N]`
+//! `luneo-edit FILE [--out PATH] [--objects JSON-FILE] [--theme T] [--override K=V]… [--scale120 N] [--clipboard]`
 //! opens a window (app id `luneo-edit`) with the image and a toolbar: arrow, rectangle, pen,
 //! text, numbered markers, pixelate, highlighter, crop; objects stay editable (select tool),
 //! undo/redo. Enter saves to `--out` (default `<stem>-annotated.png` next to FILE), asks for a
 //! clipboard copy and closes; Ctrl+S saves, Ctrl+C copies, Esc discards (twice when changed).
+//! `--clipboard` (the image came from the clipboard, B-218): Ctrl+S and closing the window with
+//! changes also put the result back on the clipboard; only Esc discards.
 //!
 //! Events go to stdout as JSON lines for luneod (which owns the clipboard, so a copy outlives
 //! this window): `{"event":"saved","path":…,"copy":bool,"close":bool}`, `{"event":"copy","path":…}`
@@ -91,6 +93,7 @@ struct Opts {
     scale120: Option<u32>,
     apply: bool,
     snapshot: Option<PathBuf>,
+    clipboard: bool,
 }
 
 fn parse_args() -> Result<Opts, String> {
@@ -104,6 +107,7 @@ fn parse_args() -> Result<Opts, String> {
         scale120: None,
         apply: false,
         snapshot: None,
+        clipboard: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -122,10 +126,11 @@ fn parse_args() -> Result<Opts, String> {
             }
             "--scale120" => o.scale120 = val("--scale120")?.parse().ok(),
             "--apply" => o.apply = true,
+            "--clipboard" => o.clipboard = true,
             "--snapshot" => o.snapshot = Some(val("--snapshot")?.into()),
             "-h" | "--help" => {
                 println!(
-                    "usage: luneo-edit FILE [--out PATH] [--objects JSON] [--theme T] [--override K=V]… [--scale120 N]\n       \
+                    "usage: luneo-edit FILE [--out PATH] [--objects JSON] [--theme T] [--override K=V]… [--scale120 N] [--clipboard]\n       \
                      luneo-edit --apply FILE --out PATH < doc.json\n       luneo-edit FILE --snapshot DIR"
                 );
                 std::process::exit(0);
@@ -353,6 +358,8 @@ struct App {
     confirm_discard: bool,
     fonts: Option<cpu::Fonts>,
     exit: bool,
+    /// The image came from the clipboard: saving and closing put the result back there.
+    clipboard: bool,
 }
 
 fn run(o: Opts) -> Result<(), String> {
@@ -429,6 +436,7 @@ fn run(o: Opts) -> Result<(), String> {
         confirm_discard: false,
         fonts: None,
         exit: false,
+        clipboard: o.clipboard,
     };
     let r = app.init_gpu(&mut event_loop)?;
     app.renderer = Some(r);
@@ -758,6 +766,7 @@ impl App {
                 Tool::Crop => "Drag the part to keep · Esc removes the crop",
                 Tool::Number => "Click to place the next number",
                 Tool::Text => "Click to place text, click a text to edit it",
+                _ if self.clipboard => "Drag to draw · wheel zooms · Enter or closing copies back to the clipboard",
                 _ => "Drag to draw · wheel zooms · Space+drag pans · Enter saves and copies",
             };
             (h.to_string(), t.muted)
@@ -994,7 +1003,7 @@ impl App {
             Btn::Undo => self.undo(),
             Btn::Redo => self.redo(),
             Btn::Copy => self.copy(),
-            Btn::Save => self.save(false, false),
+            Btn::Save => self.save(self.clipboard, false),
             Btn::Done => self.save(true, true),
         }
     }
@@ -1245,7 +1254,7 @@ impl App {
                 Keysym::z => self.undo(),
                 Keysym::y => self.redo(),
                 Keysym::c => self.copy(),
-                Keysym::s => self.save(false, false),
+                Keysym::s => self.save(self.clipboard, false),
                 Keysym::_0 => {
                     self.fit();
                     self.redraw();
@@ -1416,6 +1425,11 @@ impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData 
 impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
         // Closing the window keeps nothing (like Esc twice); changes were visible on screen.
+        // An image from the clipboard goes back there changed (KC 2026-12-21: closing the editor
+        // lost the edit).
+        if self.clipboard && self.changed() {
+            return self.save(true, true);
+        }
         self.exit = true;
     }
 

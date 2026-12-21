@@ -67,6 +67,16 @@ fn command(argv0: &Path) -> Command {
 /// Opens the editor on `file`; the result goes to `out` (default: next to the file).
 /// `objects`: an annotation document to start with (editable).
 pub fn open(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Json>) -> Result<u32, String> {
+    open_with(app, file, out, objects, false)
+}
+
+/// Opens the editor on an image from the clipboard (B-218): saving and closing with changes put the
+/// result back on the clipboard.
+pub fn open_clipboard(app: &mut App, file: &Path, out: PathBuf) -> Result<u32, String> {
+    open_with(app, file, Some(out), None, true)
+}
+
+fn open_with(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Json>, clipboard: bool) -> Result<u32, String> {
     if !file.is_file() {
         return Err(format!("{}: no such file", file.display()));
     }
@@ -86,6 +96,9 @@ pub fn open(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Js
     }
     if let Some(o) = &objects {
         cmd.arg("--objects").arg(o);
+    }
+    if clipboard {
+        cmd.arg("--clipboard");
     }
     cmd.args(theme_args(app));
     let focused = app.output.clone();
@@ -181,6 +194,8 @@ fn event(app: &mut App, v: Json) {
 /// Where an annotated clipboard image goes: the screenshot folder.
 pub fn clipboard_out(app: &App) -> PathBuf {
     let dir = super::out::shot_dir(app);
+    // The editor saves there before it copies back: a missing folder would keep it from closing.
+    let _ = std::fs::create_dir_all(&dir);
     dir.join(format!("clipboard-{}-annotated.png", super::out::stamp()))
 }
 
