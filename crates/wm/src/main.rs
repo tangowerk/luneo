@@ -94,9 +94,24 @@ Inside: Ctrl+Alt+Enter opens a terminal ($LUNEO_WM_TERMINAL, else the first inst
 xdg-terminal-exec, foot, kitty, alacritty, …). As the session (drm), that terminal also opens by
 itself with a note when no luneod is there 20 s after the start or after it left.";
 
+/// Every client buffer, pool, keymap and sync file is an open fd here: the usual soft limit of 1024
+/// ran out with many Chrome windows (2026-12-21), and then fds clients send are dropped and the
+/// client dies with a protocol error. The soft limit goes up to the hard one.
+fn raise_nofile() {
+    // SAFETY: getrlimit/setrlimit with a valid struct.
+    unsafe {
+        let mut r: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 && r.rlim_cur < r.rlim_max {
+            r.rlim_cur = r.rlim_max;
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    }
+}
+
 fn main() {
     // Started as `Xwayland` (xwayland.rs): runs the real one.
     xwayland::wrapper();
+    raise_nofile();
     let mut socket_name = None;
     let mut execs = Vec::new();
     let mut drm = std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none();

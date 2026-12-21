@@ -29,7 +29,6 @@ use smithay::wayland::commit_timing::{CommitTimerBarrierStateUserData, CommitTim
 use smithay::wayland::compositor::{CompositorHandler, TraversalAction, with_states, with_surface_tree_downward};
 use smithay::wayland::content_type::{ContentTypeState, ContentTypeSurfaceCachedState};
 use smithay::wayland::fifo::{FifoBarrierCachedState, FifoManagerState};
-use smithay::wayland::xdg_toplevel_icon::{XdgToplevelIconHandler, XdgToplevelIconManager};
 
 use crate::state::Wm;
 
@@ -43,7 +42,6 @@ pub struct Games {
     _fifo: FifoManagerState,
     _timing: CommitTimingManagerState,
     _content: ContentTypeState,
-    _icons: XdgToplevelIconManager,
     /// When frame callbacks went out last (any output).
     last_pass: Instant,
     /// The idle timer is armed.
@@ -59,7 +57,6 @@ impl Games {
             _fifo: FifoManagerState::new::<Wm>(dh),
             _timing: CommitTimingManagerState::new::<Wm>(dh),
             _content: ContentTypeState::new::<Wm>(dh),
-            _icons: XdgToplevelIconManager::new::<Wm>(dh),
             last_pass: Instant::now(),
             armed: false,
             soon_armed: false,
@@ -276,9 +273,7 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
 smithay::delegate_fifo!(Wm);
 smithay::delegate_commit_timing!(Wm);
 smithay::delegate_content_type!(Wm);
-smithay::delegate_xdg_toplevel_icon!(Wm);
 
-impl XdgToplevelIconHandler for Wm {}
 
 impl GlobalDispatch<WpPointerWarpV1, ()> for Wm {
     fn bind(_: &mut Wm, _: &DisplayHandle, _: &Client, resource: New<WpPointerWarpV1>, _: &(), init: &mut DataInit<'_, Wm>) {
