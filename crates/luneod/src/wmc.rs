@@ -71,7 +71,7 @@ const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
 /// the stage: B-199, v31 live views: PiP, v32 window live views, v33 live views in luneod's windows).
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -268,6 +268,20 @@ pub fn set_app_key(app: &App, id: u32, key: &str) {
 pub fn set_parent(app: &App, id: u32, parent: u32, size: (u32, u32)) {
     if let Some(wm) = &app.core.wm.wm {
         wm.set_parent(id, parent, size.0, size.1);
+    }
+}
+
+/// App `id` becomes a tab of the app with `group` (v35, B-217); `group` 0: it leaves its app.
+pub fn set_tab(app: &App, id: u32, group: u32, show: bool) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_tab(id, group, show as u32);
+    }
+}
+
+/// The app with hidden tab `id` shows it (v35, B-217).
+pub fn show_tab(app: &App, id: u32) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.show_tab(id);
     }
 }
 

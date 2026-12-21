@@ -14,6 +14,12 @@ const openers = new Map();
 const made = new Set();
 // The size a tab born from a tab wants over its opener.
 const sizes = new Map();
+// Tabs born from a tab that become tabs of its app in luneo (B-217): a link in a new tab, Ctrl+T.
+// The rest (window.open at a size of the page's) lie over the app.
+const tabbed = new Set();
+// Of those: opened in the background (middle click), and the ones that go to the end (Ctrl+T).
+const background = new Set();
+const appended = new Set();
 // A new tab waits this long before it moves out: another extension that made it may put it in a
 // tab group first (Claude in Chrome groups the tabs it drives). Tab groups exist in tabbed windows
 // only, so a grouped tab and every tab of a window with a group stay where they are.
@@ -50,6 +56,9 @@ function info(t) {
     opener: openers.get(t.id) ?? null,
     size: sizes.get(t.id) ?? null,
     audible: !!t.audible,
+    tabbed: tabbed.has(t.id),
+    background: background.has(t.id),
+    append: appended.has(t.id),
   };
 }
 
@@ -203,7 +212,9 @@ async function snapshot() {
 chrome.tabs.onCreated.addListener(async (t) => {
   try {
     const w = await chrome.windows.get(t.windowId);
-    if (w.type === "normal") popOut(t, true, true);
+    // A tab opened in the background (middle click) doesn't take the focus.
+    if (w.type === "normal" && t.active === false && t.openerTabId !== undefined) background.add(t.id);
+    if (w.type === "normal") popOut(t, !background.has(t.id), true);
   } catch (_) {}
   send({ type: "tab", ...info(t) });
 });
@@ -232,6 +243,8 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(async (d) => {
     }
     if (!w) return;
     if (made.has(w.id)) {
+      // A link in a new tab: a tab of its opener's app (B-217).
+      tabbed.add(t.id);
       const o = await chrome.windows.get((await chrome.tabs.get(d.sourceTabId)).windowId);
       sizes.set(t.id, [Math.round(o.width * 0.72), Math.round(o.height * 0.8)]);
     } else {
@@ -249,6 +262,9 @@ chrome.windows.onRemoved.addListener((id) => made.delete(id));
 chrome.tabs.onRemoved.addListener((id, r) => {
   openers.delete(id);
   sizes.delete(id);
+  tabbed.delete(id);
+  background.delete(id);
+  appended.delete(id);
   send({ type: "closed", tab: id, window: r.windowId });
 });
 
@@ -269,7 +285,16 @@ async function onCmd(m) {
     switch (m.cmd) {
       case "open": {
         const w = await chrome.windows.create({ url: m.url, type: "popup", focused: true });
-        send({ type: "window", window: w.id, tab: w.tabs?.[0]?.id ?? null, opener: null });
+        const tab = w.tabs?.[0]?.id ?? null;
+        made.add(w.id);
+        // Ctrl+T in an app (B-217): a tab at the end of its tabs.
+        if (m.opener != null && tab != null) {
+          openers.set(tab, m.opener);
+          tabbed.add(tab);
+          appended.add(tab);
+        }
+        send({ type: "window", window: w.id, tab, opener: m.opener ?? null });
+        if (tab != null) send({ type: "tab", ...info(await chrome.tabs.get(tab)) });
         break;
       }
       case "navigate":

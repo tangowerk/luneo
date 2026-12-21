@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="34">
+  <interface name="luneo_wm_v1" version="35">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -972,6 +972,25 @@
       </description>
       <arg name="id" type="new_id" interface="luneo_live_view_v1"/>
       <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="window" type="uint"/>
+    </request>
+    <request name="set_tab" since="35">
+      <description summary="a window becomes a tab of an app (B-217: a website app's tabs)">
+        window (an app) becomes a tab of the app that has group (the app or one of its tabs): it
+        leaves the app list, its own tabs come along, and the app keeps its place. An app shows one
+        of its tabs; the others are hidden (suspended). show 1: window is the tab shown. group 0:
+        window leaves its app and is an app of its own again (hidden until shown).
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="group" type="uint"/>
+      <arg name="show" type="uint"/>
+    </request>
+    <request name="show_tab" since="35">
+      <description summary="an app shows another of its tabs">
+        The app with tab window shows it in place of the tab it showed (on the same monitor, same
+        half); it takes the focus when the app had it. Nothing happens for a window that is no
+        hidden tab.
+      </description>
       <arg name="window" type="uint"/>
     </request>
   </interface>

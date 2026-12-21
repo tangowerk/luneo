@@ -677,6 +677,8 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "start" => wm.set_start(a(2).cloned().unwrap_or_default(), num(a(1))?),
         "app-key" => wm.set_app_key(num(a(1))?, a(2).ok_or("missing key")?.clone()),
         "place" => wm.move_place(num(a(1))?, num(a(2))?),
+        "tab" => wm.set_tab(num(a(1))?, num(a(2))?, a(3).is_some_and(|s| s == "show") as u32),
+        "show-tab" => wm.show_tab(num(a(1))?),
         "float" => wm.set_floating(num(a(1))?, num(a(2))?),
         "fullscreen" => wm.set_fullscreen(num(a(1))?, num(a(2))?),
         "bind-button" => wm.bind_button(num(a(1))?, num(a(2))?, num(a(3))?, a(4).ok_or("missing action")?.clone()),

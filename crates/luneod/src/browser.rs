@@ -47,10 +47,22 @@ pub struct State {
     wins: HashMap<i64, u32>,
     /// luneo-wm windows already laid over their opener's app.
     parented: Vec<u32>,
+    /// Website apps with more than one tab (B-217).
+    pub groups: Vec<Group>,
     pub keys: keys::State,
     pub addr: addr::State,
     pub pages: pages::State,
     pub warm: warm::State,
+}
+
+/// A website app's tabs (B-217, SPEC "B-217 tabs"): luneo-wm shows one, luneo draws the rest as
+/// rows in the frame's browser block.
+#[derive(Clone, Debug, Default)]
+pub struct Group {
+    /// Chrome tab ids in the order shown.
+    pub tabs: Vec<i64>,
+    /// The app's place key: its first tab's site (it keeps its place whatever tab shows).
+    pub key: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -64,6 +76,14 @@ pub struct Tab {
     pub opener: Option<i64>,
     /// The size it wants over its opener (the page's own for window.open, else a medium one).
     pub size: Option<(u32, u32)>,
+    /// A tab of its opener's app (a link in a new tab, Ctrl+T), not a window over it (B-217).
+    pub tabbed: bool,
+    /// Opened in the background (middle click): its app keeps showing the tab it showed.
+    pub background: bool,
+    /// Goes to the end of its app's tabs (Ctrl+T), not right after its opener.
+    pub append: bool,
+    /// It plays sound.
+    pub audible: bool,
 }
 
 fn data_home() -> PathBuf {
@@ -241,6 +261,10 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
         loading: v["loading"].as_bool().unwrap_or(false),
         opener: v["opener"].as_i64(),
         size: v["size"].as_array().and_then(|a| Some((a.first()?.as_u64()? as u32, a.get(1)?.as_u64()? as u32))),
+        tabbed: v["tabbed"].as_bool().unwrap_or(false),
+        background: v["background"].as_bool().unwrap_or(false),
+        append: v["append"].as_bool().unwrap_or(false),
+        audible: v["audible"].as_bool().unwrap_or(false),
     };
     match msg["type"].as_str().unwrap_or("") {
         "hello" => {
@@ -261,6 +285,9 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
         }
         "tabs" => {
             st.tabs = msg["tabs"].as_array().into_iter().flatten().filter_map(|t| Some((t["tab"].as_i64()?, tab_of(t)))).collect();
+            let tabs = &st.tabs;
+            st.groups.iter_mut().for_each(|g| g.tabs.retain(|t| tabs.contains_key(t)));
+            st.groups.retain(|g| !g.tabs.is_empty());
             // Windows shown before luneod heard of them wait for their luneo-wm window too.
             let mut ws: Vec<i64> = st.tabs.values().map(|t| t.window).filter(|w| !st.wins.contains_key(w)).collect();
             ws.sort();
@@ -302,12 +329,13 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
         }
         "closed" => {
             if let Some(id) = msg["tab"].as_i64() {
-                st.tabs.remove(&id);
-                // Its popups close with it (KC, step 4 grill).
-                let kids: Vec<i64> = st.tabs.iter().filter(|(_, t)| t.opener == Some(id)).map(|(k, _)| *k).collect();
+                let gone = st.tabs.remove(&id);
+                // Its popups close with it (KC, step 4 grill); its tabs stay (B-217).
+                let kids: Vec<i64> = st.tabs.iter().filter(|(_, t)| t.opener == Some(id) && !t.tabbed).map(|(k, _)| *k).collect();
                 for k in kids {
                     crate::ipc::broadcast(app, "browser.cmd", json!({ "cmd": "close", "tab": k }));
                 }
+                tab_gone(app, id, gone);
             }
             let st = &mut app.ui.browser;
             if let Some(w) = msg["window"].as_i64()
@@ -369,20 +397,128 @@ fn match_windows(app: &mut App) {
     parent_popups(app);
 }
 
-/// A tab born from a tab (a link in a new tab, window.open) lies over its opener's app.
+/// A tab born from a tab joins its opener's app as a tab (a link in a new tab, Ctrl+T; B-217);
+/// a window the page opened at a size of its own (window.open) lies over that app.
 fn parent_popups(app: &mut App) {
     let st = &app.ui.browser;
     let mut todo = Vec::new();
-    for t in st.tabs.values() {
+    for (id, t) in &st.tabs {
         let (Some(win), Some(op)) = (st.wins.get(&t.window), t.opener) else { continue };
-        let Some(pw) = st.tabs.get(&op).and_then(|o| st.wins.get(&o.window)) else { continue };
-        if win != pw && !st.parented.contains(win) {
-            todo.push((*win, *pw, t.size.unwrap_or((0, 0))));
+        let Some((pw, ourl)) = st.tabs.get(&op).and_then(|o| Some((*st.wins.get(&o.window)?, o.url.clone()))) else { continue };
+        if *win != pw && !st.parented.contains(win) {
+            todo.push((*id, *win, op, pw, ourl, t.clone()));
         }
     }
-    for (w, p, size) in todo {
-        crate::wmc::set_parent(app, w, p, size);
+    for (id, w, op, p, ourl, t) in todo {
         app.ui.browser.parented.push(w);
+        if t.tabbed {
+            join(&mut app.ui.browser, id, op, t.append, format!("web:{}", host(&ourl)));
+            crate::wmc::set_tab(app, w, p, !t.background);
+        } else {
+            crate::wmc::set_parent(app, w, p, t.size.unwrap_or((0, 0)));
+        }
+    }
+}
+
+/// Tab `tab` joins the app of tab `op`: right after it and the tabs it opened before (a link), or
+/// at the end (`append`, Ctrl+T). An app without tabs yet gets its group, keyed by its site.
+fn join(st: &mut State, tab: i64, op: i64, append: bool, key: String) {
+    let gi = match st.groups.iter().position(|g| g.tabs.contains(&op)) {
+        Some(i) => i,
+        None => {
+            st.groups.push(Group { tabs: vec![op], key });
+            st.groups.len() - 1
+        }
+    };
+    let tabs = &st.tabs;
+    let g = &mut st.groups[gi];
+    g.tabs.retain(|t| *t != tab);
+    let at = if append {
+        g.tabs.len()
+    } else {
+        let mut i = g.tabs.iter().position(|t| *t == op).map_or(g.tabs.len(), |i| i + 1);
+        while i < g.tabs.len() && tabs.get(&g.tabs[i]).and_then(|t| t.opener) == Some(op) {
+            i += 1;
+        }
+        i
+    };
+    g.tabs.insert(at, tab);
+}
+
+/// A tab closed: it leaves its app's tabs. When it was the one shown, its neighbour shows (the
+/// next, at the end the one before), as in Chrome.
+fn tab_gone(app: &mut App, id: i64, gone: Option<Tab>) {
+    let st = &mut app.ui.browser;
+    let Some(gi) = st.groups.iter().position(|g| g.tabs.contains(&id)) else { return };
+    let at = st.groups[gi].tabs.iter().position(|t| *t == id).unwrap_or(0);
+    st.groups[gi].tabs.remove(at);
+    if st.groups[gi].tabs.is_empty() {
+        st.groups.remove(gi);
+        return;
+    }
+    let shown = gone.and_then(|t| st.wins.get(&t.window).copied()).is_some_and(|w| app.core.wm.apps.contains(&w));
+    if shown {
+        let g = &app.ui.browser.groups[gi];
+        let next = g.tabs[at.min(g.tabs.len() - 1)];
+        if let Some(w) = window_of_tab(app, next) {
+            crate::wmc::show_tab(app, w);
+        }
+    }
+}
+
+/// The luneo-wm window showing Chrome tab `tab`.
+pub fn window_of_tab(app: &App, tab: i64) -> Option<u32> {
+    let st = &app.ui.browser;
+    st.wins.get(&st.tabs.get(&tab)?.window).copied()
+}
+
+/// The tabs of the app luneo-wm window `win` belongs to (shown or hidden tab), in order: Chrome tab
+/// id and luneo-wm window (None while Chrome's window isn't matched yet). Empty: no tabs.
+pub fn tabs_of(app: &App, win: u32) -> Vec<(i64, Option<u32>)> {
+    let Some((tab, _)) = tab_of(app, win) else { return Vec::new() };
+    let st = &app.ui.browser;
+    let Some(g) = st.groups.iter().find(|g| g.tabs.contains(&tab)) else { return Vec::new() };
+    g.tabs.iter().map(|t| (*t, window_of_tab(app, *t))).collect()
+}
+
+/// Shows the app's next (`dir` 1) or previous (-1) tab, round (Ctrl+Tab, Ctrl+Shift+Tab).
+pub fn cycle(app: &mut App, win: u32, dir: i32) {
+    let tabs = tabs_of(app, win);
+    let Some(at) = tabs.iter().position(|(_, w)| *w == Some(win)) else { return };
+    let n = tabs.len() as i32;
+    if n < 2 {
+        return;
+    }
+    let next = tabs[(at as i32 + dir).rem_euclid(n) as usize].1;
+    if let Some(w) = next {
+        crate::wmc::show_tab(app, w);
+    }
+}
+
+/// Closes the tab luneo-wm window `win` shows (Ctrl+W, a row's ×): its neighbour shows first, so
+/// the app doesn't jump to another tab on the way. The last tab closes the app.
+pub fn close_tab(app: &mut App, win: u32) {
+    let tabs = tabs_of(app, win);
+    if let Some(at) = tabs.iter().position(|(_, w)| *w == Some(win))
+        && app.core.wm.apps.contains(&win)
+        && tabs.len() > 1
+    {
+        let next = if at + 1 < tabs.len() { at + 1 } else { at - 1 };
+        if let Some(w) = tabs[next].1 {
+            crate::wmc::show_tab(app, w);
+        }
+    }
+    tab_cmd(app, win, "close");
+}
+
+/// Opens `url` as a new tab at the end of the app of window `win` (Ctrl+T, Enter), shown.
+pub fn open_tab(app: &mut App, win: u32, url: &str) -> Result<(), String> {
+    match tab_of(app, win) {
+        Some((tab, _)) if app.ui.browser.connected => {
+            cmd(app, json!({ "cmd": "open", "url": url, "opener": tab }));
+            Ok(())
+        }
+        _ => open(app, url),
     }
 }
 
@@ -431,17 +567,41 @@ pub fn site(app: &App, w: &crate::wmc::Window) -> Option<String> {
     Some(site_of(&t.url))
 }
 
-/// An app's identity in the list: the site, its page title below.
-pub fn identity(app: &App, w: &crate::wmc::Window) -> Option<(String, String, Option<String>)> {
-    let (_, t) = tab_of(app, w.id).filter(|_| is_browser(app, w))?;
-    // The site's icon from Chrome (B-199 step 4b), else the site's letter.
-    let icon = pages::icon_path(app, &t.url).map(|p| p.to_string_lossy().into_owned());
-    Some((site_of(&t.url), t.title.clone(), icon))
+/// The group of the tab a window shows.
+fn group_of(app: &App, w: u32) -> Option<&Group> {
+    let (tab, _) = tab_of(app, w)?;
+    app.ui.browser.groups.iter().find(|g| g.tabs.contains(&tab))
 }
 
-/// The place key of a browser app: its site.
+/// An app's identity in the list: the site, its page title below. An app with tabs keeps its
+/// first tab's site and icon; below: the shown tab's title and how many tabs it has.
+pub fn identity(app: &App, w: &crate::wmc::Window) -> Option<(String, String, Option<String>)> {
+    let (_, t) = tab_of(app, w.id).filter(|_| is_browser(app, w))?;
+    let mut sub = t.title.clone();
+    let mut url = t.url.as_str();
+    if let Some(g) = group_of(app, w.id).filter(|g| g.tabs.len() > 1) {
+        let st = &app.ui.browser;
+        if let Some(first) = g.tabs.first().and_then(|f| st.tabs.get(f)) {
+            url = first.url.as_str();
+        }
+        if g.tabs.iter().any(|k| st.tabs.get(k).is_some_and(|t| t.audible)) {
+            sub = format!("♪ {sub}");
+        }
+        sub = format!("{sub} · {} tabs", g.tabs.len());
+    } else if t.audible {
+        sub = format!("♪ {sub}");
+    }
+    // The site's icon from Chrome (B-199 step 4b), else the site's letter.
+    let icon = pages::icon_path(app, url).map(|p| p.to_string_lossy().into_owned());
+    Some((site_of(url), sub, icon))
+}
+
+/// The place key of a browser app: its site (an app with tabs: its first tab's).
 pub fn place_key(app: &App, w: &crate::wmc::Window) -> Option<String> {
     let (_, t) = tab_of(app, w.id).filter(|_| is_browser(app, w))?;
+    if let Some(g) = group_of(app, w.id) {
+        return Some(g.key.clone());
+    }
     Some(format!("web:{}", host(&t.url)))
 }
 
@@ -529,7 +689,9 @@ pub fn state(app: &App) -> Json {
         "extension": st.ext,
         "connected": st.connected,
         "tabs": st.tabs.iter().map(|(id, t)| json!({ "tab": id, "window": t.window, "url": t.url, "title": t.title, "opener": t.opener, "size": t.size,
+            "tabbed": t.tabbed, "background": t.background, "audible": t.audible,
             "app": st.wins.get(&t.window).map(|w| format!("0x{w:x}")) })).collect::<Vec<_>>(),
+        "groups": st.groups.iter().map(|g| json!({ "key": g.key, "tabs": g.tabs })).collect::<Vec<_>>(),
         "pending": st.pending,
         "keys": st.keys.bound,
         "bookmarks": st.pages.bookmarks.len(),

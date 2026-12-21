@@ -76,7 +76,7 @@ pub struct Bound {
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199;
 /// v31 live views, PiP; v32 window live views, PiP step 2; v33 live views in luneod's windows, PiP step 3).
-pub const VERSION: u32 = 34;
+pub const VERSION: u32 = 35;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -483,6 +483,8 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             R::SetAppKey { window, key } => wm.set_app_key(window, &key),
             R::SetParent { window, parent, width, height } => wm.set_parent(window, parent, (width as i32, height as i32)),
             R::MovePlace { window, place } => wm.move_place(window, place),
+            R::SetTab { window, group, show } => wm.set_tab(window, group, show != 0),
+            R::ShowTab { window } => wm.show_tab(window),
             R::Bind { id, mods, keysym, keycode } => {
                 if let Some(c) = wm.proto.clients.iter_mut().find(|c| c.res == *resource) {
                     // One id space for key and pointer bindings: an id changing kind leaves the other.

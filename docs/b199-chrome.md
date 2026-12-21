@@ -31,14 +31,27 @@ force-install policy is planned, not built (see the end).
     key is `web:<host>`.
 
 ## Tabs born from a tab
-- A link opened in a new tab and `window.open` lie over the app they came from (luneo_wm_v1
-  v30 `set_parent`: a dialog of that window). They don't appear in the list, show and hide
-  with their app, and close with it.
-- Size:
-  - `window.open` with a size gets that size;
-  - a link in a new tab gets a medium size (72 % × 80 % of its app).
+- **Tabs (B-217):** a link opened in a new tab (target=_blank, middle or Ctrl click) and Ctrl+T become
+  tabs of the app they came from. luneo-wm (luneo_wm_v1 v35 `set_tab`, `show_tab`) keeps them in one
+  app: it takes one place in the list and shows one tab; the other tabs are hidden (suspended).
+  - Shown as rows under the address in the browser block (favicon and title, the shown one with its ×,
+    a dot while loading, a speaker while playing), at most 6, then "+ N more" (the address popup lists
+    them all), and "+ New tab". Other browser apps show "· N tabs" under their name.
+  - The app keeps its first tab's site, icon and place key.
+  - Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab. Ctrl+W closes the tab shown; its
+    neighbour shows. The last tab closes the app.
+  - Ctrl+T's popup: Enter opens a new tab at the end, Ctrl+Enter a new app. Ctrl+N (Chrome's own)
+    stays a new app.
+  - Link tabs go right after the tab they came from. Chrome reports a middle click like any link in a
+    new tab, so every link tab shows at once for now.
+  - Nothing is saved: groups come back after a luneod restart (the extension still knows each tab's
+    opener), not after a Chrome restart.
+- `window.open` with a size of the page's (a login popup) lies over the app it came from (luneo_wm_v1
+  v30 `set_parent`: a dialog of that window). It doesn't appear in the list, shows and hides with its
+  app, and closes with it. Size: the page's own.
 - Chrome sets no `openerTabId` across windows. The extension takes the source from
-  `webNavigation.onCreatedNavigationTarget` and reports it together with the size.
+  `webNavigation.onCreatedNavigationTarget`; a tab it moved out of a tabbed window is a tab, a popup
+  window Chrome made at the page's size is an overlay.
 
 ## Opening pages
 - An address typed into luneo's search (`https://…`, `example.org/x`, `localhost:8080`, or a
@@ -66,8 +79,8 @@ force-install policy is planned, not built (see the end).
   - the star at the address's end: bookmarks the page in Chrome's "Other bookmarks", or takes
     its bookmarks away.
 - **Keys** (`browser/keys.rs`), bound in luneo-wm only while a browser app has the keyboard and
-  luneo's search doesn't: Ctrl+L edits the address, Ctrl+T opens the search, Ctrl+W closes the
-  tab, Ctrl+Tab and Ctrl+Shift+Tab go to the next and the previous browser app. Pages don't get
+  luneo's search doesn't: Ctrl+L edits the address, Ctrl+T opens the address popup for a new tab, Ctrl+W
+  closes the tab, Ctrl+Tab and Ctrl+Shift+Tab go to the app's next and previous tab. Pages don't get
   these keys.
 - **Bookmarks and history** (`browser/pages.rs`, permissions `bookmarks`, `history`): the
   extension sends all bookmarks and the last 90 days of history (at most 3000 pages) when it

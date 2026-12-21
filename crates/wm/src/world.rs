@@ -209,6 +209,10 @@ impl Wm {
         for _ in 0..8 {
             // A parent that is gone (its dialog is an app of its own soon): shown.
             let Some(w) = self.win(id) else { return true };
+            // A website app's tab it doesn't show (B-217).
+            if self.stage.tab_owner(id).is_some() {
+                return false;
+            }
             if self.is_app(id) {
                 return self.stage.shown(id);
             }
@@ -314,6 +318,49 @@ impl Wm {
         self.windows_dirty.insert(id);
         self.relayout();
         self.focus_id(id);
+    }
+
+    /// App `id` becomes a tab of the app with `group` (B-217, luneod v35); group 0: it leaves its
+    /// app. The keyboard follows the tab shown when its app had it (or the new tab had it).
+    pub fn set_tab(&mut self, id: u32, group: u32, show: bool) {
+        let had = self.focused.and_then(|f| self.app_of(f));
+        let owner = if group == 0 { self.stage.tab_owner(id) } else { self.app_of(group).or_else(|| self.stage.tab_owner(group)) };
+        let changed = if group == 0 {
+            let home = self.active_key.clone();
+            self.stage.untab(id, &home)
+        } else {
+            self.stage.set_tab(id, group, show)
+        };
+        if !changed {
+            return;
+        }
+        self.ws_dirty = true;
+        self.apps_dirty = true;
+        self.windows_dirty.insert(id);
+        self.relayout();
+        let shown = if group == 0 { owner } else { self.app_of(id).or(owner) };
+        if let Some(s) = shown.filter(|_| had.is_some_and(|h| h == id || Some(h) == owner) || self.focused.is_none()) {
+            let target = self.focus_target(s);
+            self.focus_id(target);
+        }
+    }
+
+    /// The app with hidden tab `id` shows it (B-217).
+    pub fn show_tab(&mut self, id: u32) {
+        let Some(old) = self.stage.tab_owner(id) else { return };
+        let had = self.focused.and_then(|f| self.app_of(f)) == Some(old);
+        if !self.stage.show_tab(id) {
+            return;
+        }
+        self.ws_dirty = true;
+        self.apps_dirty = true;
+        self.windows_dirty.insert(id);
+        self.windows_dirty.insert(old);
+        self.relayout();
+        if had {
+            let target = self.focus_target(id);
+            self.focus_id(target);
+        }
     }
 
     /// An app moves to place n (1-based).
@@ -870,6 +917,8 @@ impl Wm {
     /// focused half, or `beside` it as a dual view. It gets the focus. Shown on another monitor,
     /// it moves here (Q10); the monitor it left shows its most recent hidden app.
     pub fn show_app(&mut self, id: u32, output: Option<&str>, beside: bool) {
+        // A hidden tab: its app shows it.
+        self.stage.show_tab(id);
         let Some(app) = self.app_of(id) else { return };
         if let Some(name) = output.filter(|n| !n.is_empty()) {
             let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };

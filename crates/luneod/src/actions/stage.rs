@@ -173,7 +173,14 @@ pub(super) fn app_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
         Some(s) => return Err(Error::new(code::INVALID_PARAMS, format!("side {s:?}: left or right"))),
     };
     let st = &app.core.wm;
-    let id = pick(st, p.address.as_deref(), p.place)?;
+    // A website app's hidden tab (B-217): luneo-wm shows its app with it.
+    let tab = p.address.as_deref().and_then(|a| u32::from_str_radix(a.strip_prefix("0x").unwrap_or(a), 16).ok()).filter(|id| {
+        !st.apps.contains(id) && crate::browser::tabs_of(app, *id).iter().any(|(_, w)| *w == Some(*id))
+    });
+    let id = match tab {
+        Some(id) => id,
+        None => pick(st, p.address.as_deref(), p.place)?,
+    };
     let st = &app.core.wm;
     let was = tiles(st, &output);
     let focused = app_of(st, st.focus.0);

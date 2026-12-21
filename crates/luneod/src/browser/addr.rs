@@ -3,8 +3,9 @@
 //! instead of luneo's search, so the page and the rest of luneo stay in view.
 //!
 //! Ctrl+L starts with the address selected: Enter opens here, Ctrl+Enter as a new app. Ctrl+T
-//! starts empty and shows nothing until something is typed: Enter opens a new app, Ctrl+Enter
-//! here. Below the input: a typed address or a web search on top, then matching open tabs (Enter
+//! starts empty and shows nothing until something is typed: Enter opens a new tab of the app
+//! (B-217), Ctrl+Enter a new app. "+ N more" under the frame's tab rows opens it with the app's
+//! tabs listed (typing searches as Ctrl+T does). Below the input: a typed address or a web search on top, then matching open tabs (Enter
 //! jumps to them), bookmarks and history. Esc or a click beside it closes the popup.
 
 use smithay_client_toolkit::seat::keyboard::Keysym;
@@ -39,8 +40,10 @@ const MAX_LEN: usize = 4096;
 pub enum Kind {
     /// Ctrl+L or a click on the address: edit this app's address.
     Address,
-    /// Ctrl+T: a new app.
+    /// Ctrl+T: a new tab.
     New,
+    /// The app's tabs (the frame's "+ N more"): its rows list them; typing searches as `New`.
+    Tabs,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,7 +112,7 @@ pub fn open(app: &mut App, kind: Kind, win: u32, output: Option<String>) {
     }
     let orig = match kind {
         Kind::Address => crate::browser::tab_of(app, win).map(|(_, t)| t.url.clone()).unwrap_or_default(),
-        Kind::New => String::new(),
+        Kind::New | Kind::Tabs => String::new(),
     };
     let mut f = Field::new(&orig);
     f.select_all();
@@ -167,6 +170,7 @@ fn refill(app: &mut App) {
     let (kind, win, text, orig) = (p.kind, p.win, p.f.text.clone(), p.orig.clone());
     let icon = |app: &App, url: &str| icon_path(app, url).map(|p| p.to_string_lossy().into_owned());
     let mut rows: Vec<Row> = Vec::new();
+    let mut sel = 0;
     let q = text.trim();
     if kind == Kind::Address && text == orig {
         // This page (Enter loads it again) and the latest other pages.
@@ -181,22 +185,31 @@ fn refill(app: &mut App) {
             let title = if h.title.trim().is_empty() { short.clone() } else { h.title.clone() };
             rows.push(Row { group: "Recently visited", title, detail: short, go: Go::Url(h.url.clone()), icon: icon(app, &h.url) });
         }
+    } else if kind == Kind::Tabs && q.is_empty() {
+        for (_, w) in crate::browser::tabs_of(app, win) {
+            let Some((_, t)) = w.and_then(|w| crate::browser::tab_of(app, w)) else { continue };
+            let short = short_url(&t.url);
+            let title = if t.title.trim().is_empty() { short.clone() } else { t.title.clone() };
+            let (url, w) = (t.url.clone(), w.unwrap_or(0));
+            if w == win {
+                sel = rows.len();
+            }
+            rows.push(Row { group: "Tabs", title, detail: short, go: Go::Tab(w), icon: icon(app, &url) });
+        }
     } else if !q.is_empty() {
         match crate::browser::address(q) {
             Some(u) => rows.push(Row { group: "", title: u.clone(), detail: "address".into(), go: Go::Url(u), icon: None }),
             None => rows.push(Row { group: "", title: q.to_string(), detail: "web search".into(), go: Go::Search(q.to_string()), icon: None }),
         }
         let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
-        // Open browser apps, in the list's order (not the one being edited).
+        // Open tabs, the apps' shown ones and their hidden ones (B-217), not the one being edited.
         let tabs: Vec<(u32, String, String)> = app
             .core
             .wm
-            .apps
+            .windows
             .iter()
-            .copied()
-            .filter(|id| *id != win)
-            .filter(|id| crate::wmc::window(&app.core.wm, *id).is_some_and(|w| crate::browser::is_browser(app, w)))
-            .filter_map(|id| crate::browser::tab_of(app, id).map(|(_, t)| (id, t.title.clone(), t.url.clone())))
+            .filter(|w| w.id != win && crate::browser::is_browser(app, w))
+            .filter_map(|w| crate::browser::tab_of(app, w.id).map(|(_, t)| (w.id, t.title.clone(), t.url.clone())))
             .filter(|(_, title, url)| hay_match(&words, title, url))
             .take(TABS)
             .collect();
@@ -222,7 +235,7 @@ fn refill(app: &mut App) {
     }
     if let Some(p) = app.ui.browser.addr.open.as_mut() {
         p.rows = rows;
-        p.sel = 0;
+        p.sel = sel;
     }
 }
 
@@ -290,17 +303,21 @@ fn run(app: &mut App, i: usize, ctrl: bool) {
     let Some(row) = p.rows.get(i).cloned() else { return };
     let (kind, win, output) = (p.kind, p.win, p.output.clone());
     close(app);
-    let here = (kind == Kind::Address) != ctrl;
     let url = match row.go {
         Go::Tab(id) => return crate::wmc::show_app(app, id, &output, false),
         Go::Url(u) => u,
         Go::Search(q) => app.core.config.palette.web_search.replace("{q}", &crate::palette::url_encode(&q)),
     };
-    if here && crate::browser::navigate(app, win, &url) {
-        crate::wmc::focus_window(app, win);
-        return;
-    }
-    if let Err(e) = crate::browser::open(app, &url) {
+    // Ctrl+L: here, Ctrl+Enter a new app; Ctrl+T: a new tab, Ctrl+Enter a new app.
+    let r = match (kind, ctrl) {
+        (Kind::Address, false) if crate::browser::navigate(app, win, &url) => {
+            crate::wmc::focus_window(app, win);
+            return;
+        }
+        (Kind::New | Kind::Tabs, false) => crate::browser::open_tab(app, win, &url),
+        _ => crate::browser::open(app, &url),
+    };
+    if let Err(e) = r {
         eprintln!("luneod: address: {e}");
     }
 }
@@ -493,7 +510,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
             (Go::Tab(_), true) => "jump ↵".into(),
             (_, true) if p.kind == Kind::Address && r.group == "This page" => "reload ↵".into(),
             (_, true) if p.kind == Kind::Address => "open here ↵".into(),
-            (_, true) => "new app ↵".into(),
+            (_, true) => "new tab ↵".into(),
         };
         let hw = if hint.is_empty() { 0.0 } else { c.measure(&hint, kf) };
         if hw > 0.0 {
@@ -522,7 +539,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     let ff = ui(t, 10.0, false);
     let keys: [(&str, &str); 3] = match p.kind {
         Kind::Address => [("↵", "open here"), ("Ctrl ↵", "as new app"), ("Esc", "close")],
-        Kind::New => [("↵", "as new app"), ("Ctrl ↵", "open here"), ("Esc", "close")],
+        Kind::New | Kind::Tabs => [("↵", "new tab"), ("Ctrl ↵", "as new app"), ("Esc", "close")],
     };
     let mut fx = x0 + PAD;
     for (k, label) in keys {

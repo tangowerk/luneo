@@ -1,6 +1,6 @@
-//! A browser app's keys (B-199 step 4b, SPEC C5): Ctrl+L edits its address in luneo's search,
-//! Ctrl+T opens the search for a new app, Ctrl+W closes it, Ctrl+Tab / Ctrl+Shift+Tab go to the
-//! next / previous browser app. Pages don't get them. luneod binds them in luneo-wm only while a
+//! A browser app's keys (B-199 step 4b, SPEC C5; B-217): Ctrl+L edits its address, Ctrl+T opens
+//! the address popup for a new tab, Ctrl+W closes the tab shown, Ctrl+Tab / Ctrl+Shift+Tab show the
+//! app's next / previous tab. Pages don't get them. luneod binds them in luneo-wm only while a
 //! browser app has the keyboard (and luneo's search doesn't), so every other app keeps its own.
 
 use crate::app::App;
@@ -72,24 +72,9 @@ pub fn pressed(app: &mut App, id: u32) -> bool {
     match key {
         Key::Address => crate::browser::addr::open(app, crate::browser::addr::Kind::Address, win, out),
         Key::New => crate::browser::addr::open(app, crate::browser::addr::Kind::New, win, out),
-        Key::Close => crate::browser::tab_cmd(app, win, "close"),
-        Key::Next | Key::Prev => {
-            // The browser apps in the list's order, round from the focused one.
-            let apps: Vec<u32> = app
-                .core
-                .wm
-                .apps
-                .iter()
-                .copied()
-                .filter(|id| crate::wmc::window(&app.core.wm, *id).is_some_and(|w| crate::browser::is_browser(app, w)))
-                .collect();
-            let Some(at) = apps.iter().position(|a| *a == win) else { return true };
-            let n = apps.len();
-            let next = if key == Key::Next { apps[(at + 1) % n] } else { apps[(at + n - 1) % n] };
-            if next != win {
-                crate::wmc::show_app(app, next, out.as_deref().unwrap_or(""), false);
-            }
-        }
+        Key::Close => crate::browser::close_tab(app, win),
+        Key::Next => crate::browser::cycle(app, win, 1),
+        Key::Prev => crate::browser::cycle(app, win, -1),
     }
     true
 }

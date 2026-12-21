@@ -117,6 +117,12 @@ pub enum FHit {
     WebReload(u32),
     WebAddress(u32),
     WebStar(u32),
+    /// A website app's tab rows (B-217): a tab (its luneo-wm window), its ×, "+ New tab" and
+    /// "+ N more" (the app's shown window).
+    WebTab(u32),
+    WebTabClose(u32),
+    WebNewTab(u32),
+    WebMore(u32),
 }
 
 /// Whether an app shows, and where.
@@ -167,7 +173,7 @@ impl AppView {
     }
 
     fn height(&self) -> f32 {
-        let web = if self.web.is_some() { web_h() + 4.0 } else { 0.0 };
+        let web = self.web.as_ref().map_or(0.0, |v| web_h(v) + 4.0);
         ROW_H + web + self.unfolded() as f32 * NOTE_H + if self.unfolded() > 0 { 6.0 } else { 0.0 }
     }
 }
@@ -214,7 +220,27 @@ struct WebView {
     loading: bool,
     /// The page is bookmarked (the star is filled).
     marked: bool,
+    /// The app's tabs (B-217; empty: one tab), at most TABS_SHOWN, and how many more it has.
+    tabs: Vec<TabRow>,
+    more: usize,
 }
+
+/// A tab row in the browser block (B-217, mockups/browser-tabs variant A).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct TabRow {
+    win: u32,
+    title: String,
+    icon: Option<String>,
+    /// The tab's site (the tile's letter without an icon).
+    site: String,
+    on: bool,
+    loading: bool,
+    audible: bool,
+}
+
+/// Tab rows shown in the browser block; more: "+ N more" (the address popup lists them all).
+const TABS_SHOWN: usize = 6;
+const TAB_H: f32 = 22.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct TopView {
@@ -501,8 +527,13 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y, chips }
 }
 
-fn web_h() -> f32 {
-    8.0 + WEB_ROW + 6.0 + WEB_ROW + 8.0
+fn web_h(v: &WebView) -> f32 {
+    let base = 8.0 + WEB_ROW + 6.0 + WEB_ROW + 8.0;
+    if v.tabs.is_empty() {
+        return base;
+    }
+    // The tabs, "+ N more", "+ New tab".
+    base + 2.0 + (v.tabs.len() + usize::from(v.more > 0) + 1) as f32 * TAB_H
 }
 
 /// The "question waiting" row (B-215).
@@ -626,7 +657,23 @@ fn web_view(app: &App, output: &str) -> Option<WebView> {
     let host = if scheme == "file" { "file".to_string() } else { host.strip_prefix("www.").unwrap_or(host).to_string() };
     let rest = if path == "/" { String::new() } else { path.to_string() };
     let marked = crate::browser::pages::marked(app, &t.url);
-    Some(WebView { win: id, host, rest, secure, loading: t.loading, marked })
+    let all = crate::browser::tabs_of(app, id);
+    let mut tabs: Vec<TabRow> = Vec::new();
+    if all.len() > 1 {
+        // The rows around the shown tab when there are more than fit.
+        let at = all.iter().position(|(_, w)| *w == Some(id)).unwrap_or(0);
+        let start = at.saturating_sub(TABS_SHOWN - 1).min(all.len().saturating_sub(TABS_SHOWN));
+        for (_, w) in all.iter().skip(start).take(TABS_SHOWN) {
+            let Some(w) = *w else { continue };
+            let Some((_, tt)) = crate::browser::tab_of(app, w) else { continue };
+            let icon = crate::browser::pages::icon_path(app, &tt.url).map(|p| p.to_string_lossy().into_owned());
+            let site = crate::browser::host(&tt.url).to_string();
+            let title = if tt.title.trim().is_empty() { site.clone() } else { tt.title.clone() };
+            tabs.push(TabRow { win: w, title, icon, site, on: w == id, loading: tt.loading, audible: tt.audible });
+        }
+    }
+    let more = if tabs.is_empty() { 0 } else { all.len() - tabs.len() };
+    Some(WebView { win: id, host, rest, secure, loading: t.loading, marked, tabs, more })
 }
 
 /// A window's name in the list (its identity, Q22): a terminal by the project it works in, else
@@ -1131,10 +1178,10 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             let mut below = y + ROW_H;
             // The front browser app's controls (back, forward, reload, star, address) hang under it.
             if let Some(wv) = &a.web {
-                if below >= top && below + web_h() <= h {
-                    paint_web(c, t, wv, x0 + 4.0, below, rw - 8.0, hits);
+                if below >= top && below + web_h(wv) <= h {
+                    paint_web(app, c, t, wv, x0 + 4.0, below, rw - 8.0, hits);
                 }
-                below += web_h() + 4.0;
+                below += web_h(wv) + 4.0;
             }
             if a.unfolded() > 0 {
                 paint_notes(c, t, a, x0, below, rw, top, h, hits);
@@ -1274,8 +1321,9 @@ pub fn address_rect(app: &App, output: &str, win: u32) -> Option<(f32, f32, f32)
 
 /// The browser block under the browser app's entry: back, forward, reload (accent while loading) and the star
 /// in a row, the address below (lock, host bright, the rest muted).
-fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
-    let bh = web_h();
+#[allow(clippy::too_many_arguments)]
+fn paint_web(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, hits: &mut Hits) {
+    let bh = web_h(v);
     c.rrect(x0, y0, bw, bh, 9.0, t.surface_2);
     c.border(x0, y0, bw, bh, 9.0, t.border.max(1.0), t.line);
     let f = panel::icon(13.0);
@@ -1314,6 +1362,68 @@ fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, bw: f32, 
         fitted(c, tx + hw, acy, &v.rest, hf, room - hw, t.muted);
     }
     hits.push(ax, ay, aw, WEB_ROW, Hit::Frame(FHit::WebAddress(v.win)));
+    if !v.tabs.is_empty() {
+        paint_tabs(app, c, t, v, ax, ay + WEB_ROW + 6.0, aw, hits);
+    }
+}
+
+/// The app's tab rows under the address (B-217): tile and title, the shown one marked with its ×;
+/// a dot while loading, a speaker while playing sound; "+ N more", "+ New tab".
+#[allow(clippy::too_many_arguments)]
+fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, w: f32, hits: &mut Hits) {
+    let tf = panel::ui(t, 12.0, false);
+    let gf = panel::icon(10.0);
+    let mut y = y0;
+    for r in &v.tabs {
+        let cy = y + TAB_H / 2.0;
+        if r.on {
+            c.rrect(x0, y, w, TAB_H, 6.0, t.surface_hi);
+            c.rect(x0, y + 4.0, 2.0, TAB_H - 8.0, t.accent);
+        }
+        // The row (a tab); its × goes on top (the last region pushed wins).
+        hits.push(x0, y, w, TAB_H, Hit::Frame(FHit::WebTab(r.win)));
+        let isz = 14.0;
+        tile(app, c, t, x0 + 6.0, cy - isz / 2.0, isz, r.icon.as_deref(), &r.site);
+        let mut right = x0 + w - 6.0;
+        if r.on {
+            let g = "\u{f00d}";
+            let gw = c.measure(g, gf);
+            c.text(right - gw, cy, g, gf, t.faint);
+            hits.push(right - 16.0, y, 16.0 + 6.0, TAB_H, Hit::Frame(FHit::WebTabClose(r.win)));
+            right -= 16.0 + 4.0;
+        }
+        if r.audible {
+            let g = "\u{f028}";
+            let gw = c.measure(g, gf);
+            c.text(right - gw, cy, g, gf, t.muted);
+            right -= gw + 6.0;
+        }
+        if r.loading {
+            c.rrect(right - 6.0, cy - 3.0, 6.0, 6.0, 3.0, t.accent);
+            right -= 6.0 + 6.0;
+        }
+        let tx = x0 + 6.0 + isz + 7.0;
+        fitted(c, tx, cy, &r.title, tf, (right - tx).max(0.0), if r.on { t.text } else { t.muted });
+        y += TAB_H;
+    }
+    let mut extra = |c: &mut Canvas, y: f32, g: &str, label: String, key: &str, hit: FHit| {
+        let cy = y + TAB_H / 2.0;
+        let gw = c.measure(g, gf);
+        c.text(x0 + 6.0 + (14.0 - gw) / 2.0, cy, g, gf, t.faint);
+        let kf = panel::num(t, 10.0, false);
+        let kw = if key.is_empty() { 0.0 } else { c.measure(key, kf) };
+        if kw > 0.0 {
+            c.text(x0 + w - 6.0 - kw, cy, key, kf, t.faint);
+        }
+        let tx = x0 + 6.0 + 14.0 + 7.0;
+        fitted(c, tx, cy, &label, tf, (x0 + w - 6.0 - kw - 6.0 - tx).max(0.0), t.faint);
+        hits.push(x0, y, w, TAB_H, Hit::Frame(hit));
+    };
+    if v.more > 0 {
+        extra(c, y, "\u{f141}", format!("{} more", v.more), "", FHit::WebMore(v.win));
+        y += TAB_H;
+    }
+    extra(c, y, "\u{f067}", "New tab".into(), "Ctrl+T", FHit::WebNewTab(v.win));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1433,6 +1543,15 @@ fn act(app: &mut App, out: &str, h: FHit) {
                 eprintln!("luneod: frame: close: {}", e.message);
             }
         }
+        FHit::WebTab(w) => {
+            if crate::palette::is_open(app) {
+                crate::card::close(app);
+            }
+            crate::wmc::show_tab(app, w);
+        }
+        FHit::WebTabClose(w) => crate::browser::close_tab(app, w),
+        FHit::WebNewTab(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::New, w, Some(out.to_string())),
+        FHit::WebMore(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::Tabs, w, Some(out.to_string())),
         FHit::WebBack(id) => crate::browser::tab_cmd(app, id, "back"),
         FHit::WebForward(id) => crate::browser::tab_cmd(app, id, "forward"),
         FHit::WebReload(id) => crate::browser::tab_cmd(app, id, "reload"),

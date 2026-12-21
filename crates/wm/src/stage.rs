@@ -71,6 +71,9 @@ pub struct App {
     pub view: Option<u32>,
     /// Floating: its top-left relative to its view's origin.
     pub float: Option<(f64, f64)>,
+    /// Its other tabs (B-217, a website app's tabs): hidden windows that take no place; `win` is
+    /// the tab shown.
+    pub tabs: Vec<u32>,
 }
 
 /// One monitor's view.
@@ -291,7 +294,7 @@ impl Stage {
             return;
         }
         let t = self.tick();
-        self.apps.push(App { win, key: String::new(), used: t, arrived: t, home: home.to_string(), view: None, float: None });
+        self.apps.push(App { win, key: String::new(), used: t, arrived: t, home: home.to_string(), view: None, float: None, tabs: Vec::new() });
         if !key.is_empty() {
             self.set_key(win, key);
         }
@@ -538,8 +541,107 @@ impl Stage {
         self.take_out(win, true);
     }
 
-    /// The app is gone. Returns the view that showed it.
+    /// The app whose hidden tabs hold `win` (B-217).
+    pub fn tab_owner(&self, win: u32) -> Option<u32> {
+        self.apps.iter().find(|a| a.tabs.contains(&win)).map(|a| a.win)
+    }
+
+    /// `win` takes `old`'s spot in every view (its tiles, its last app, the start page's lists).
+    fn replace(&mut self, old: u32, win: u32) {
+        let swap = |t: &mut u32| {
+            if *t == old {
+                *t = win;
+            }
+        };
+        for v in &mut self.views {
+            v.tiles.iter_mut().for_each(swap);
+            if v.last == Some(old) {
+                v.last = Some(win);
+            }
+            if let Some(s) = &mut v.start {
+                s.iter_mut().for_each(swap);
+            }
+            if let Some((w, hid)) = &mut v.over_start {
+                swap(w);
+                hid.iter_mut().for_each(swap);
+            }
+        }
+    }
+
+    /// The app with hidden tab `win` shows it in place of the tab it showed (B-217).
+    pub fn show_tab(&mut self, win: u32) -> bool {
+        let Some(i) = self.apps.iter().position(|a| a.tabs.contains(&win)) else { return false };
+        let a = &mut self.apps[i];
+        let old = a.win;
+        let at = a.tabs.iter().position(|t| *t == win).unwrap_or(0);
+        a.tabs[at] = old;
+        a.win = win;
+        self.replace(old, win);
+        true
+    }
+
+    /// App `win` becomes a tab of the app that has `group` (the app or a tab of it); its own tabs
+    /// come along. The app keeps its place; where `win` was shown, the app shows instead. `show`:
+    /// `win` is the tab shown.
+    pub fn set_tab(&mut self, win: u32, group: u32, show: bool) -> bool {
+        let Some(owner) = self.app(group).map(|a| a.win).or_else(|| self.tab_owner(group)) else { return false };
+        if owner == win || self.app(win).is_none() {
+            return false;
+        }
+        let mine = self.app(win).and_then(|a| a.view);
+        self.take_out(win, false);
+        let Some(i) = self.apps.iter().position(|a| a.win == win) else { return false };
+        let a = self.apps.remove(i);
+        let shown = self.app(owner).and_then(|o| o.view);
+        if let Some(o) = self.app_mut(owner) {
+            o.tabs.push(win);
+            o.tabs.extend(a.tabs);
+            o.used = o.used.max(a.used);
+        }
+        if let Some(v) = mine {
+            match shown {
+                // Where the new tab showed, its app shows (beside the other half of a dual view).
+                None => {
+                    let beside = self.view(v).is_some_and(|v| !v.tiles.is_empty());
+                    self.put(owner, v, beside);
+                }
+                Some(s) if s != v => self.fill(v, None, true),
+                Some(_) => {}
+            }
+        }
+        if show {
+            self.show_tab(win);
+        }
+        true
+    }
+
+    /// Tab `win` leaves its app: an app of its own (hidden until shown), at the end of the list.
+    pub fn untab(&mut self, win: u32, home: &str) -> bool {
+        let Some(o) = self.tab_owner(win) else { return false };
+        if let Some(a) = self.app_mut(o) {
+            a.tabs.retain(|t| *t != win);
+        }
+        self.add(win, "", home);
+        true
+    }
+
+    /// The app is gone. Returns the view that showed it. A hidden tab just leaves its app; the
+    /// tab an app shows gives its place to the app's next tab.
     pub fn remove(&mut self, win: u32) -> Option<u32> {
+        if let Some(o) = self.tab_owner(win) {
+            if let Some(a) = self.app_mut(o) {
+                a.tabs.retain(|t| *t != win);
+            }
+            return None;
+        }
+        if let Some(next) = self.app(win).and_then(|a| a.tabs.first().copied()) {
+            let vid = self.app(win).and_then(|a| a.view);
+            self.show_tab(next);
+            if let Some(a) = self.app_mut(next) {
+                a.tabs.retain(|t| *t != win);
+            }
+            return vid;
+        }
         let vid = self.app(win).and_then(|a| a.view);
         self.take_out(win, true);
         self.apps.retain(|a| a.win != win);
@@ -1015,6 +1117,44 @@ mod tests {
         assert!(s.shown(2) && s.floating(2));
         s.unfloat(2);
         assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+    }
+
+    #[test]
+    fn tabs_share_one_place_and_one_spot() {
+        let mut s = stage(&[("A", 1000, 800)]);
+        let a = vid(&s, "A");
+        s.add(1, "web:x", "A");
+        s.show(1, a, false);
+        s.add(2, "", "A");
+        s.add(3, "", "A");
+        // A link tab opened: Chrome's new window showed in place of its app first.
+        s.show(2, a, false);
+        assert!(s.set_tab(2, 1, true));
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![2, 3]);
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        assert_eq!(s.tab_owner(1), Some(2));
+        // A tab opened in the background: the shown one stays.
+        s.show(3, a, false);
+        assert!(s.set_tab(3, 2, false));
+        assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+        assert_eq!(s.apps.len(), 1);
+        assert!(s.show_tab(3));
+        assert_eq!(s.view(a).unwrap().tiles, vec![3]);
+        assert_eq!(s.apps[0].key, "web:x");
+        // Closing the shown tab shows another; a hidden one just goes.
+        assert_eq!(s.remove(3), Some(a));
+        assert_eq!(s.view(a).unwrap().tiles.len(), 1);
+        let shown = s.view(a).unwrap().tiles[0];
+        let other = if shown == 1 { 2 } else { 1 };
+        assert_eq!(s.remove(other), None);
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![shown]);
+        assert!(s.apps[0].tabs.is_empty());
+        // A tab leaves as an app of its own.
+        s.add(4, "", "A");
+        s.set_tab(4, shown, false);
+        assert!(s.untab(4, "A"));
+        assert_eq!(s.apps.len(), 2);
+        assert!(!s.shown(4));
     }
 
     #[test]

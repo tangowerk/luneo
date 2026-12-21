@@ -1102,6 +1102,10 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::WebReload(_) => ("web:reload".into(), "Browser: reload".into(), ""),
                 FHit::WebAddress(_) => ("web:address".into(), "Browser: address (type a URL or a search)".into(), ""),
                 FHit::WebStar(_) => ("web:star".into(), "Browser: bookmark".into(), ""),
+                FHit::WebTab(w) => (format!("web:tab:{}", crate::wmc::addr(*w)), format!("Tab {}", name(*w)), "click: show this tab"),
+                FHit::WebTabClose(w) => (format!("web:tab-close:{}", crate::wmc::addr(*w)), "Close this tab".into(), ""),
+                FHit::WebNewTab(_) => ("web:new-tab".into(), "New tab (address popup)".into(), ""),
+                FHit::WebMore(_) => ("web:more-tabs".into(), "All tabs of this app (address popup)".into(), ""),
             };
             let rf = format!("panel:frame:{key}{suffix}");
             if !seen.insert(rf.clone()) {
