@@ -633,8 +633,7 @@ fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
     }
     let new: Vec<xkb::Keysym> = syms.into_iter().filter(|s| !app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw())).collect();
     let fixed = app.cap.ctl.held_keys.clone();
-    let pref = user_codes(app);
-    let (map, codes) = make_keymap_fixed(&fixed, &new, &pref)?;
+    let (map, codes) = keymap_for(app, &fixed, &new, Pref::User)?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
     for i in mods {
@@ -1622,6 +1621,61 @@ fn make_keymap_fixed(
     Ok((map, codes))
 }
 
+/// Which of the user's key codes a keymap keeps: all (shortcuts), those of keys without a
+/// character (typing), none.
+#[derive(Clone, Copy)]
+enum Pref {
+    User,
+    Text,
+    None,
+}
+
+/// The keymap for `syms` (plus held keys `fixed`). On a test monitor it is a stable one: every
+/// printable ASCII character and the usual named keys always at the same codes, other keysyms
+/// added after them (B-211 step 4). X apps (Xwayland) apply a new keymap a moment after the
+/// keys that follow it, so a per-call keymap lost characters there (as with wtype); plain text
+/// now needs no keymap change at all, and a change only adds keys.
+fn keymap_for(
+    app: &mut App,
+    fixed: &[(u32, u32)],
+    syms: &[xkb::Keysym],
+    pref: Pref,
+) -> Result<(String, HashMap<u32, u32>), String> {
+    let control = |m: &mut HashMap<u32, u32>| m.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
+    if app.cap.ctl.kb_to.is_some() {
+        let mut pref = user_codes(app);
+        control(&mut pref);
+        let mut all = stable_syms();
+        for s in syms {
+            if !all.iter().any(|a| a.raw() == s.raw()) {
+                all.push(*s);
+            }
+        }
+        return make_keymap_fixed(fixed, &all, &pref);
+    }
+    let pref = match pref {
+        Pref::None => HashMap::new(),
+        Pref::User => user_codes(app),
+        Pref::Text => {
+            let mut p = user_codes(app);
+            control(&mut p);
+            p
+        }
+    };
+    make_keymap_fixed(fixed, syms, &pref)
+}
+
+/// The keys a test monitor's keymap always has: printable ASCII, Latin-1, € and the usual named
+/// keys (218 of 247 free codes: a call may still add 25 other characters).
+fn stable_syms() -> Vec<xkb::Keysym> {
+    // Return, BackSpace, Tab, Escape, Delete, Home, arrows, Prior, Next, End, Insert; then F1–F12.
+    const NAMED: [u32; 14] =
+        [0xff0d, 0xff08, 0xff09, 0xff1b, 0xffff, 0xff50, 0xff51, 0xff52, 0xff53, 0xff54, 0xff55, 0xff56, 0xff57, 0xff63];
+    // Latin-1 (umlauts, ß …) and the euro sign too: German text needs no new key either.
+    let latin = (0xa0..=0xffu32).chain([0x20ac]);
+    (0x20..=0x7eu32).chain(NAMED).chain(0xffbe..=0xffc9).chain(latin).map(xkb::Keysym::new).collect()
+}
+
 /// The virtual keyboard with `map` loaded.
 /// luneod's virtual keyboard on the person's seat (created on first use, keymap sent later).
 fn main_keyboard(app: &mut App) -> Result<ZwpVirtualKeyboardV1, String> {
@@ -1656,7 +1710,7 @@ fn keyboard(app: &mut App, map: &str) -> Result<ZwpVirtualKeyboardV1, String> {
 /// Presses (`down`) or releases the modifiers with the virtual keyboard.
 fn mods_down(app: &mut App, mods: &[usize], down: bool) -> Result<(), String> {
     let fixed = held_keys(app);
-    let (map, _) = make_keymap_fixed(&fixed, &[], &HashMap::new())?;
+    let (map, _) = keymap_for(app, &fixed, &[], Pref::None)?;
     let kb = keyboard(app, &map)?;
     let t = now_ms();
     let base = held_mask(app);
@@ -1680,11 +1734,7 @@ fn send_keys(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)]) -> Result<(), Str
 fn send_keys_as(app: &mut App, seq: &[(Vec<usize>, xkb::Keysym)], text: bool) -> Result<(), String> {
     let syms: Vec<xkb::Keysym> = seq.iter().map(|(_, s)| *s).collect();
     let fixed = held_keys(app);
-    let mut pref = user_codes(app);
-    if text {
-        pref.retain(|&s, _| xkb::keysym_to_utf32(xkb::Keysym::new(s)) < 0x20);
-    }
-    let (map, codes) = make_keymap_fixed(&fixed, &syms, &pref)?;
+    let (map, codes) = keymap_for(app, &fixed, &syms, if text { Pref::Text } else { Pref::User })?;
     let kb = keyboard(app, &map)?;
     let base = held_mask(app);
     // A new keymap resets the compositor's modifier state: held modifiers again.
@@ -2875,6 +2925,19 @@ mod tests {
             place: Default::default(),
             full: Default::default(),
         }
+    }
+
+    #[test]
+    fn test_monitor_keymap_is_stable() {
+        // Plain text needs no new keymap; another keysym only adds a key, the others keep theirs.
+        let base = stable_syms();
+        let (map, codes) = make_keymap_fixed(&[], &base, &HashMap::new()).unwrap();
+        let mut more = base.clone();
+        more.push(xkb::Keysym::new(0x100263a)); // ☺
+        let (map2, codes2) = make_keymap_fixed(&[], &more, &HashMap::new()).unwrap();
+        assert_ne!(map, map2);
+        assert!(codes.iter().all(|(s, c)| codes2.get(s) == Some(c)));
+        assert_eq!(make_keymap_fixed(&[], &base, &HashMap::new()).unwrap().0, map);
     }
 
     #[test]
