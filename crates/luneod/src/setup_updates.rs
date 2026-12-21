@@ -127,6 +127,9 @@ fn press(app: &mut App, r: Row) {
                 note(app, "not on a guest desktop: the browser runs on the real one", true);
                 return;
             }
+            if crate::browser::links::via_extension(app, updates::NEWS_URL) {
+                return;
+            }
             let argv = crate::spawn::session_argv(&["xdg-open".into(), updates::NEWS_URL.into()]);
             if let Err(e) = crate::spawn::spawn(app, &argv, None) {
                 note(app, &e, true);

@@ -481,7 +481,11 @@ pub fn open_link(app: &mut App, url: &str) {
         return;
     }
     // Test hook: a command that gets the URL instead of the browser (guest tests).
-    let r = match std::env::var("LUNEO_OPEN_CMD") {
+    let hook = std::env::var("LUNEO_OPEN_CMD");
+    if hook.is_err() && crate::browser::links::via_extension(app, &url) {
+        return;
+    }
+    let r = match hook {
         Ok(cmd) => crate::spawn::spawn(app, &[cmd, url.clone()], None),
         Err(_) => crate::spawn::spawn_launch(app, &crate::spawn::session_argv(&["xdg-open".into(), url.clone()]), None),
     };

@@ -81,6 +81,11 @@ pub fn bind(app: &mut App) -> Result<PathBuf, String> {
 
 /// The program behind a client, as the kernel reports it (not the name the client gives itself):
 /// `luneo mcp` proxies are skipped to the program that started them. E.g. "claude (pid 1234)".
+/// The client is still connected.
+pub fn alive(app: &App, client: u64) -> bool {
+    app.core.ipc.as_ref().is_some_and(|i| i.clients.contains_key(&client))
+}
+
 pub fn peer_program(app: &App, client: u64) -> Option<String> {
     let c = app.core.ipc.as_ref()?.clients.get(&client)?;
     program_of(c.stream.as_raw_fd())
@@ -242,6 +247,7 @@ fn on_readable(app: &mut App, id: u64, s: &UnixStream, buf: &mut Vec<u8>) -> Pos
 fn drop_client(app: &mut App, id: u64, remove_reader: bool) {
     let Some(c) = app.core.ipc.as_mut().and_then(|i| i.clients.remove(&id)) else { return };
     crate::ai::mcp::client_gone(app, id);
+    crate::browser::client_gone(app, id);
     if c.subscribed.is_some() {
         crate::state::subs_changed(app);
     }
@@ -528,7 +534,7 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
         }
         method::PING => Ok(json!({ "version": env!("CARGO_PKG_VERSION") })),
         method::BROWSER_EVENT => {
-            crate::browser::event(app, req.params);
+            crate::browser::event(app, client, req.params);
             Ok(Json::Null)
         }
         method::RELOAD => match daemon::reload_config(app) {

@@ -34,7 +34,8 @@ pub const CATS: &[Cat] = &[
         id: "browser",
         label: "Web browser",
         what: "links and web pages",
-        mimes: &["x-scheme-handler/https", "x-scheme-handler/http", "text/html", "application/xhtml+xml", "x-scheme-handler/about", "x-scheme-handler/unknown"],
+        // text/html first: it names the browser even while http/https go through luneo (links.rs).
+        mimes: &["text/html", "x-scheme-handler/https", "x-scheme-handler/http", "application/xhtml+xml", "x-scheme-handler/about", "x-scheme-handler/unknown"],
     },
     Cat { id: "mail", label: "Mail", what: "mailto: links", mimes: &["x-scheme-handler/mailto"] },
     Cat { id: "files", label: "File manager", what: "folders", mimes: &["inode/directory"] },
@@ -100,6 +101,8 @@ enum Row {
     Terminal,
     /// Chrome kept warm (B-212).
     Warm,
+    /// Links from other apps through luneo's extension (browser/links.rs).
+    Links,
 }
 
 fn rows() -> Vec<Row> {
@@ -107,6 +110,7 @@ fn rows() -> Vec<Row> {
     v.push(Row::Terminal);
     if crate::browser::warm::available() {
         v.push(Row::Warm);
+        v.push(Row::Links);
     }
     v
 }
@@ -152,7 +156,7 @@ fn defaults_in(text: &str) -> BTreeMap<String, Vec<String>> {
 }
 
 /// The default app of `mime`: the first listed id that is installed.
-fn current(app: &App, mime: &str) -> Option<String> {
+pub fn current(app: &App, mime: &str) -> Option<String> {
     for f in lists() {
         let Ok(text) = std::fs::read_to_string(&f) else { continue };
         if let Some(ids) = defaults_in(&text).get(mime)
@@ -334,6 +338,7 @@ fn texts(r: Row) -> (String, String) {
         Row::Cat(i) => (CATS[i].label.into(), CATS[i].what.into()),
         Row::Terminal => ("Terminal".into(), "what luneo opens for shells and terminal apps".into()),
         Row::Warm => ("Keep Chrome warm".into(), "extensions stay reachable, new windows open at once".into()),
+        Row::Links => ("Open links through luneo".into(), "links from other apps open as a Chrome app at once".into()),
     }
 }
 
@@ -404,6 +409,14 @@ fn change(app: &mut App, r: Row, d: i64) {
                 Err(e) => note(app, &e.message, true),
             }
         }
+        Row::Links => {
+            let next = !app.core.config.desktop.fast_links;
+            let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "desktop.fast_links", "value": next }) };
+            match crate::actions::run(app, call, false, false, true) {
+                Ok(_) => note(app, if next { "links open through luneo" } else { "links open in the browser directly" }, false),
+                Err(e) => note(app, &e.message, true),
+            }
+        }
     }
 }
 
@@ -461,6 +474,7 @@ pub fn state(app: &App) -> Json {
         "defaults": cats,
         "terminal": { "config": app.core.config.desktop.terminal, "used": crate::spawn::terminal_name() },
         "warm_browser": app.core.config.desktop.warm_browser,
+        "fast_links": app.core.config.desktop.fast_links,
     })
 }
 
@@ -517,6 +531,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Warm => {
                 let on = app.core.config.desktop.warm_browser;
                 let detail = if on { "runs without a window, ~150 MB" } else { "Chrome ends with its last window" };
+                ((if on { "on" } else { "off" }).into(), detail.into(), on)
+            }
+            Row::Links => {
+                let on = app.core.config.desktop.fast_links;
+                let chrome = current(app, "text/html").is_some_and(|b| b.starts_with("google-chrome") || b.starts_with("chromium"));
+                let detail = match (on, chrome) {
+                    (true, true) => "Chrome shows the page without a new process",
+                    (true, false) => "only while Chrome is the web browser",
+                    (false, _) => "links start the browser themselves",
+                };
                 ((if on { "on" } else { "off" }).into(), detail.into(), on)
             }
         };

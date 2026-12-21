@@ -17,6 +17,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 
 pub mod keys;
+pub mod links;
 pub mod pages;
 pub mod warm;
 
@@ -31,6 +32,9 @@ pub struct State {
     pub ext: Option<String>,
     /// The extension is connected (its last hello).
     connected: bool,
+    /// The IPC clients the extension's Native Messaging hosts talk through: when the last one goes
+    /// (Chrome ended), the extension is gone too.
+    hosts: std::collections::HashSet<u64>,
     /// The version luneod wrote (`install_files`): an older one running is told to reload.
     built: Option<String>,
     /// A reload was asked for this version already (no loop if Chrome keeps an old copy).
@@ -218,7 +222,11 @@ pub fn cmd(app: &mut App, c: Json) {
 }
 
 /// A message from the extension (relayed by `luneo`).
-pub fn event(app: &mut App, msg: Json) {
+pub fn event(app: &mut App, client: u64, msg: Json) {
+    // Only a live client: lines read before a failed write dropped it still arrive here.
+    if crate::ipc::alive(app, client) {
+        app.ui.browser.hosts.insert(client);
+    }
     if pages::event(app, &msg) {
         return;
     }
@@ -463,6 +471,20 @@ const TLDS: [&str; 40] = [
 fn program() -> Option<&'static str> {
     let path = std::env::var("PATH").unwrap_or_default();
     ["google-chrome-stable", "google-chrome", "chromium"].into_iter().find(|p| path.split(':').any(|d| Path::new(d).join(p).is_file()))
+}
+
+/// An IPC client went: when it was the extension's last host, Chrome is gone (links then start it).
+pub fn client_gone(app: &mut App, client: u64) {
+    let st = &mut app.ui.browser;
+    if st.hosts.remove(&client) && st.hosts.is_empty() && st.connected {
+        st.connected = false;
+        eprintln!("luneod: browser: extension gone");
+    }
+}
+
+/// luneo's extension is connected (its last hello).
+pub fn connected(app: &App) -> bool {
+    app.ui.browser.connected
 }
 
 /// Opens `url` as a new app: through the extension, else by starting the browser with it (the

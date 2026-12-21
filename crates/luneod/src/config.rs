@@ -239,6 +239,9 @@ pub struct DesktopCfg {
     /// Keep Chrome running without a window (B-212): its extensions stay reachable and a new
     /// window opens without a cold start; closing the last window leaves it running.
     pub warm_browser: bool,
+    /// With Chrome as the web browser, http/https links from other apps go through luneo's
+    /// extension (`luneo url`): the page shows at once instead of after a new Chrome process.
+    pub fast_links: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -577,6 +580,7 @@ impl Default for DesktopCfg {
             pip_corner: "bottom-right".into(),
             pip_width: 480,
             warm_browser: true,
+            fast_links: true,
         }
     }
 }

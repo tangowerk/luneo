@@ -218,6 +218,36 @@ fn plan() -> (Vec<Step>, Vec<String>) {
         let ts = ts.clone();
         steps.push(Step { what, run: Box::new(move || write_with_backup(&file, &text, &ts)) });
     }
+    // Web links through luneo (luneod's browser/links.rs): http/https back to the text/html browser.
+    let list = cfg.join("mimeapps.list");
+    if let Ok(cur) = std::fs::read_to_string(&list)
+        && cur.lines().any(|l| l.trim().ends_with("=luneo-links.desktop"))
+    {
+        let browser = cur
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("text/html="))
+            .map(|v| v.split(';').next().unwrap_or_default().trim().to_string())
+            .filter(|b| !b.is_empty() && b != "luneo-links.desktop");
+        let mut text: String = cur
+            .lines()
+            .filter_map(|l| match l.trim().split_once('=') {
+                Some((k, "luneo-links.desktop")) => browser.as_ref().map(|b| format!("{k}={b}")),
+                _ => Some(l.to_string()),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        text.push('\n');
+        let what = format!("{}: web links back to {}", list.display(), browser.as_deref().unwrap_or("the system default"));
+        let ts = ts.clone();
+        steps.push(Step { what, run: Box::new(move || write_with_backup(&list, &text, &ts)) });
+    }
+    let entry = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("applications/luneo-links.desktop");
+    if entry.is_file() {
+        steps.push(Step {
+            what: format!("remove {}", entry.display()),
+            run: Box::new(move || std::fs::remove_file(&entry).map_err(|e| format!("{}: {e}", entry.display()))),
+        });
+    }
     for name in ["btop/themes/current.theme", "nvim/lua/plugins/theme.lua"] {
         let file = cfg.join(name);
         let Ok(cur) = std::fs::read_link(&file) else { continue };

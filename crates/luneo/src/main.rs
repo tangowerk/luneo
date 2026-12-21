@@ -28,6 +28,8 @@ usage: luneo [--json] <command>   (luneo --version)
   launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
                                             window whose class matches instead; --here:
                                             start in the focused terminal's directory
+  url URL…                                  open web links as browser apps (the http/https
+                                            handler: luneo's Chrome extension, else Chrome)
   kbd [cycle|+|-|N]                         keyboard backlight (default: next level)
   output next|<sink>                        audio output (next: cycle, with OSD)
   lock                                      lock the screen (luneo-lock)
@@ -281,6 +283,39 @@ fn installed(prog: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(prog).is_file()))
 }
 
+/// `luneo url URL…`: the http/https link handler luneod installs (luneo-links.desktop): each link
+/// goes to luneod (`browser.open`: luneo's Chrome extension, ~65 ms to the page); without luneod,
+/// or when it can't, Chrome starts with the links itself.
+fn url(urls: &[String], dry_run: bool) -> ExitCode {
+    if urls.is_empty() {
+        eprintln!("usage: luneo url URL…");
+        return ExitCode::from(2);
+    }
+    if dry_run {
+        urls.iter().for_each(|u| println!("would open {u}"));
+        return ExitCode::SUCCESS;
+    }
+    let mut left: Vec<&String> = Vec::new();
+    let mut conn = Conn::open().ok();
+    for u in urls {
+        let done = conn.as_mut().and_then(|c| c.call(method::RUN, json!({ "name": "browser.open", "params": { "url": u } })).ok()).is_some_and(|r| r.error.is_none());
+        if !done {
+            left.push(u);
+        }
+    }
+    if left.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    let Some(prog) = ["google-chrome-stable", "google-chrome", "chromium"].into_iter().find(|p| installed(p)) else {
+        eprintln!("luneo url: no Chrome or Chromium installed");
+        return ExitCode::FAILURE;
+    };
+    use std::os::unix::process::CommandExt;
+    let e = std::process::Command::new(prog).args(left).exec();
+    eprintln!("luneo url: {prog}: {e}");
+    ExitCode::FAILURE
+}
+
 /// `luneo launch [--focus R] [--here] [--] cmd…` without luneod: starts the command itself, in its
 /// own session (a leading `xdg-terminal-exec` becomes the first installed terminal).
 fn launch_direct(args: &[String]) -> ExitCode {
@@ -457,6 +492,9 @@ fn main() -> ExitCode {
     // the restart that fixes that must not need luneod.
     if args[0] == "restart-wm" && !dry_run && Conn::open().is_err() {
         return restart_wm_direct(yes);
+    }
+    if args[0] == "url" {
+        return url(&args[1..], dry_run);
     }
     if args[0] == "ask" {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);

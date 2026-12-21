@@ -301,7 +301,11 @@ fn schedule_read(app: &mut App) {
 
 fn open_url(app: &mut App, url: &str) {
     // Test hook: a command that gets the URL instead of the browser (guest tests).
-    let opener = std::env::var("LUNEO_TAILSCALE_OPEN").unwrap_or_else(|_| "xdg-open".into());
+    let hook = std::env::var("LUNEO_TAILSCALE_OPEN").ok();
+    if hook.is_none() && crate::browser::links::via_extension(app, url) {
+        return;
+    }
+    let opener = hook.unwrap_or_else(|| "xdg-open".into());
     let argv = vec![opener, url.to_string()];
     if let Err(e) = crate::spawn::spawn(app, &argv, None) {
         crate::palette::set_note(app, format!("open {url}: {e}"), true);

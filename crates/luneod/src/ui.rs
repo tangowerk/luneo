@@ -660,10 +660,13 @@ pub fn feed_hit(app: &mut App, h: Hit) {
     card::refresh(app);
 }
 
-fn open_link(app: &App, url: &str) {
+fn open_link(app: &mut App, url: &str) {
     let ok = ["http://", "https://", "mailto:", "file://"].iter().any(|p| url.starts_with(p));
     if !ok {
         eprintln!("luneod: link {url:?} not opened (scheme)");
+        return;
+    }
+    if crate::browser::links::via_extension(app, url) {
         return;
     }
     if let Err(e) = exec(app, &format!("xdg-open {}", sh_quote(url))) {

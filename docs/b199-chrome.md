@@ -122,3 +122,22 @@ force-install policy is planned, not built (see the end).
   `/etc/opt/chrome/policies/managed/luneo.json` (root).
 - Open: whether Chrome accepts a `file://` update URL (prüfen), or luneod has to serve the update
   manifest and CRX over `http://127.0.0.1`. Kept here in case developer mode stops working.
+
+## Links through luneo
+- Measured in the guest (2026-12-21, local page, from the request to the page on screen, Chrome
+  running): the launcher (Enter on an address; luneod → extension) ~65 ms; `google-chrome-stable
+  URL` ~145 ms (about 85 ms of it the new process and Chrome's singleton hand-over); `xdg-open URL`
+  adds ~35 ms for its own script. Chrome not running: ~355 ms.
+- With Setup → Default apps → "Open links through luneo" (`desktop.fast_links`, default on) and
+  Chrome or Chromium as the `text/html` browser, luneod writes a hidden
+  `~/.local/share/applications/luneo-links.desktop` (`luneo url %u`) and makes it the default of
+  `x-scheme-handler/http` and `https` in `~/.config/mimeapps.list`. `text/html` and the Setup row
+  keep the browser. Links from other apps then take ~93 ms (`luneo url`) or ~127 ms (`xdg-open`)
+  instead of ~180 ms. Off, or another browser chosen: the two schemes go back to the `text/html`
+  app. `luneo uninstall` does the same and removes the desktop file.
+- `luneo url` asks luneod (`browser.open`: the extension, else luneod starts the browser); without
+  luneod it starts Chrome itself. luneo's own links (chats, notifications, Setup, Tailscale) go to
+  the extension directly when it is connected.
+- The extension counts as connected while one of its Native Messaging hosts' IPC connections is
+  open (before 2026-12-21 it stayed "connected" after Chrome ended, so `browser.open` sent into the
+  void).

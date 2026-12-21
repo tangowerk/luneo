@@ -278,6 +278,13 @@ pub const ACTIONS: &[Def] = &[
         run: apps_default,
     },
     Def {
+        name: "browser.open",
+        class: Class::Reversible,
+        summary: "Open an http(s) URL as a browser app: through luneo's Chrome extension, else by starting the browser (`luneo url`, the link handler); nothing to undo",
+        schema: schema::<BrowserOpenParams>,
+        run: browser_open,
+    },
+    Def {
         name: "file.open",
         class: Class::Reversible,
         summary: "Open a file with its default app, or the folder it is in (folder: true); answers with the window it opened in (address, place); nothing to undo",
@@ -938,6 +945,7 @@ const GUEST_SAFE: &[&str] = &[
     "app.run",
     "app.launch",
     "file.open",
+    "browser.open",
     "display.nightlight",
     "display.scale",
     "display.mirror",
@@ -2558,7 +2566,7 @@ struct AppsDefaultParams {
     set: Option<std::collections::BTreeMap<String, Option<String>>>,
 }
 
-fn apps_default(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+fn apps_default(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: AppsDefaultParams = params(p)?;
     let bad = |m: String| Error::new(code::INVALID_PARAMS, m);
     let (set, key, what) = match (p.category, p.app, p.set) {
@@ -2577,8 +2585,30 @@ fn apps_default(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         return Ok(Outcome { effect: format!("would set {what}"), inverse: None, key: None, state: Json::Null });
     }
     let old = crate::setup_apps::write(&set).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    // A browser chosen: links follow it (through luneo only while it is Chrome).
+    crate::browser::links::sync(app);
     let inverse = Call { name: "apps.default".into(), params: json!({ "set": old }) };
     Ok(Outcome { effect: format!("default app: {what}"), inverse: Some(inverse), key: Some(key), state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BrowserOpenParams {
+    /// http:// or https:// address.
+    url: String,
+}
+
+fn browser_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: BrowserOpenParams = params(p)?;
+    if !(p.url.starts_with("http://") || p.url.starts_with("https://")) {
+        return Err(Error::new(code::INVALID_PARAMS, "url must start with http:// or https://"));
+    }
+    if dry {
+        return Ok(Outcome { effect: format!("would open {}", p.url), inverse: None, key: None, state: Json::Null });
+    }
+    let via = if crate::browser::connected(app) { "extension" } else { "browser" };
+    crate::browser::open(app, &p.url).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect: format!("open {}", p.url), inverse: None, key: None, state: json!({ "via": via }) })
 }
 
 #[derive(Deserialize, JsonSchema)]
