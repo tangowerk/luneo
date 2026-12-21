@@ -8,17 +8,15 @@
 //! After that nothing asks again except logout, reboot and shutdown; reversible changes go to the
 //! journal one entry per call (with the agent's name as origin) and the pill shows each action.
 
-use std::collections::VecDeque;
 use std::time::Duration;
 
-use calloop::timer::{TimeoutAction, Timer};
 use luneo_proto::{Call, Class, Error, code};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::scope::Scope;
 use super::{
-    IRREVERSIBLE_DETAIL, NOTES_DOC, Pending, PendingKind, READ_APPS, READ_NOTES, READ_STATE, Session, Turn, changed, exec, find_apps,
+    IRREVERSIBLE_DETAIL, NOTES_DOC, Pending, PendingKind, READ_APPS, READ_NOTES, READ_STATE, exec, find_apps,
     portable, push_step, resolve_app, tool_name, turn_group, wait_for_user,
 };
 use crate::actions;
@@ -31,8 +29,6 @@ const AI_WAIT: &str = "ai_wait";
 const AI_WAIT_DEFAULT: f64 = 60.0;
 const AI_WAIT_MAX: f64 = 300.0;
 
-/// How long an external agent's confirmation waits for the user.
-const CONFIRM_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
 /// `panel.type` could press Enter on the agent's own confirmation.
@@ -296,6 +292,11 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // already covers needs no question.
     let mut asked = None;
     if p.tool == Scope::ACCESS_TOOL {
+        // Project and reason (B-215): the approval popup shows them, also for later questions.
+        let arg = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        if let (Some(project), Some(reason)) = (arg("project"), arg("reason")) {
+            app.cap.agent.purpose.insert(client, (project, reason));
+        }
         if args["scope"].is_null() {
             return text(super::scope::status(app, client), false);
         }
@@ -358,20 +359,18 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
-    let (effect, detail) = grant_texts(app, client, &agent, &scope, &scope, false);
-    let ask = format!("{agent} wants to {}", scope.label(app));
-    let kind = PendingKind::Grant {
-        client,
-        req,
-        tool: p.tool.clone(),
-        args,
-        agent: agent.clone(),
-        scope: scope.clone(),
-        asked: scope,
-        remember: false,
+    // The user decides knowing what for (B-215): no question without project and reason.
+    let Some((project, reason)) = app.cap.agent.purpose.get(&client).cloned() else {
+        return text(NEED_PURPOSE, true);
     };
-    ask_external(app, Pending { effect, detail, kind }, agent, ask)
+    let tool = p.tool.clone();
+    let ask = crate::approve::Ask::Grant { tool, args, scope: scope.clone(), asked: scope, remember: false };
+    crate::approve::ask(app, client, req, agent, project, reason, ask);
+    None
 }
+
+/// The reply to an agent that asks without saying what for (B-215).
+pub const NEED_PURPOSE: &str = "not asked: the user decides knowing what for. Call access:request with scope, project (the project you work in) and reason (one short sentence: what you need it for), then try again";
 
 /// The coding agent behind a connection, when it is one luneo knows (by its process: Claude Code,
 /// opencode, agy, Codex) and runs as the user: its program name.
@@ -401,33 +400,6 @@ fn use_remembered(app: &mut App, client: u64, agent: Option<&str>) {
     let pid = crate::ipc::peer_agent_pid(app, client);
     app.cap.agent.grant(client, agent, s, pid);
     crate::capture::control::sync(app);
-}
-
-/// The grant question's line and details for `scope` (`asked`: what the agent asked for; Tab
-/// steps through it and the narrower ones).
-pub(super) fn grant_texts(app: &App, client: u64, agent: &str, scope: &Scope, asked: &Scope, keep: bool) -> (String, String) {
-    // The name is the client's own claim; the program behind the connection is the kernel's.
-    let who = crate::ipc::peer_program(app, client).map_or(String::new(), |p| format!("{p} · "));
-    let all = super::scope::options(app, client, asked);
-    let tab = if all.len() > 1 {
-        let names: Vec<String> =
-            all.iter().map(|s| if s == scope { format!("[{}]", s.name()) } else { s.name() }).collect();
-        format!("tab: {} · ", names.join(" › "))
-    } else {
-        String::new()
-    };
-    let effect = format!("let {agent} {}{}", scope.label(app), if keep && super::remember::rememberable(scope) { ", also next time" } else { "" });
-    // Keys and choices first: the row cuts the rest.
-    let (keep, until) = match (super::remember::rememberable(scope), keep) {
-        (false, _) => (String::new(), format!("for this connection {GRANT_ENDS}")),
-        (true, false) => ("ctrl+r remember · ".into(), format!("for this connection {GRANT_ENDS}")),
-        (true, true) => (
-            "ctrl+r [remember] · ".into(),
-            "remembered for this program in this folder (Setup → Agents revokes it)".into(),
-        ),
-    };
-    let detail = format!("{tab}{keep}enter allows · esc denies · {who}{} {until}", scope.detail());
-    (effect, detail)
 }
 
 /// An agent's typed request reaches the palette through the compositor a moment after its
@@ -482,7 +454,7 @@ const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Second line of the grant question.
-const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+Esc stops it)";
+pub const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+Esc stops it)";
 
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
@@ -936,71 +908,29 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
 }
 
 /// An external agent's irreversible call: the palette asks the user.
-fn external_confirm(app: &mut App, client: u64, req: u64, call: Call, agent: String) -> Option<Result<Json, Error>> {
+fn external_confirm(app: &mut App, client: u64, req: u64, mut call: Call, agent: String) -> Option<Result<Json, Error>> {
+    // The call's own reason (optional) says more than the connection's.
+    let own = call.params.as_object_mut().and_then(|m| m.remove("reason")).and_then(|r| r.as_str().map(str::to_string));
+    // Allowed after Not now: this call passes once (B-215).
+    if let Some(i) = app.cap.agent.permits.iter().position(|(c, k)| *c == client && *k == call) {
+        app.cap.agent.permits.remove(i);
+        app.core.journal.set_origin(Some(agent));
+        let (t, e) = super::exec(app, call, false, true, None);
+        app.core.journal.set_origin(None);
+        return text(t, e);
+    }
     let effect = match actions::run(app, call.clone(), true, false, false) {
         Ok(r) => r.effect,
         Err(e) => return text(format!("error: {}", e.message), true),
     };
-    let kind = PendingKind::Mcp { client, req, call, group: None, origin: Some(agent.clone()) };
-    let pending =
-        Pending { effect: effect.clone(), detail: format!("asked by {agent} · {IRREVERSIBLE_DETAIL}"), kind };
-    let ask = format!("{agent} wants to run {}", call_name(&effect));
-    ask_external(app, pending, agent, ask)
-}
-
-/// Opens the palette with an external agent's confirmation (or queues it).
-fn ask_external(app: &mut App, pending: Pending, agent: String, ask: String) -> Option<Result<Json, Error>> {
-    match app.core.ai.session.as_ref() {
-        // Another agent's confirmation is already open: queue behind it.
-        Some(s) if s.agent.is_some() => {
-            wait_for_user(app, pending);
-            return None;
-        }
-        // The user is in a conversation of their own: don't take it over.
-        Some(s) if crate::palette::is_open(app) && !s.headless => {
-            return text("not done: the user is busy in the panel; try again later", true);
-        }
-        // The start page's conversation runs or waits for the user (also with the panel closed).
-        Some(s) if s.chat.is_some() && (s.busy.is_some() || s.pending.is_some()) => {
-            return text("not done: luneo's AI is busy with the user's request; try again later", true);
-        }
-        _ => {}
+    let Some((project, mut reason)) = app.cap.agent.purpose.get(&client).cloned() else {
+        return text(NEED_PURPOSE, true);
+    };
+    if let Some(own) = own.filter(|s| !s.trim().is_empty()) {
+        reason = own;
     }
-    let id = super::new_session_id(app);
-    app.core.ai.session = Some(Session {
-        id,
-        provider: agent.clone(),
-        model: "MCP".into(),
-        messages: Vec::new(),
-        turns: vec![Turn { ask, ..Turn::default() }],
-        busy: None,
-        pending: Some(pending),
-        queue: VecDeque::new(),
-        round: 0,
-        dry_run: false,
-        headless: false,
-        claude: None,
-        agent: Some(agent),
-        input_client: None,
-        chat: None,
-        carry: None,
-    });
-    crate::palette::open_ai(app);
-    let timer = app.handle().insert_source(Timer::from_duration(CONFIRM_TIMEOUT), move |_, _, app: &mut App| {
-        if app.core.ai.session.as_ref().is_some_and(|s| s.id == id && s.agent.is_some()) {
-            super::decline_pending(app, "no confirmation within 60 s");
-        }
-        TimeoutAction::Drop
-    });
-    if let Err(e) = timer {
-        eprintln!("luneod: confirm timer: {e}");
-    }
-    changed(app);
+    crate::approve::ask(app, client, req, agent, project, reason, crate::approve::Ask::Call { call, effect });
     None
-}
-
-fn call_name(effect: &str) -> String {
-    format!("\"{effect}\"")
 }
 
 /// The last confirmation of an external agent was answered: close the palette it opened.
@@ -1123,8 +1053,9 @@ pub fn cancel(app: &mut App, client: u64, req: u64) {
     if !app.cap.agent.deferred.contains(&(client, req)) {
         return;
     }
+    crate::approve::cancel(app, client, req);
     let mine = |p: &Pending| {
-        matches!(p.kind, PendingKind::Mcp { client: c, req: r, .. } | PendingKind::Grant { client: c, req: r, .. }
+        matches!(p.kind, PendingKind::Mcp { client: c, req: r, .. }
             if c == client && r == req)
     };
     if let Some(s) = app.core.ai.session.as_mut() {
@@ -1155,9 +1086,10 @@ pub fn client_gone(app: &mut App, client: u64) {
         crate::capture::video::stop(app);
     }
     crate::capture::control::sync(app);
+    crate::approve::client_gone(app, client);
     let Some(s) = app.core.ai.session.as_mut() else { return };
     let mine = |p: &Pending| {
-        matches!(p.kind, PendingKind::Mcp { client: c, .. } | PendingKind::Grant { client: c, .. } if c == client)
+        matches!(p.kind, PendingKind::Mcp { client: c, .. } if c == client)
     };
     s.queue.retain(|p| !mine(p));
     if s.pending.as_ref().is_some_and(mine) {

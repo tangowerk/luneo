@@ -750,8 +750,8 @@ mod tests {
     use super::*;
 
     /// Byte budgets of the tool lists (JSON as sent), see `tool_list_budget`.
-    const FULL_BUDGET: usize = 66_900; // +event:wait (B-191)
-    const CORE_BUDGET: usize = 37_100; // +access (B-187), +window:pip (PiP step 2)
+    const FULL_BUDGET: usize = 67_200; // +event:wait (B-191), +access project/reason (B-215)
+    const CORE_BUDGET: usize = 37_400; // +access (B-187), +window:pip (PiP step 2), +access project/reason (B-215)
 
     #[test]
     fn every_internal_tool_is_offered_or_excluded() {

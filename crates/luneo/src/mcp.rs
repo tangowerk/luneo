@@ -33,7 +33,9 @@ plus that op's parameters (listed in the tool description; `group:op` names one 
 undone by the user (`luneo undo`). Without a grant desktop_state shows the structure (no titles); anything more needs \
 the user's grant once per connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop \
 it any time. A grant may be limited (read, testmonitor, app, window): desktop_state's first line says yours, \
-access:request asks for another. \
+access:request asks for another. Ask first with access:request giving scope, project and reason: the user decides \
+knowing what for (no question without them). The user may answer Not now: you hear \"postponed\" at once; keep \
+working, the grant comes later. \
 screen looks (capture, zoom, ocr, wait), screen_file saves, compares, annotates and records, mouse and keyboard act like a person at the desk (coordinates are \
 pixels of the newest screenshot unless stated otherwise; pass screenshot: true to see the result), ui reads and ui_edit \
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \

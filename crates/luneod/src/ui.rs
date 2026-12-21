@@ -107,6 +107,8 @@ pub struct Ui {
     pub keep: Option<crate::monitors::Keep>,
     /// Bluetooth pairing question (M11c).
     pub bt_prompt: Option<crate::bluetooth::Prompt>,
+    /// The approval popup's questions (B-215).
+    pub approve: crate::approve::State,
     /// Outputs seen since start (None before the first monitor list): new ones get a hint.
     pub seen_outputs: Option<std::collections::HashSet<String>>,
 }
@@ -204,7 +206,8 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::Preview(_)
         | Role::Pip(_)
         | Role::Keep(_)
-        | Role::BtPrompt(_) => {}
+        | Role::BtPrompt(_)
+        | Role::Approve(_) => {}
     }
 }
 
@@ -663,6 +666,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
+        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember => {}
     }
     card::refresh(app);
 }
@@ -955,6 +959,10 @@ pub fn input(app: &mut App, ev: Input) {
         Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
         Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
+        Input::Key(ref k) if crate::approve::open(app) => crate::approve::key(app, k),
+        Input::Click(ref r @ Role::Approve(_), x, y) => crate::approve::click(app, &r.clone(), x, y),
+        Input::Release(Role::Approve(_), ..) => crate::approve::pointer_up(app),
+        Input::Leave(Role::Approve(_)) | Input::Enter(Role::Approve(_)) | Input::Motion(Role::Approve(_), ..) | Input::Scroll(Role::Approve(_), _) => {}
         Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
             crate::bluetooth::prompt_key(app, k);
         }
@@ -1058,5 +1066,6 @@ pub fn state(app: &App) -> serde_json::Value {
         "search": palette::state(app),
         "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
+        "approve": crate::approve::state(app),
     })
 }

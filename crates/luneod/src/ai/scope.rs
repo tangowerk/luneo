@@ -378,11 +378,13 @@ fn keys(tool: &str) -> bool {
 pub fn tool() -> Json {
     json!({
         "name": ACCESS,
-        "description": "Ask the user for another access for this connection (asked on screen; they may grant less, never more). scope: read (look only: screen, OCR, accessibility, titles, clipboard, notifications), testmonitor (only your test monitor; exec workspace=<its name>), app (app = app id: its windows only), window (window = address: it and its dialogs), desktop (everything). Without scope: your current access.",
+        "description": "Ask the user for another access for this connection (asked on screen; they may grant less, never more). scope: read (look only: screen, OCR, accessibility, titles, clipboard, notifications), testmonitor (only your test monitor; exec workspace=<its name>), app (app = app id: its windows only), window (window = address: it and its dialogs), desktop (everything). project and reason are required: the user decides knowing what for. Without scope: your current access.",
         "inputSchema": { "type": "object", "properties": {
             "scope": { "type": "string", "enum": ["read", "testmonitor", "app", "window", "desktop"] },
             "app": { "type": "string" },
             "window": { "type": "string" },
+            "project": { "type": "string", "description": "the project you work in" },
+            "reason": { "type": "string", "description": "one short sentence: what you need it for" },
         } },
     })
 }
@@ -391,7 +393,7 @@ pub fn tool() -> Json {
 pub fn status(app: &App, client: u64) -> String {
     match app.cap.agent.grants.get(&client) {
         Some(g) => format!("Your access: {}: {}.", g.scope.name(), g.scope.label(app)),
-        None => "Your access: none yet (desktop_state shows the structure only, no titles; the first call that needs more asks the user, or ask with access:request).".into(),
+        None => "Your access: none yet (desktop_state shows the structure only, no titles; ask with access:request giving scope, project and reason).".into(),
     }
 }
 

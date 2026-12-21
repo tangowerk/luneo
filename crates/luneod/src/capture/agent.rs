@@ -112,6 +112,10 @@ pub struct Agent {
     pub seen: HashMap<u64, crate::ai::mcp::Seen>,
     /// Grants the user remembered (B-187).
     pub remembered: crate::ai::remember::List,
+    /// Calls the user allowed after Not now (B-215): the connection's next identical call passes.
+    pub permits: Vec<(u64, luneo_proto::Call)>,
+    /// Project and reason a connection gave with access:request (B-215).
+    pub purpose: HashMap<u64, (String, String)>,
 }
 
 impl Agent {
@@ -164,6 +168,8 @@ impl Agent {
         self.deferred.retain(|(c, _)| *c != client);
         self.seen.remove(&client);
         self.cancelled.retain(|(c, _)| *c != client);
+        self.permits.retain(|(c, _)| *c != client);
+        self.purpose.remove(&client);
     }
 
     /// Drops grants unused for [`GRANT_IDLE`]; returns the time until the next one expires.

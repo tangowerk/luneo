@@ -101,6 +101,8 @@ pub enum FHit {
     MusicNext,
     /// The agent sessions' dots: the Agents app.
     Agents,
+    /// Postponed approval questions (B-215): bring them back now.
+    Question,
     /// An app (window id).
     App(u32),
     /// The close control on an app's entry (window id).
@@ -225,6 +227,8 @@ struct TopView {
     /// Waiting dots in their dark blink phase.
     dim: bool,
     small: bool,
+    /// Postponed approval questions (B-215): how many and when the first comes back (HH:MM).
+    question: Option<(usize, String)>,
 }
 
 /// Outputs that get a frame: KC's monitors (no agent test monitors) without a fullscreen window
@@ -424,6 +428,7 @@ struct Layout {
     /// The separator above the bottom block.
     bottom_top: f32,
     music_y: Option<f32>,
+    question_y: Option<f32>,
     /// Status chips: (index, x, y, w).
     chips: Vec<(usize, f32, f32, f32)>,
 }
@@ -487,14 +492,21 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
         b -= music_h(v.small) + 8.0;
         b
     });
+    let question_y = v.question.as_ref().map(|_| {
+        b -= QUESTION_H + 8.0;
+        b
+    });
     let bottom_top = b - 8.0;
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, chips }
+    Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y, chips }
 }
 
 fn web_h() -> f32 {
     8.0 + WEB_ROW + 6.0 + WEB_ROW + 8.0
 }
+
+/// The "question waiting" row (B-215).
+const QUESTION_H: f32 = 30.0;
 
 fn music_h(small: bool) -> f32 {
     if small { 26.0 } else { 34.0 }
@@ -571,7 +583,9 @@ fn top_view(app: &App, output: &str) -> TopView {
         .collect();
     agents.sort_by_key(|d| *d as u8);
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
-    TopView { time, date, chips, music, agents, dim, small }
+    let question = crate::approve::waiting(app)
+        .map(|(n, at)| (n, crate::approve::hhmm_in(at.saturating_duration_since(std::time::Instant::now()))));
+    TopView { time, date, chips, music, agents, dim, small, question }
 }
 
 /// `s` cut to `n` characters with an ellipsis.
@@ -1134,6 +1148,19 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
 /// The separator, music and the status chips.
 fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
     c.rect(PAD, lay.bottom_top, w - 2.0 * PAD, t.border.max(1.0), t.line);
+    if let (Some((n, at)), Some(y)) = (&v.question, lay.question_y) {
+        let (x, rw) = (PAD, w - 2.0 * PAD);
+        let cy = y + QUESTION_H / 2.0;
+        c.border(x, y, rw, QUESTION_H, 8.0, 1.0, t.accent);
+        let gf = panel::icon(13.0);
+        c.text(x + 10.0, cy, "\u{f0f3}", gf, t.accent);
+        let tf = panel::ui(t, 12.0, false);
+        let aw = c.measure(at, tf);
+        c.text(x + rw - 10.0 - aw, cy, at, tf, t.muted);
+        let s = if *n == 1 { "1 question waiting".to_string() } else { format!("{n} questions waiting") };
+        fitted(c, x + 30.0, cy, &s, tf, rw - 50.0 - aw, t.accent);
+        hits.push(x, y, rw, QUESTION_H, Hit::Frame(FHit::Question));
+    }
     if let (Some(m), Some(y)) = (&v.music, lay.music_y) {
         let mh = music_h(v.small);
         let cy = y + mh / 2.0;
@@ -1430,6 +1457,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::Agents => crate::pages::open(app, Mode::Agents, Some(out.to_string())),
+        FHit::Question => crate::approve::recall(app),
         FHit::Clock | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
         FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),

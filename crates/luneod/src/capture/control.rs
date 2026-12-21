@@ -926,7 +926,7 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     if let Some(why) = sealed(app) {
         return Some(why);
     }
-    if app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) {
+    if app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some()) || crate::approve::open(app) {
         return Some("a luneo confirmation is waiting for the user");
     }
     if input && app.cap.sel.is_some() {

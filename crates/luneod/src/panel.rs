@@ -170,6 +170,12 @@ pub enum Hit {
     /// Bluetooth pairing dialog buttons.
     PairYes,
     PairNo,
+    /// Approval popup (B-215).
+    ApproveYes,
+    ApproveNo,
+    ApproveLater,
+    ApproveScope,
+    ApproveRemember,
     KeepRevert,
 }
 

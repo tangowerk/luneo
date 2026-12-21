@@ -161,9 +161,6 @@ enum PendingKind {
     Calls(Calls),
     /// An irreversible action called through `luneo mcp`; the IPC reply waits.
     Mcp { client: u64, req: u64, call: Call, group: Option<u64>, origin: Option<String> },
-    /// An external agent's first call that needs a grant (or its access:request): grant `scope` for
-    /// its connection. `asked`: what it asked for (Tab picks a narrower one, never a wider one).
-    Grant { client: u64, req: u64, tool: String, args: Json, agent: String, scope: scope::Scope, asked: scope::Scope, remember: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -1397,7 +1394,7 @@ fn image_call(app: &mut App, p: Calls, tool: String, args: Json) {
 }
 
 /// Runs one action inside the request's journal group; records the step.
-fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: Option<u64>) -> (String, bool) {
+pub(crate) fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: Option<u64>) -> (String, bool) {
     if let Some(g) = group {
         app.core.journal.resume_group(g);
     }
@@ -1497,72 +1494,7 @@ pub fn confirm(app: &mut App) {
             ipc::reply(app, client, req, Ok(json!({ "text": text, "is_error": is_error })));
             next_pending(app);
         }
-        PendingKind::Grant { client, req, tool, args, agent, scope, remember: keep, .. } => {
-            if keep {
-                remember::remember(app, client, &scope);
-            }
-            let pid = crate::ipc::peer_agent_pid(app, client);
-            app.cap.agent.grant(client, agent, scope, pid);
-            app.cap.agent.just_granted.insert(client);
-            crate::capture::control::sync(app);
-            // The question goes first (its panel closes when nothing else waits): the granted
-            // call may open the panel itself (panel:show), which closing afterwards undid (Take 7).
-            next_pending(app);
-            if let Some(r) = mcp::granted_call(app, client, req, &tool, args) {
-                ipc::reply(app, client, req, r);
-            }
-        }
     }
-}
-
-/// Tab on an agent's grant question: the next narrower scope (after the narrowest, the asked one
-/// again). False: nothing to pick.
-pub fn grant_tab(app: &mut App) -> bool {
-    let Some(PendingKind::Grant { client, agent, scope, asked, remember: keep, .. }) =
-        app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()).map(|p| p.kind.clone())
-    else {
-        return false;
-    };
-    let all = scope::options(app, client, &asked);
-    if all.len() < 2 {
-        return false;
-    }
-    let i = all.iter().position(|x| *x == scope).unwrap_or(0);
-    let next = all[(i + 1) % all.len()].clone();
-    let (effect, detail) = mcp::grant_texts(app, client, &agent, &next, &asked, keep);
-    if let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.as_mut()) {
-        p.effect = effect;
-        p.detail = detail;
-        if let PendingKind::Grant { scope, .. } = &mut p.kind {
-            *scope = next;
-        }
-    }
-    crate::palette::ai_changed(app);
-    true
-}
-
-/// Ctrl+R on an agent's grant question: remember the grant for this program in this folder
-/// (B-187; not for desktop). False: nothing to switch.
-pub fn grant_remember(app: &mut App) -> bool {
-    let Some(PendingKind::Grant { client, agent, scope, asked, remember: keep, .. }) =
-        app.core.ai.session.as_ref().and_then(|s| s.pending.as_ref()).map(|p| p.kind.clone())
-    else {
-        return false;
-    };
-    // An agent's key must not switch it on (the user would allow more than they think).
-    if crate::capture::control::guard_confirm(app) || !remember::rememberable(&scope) {
-        return true;
-    }
-    let (effect, detail) = mcp::grant_texts(app, client, &agent, &scope, &asked, !keep);
-    if let Some(p) = app.core.ai.session.as_mut().and_then(|s| s.pending.as_mut()) {
-        p.effect = effect;
-        p.detail = detail;
-        if let PendingKind::Grant { remember, .. } = &mut p.kind {
-            *remember = !keep;
-        }
-    }
-    crate::palette::ai_changed(app);
-    true
 }
 
 /// Esc on the pending confirmation: skip / deny it (an API reply's later calls are skipped too).
@@ -1584,11 +1516,6 @@ pub fn decline_one(app: &mut App, why: &str) {
         PendingKind::Mcp { client, req, .. } => {
             push_step(app, format!("not done: {effect}"), false);
             ipc::reply(app, client, req, Ok(json!({ "text": format!("not done: {why}"), "is_error": true })));
-            next_pending(app);
-        }
-        PendingKind::Grant { client, req, .. } => {
-            push_step(app, format!("not allowed: {effect}"), false);
-            ipc::reply(app, client, req, Ok(json!({ "text": format!("not allowed: {why}"), "is_error": true })));
             next_pending(app);
         }
     }

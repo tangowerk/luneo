@@ -18,6 +18,26 @@ claude mcp add -s user luneo -- luneo mcp
 claude mcp add -s user luneo-test -- luneo mcp --scope testmonitor
 ```
 
+### The approval popup (B-215)
+Every question luneo asks an agent's user comes as one popup, centred on the active monitor and
+holding the keyboard: who asks, the question, a box with project, reason and what the grant
+allows, what luneo itself sees of the asking program (name, pid, working folder), then Allow
+(Enter), Deny (Esc) and Not now (N). Several questions queue ("1 of 2").
+
+- No question without a purpose: `access:request` takes `project` and `reason` (one short
+  sentence). Without them the agent hears `not asked: …` at once and nothing shows. The purpose
+  is kept for the connection, so a later call that asks (power, autostart, binds …) shows it too;
+  such a call may carry its own `reason`.
+- Not now: the agent hears `postponed … decides at HH:MM` at once and keeps working. The question
+  comes back after 5 minutes, as often as needed, until the connection ends; the frame shows
+  "n questions waiting" (a click brings them back now). Allowed later, the grant applies to the
+  connection; a postponed call passes the next time the agent sends it unchanged.
+- No answer within 60 s counts as Not now (the agent hears `postponed (no answer within 60 s)`).
+- Significant questions (the whole desktop, logout/reboot/shutdown/restart, calls that install
+  what runs later) have an accent frame and a band naming why; Allow must be held (Enter or the
+  button, 1 s).
+- While a question is open, agents' input and screenshots are refused.
+
 ### Limited access (B-187)
 A grant covers one scope:
 - `read`: look only (screenshots, OCR, waits, accessibility, window titles, clipboard,
@@ -34,7 +54,7 @@ A grant covers one scope:
 `luneo mcp --scope <scope>` in the registration is what the dialog proposes; without it the dialog
 proposes the narrowest scope the first call needs (a look: `read`, `test_monitor`: `testmonitor`,
 anything else: `desktop`). Tab in the dialog picks a narrower one (desktop › testmonitor › read),
-never a wider one. `access:request` (`scope`, `app`, `window`) asks for another scope later; a
+never a wider one. `access:request` (`scope`, `app`, `window`, `project`, `reason`) asks for another scope later; a
 connection that has a grant gets yes or no (Esc keeps what it has); without `scope` it tells the
 current access, which also heads `desktop_state`. A refused call says why and points to
 `access:request`. desktop_state and the change line only show the windows the scope covers.

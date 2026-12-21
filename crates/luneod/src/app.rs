@@ -104,6 +104,8 @@ pub enum Role {
     Keep(String),
     /// Bluetooth pairing dialog on an output (M11c).
     BtPrompt(String),
+    /// The approval popup on an output (B-215).
+    Approve(String),
     /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(String, u8),
     /// Screensaver of an output (B-059).
@@ -1482,6 +1484,7 @@ impl App {
             Role::Pip(_) => crate::pip::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
             Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
+            Role::Approve(_) => crate::approve::draw(self, role),
             _ => ui::redraw(self, role),
         }
     }
@@ -1990,10 +1993,14 @@ impl KeyboardHandler for App {
         ui::input(self, Input::Key(k));
     }
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        if self.persons_keyboard(kb)
-            && let Some(Role::Preview(n)) = self.kb_role.clone()
-        {
-            crate::capture::preview::key(self, &n, e.raw_code, false);
+        if !self.persons_keyboard(kb) {
+            return;
+        }
+        match self.kb_role.clone() {
+            Some(Role::Preview(n)) => crate::capture::preview::key(self, &n, e.raw_code, false),
+            // A held yes on the approval popup ends with the key (B-215).
+            Some(Role::Approve(_)) => crate::approve::key_up(self, e.keysym),
+            _ => {}
         }
     }
     fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, raw: RawModifiers, layout: u32) {
