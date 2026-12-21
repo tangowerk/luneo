@@ -182,7 +182,7 @@ pub fn session_argv(argv: &[String]) -> Vec<String> {
     }
 }
 
-fn pidfd(pid: u32) -> Option<OwnedFd> {
+pub fn pidfd(pid: u32) -> Option<OwnedFd> {
     // SAFETY: plain syscall; a non-negative result is a new fd we own.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
     (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) })

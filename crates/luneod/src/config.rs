@@ -236,6 +236,9 @@ pub struct DesktopCfg {
     pub pip_corner: String,
     /// Width of a picture-in-picture in px (logical) until a drag or the wheel sizes it.
     pub pip_width: u32,
+    /// Keep Chrome running without a window (B-212): its extensions stay reachable and a new
+    /// window opens without a cold start; closing the last window leaves it running.
+    pub warm_browser: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
@@ -573,6 +576,7 @@ impl Default for DesktopCfg {
             terminal: String::new(),
             pip_corner: "bottom-right".into(),
             pip_width: 480,
+            warm_browser: true,
         }
     }
 }

@@ -98,11 +98,16 @@ pub struct Page {
 enum Row {
     Cat(usize),
     Terminal,
+    /// Chrome kept warm (B-212).
+    Warm,
 }
 
 fn rows() -> Vec<Row> {
     let mut v: Vec<Row> = (0..CATS.len()).map(Row::Cat).collect();
     v.push(Row::Terminal);
+    if crate::browser::warm::available() {
+        v.push(Row::Warm);
+    }
     v
 }
 
@@ -328,6 +333,7 @@ fn texts(r: Row) -> (String, String) {
     match r {
         Row::Cat(i) => (CATS[i].label.into(), CATS[i].what.into()),
         Row::Terminal => ("Terminal".into(), "what luneo opens for shells and terminal apps".into()),
+        Row::Warm => ("Keep Chrome warm".into(), "extensions stay reachable, new windows open at once".into()),
     }
 }
 
@@ -390,6 +396,14 @@ fn change(app: &mut App, r: Row, d: i64) {
                 Err(e) => note(app, &e.message, true),
             }
         }
+        Row::Warm => {
+            let next = !app.core.config.desktop.warm_browser;
+            let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "desktop.warm_browser", "value": next }) };
+            match crate::actions::run(app, call, false, false, true) {
+                Ok(_) => note(app, if next { "Chrome kept warm" } else { "Chrome no longer kept warm" }, false),
+                Err(e) => note(app, &e.message, true),
+            }
+        }
     }
 }
 
@@ -446,6 +460,7 @@ pub fn state(app: &App) -> Json {
         "selected": rows().get(app.ui.setup.apps.sel).map(|r| format!("{r:?}")),
         "defaults": cats,
         "terminal": { "config": app.core.config.desktop.terminal, "used": crate::spawn::terminal_name() },
+        "warm_browser": app.core.config.desktop.warm_browser,
     })
 }
 
@@ -499,6 +514,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let used = crate::spawn::terminal_name().unwrap_or_else(|| "none found".into());
                 if cfg.is_empty() { (format!("automatic ({used})"), "the first one installed".into(), true) } else { (cfg.clone(), String::new(), true) }
             }
+            Row::Warm => {
+                let on = app.core.config.desktop.warm_browser;
+                let detail = if on { "runs without a window, ~150 MB" } else { "Chrome ends with its last window" };
+                ((if on { "on" } else { "off" }).into(), detail.into(), on)
+            }
         };
         let vf = ui(t, t.fs_body, is_sel);
         let aw = 24.0;
@@ -518,7 +538,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     c.rect(lx, dy, lw, t.border.max(1.0), t.line);
     let l1 = fit(c, "Changes apply at once; undo (Super+Ctrl+Z) goes back to the previous app.", bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, "Written to ~/.config/mimeapps.list, which xdg-open, GTK apps and browsers read; the terminal goes into luneo.toml.", sf, lw - 40.0);
+    let l2 = fit(c, "Written to ~/.config/mimeapps.list, which xdg-open, GTK apps and browsers read; the terminal and Keep Chrome warm go into luneo.toml.", sf, lw - 40.0);
     c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
 }
 

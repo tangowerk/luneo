@@ -93,6 +93,26 @@ force-install policy is planned, not built (see the end).
   opens a normal window and puts its tab into a group right away. The extension therefore lets a
   new tab settle for 400 ms and leaves grouped tabs, and every window that holds a group, alone.
 
+## Chrome kept warm (B-212)
+- Chrome on Linux has no background mode: `--no-startup-window` alone exits at once, and Chrome
+  ends with its last window. Its extensions (luneo's, Claude in Chrome) are then unreachable, and
+  the next window is a cold start.
+- With Setup → Default apps → "Keep Chrome warm" (`desktop.warm_browser`, default on), luneod
+  starts Chrome as `--no-startup-window --keep-alive-for-test` in its own scope
+  (`app-luneo-chrome-warm-*`): it runs without a window, and closing the last window leaves it
+  running. A Chrome the user starts joins it (same profile, Chrome's singleton).
+- luneod watches the Chrome that holds the profile's `SingletonLock` (pidfd), also one the user
+  started or one from before a luneod restart. When it ends, a warm one starts after 3 s. Three warm
+  starts in a row that end within 30 s stop it until the setting changes or luneod restarts.
+- Turned off, a warm Chrome without windows ends; one with windows keeps running until quit.
+- Measured in a fresh test profile (2026-12-21): about 150 MB PSS without a window, 4 ms CPU in
+  30 s idle; a new window in about 210 ms warm against 350 ms cold. A real profile with extensions
+  costs more and gains more.
+- `--keep-alive-for-test` is a Chrome test switch. If a Chrome release drops it, the warm Chrome
+  ends at once and the three-failures rule stops the attempts.
+- A guest desktop never starts the user's Chrome: only with `LUNEO_WARM_BROWSER_DIR` (a test
+  profile).
+
 ## Not built: force-install by policy (KC 2026-12-19: developer mode stays)
 - Goal: Google Chrome installs luneo's extension without developer mode. Chrome then shows
   "managed by your organization".

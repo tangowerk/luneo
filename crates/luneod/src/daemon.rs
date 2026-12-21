@@ -110,6 +110,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if (&a.pip_corner, a.pip_width) != (&b.pip_corner, b.pip_width) {
         crate::pip::forget(app);
     }
+    if old.desktop.warm_browser != app.core.config.desktop.warm_browser {
+        crate::browser::warm::config_changed(app);
+    }
     if old.agents.preview != app.core.config.agents.preview {
         crate::pip::test_sync(app);
     }
@@ -421,6 +424,7 @@ pub fn run() -> Result<(), String> {
     crate::capture::portal::start(&mut app);
     crate::apptheme::sync(&mut app);
     crate::browser::setup(&mut app);
+    crate::browser::warm::start(&mut app);
     crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");

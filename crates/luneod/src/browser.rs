@@ -18,6 +18,7 @@ use crate::app::App;
 
 pub mod keys;
 pub mod pages;
+pub mod warm;
 
 /// The Native Messaging host's name (the extension asks for it).
 pub const HOST: &str = "dev.luneo.browser";
@@ -43,6 +44,7 @@ pub struct State {
     parented: Vec<u32>,
     pub keys: keys::State,
     pub pages: pages::State,
+    pub warm: warm::State,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -508,6 +510,7 @@ pub fn state(app: &App) -> Json {
         "bookmarks": st.pages.bookmarks.len(),
         "history": st.pages.history.len(),
         "downloads": st.pages.downloads.len(),
+        "warm": warm::state(app),
     })
 }
 
