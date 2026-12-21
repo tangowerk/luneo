@@ -124,6 +124,25 @@ pub struct Clip {
     /// Overrides the state dir (tests).
     dir: Option<PathBuf>,
     paste_timer: Option<RegistrationToken>,
+    /// What the clipboard holds now (the frame's card, B-218) and since when (unix s).
+    pub current: Current,
+    pub current_at: u64,
+    /// Running read of a file list (text/uri-list) for `current`.
+    files_read: Option<(RegistrationToken, RegistrationToken)>,
+}
+
+/// The clipboard's content as the frame shows it (B-218).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Current {
+    /// Empty, or nothing luneo reads (history off, other types).
+    #[default]
+    None,
+    /// A history entry; text with its line and character count.
+    Entry { id: u64, lines: usize, chars: usize },
+    /// A password manager's offer: never read.
+    Secret,
+    /// Files copied in a file manager.
+    Files(Vec<PathBuf>),
 }
 
 pub type ExtVkbManager = ZwpVirtualKeyboardManagerV1;
@@ -511,14 +530,38 @@ pub fn read_pipe(app: &mut App, receive: impl FnOnce(BorrowedFd), limit: usize, 
 /// A new selection: read it into the history unless it is sensitive or of no kept type.
 fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
     cancel_read(app);
+    if let Some((a, b)) = app.clip.files_read.take() {
+        app.handle().remove(a);
+        app.handle().remove(b);
+    }
     if let Some(old) = app.clip.selection.take() {
         old.destroy();
     }
+    set_current(app, Current::None);
     let Some(offer) = offer else { return };
     let mimes = offer_mimes(&offer);
     app.clip.selection = Some(offer.clone());
     if !app.core.config.clipboard.history {
         return;
+    }
+    if mimes.iter().any(|m| m == SENSITIVE) {
+        return set_current(app, Current::Secret);
+    }
+    // Files from a file manager: their list for the frame (the text form still goes to the history).
+    if mimes.iter().any(|m| m == "text/uri-list") {
+        app.clip.files_read = read_offer(
+            app,
+            &offer,
+            "text/uri-list",
+            MAX_TEXT,
+            Box::new(|app, data| {
+                app.clip.files_read = None;
+                let files = data.map(|d| uri_files(&String::from_utf8_lossy(&d))).unwrap_or_default();
+                if !files.is_empty() {
+                    set_current(app, Current::Files(files));
+                }
+            }),
+        );
     }
     let Some((kind, mime)) = choose(&mimes) else {
         if mimes.iter().any(|m| m == "text/html") && !mimes.iter().any(|m| m == SENSITIVE) {
@@ -884,10 +927,40 @@ fn captured(app: &mut App, kind: Kind, mime: &str, data: Vec<u8>) {
     if kind == Kind::Image && image_size(&data).is_none() {
         return;
     }
-    app.clip.add(kind, mime, &data);
+    let id = app.clip.add(kind, mime, &data);
+    if let Some(id) = id
+        && !matches!(app.clip.current, Current::Files(_))
+    {
+        let (lines, chars) = match kind {
+            Kind::Text => {
+                let s = String::from_utf8_lossy(&data);
+                (s.trim_end().lines().count().max(1), s.chars().count())
+            }
+            Kind::Image => (0, 0),
+        };
+        set_current(app, Current::Entry { id, lines, chars });
+    }
     if crate::palette::is_open(app) {
         crate::palette::clipboard_changed(app);
     }
+}
+
+/// The clipboard's content changed: the frame's card follows (B-218).
+fn set_current(app: &mut App, c: Current) {
+    if app.clip.current == c {
+        return;
+    }
+    app.clip.current = c;
+    app.clip.current_at = now_s();
+    crate::clipcard::changed(app);
+}
+
+/// Puts text on the clipboard and pastes it into the focused window (the clipboard card's editor).
+pub fn copy_and_paste(app: &mut App, text: &str) -> Result<(), String> {
+    let bytes = text.as_bytes().to_vec();
+    set(app, &TEXT_MIMES, || Payload::Bytes(bytes.clone()), true)?;
+    paste_later(app);
+    Ok(())
 }
 
 /// Offers `payload` under `mimes` as clipboard and (for pastes) primary selection.

@@ -1108,6 +1108,8 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::WebMore(_) => ("web:more-tabs".into(), "All tabs of this app (address popup)".into(), ""),
                 FHit::TabOwn(w) => (format!("web:tab-own:{}", crate::wmc::addr(*w)), "Open as own app (tab menu)".into(), ""),
                 FHit::TabMenuClose(w) => (format!("web:tab-menu-close:{}", crate::wmc::addr(*w)), "Close (tab menu)".into(), ""),
+                FHit::Clip => ("clipboard".into(), "Clipboard card".into(), "click: edit the clipboard's content"),
+                FHit::ClipAct => ("clipboard:act".into(), "Clipboard card button (open / folder / text / edit)".into(), ""),
             };
             let rf = format!("panel:frame:{key}{suffix}");
             if !seen.insert(rf.clone()) {

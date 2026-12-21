@@ -110,6 +110,8 @@ pub enum Role {
     BrowserAddr(String),
     /// The transparent surface under it: a click beside the popup closes it.
     AddrCatcher(String),
+    /// The clipboard card's editor on an output (B-218, crate::clipedit).
+    ClipEdit(String),
     /// Hot corner of an output (B-098): 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(String, u8),
     /// Screensaver of an output (B-059).

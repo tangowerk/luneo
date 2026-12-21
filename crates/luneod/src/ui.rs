@@ -81,6 +81,8 @@ pub struct Ui {
     pub pages: crate::pages::State,
     pub dual: crate::dualview::State,
     pub tabdrag: crate::tabdrag::State,
+    pub clipcard: crate::clipcard::State,
+    pub clipedit: Option<crate::clipedit::Edit>,
     pub browser: crate::browser::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
@@ -195,6 +197,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::FileChooser(..) => crate::filechooser::configured(app),
         Role::World(..) => {}
         Role::NoteEdit(..) => crate::appinfo::note::configured(app),
+        Role::ClipEdit(..) => crate::clipedit::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -669,7 +672,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
-        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) => {}
+        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}
     }
     card::refresh(app);
 }
@@ -888,6 +891,9 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::capture::input(app, &ev) {
         return;
     }
+    if crate::clipedit::input(app, &ev) {
+        return;
+    }
     if crate::appinfo::note::input(app, &ev) {
         return;
     }
@@ -1073,6 +1079,8 @@ pub fn state(app: &App) -> serde_json::Value {
         "pages": crate::pages::state(app),
         "dual": crate::dualview::state(app),
         "tabdrag": crate::tabdrag::state(app),
+        "clipcard": crate::clipcard::state(app),
+        "clipedit": crate::clipedit::state(app),
         "browser": crate::browser::state(app),
         "search": palette::state(app),
         "overview": crate::overview::state(app),

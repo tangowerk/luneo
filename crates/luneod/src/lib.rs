@@ -148,6 +148,8 @@ pub mod palette;
 pub mod pages;
 pub mod dualview;
 pub mod tabdrag;
+pub mod clipcard;
+pub mod clipedit;
 pub mod browser;
 pub mod card;
 pub mod chats;

@@ -126,6 +126,9 @@ pub enum FHit {
     /// A tab row's menu (right-click, B-217 step 2): "Open as own app", "Close".
     TabOwn(u32),
     TabMenuClose(u32),
+    /// The clipboard card (B-218): edit; its hover button.
+    Clip,
+    ClipAct,
 }
 
 /// Whether an app shows, and where.
@@ -274,6 +277,8 @@ struct TopView {
     small: bool,
     /// Postponed approval questions (B-215): how many and when the first comes back (HH:MM).
     question: Option<(usize, String)>,
+    /// The clipboard's content (B-218).
+    clip: Option<crate::clipcard::View>,
 }
 
 /// Outputs that get a frame: KC's monitors (no agent test monitors) without a fullscreen window
@@ -412,7 +417,8 @@ fn draw(app: &mut App, role: &Role) {
     let Role::FrameList(o) = role else { return };
     let o = o.clone();
     let t = app.theme;
-    let top = top_view(app, &o);
+    let mut top = top_view(app, &o);
+    top.clip = crate::clipcard::view(app, &o);
     let v = list_view(app, &o);
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
     let pills = pills_h(app, &o);
@@ -473,6 +479,7 @@ struct Layout {
     /// The separator above the bottom block.
     bottom_top: f32,
     music_y: Option<f32>,
+    clip_y: Option<f32>,
     question_y: Option<f32>,
     /// Status chips: (index, x, y, w).
     chips: Vec<(usize, f32, f32, f32)>,
@@ -537,13 +544,17 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
         b -= music_h(v.small) + 8.0;
         b
     });
+    let clip_y = v.clip.as_ref().map(|cv| {
+        b -= crate::clipcard::height(c, t, cv, inner) + 8.0;
+        b
+    });
     let question_y = v.question.as_ref().map(|_| {
         b -= QUESTION_H + 8.0;
         b
     });
     let bottom_top = b - 8.0;
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y, chips }
+    Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, clip_y, question_y, chips }
 }
 
 fn web_h(v: &WebView) -> f32 {
@@ -635,7 +646,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
     let question = crate::approve::waiting(app)
         .map(|(n, at)| (n, crate::approve::hhmm_in(at.saturating_duration_since(std::time::Instant::now()))));
-    TopView { time, date, chips, music, agents, dim, small, question }
+    TopView { time, date, chips, music, agents, dim, small, question, clip: None }
 }
 
 /// `s` cut to `n` characters with an ellipsis.
@@ -1256,6 +1267,9 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         fitted(c, x + 30.0, cy, &s, tf, rw - 50.0 - aw, t.accent);
         hits.push(x, y, rw, QUESTION_H, Hit::Frame(FHit::Question));
     }
+    if let (Some(cv), Some(y)) = (&v.clip, lay.clip_y) {
+        crate::clipcard::paint(c, t, cv, PAD, y, w - 2.0 * PAD, hits);
+    }
     if let (Some(m), Some(y)) = (&v.music, lay.music_y) {
         let mh = music_h(v.small);
         let cy = y + mh / 2.0;
@@ -1570,10 +1584,12 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         }
         Input::Motion(r @ Role::FrameList(o), x, y) => {
             let o = o.clone();
-            let over = match hit_at(app, r, *x, *y) {
+            let hit = hit_at(app, r, *x, *y);
+            let over = match hit {
                 Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id)) => Some(id),
                 _ => None,
             };
+            crate::clipcard::set_hover(app, &o, matches!(hit, Some(FHit::Clip | FHit::ClipAct)));
             set_hover(app, &o, over);
             if !crate::tabdrag::motion(app, &o, *x, *y) {
                 crate::dualview::motion(app, &o, *x, *y);
@@ -1583,6 +1599,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Leave(Role::FrameList(o)) => {
             let o = o.clone();
             set_hover(app, &o, None);
+            crate::clipcard::set_hover(app, &o, false);
             crate::tabdrag::close_menu(app);
             true
         }
@@ -1669,6 +1686,12 @@ fn act(app: &mut App, out: &str, h: FHit) {
         }
         FHit::WebTabClose(w) => crate::browser::close_tab(app, w),
         FHit::TabOwn(w) => crate::browser::tabs::own_app(app, w, out),
+        FHit::Clip => {
+            if let Some(rect) = crate::clipcard::card_rect(app, out) {
+                crate::clipcard::click(app, out, rect);
+            }
+        }
+        FHit::ClipAct => crate::clipcard::act(app),
         FHit::TabMenuClose(w) => crate::browser::close_tab(app, w),
         FHit::WebNewTab(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::New, w, Some(out.to_string())),
         FHit::WebMore(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::Tabs, w, Some(out.to_string())),

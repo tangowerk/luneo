@@ -474,26 +474,40 @@ pub fn clean_ocr(s: &str) -> String {
 
 fn ocr(app: &mut App, shot: Shot) {
     let langs = crate::capture::out::ocr_languages(app);
+    background(app, "luneo-ocr", move || tesseract(&shot, &langs), ocr_done);
+}
+
+/// Reads the text of an image file (the clipboard card's "Text", B-218) onto the clipboard.
+pub fn ocr_file(app: &mut App, path: PathBuf) {
+    let langs = crate::capture::out::ocr_languages(app);
     background(
         app,
         "luneo-ocr",
-        move || tesseract(&shot, &langs),
-        |app: &mut App, r| match r {
-            Ok(t) if t.trim().is_empty() => {
-                toast(app, "No text found", "The selection holds no recognisable text.", None, Vec::new());
-            }
-            Ok(t) => {
-                if let Err(e) = crate::clipboard::copy_text(app, &t) {
-                    return failed(app, &e);
-                }
-                let lines = t.lines().count();
-                let preview: String = t.chars().take(300).collect();
-                let summary = format!("Text copied ({lines} line{})", if lines == 1 { "" } else { "s" });
-                toast(app, &summary, &preview, None, Vec::new());
-            }
-            Err(e) => failed(app, &e),
+        move || {
+            let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let text = tesseract_run(&data, &langs, None)?;
+            if text.trim().is_empty() { tesseract_run(&data, &langs, Some("11")) } else { Ok(text) }
         },
+        ocr_done,
     );
+}
+
+fn ocr_done(app: &mut App, r: Result<String, String>) {
+    match r {
+        Ok(t) if t.trim().is_empty() => {
+            toast(app, "No text found", "The selection holds no recognisable text.", None, Vec::new());
+        }
+        Ok(t) => {
+            if let Err(e) = crate::clipboard::copy_text(app, &t) {
+                return failed(app, &e);
+            }
+            let lines = t.lines().count();
+            let preview: String = t.chars().take(300).collect();
+            let summary = format!("Text copied ({lines} line{})", if lines == 1 { "" } else { "s" });
+            toast(app, &summary, &preview, None, Vec::new());
+        }
+        Err(e) => failed(app, &e),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
