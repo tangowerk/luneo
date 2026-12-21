@@ -2997,6 +2997,16 @@ pub fn toggle(app: &mut App, output: Option<String>) {
 // ---------------------------------------------------------------------------------------------
 // Running entries
 
+/// The approval popup ran an entry's action (B-215 step 2): count it and close, as Enter would.
+pub(crate) fn ran(app: &mut App, ckey: &str) {
+    // The frecency key is the entry key before the call's parameters.
+    let key = ckey.split_once(":{").map_or(ckey, |(k, _)| k).to_string();
+    bump(app, &key);
+    if is_open(app) {
+        close(app);
+    }
+}
+
 fn bump(app: &mut App, key: &str) {
     if !key.is_empty()
         && let Some(f) = app.ui.pal.frecency.as_mut()
@@ -3218,16 +3228,13 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             let ckey = format!("{}:{}", e.key, c.params);
             let confirmed = app.ui.pal.open.as_ref().and_then(|p| p.confirm.as_ref()).is_some_and(|(k, _)| *k == ckey);
             if class == Some(Class::Irreversible) && !confirmed {
+                // B-215 step 2: the approval popup asks (power, luneo-wm restart, what can't be undone).
                 let effect = actions::run(app, c.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
-                if let Some(p) = app.ui.pal.open.as_mut() {
-                    p.confirm = Some((ckey, effect.clone()));
-                    let text = if c.name.starts_with("system.") {
-                        format!("Enter again to {effect}")
-                    } else {
-                        format!("Can't be undone: {effect}. Enter again to confirm.")
-                    };
-                    p.note = Some((text, true));
-                }
+                let from = match app.ui.pal.open.as_ref().map(|p| p.mode) {
+                    Some(Mode::Menu) => format!("from the System menu · {}", e.title),
+                    _ => format!("from the search · {}", e.title),
+                };
+                crate::approve::ask_panel(app, c, effect, ckey, from);
                 return false;
             }
             // A previewed theme becomes the real one.

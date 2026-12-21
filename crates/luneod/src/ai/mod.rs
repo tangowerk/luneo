@@ -1467,6 +1467,31 @@ fn input_done(app: &mut App) {
     }
 }
 
+/// The waiting confirmation as the approval popup shows it (B-215 step 2).
+pub struct PendingView {
+    pub effect: String,
+    /// The luneo action it runs.
+    pub action: String,
+    /// The request of the turn it belongs to.
+    pub ask: String,
+    /// Confirmations queued after it.
+    pub more: usize,
+}
+
+pub fn pending_view(app: &App) -> Option<PendingView> {
+    let s = app.core.ai.session.as_ref()?;
+    let p = s.pending.as_ref()?;
+    let action = match &p.kind {
+        PendingKind::Calls(c) => {
+            let tc = c.calls.get(c.next)?;
+            AI_ACTIONS.iter().find(|a| tool_name(a) == tc.name).map_or_else(|| tc.name.clone(), |a| a.to_string())
+        }
+        PendingKind::Mcp { call, .. } => call.name.clone(),
+    };
+    let ask = s.turns.last().map(|t| t.ask.clone()).unwrap_or_default();
+    Some(PendingView { effect: p.effect.clone(), action, ask, more: s.queue.len() })
+}
+
 /// Enter on the pending confirmation: run / allow it.
 pub fn confirm(app: &mut App) {
     // An agent's key or click may have landed here (it can't see the confirmation coming).
@@ -1749,6 +1774,8 @@ pub fn can_undo(app: &App) -> bool {
 
 fn changed(app: &mut App) {
     palette::ai_changed(app);
+    // B-215 step 2: a waiting confirmation is asked in the approval popup.
+    crate::approve::sync_ai(app);
     if !app.core.ai.waiters.is_empty() && settled(app) {
         for w in std::mem::take(&mut app.core.ai.waiters) {
             w(app);

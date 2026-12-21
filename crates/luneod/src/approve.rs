@@ -44,7 +44,15 @@ pub enum Ask {
     Grant { tool: String, args: Json, scope: Scope, asked: Scope, remember: bool },
     /// An agent's call that asks each time (power, what installs something that runs later).
     Call { call: Call, effect: String },
+    /// The person's own irreversible action from the search or the System menu (step 2): power,
+    /// luneo-wm restart, what can't be undone. `key` is the entry's frecency key, `from` where it was chosen.
+    Panel { call: Call, effect: String, key: String, from: String },
+    /// The palette AI's waiting confirmation (step 2): read live from its session.
+    Ai,
 }
+
+/// The `client` of questions luneo asks for itself (no agent connection).
+const LOCAL: u64 = u64::MAX;
 
 /// One question.
 #[derive(Clone)]
@@ -80,6 +88,8 @@ pub fn state(app: &App) -> Json {
         let kind = match &it.ask {
             Ask::Grant { scope, remember, .. } => json!({ "grant": scope.name(), "remember": remember }),
             Ask::Call { call, .. } => json!({ "call": call.name }),
+            Ask::Panel { call, .. } => json!({ "panel": call.name }),
+            Ask::Ai => json!({ "ai": crate::ai::pending_view(app).map(|v| v.action) }),
         };
         json!({ "agent": it.agent, "project": it.project, "reason": it.reason, "waits": it.req.is_some(), "ask": kind })
     };
@@ -117,10 +127,47 @@ pub fn ask(app: &mut App, client: u64, req: u64, agent: String, project: String,
     changed(app);
 }
 
+/// Asks the person about an action they chose themselves (no agent, no Not now, no time limit).
+pub fn ask_panel(app: &mut App, call: Call, effect: String, key: String, from: String) {
+    // The same entry twice (Enter repeated): one question.
+    if app.ui.approve.queue.iter().any(|it| matches!(&it.ask, Ask::Panel { key: k, .. } if *k == key)) {
+        return;
+    }
+    push_local(app, Ask::Panel { call, effect, key, from });
+}
+
+fn push_local(app: &mut App, ask: Ask) {
+    let st = &mut app.ui.approve;
+    st.next += 1;
+    let id = st.next;
+    st.queue.push_back(Item { id, ask, client: LOCAL, req: None, agent: String::new(), project: String::new(), reason: String::new() });
+    changed(app);
+}
+
+/// The palette AI's confirmation came or went: one question while it waits.
+pub fn sync_ai(app: &mut App) {
+    let want = crate::ai::pending_view(app).is_some();
+    let have = app.ui.approve.queue.iter().position(|it| matches!(it.ask, Ask::Ai));
+    match (want, have) {
+        (true, None) => push_local(app, Ask::Ai),
+        (false, Some(i)) => {
+            app.ui.approve.queue.remove(i);
+            changed(app);
+        }
+        // Its next call: the same question shows the new one.
+        (true, Some(_)) => place(app),
+        (false, None) => {}
+    }
+}
+
 /// The question was answered or dropped: show the next one (or close).
 fn changed(app: &mut App) {
     app.ui.approve.hold = None;
     place(app);
+    // Closed over the open panel: luneo-wm gives the keyboard to the active window, not back to it.
+    if !open(app) && crate::palette::is_open(app) {
+        crate::card::take_keyboard(app);
+    }
     crate::frame::touch(app);
     crate::capture::control::sync(app);
 }
@@ -196,6 +243,11 @@ fn yes(app: &mut App) {
             // Postponed: the agent's next identical call passes.
             None => app.cap.agent.permits.push((client, call)),
         },
+        Ask::Panel { call, key, .. } => match crate::actions::run(app, call, false, true, true) {
+            Ok(_) => crate::palette::ran(app, &key),
+            Err(e) => crate::palette::set_note(app, e.message, true),
+        },
+        Ask::Ai => crate::ai::confirm(app),
     }
 }
 
@@ -206,18 +258,25 @@ fn no(app: &mut App) {
     let text = match it.ask {
         Ask::Grant { .. } => "not allowed: the user declined",
         Ask::Call { .. } => "not done: the user declined",
+        Ask::Panel { .. } => return,
+        Ask::Ai => return crate::ai::decline_one(app, "the user skipped it"),
     };
     reply(app, it.client, it.req, text.into(), true);
 }
 
 /// Not now (or no answer in time): the agent hears it at once; the question comes back later.
 fn postpone(app: &mut App, i: usize, why: &str) {
+    // Not offered for luneo's own questions.
+    if app.ui.approve.queue.get(i).is_none_or(|it| it.client == LOCAL) {
+        return;
+    }
     let Some(mut it) = app.ui.approve.queue.remove(i) else { return };
     let at = Instant::now() + LATER;
     let clock = hhmm_in(LATER);
     let after = match it.ask {
         Ask::Grant { .. } => "once allowed, your calls pass (access:request without scope tells your access)",
         Ask::Call { .. } => "once allowed, the same call passes when you send it again",
+        Ask::Panel { .. } | Ask::Ai => "",
     };
     let text = format!("postponed ({why}): the user decides at {clock} or earlier; {after}");
     reply(app, it.client, it.req.take(), text, true);
@@ -284,13 +343,14 @@ fn toggle_remember(app: &mut App) {
 pub fn key(app: &mut App, k: &KeyIn) {
     let Some(it) = app.ui.approve.queue.front() else { return };
     let major = view(app, it).major.is_some();
+    let agent = it.client != LOCAL;
     match k.sym {
         Keysym::Return | Keysym::KP_Enter if major => start_hold(app),
         Keysym::Return | Keysym::KP_Enter => yes(app),
         Keysym::Escape => no(app),
         Keysym::Tab | Keysym::ISO_Left_Tab => tab(app),
         Keysym::r | Keysym::R if k.ctrl => toggle_remember(app),
-        Keysym::n | Keysym::N if !k.ctrl => postpone(app, 0, "the user chose Not now"),
+        Keysym::n | Keysym::N if !k.ctrl && agent => postpone(app, 0, "the user chose Not now"),
         _ => {}
     }
 }
@@ -380,6 +440,11 @@ fn cap_first(s: &str) -> String {
 fn view(app: &App, it: &Item) -> View {
     let count = app.ui.approve.queue.len();
     let count = (count > 1).then(|| format!("1 of {count}"));
+    match &it.ask {
+        Ask::Panel { call, effect, from, .. } => return panel_view(call, effect, from, count),
+        Ask::Ai => return ai_view(app, count),
+        _ => {}
+    }
     let known = crate::ipc::peer_agent_pid(app, it.client).map(|pid| {
         let prog = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_default();
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| crate::wsdir::tilde(&p)).unwrap_or_default();
@@ -413,6 +478,7 @@ fn view(app: &App, it: &Item) -> View {
                 remember,
             }
         }
+        Ask::Panel { .. } | Ask::Ai => unreachable!("handled above"),
         Ask::Call { call, effect } => {
             rows.push(("Call".into(), call.name.clone()));
             let major = match call.name.as_str() {
@@ -437,6 +503,72 @@ fn view(app: &App, it: &Item) -> View {
                 foot: "This call only; the agent's access stays as it is.".into(),
             }
         }
+    }
+}
+
+/// The person's own action (mockup "Panel: luneo-wm neu starten"): only a luneo-wm restart is
+/// significant (held); power and other irreversible actions take one Enter, as the double Enter did.
+fn panel_view(call: &Call, effect: &str, from: &str, count: Option<String>) -> View {
+    let (what, yes, major, foot) = match call.name.as_str() {
+        "system.restart_wm" => (
+            "All windows close; unsaved work is lost. luneo-wm and luneod start again.",
+            "Hold to restart",
+            Some("Closes every window"),
+            "luneo comes back in about 2 s.",
+        ),
+        "system.logout" => ("All windows close and the session ends.", "Log out", None, ""),
+        "system.reboot" => ("All windows close and the computer restarts.", "Restart", None, ""),
+        "system.shutdown" => ("All windows close and the computer turns off.", "Shut down", None, ""),
+        _ => ("Can't be undone.", "Run", None, ""),
+    };
+    View {
+        glyph: "\u{f2f1}",
+        who: "luneo".into(),
+        what: "· you chose this".into(),
+        count,
+        major: major.map(str::to_string),
+        question: format!("{}?", cap_first(effect)),
+        rows: vec![("Effect".into(), what.into())],
+        known: (!from.is_empty()).then(|| from.to_string()),
+        yes: yes.into(),
+        no: "Cancel".into(),
+        later: false,
+        scopes: Vec::new(),
+        remember: None,
+        foot: foot.into(),
+    }
+}
+
+/// The palette AI's call (mockup "ai"): the request it came from and how many more wait.
+fn ai_view(app: &App, count: Option<String>) -> View {
+    let v = crate::ai::pending_view(app);
+    let who = crate::ai::provider_label(app).map(|p| format!("· {p}")).unwrap_or_default();
+    let (question, mut rows, known) = match &v {
+        Some(v) => (
+            format!("{}?", cap_first(&v.effect)),
+            vec![("Request".to_string(), format!("“{}”", v.ask.trim()))],
+            Some(format!("action {} · can't be undone", v.action)),
+        ),
+        None => ("Run the AI's step?".into(), Vec::new(), None),
+    };
+    if let Some(n) = v.as_ref().map(|v| v.more).filter(|n| *n > 0) {
+        rows.push(("Step".into(), format!("{n} more waiting after this one")));
+    }
+    View {
+        glyph: "\u{f0eb}",
+        who: "luneo AI".into(),
+        what: who,
+        count,
+        major: None,
+        question,
+        rows,
+        known,
+        yes: "Run".into(),
+        no: "Skip".into(),
+        later: false,
+        scopes: Vec::new(),
+        remember: None,
+        foot: "Enter runs it, Esc skips it (the AI hears it was not done).".into(),
     }
 }
 
@@ -540,7 +672,10 @@ fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut Hits) -> f32
     let rows_h: Vec<f32> = v.rows.iter().map(|(_, s)| row_h(c, s)).collect();
     let box_h = rows_h.iter().sum::<f32>() + 6.0 * (rows_h.len().saturating_sub(1)) as f32 + 20.0;
     let known_h = if v.known.is_some() { 6.0 + line_h(small) } else { 0.0 };
-    let total = band_h + 18.0 + head_h + 14.0 + qh + 12.0 + box_h + known_h + 16.0 + 38.0 + 16.0 + 1.0 + 44.0;
+    // luneo's own questions may have no footer (no scopes, no remember, nothing to add).
+    let has_foot = !v.foot.is_empty() || !v.scopes.is_empty() || v.remember.is_some();
+    let foot_h = if has_foot { 1.0 + 44.0 } else { 0.0 };
+    let total = band_h + 18.0 + head_h + 14.0 + qh + 12.0 + box_h + known_h + 16.0 + 38.0 + 16.0 + foot_h;
     frame_at(c, total);
     // Band.
     if let Some(why) = &v.major {
@@ -638,6 +773,9 @@ fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut Hits) -> f32
         hits.push(lx, y, lw, bh, Hit::ApproveLater);
     }
     y += bh + 16.0;
+    if !has_foot {
+        return total;
+    }
     // Footer.
     c.rect(x0 + 1.0, y, W - 2.0, 1.0, t.line);
     y += 1.0;
