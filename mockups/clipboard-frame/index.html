@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Zwischenablage im Frame</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1250px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.grid { display: flex; flex-wrap: wrap; gap: 22px; padding: 18px; align-items: flex-start; }
+.cell { width: 262px; }
+.cell h3 { font: 600 12px var(--ui); color: #ccc; margin: 0 0 3px; }
+.cell p { font-size: 11.5px; color: #999; margin: 0 0 8px; line-height: 1.45; min-height: 50px; }
+
+/* the frame column's lower part (244 px wide, like luneo-wm's frame) */
+.col { width: 244px; background: var(--bg); color: var(--text); border: 1px solid #2a2a2a; border-radius: 4px; padding: 10px 10px 10px; position: relative; }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; }
+.ent .n { font-size: 13px; } .ent .s { font-size: 11px; color: var(--muted); }
+.tile { width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font: 15px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); flex: none; }
+.gap { height: 120px; }
+.sep { height: 1px; background: var(--line); margin: 8px 0 10px; }
+.music { display: flex; align-items: center; gap: 9px; margin: 0 2px 10px; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; } .music .a { font-size: 11px; color: var(--muted); }
+.music .b { margin-left: auto; font: 13px var(--mono); color: var(--text); letter-spacing: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; }
+.chip i { font: normal 11px var(--mono); color: var(--accent); }
+
+/* the clipboard card */
+.clip { position: relative; border: 1px solid var(--line); background: var(--s2); border-radius: 9px; padding: 7px 9px 8px; margin-bottom: 10px; cursor: default; }
+.clip .hd { display: flex; align-items: center; gap: 6px; font-size: 10.5px; color: var(--faint); margin-bottom: 4px; }
+.clip .hd i { font: normal 11px var(--mono); color: var(--muted); }
+.clip .hd .age { margin-left: auto; }
+.clip .body { font: 12px/1.4 var(--ui); color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+.clip .body.mono { font: 11.5px/1.4 var(--mono); }
+.clip .body.link { color: var(--accent); }
+.clip .body.muted { color: var(--muted); }
+.clip .img { display: flex; gap: 9px; align-items: center; }
+.clip .img .th { width: 74px; height: 46px; border-radius: 5px; flex: none; background: linear-gradient(135deg, #2b3b52, #6b4b2a 60%, #b07a2a); position: relative; overflow: hidden; }
+.clip .img .th::after { content: ""; position: absolute; left: 8px; top: 8px; width: 30px; height: 6px; border-radius: 3px; background: #ffffff55; box-shadow: 0 10px 0 #ffffff33, 0 20px 0 #ffffff33; }
+.clip .img .m { font-size: 12px; } .clip .img .m small { display: block; color: var(--muted); font-size: 11px; }
+.clip .sw { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -2px; margin-right: 6px; border: 1px solid #fff3; }
+.clip.hover { border-color: var(--line2); background: var(--s3); }
+.clip .acts { position: absolute; right: 6px; top: 5px; display: none; gap: 3px; }
+.clip.hover .acts { display: flex; }
+.clip .acts span { height: 20px; min-width: 20px; padding: 0 6px; border-radius: 6px; background: var(--hi); border: 1px solid var(--line2); display: inline-flex; align-items: center; justify-content: center; gap: 4px; font: 10.5px var(--ui); color: var(--text); }
+.clip .acts span i { font: normal 10px var(--mono); color: var(--accent); }
+.clip.hover .hd .age { visibility: hidden; }
+.clip .tip { position: absolute; left: 9px; bottom: -17px; font-size: 10px; color: var(--faint); }
+.clip.masked .body { letter-spacing: 2px; color: var(--muted); }
+
+/* B: compact line variant */
+.line { display: flex; align-items: center; gap: 8px; margin: 0 2px 10px; padding: 4px 6px; border-radius: 7px; }
+.line i { font: normal 12px var(--mono); color: var(--accent); flex: none; }
+.line .tx { min-width: 0; flex: 1; }
+.line .t1, .line .t2 { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.line .t2 { color: var(--muted); font-size: 11px; }
+
+/* editor popup */
+.stage { position: relative; width: 760px; height: 480px; background: #1c1f24; border: 1px solid #333; border-radius: 4px; overflow: hidden; }
+.stage .colx { position: absolute; left: 0; top: 0; bottom: 0; width: 244px; background: #000; border-right: 1px solid #111; }
+.stage .colx .clip { position: absolute; left: 10px; right: 10px; bottom: 72px; margin: 0; }
+.stage .appx { position: absolute; left: 252px; top: 8px; right: 8px; bottom: 8px; border-radius: 10px; background: #0b0b0b; font: 12px/1.5 var(--mono); color: #6d685f; padding: 14px; }
+.ed { position: absolute; left: 14px; bottom: 60px; width: 430px; background: var(--s2); border: 1px solid var(--line2); border-radius: 11px; box-shadow: 0 14px 40px #000c; color: var(--text); }
+.ed .h { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.ed .h b { color: var(--text); font-weight: 600; }
+.ed .h .n { margin-left: auto; font: 10.5px var(--mono); color: var(--faint); }
+.ed .ta { margin: 10px 12px; min-height: 150px; border-radius: 7px; background: var(--s1); border: 1px solid var(--line); padding: 9px 10px; font: 12px/1.5 var(--mono); white-space: pre-wrap; }
+.ed .ta .cur { display: inline-block; width: 1.5px; height: 14px; background: var(--accent); vertical-align: -2px; }
+.ed .tools { display: flex; gap: 6px; padding: 0 12px 4px; flex-wrap: wrap; }
+.ed .tools span { font-size: 11px; padding: 3px 8px; border: 1px solid var(--line2); border-radius: 6px; color: var(--muted); }
+.ed .f { white-space: nowrap; display: flex; gap: 8px; align-items: center; padding: 8px 12px 11px; font-size: 11px; color: var(--faint); }
+.ed .f .k { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 5px; }
+.ed .f .btn { margin-left: auto; background: var(--accent); color: var(--on-accent); border-radius: 7px; padding: 5px 12px; font-size: 12px; font-weight: 600; }
+.ed .f .btn2 { border: 1px solid var(--line2); border-radius: 7px; padding: 5px 12px; font-size: 12px; color: var(--text); }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl" style="margin-left:0">Variante</span>
+  <button data-v="A" class="on">A · Karte über der Musik</button>
+  <button data-v="B">B · Zwei Zeilen, ohne Rahmen</button>
+  <span class="lbl">Zustand</span>
+  <button data-h="0" class="on">Ruhe</button>
+  <button data-h="1">Maus darüber</button>
+</header>
+<div class="intro">
+  <b>Zwischenablage im Frame</b> (KC 2026-12-21): der aktuelle Inhalt unten in der linken Spalte, über der Musik.
+  Ein <b>Klick</b> bearbeitet ihn: Text in einem kleinen Editor (Speichern legt ihn zurück in die Zwischenablage),
+  ein Bild im vorhandenen Screenshot-Editor (Fertig kopiert das Ergebnis zurück). Beim <b>Überfahren</b> ein Knopf passend
+  zur erkannten Art: Link öffnen, Pfad im Dateimanager zeigen, Bild → Text erkennen (OCR). Passwort-Manager-Einträge sind
+  immer maskiert, während Aufnahme oder Bildschirmfreigabe zeigt die Karte nur Art und Länge. Leere Zwischenablage: keine Karte.
+</div>
+
+<div class="grid" id="grid"></div>
+
+<div style="padding: 0 18px 40px">
+  <div class="cell" style="width:auto">
+    <h3>Klick auf Text: kleiner Editor an der Karte</h3>
+    <p style="min-height:0">Öffnet sich über der Karte, die Spalte bleibt sichtbar. Ctrl+S oder „Copy“ legt den Text zurück in die
+      Zwischenablage (neuer Eintrag im Verlauf), Esc verwirft. Darunter ein paar Umformungen mit einem Klick. Ctrl+Enter: kopieren
+      und ins zuletzt fokussierte Fenster einfügen.</p>
+  </div>
+  <div class="stage">
+    <div class="colx">
+      <div class="clip hover" style="opacity:.35">
+        <div class="hd"><i>&#xf0f6;</i>Text · 1 Zeile</div>
+        <div class="body mono">ssh user@server 'journalctl -u my-service --since "-10 min"'</div>
+      </div>
+    </div>
+    <div class="appx">user@host ~/projects/luneo $ <span style="color:#cfc8ba">▍</span></div>
+    <div class="ed">
+      <div class="h"><b>Zwischenablage bearbeiten</b><span>Text</span><span class="n">55 Zeichen · 1 Zeile</span></div>
+      <div class="ta">ssh user@server 'journalctl -u my-service --since "-10 min"<span class="cur"></span>'</div>
+      <div class="tools"><span>Leerzeichen trimmen</span><span>Eine Zeile</span><span>klein</span><span>GROSS</span><span>Zeilen sortieren</span></div>
+      <div class="f"><span class="k">Esc</span> verwerfen <span class="k">Ctrl ↵</span> kopieren + einfügen
+        <span class="btn2" style="margin-left:auto">Cancel</span><span class="btn" style="margin-left:0">Copy</span></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const states = [
+  { t: "Text", p: "Mehrzeiliger Text: bis drei Zeilen, dann gekürzt. Kopf: Art, Umfang, Alter.",
+    hd: ["\uf0f6", "Text · 6 Zeilen", "jetzt"], body: `Hi Sam, thanks for the notes from Tuesday. I went through the migration plan and I think step 3 needs another look before we ship it on Monday …`,
+    acts: [["\uf040", "Bearbeiten"]], line: ["Hi Sam, thanks for the notes from Tuesday.", "Text · 6 Zeilen · jetzt"] },
+  { t: "Befehl / Code", p: "Erkannt als Code (Einrückung, Zeichen): Monospace.",
+    hd: ["\uf121", "Code · 1 Zeile", "2 min"], body: `cargo test --release -p luneod tabdrag`, mono: true,
+    acts: [["\uf040", "Bearbeiten"]], line: ["cargo test --release -p luneod tabdrag", "Code · 2 min"] },
+  { t: "Link", p: "Ein Link: Akzentfarbe, Knopf „Öffnen“ (als Website-App).",
+    hd: ["\uf0c1", "Link · github.com", "5 min"], body: `https://github.com/tangowerk/luneo/pull/42/files`, link: true,
+    acts: [["\uf08e", "Öffnen"], ["\uf00d", ""]], line: ["github.com/tangowerk/luneo/pull/42/files", "Link · 5 min"] },
+  { t: "Bild", p: "Vorschau + Maße. Klick: Screenshot-Editor. Knopf: Text erkennen (OCR → Zwischenablage).",
+    img: true, hd: ["\uf03e", "Bild", "jetzt"], acts: [["\uf031", "Text"], ["\uf00d", ""]], line: ["Bild 1920 × 1080", "PNG · 284 KB · jetzt"] },
+  { t: "Dateien", p: "Aus dem Dateimanager kopiert: Name(n), Knopf „Ordner zeigen“.",
+    hd: ["\uf07c", "2 Dateien", "1 min"], body: `report-q4.pdf\nscreens/IMG_2041.jpg`, files: true,
+    acts: [["\uf07c", "Ordner"]], line: ["report-q4.pdf + 1", "2 Dateien · 1 min"] },
+  { t: "Farbe", p: "Ein Farbcode: Farbfeld davor.",
+    hd: ["\uf1fc", "Farbe", "jetzt"], body: `<span class="sw" style="background:#e68e0d"></span>#e68e0d`, mono: true, html: true,
+    acts: [["\uf040", "Bearbeiten"]], line: ["#e68e0d", "Farbe · jetzt"] },
+  { t: "Passwort-Manager", p: "Immer maskiert, kein Bearbeiten, kein Knopf außer Leeren.",
+    hd: ["\uf023", "Passwort-Manager", "jetzt"], body: `••••••••••••`, masked: true,
+    acts: [], line: ["••••••••••••", "Passwort-Manager · jetzt"] },
+  { t: "Während Aufnahme / Freigabe", p: "Nur Art und Länge, bis die Aufnahme endet.",
+    hd: ["\uf03d", "Text · 6 Zeilen", "jetzt"], body: `Verborgen während der Aufnahme · 412 Zeichen`, muted: true,
+    acts: [["\uf040", "Bearbeiten"]], line: ["Verborgen (Aufnahme)", "Text · 412 Zeichen"] },
+];
+let V = "A", H = 0;
+function card(s) {
+  const acts = s.acts.map(a => `<span><i>${a[0]}</i>${a[1]}</span>`).join("");
+  let inner;
+  if (s.img) inner = `<div class="img"><div class="th"></div><div class="m">1920 × 1080<small>PNG · 284 KB</small></div></div>`;
+  else {
+    let b = s.html ? s.body : s.body.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/\n/g, "<br>");
+    inner = `<div class="body ${s.mono ? "mono" : ""} ${s.link ? "link" : ""} ${s.muted ? "muted" : ""}">${b}</div>`;
+  }
+  return `<div class="clip ${H ? "hover" : ""} ${s.masked ? "masked" : ""}">
+    <div class="hd"><i>${s.hd[0]}</i>${s.hd[1]}<span class="age">${s.hd[2]}</span></div>${inner}
+    <div class="acts">${acts}</div></div>`;
+}
+function line(s) {
+  const ic = s.hd[0];
+  return `<div class="line" style="${H ? "background:var(--s3)" : ""}"><i>${ic}</i><div class="tx"><div class="t1" style="${s.link ? "color:var(--accent)" : ""}">${s.line[0]}</div><div class="t2">${s.line[1]}</div></div>${H && s.acts.length ? `<span style="font:10.5px var(--ui);border:1px solid var(--line2);border-radius:6px;padding:2px 6px">${s.acts[0][1] || "×"}</span>` : ""}</div>`;
+}
+function render() {
+  document.getElementById("grid").innerHTML = states.map(s => `
+    <div class="cell"><h3>${s.t}</h3><p>${s.p}</p>
+      <div class="col">
+        <div class="ent"><div class="tile" style="--c:#7fb069">&#xf120;</div><div><div class="n">kitty</div><div class="s">~/projects/luneo</div></div></div>
+        <div class="gap"></div>
+        <div class="sep"></div>
+        ${V === "A" ? card(s) : line(s)}
+        <div class="music"><div class="art"></div><div><div class="t">Midnight City</div><div class="a">M83</div></div><div class="b">&#xf04a; &#xf04c; &#xf04e;</div></div>
+        <div class="chips"><span class="chip"><i>&#xf028;</i>60 %</span><span class="chip"><i>&#xf1eb;</i>Wi-Fi</span><span class="chip"><i>&#xf011;</i>Power</span></div>
+      </div></div>`).join("");
+}
+document.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { V = b.dataset.v; document.querySelectorAll("[data-v]").forEach(x => x.classList.toggle("on", x === b)); render(); });
+document.querySelectorAll("[data-h]").forEach(b => b.onclick = () => { H = +b.dataset.h; document.querySelectorAll("[data-h]").forEach(x => x.classList.toggle("on", x === b)); render(); });
+render();
+</script>
+</body>
+</html>
