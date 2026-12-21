@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Browser-Popup für Strg+L / Strg+T</title>
+<style>
+body {
+  --ui: "Adwaita Sans", sans-serif; --mono: "JetBrainsMono Nerd Font", monospace;
+  --bg: #000; --s1: #080808; --s2: #0e0e0e; --s3: #151515; --hi: #1d1d1d; --line: #262626; --line2: #3a3a3a;
+  --text: #e4ded2; --muted: #8a8477; --faint: #55514a; --accent: #e68e0d; --on-accent: #000;
+  --warn: #e0a030; --bad: #d35f5f; --ok: #7fb069;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #1a1c20; color: #ddd; font: 13px var(--ui); }
+header.ctl { position: sticky; top: 0; z-index: 50; display: flex; gap: 6px; align-items: center; padding: 8px 16px; background: #111; border-bottom: 1px solid #333; flex-wrap: wrap; }
+header.ctl button { background: #222; color: #ccc; border: 1px solid #444; border-radius: 4px; padding: 4px 10px; font: inherit; cursor: pointer; }
+header.ctl button.on { background: var(--accent); color: #000; border-color: var(--accent); }
+header.ctl .lbl { color: #888; margin-left: 12px; }
+.intro { padding: 14px 18px 0; max-width: 1300px; color: #aaa; line-height: 1.55; }
+.intro b { color: #eee; }
+.wrap { padding: 16px 18px 40px; }
+.note { margin: 0 0 10px; color: #bbb; max-width: 1300px; line-height: 1.55; }
+.note b { color: #eee; }
+.vp { position: relative; overflow: hidden; border: 1px solid #333; border-radius: 4px; }
+.screen { position: absolute; left: 0; top: 0; transform-origin: 0 0; background: var(--bg); color: var(--text); overflow: hidden; }
+
+/* app area */
+.app { position: absolute; overflow: hidden; border-radius: 10px; }
+.app.focus { box-shadow: 0 0 0 1px var(--accent); }
+.app.flat { border-radius: 0; }
+.divider { position: absolute; width: 8px; display: flex; align-items: center; justify-content: center; }
+.divider::after { content: ""; width: 3px; height: 44px; border-radius: 2px; background: var(--line2); }
+
+/* fake apps */
+.term { background: #0b0b0b; font: 13px/1.5 var(--mono); color: #cfc8ba; padding: 14px 16px; }
+.term .p { color: var(--accent); } .term .g { color: #7fb069; } .term .d { color: #6d685f; }
+.mail { background: #f6f8fc; color: #202124; font: 14px "Adwaita Sans", sans-serif; }
+.mail .top { height: 56px; display: flex; align-items: center; padding: 0 20px; gap: 16px; border-bottom: 1px solid #e3e6eb; }
+.mail .sbox { flex: 0 1 620px; height: 40px; border-radius: 20px; background: #e9eef6; display: flex; align-items: center; padding: 0 16px; color: #5f6368; }
+.mail .row { display: grid; grid-template-columns: 200px 1fr 70px; gap: 14px; padding: 11px 20px; border-bottom: 1px solid #eceff3; background: #fff; }
+.mail .row.u { font-weight: 700; } .mail .row span:last-child { text-align: right; color: #5f6368; font-size: 12px; }
+.sheet { background: #fff; color: #222; font: 12px sans-serif; }
+.sheet .bar { height: 44px; border-bottom: 1px solid #ddd; display: flex; align-items: center; padding: 0 14px; color: #555; gap: 14px; }
+.sheet table { border-collapse: collapse; width: 100%; }
+.sheet td { border: 1px solid #e2e2e2; padding: 4px 6px; white-space: nowrap; overflow: hidden; max-width: 340px; }
+.sheet tr:first-child td { background: #f3f3f3; font-weight: 600; }
+
+/* glyph tiles: one style for web and local apps */
+.tile { width: 30px; height: 30px; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex: none; font: 16px var(--mono); background: color-mix(in srgb, var(--c) 16%, #000); color: var(--c); }
+.tile.sm { width: 24px; height: 24px; border-radius: 7px; font-size: 13px; }
+.tile.mono { font: 700 14px var(--ui); }
+.tile.sm.mono { font-size: 12px; }
+
+/* frame pieces */
+.fr { position: absolute; color: var(--text); }
+.srch { display: flex; align-items: center; gap: 8px; height: 34px; border-radius: 9px; background: var(--s3); border: 1px solid var(--line); padding: 0 10px; color: var(--muted); font-size: 13px; }
+.srch .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); }
+.ent { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 8px; position: relative; }
+.ent .tx { min-width: 0; flex: 1; }
+.ent .n { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .s { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ent .no { font: 10px var(--mono); color: var(--faint); width: 10px; text-align: right; }
+.ent.vis { background: var(--s3); }
+.ent.vis::before { content: ""; position: absolute; left: -6px; top: 9px; bottom: 9px; width: 3px; border-radius: 2px; background: var(--accent); }
+.ent.vis.other::before { background: var(--line2); }
+.ent .badge { font: 10px var(--mono); color: var(--on-accent); background: var(--accent); border-radius: 8px; padding: 0 5px; }
+.ent.needs .s { color: var(--warn); }
+.clock { font: 600 22px var(--ui); color: var(--accent); letter-spacing: .5px; }
+.date { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.pill { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border: 1px solid var(--line2); border-radius: 7px; font-size: 12px; color: var(--text); white-space: nowrap; }
+.pill i { font: normal 12px var(--mono); color: var(--accent); }
+.pill.warn { border-color: var(--warn); color: var(--warn); }
+.pill.warn i { color: var(--warn); }
+.music { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.music .art { width: 30px; height: 30px; border-radius: 6px; background: radial-gradient(circle at 50% 60%, #f6a623 0 30%, #7a1f5a 31% 60%, #1a0d2a 61%); flex: none; }
+.music .t { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.music .a { font-size: 11px; color: var(--muted); }
+.music .pp { font: 14px var(--mono); color: var(--accent); margin-left: 2px; }
+.sec { font-size: 11px; color: var(--muted); margin: 12px 8px 6px; display: flex; }
+.sec .r { margin-left: auto; color: var(--faint); }
+.chipx { display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 10px 0 4px; border-radius: 9px; position: relative; max-width: 220px; }
+.chipx .n { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .s { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chipx .tx { min-width: 0; line-height: 1.2; }
+.chipx.vis { background: var(--s3); }
+.chipx.vis::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -5px; height: 3px; border-radius: 2px; background: var(--accent); }
+.chipx.vis.other::after { background: var(--line2); }
+.chipx.needs .s { color: var(--warn); }
+.sep { width: 1px; align-self: stretch; background: var(--line); margin: 6px 4px; }
+.ann { position: absolute; z-index: 30; font: 11px var(--ui); color: #000; background: #f2d36b; border-radius: 4px; padding: 2px 6px; box-shadow: 0 1px 3px rgba(0,0,0,.5); white-space: nowrap; }
+.col { position: absolute; left: 0; top: 0; bottom: 0; display: flex; flex-direction: column; padding: 10px; gap: 8px; }
+.col .apps { flex: 1; min-height: 0; overflow: hidden; }
+.col .bottom { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.dots { display: flex; gap: 6px; align-items: center; font-size: 11px; color: var(--muted); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+.dot.w { background: var(--warn); }
+.chips2 { display: grid; gap: 5px; }
+.chips2 .pill { justify-content: center; padding: 0 6px; }
+.web { font: 13px var(--ui); background: #fff; color: #202122; }
+.web .wt { padding: 18px 28px 0; font: 28px Georgia, serif; border-bottom: 1px solid #a2a9b1; margin: 0 28px; padding-left: 0; }
+.web p { margin: 12px 28px; line-height: 1.6; max-width: 760px; }
+.web .img { float: right; margin: 14px 28px; width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #ddd, #888 55%, #444); }
+.wb { display: flex; flex-direction: column; gap: 6px; padding: 8px; border-radius: 9px; background: var(--s2); border: 1px solid var(--line); }
+.wb .btns, .wsub .btns { display: flex; gap: 4px; }
+.wb .btns span, .wbar .btns span, .wsub .btns span { width: 26px; height: 24px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; font: 12px var(--mono); color: var(--muted); background: var(--s3); }
+.wb .btns span.star, .wbar .btns span.star, .wsub .btns span.star { color: var(--accent); margin-left: auto; }
+.addr { height: 26px; border-radius: 7px; background: var(--s3); border: 1px solid var(--line); display: flex; align-items: center; gap: 6px; padding: 0 8px; font-size: 12px; color: var(--text); white-space: nowrap; overflow: hidden; }
+.addr i { font: normal 11px var(--mono); color: var(--ok); }
+.addr .h { color: var(--muted); overflow: hidden; text-overflow: ellipsis; }
+.wsub { margin: 2px 0 4px 40px; display: flex; flex-direction: column; gap: 5px; }
+.wbar { position: absolute; display: flex; align-items: center; gap: 8px; padding: 0 10px; background: var(--s1); border-bottom: 1px solid var(--line); border-radius: 10px 10px 0 0; }
+.wbar .btns { display: flex; gap: 4px; }
+.wbar .addr { flex: 1; max-width: 640px; }
+.toast { position: absolute; width: 340px; background: var(--s3); border: 1px solid var(--line2); border-radius: 10px; padding: 10px 12px; font-size: 12px; color: var(--text); box-shadow: 0 6px 20px rgba(0,0,0,.6); }
+.toast b { display: block; margin-bottom: 2px; }
+/* the popup */
+.dim { position: absolute; background: rgba(0,0,0,.45); border-radius: 10px; }
+.pop { position: absolute; z-index: 20; background: var(--s2); border: 1px solid var(--line2); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.7); overflow: hidden; color: var(--text); }
+.pop.bar { border-radius: 10px 10px 12px 12px; }
+.inp { display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.inp i { font: normal 14px var(--mono); color: var(--ok); }
+.inp i.q { color: var(--muted); }
+.inp .v { flex: 1; white-space: nowrap; overflow: hidden; }
+.inp .sel { background: color-mix(in srgb, var(--accent) 35%, transparent); border-radius: 2px; }
+.inp .ph { color: var(--faint); }
+.inp .caret { display: inline-block; width: 1.5px; height: 18px; background: var(--accent); vertical-align: -3px; margin-left: 1px; }
+.inp .mode { font: 11px var(--mono); color: var(--faint); border: 1px solid var(--line2); border-radius: 5px; padding: 1px 6px; }
+.grp { font-size: 11px; color: var(--muted); padding: 8px 14px 3px; }
+.row { display: flex; align-items: center; gap: 10px; padding: 6px 14px; font-size: 13px; }
+.row .tile { width: 24px; height: 24px; border-radius: 7px; font-size: 12px; }
+.row .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.row .u { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
+.row .k { margin-left: auto; font: 11px var(--mono); color: var(--faint); white-space: nowrap; }
+.row.on { background: var(--s3); box-shadow: inset 3px 0 0 var(--accent); }
+.row.on .k { color: var(--accent); }
+.foot { display: flex; gap: 14px; padding: 7px 14px; border-top: 1px solid var(--line); font: 11px var(--ui); color: var(--faint); }
+.foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+.addr.edit { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+</style>
+</head>
+<body>
+<header class="ctl">
+  <span class="lbl">Variante</span>
+  <button data-v="A">A · über der Seite</button>
+  <button data-v="B">B · am Adressfeld</button>
+  <button data-v="C">C · oben im Tab</button>
+  <span class="lbl">Taste</span>
+  <button data-k="L">Strg+L Adresse</button>
+  <button data-k="T">Strg+T neuer Tab</button>
+  <span class="lbl">Eingabe</span>
+  <button data-t="0">frisch geöffnet</button>
+  <button data-t="1">„mond ph“ getippt</button>
+  <span class="lbl">Monitor</span>
+  <button data-m="laptop">Laptop 1280×800</button>
+  <button data-m="wide">Ultrawide 3440×1440</button>
+</header>
+<div class="intro">
+  <b>Heute</b> öffnen Strg+L und Strg+T luneos große Suche (die Startseite übernimmt die Karte, die Seite ist weg).
+  <b>Neu:</b> ein eigenes kleines Popup nur für Adressen; die Seite bleibt sichtbar, der Rest von luneo auch.
+  Inhalt in allen Varianten gleich: Eingabe, darunter Treffer aus offenen Tabs, Lesezeichen, Verlauf und „Im Web suchen“.
+  <b>Strg+L</b>: aktuelle Adresse markiert, Enter öffnet <i>hier</i>, Strg+Enter als neue App.
+  <b>Strg+T</b>: leer, Enter öffnet als <i>neue App</i>, ein offener Tab wird angesprungen statt doppelt geöffnet.
+  Esc oder Klick daneben schließt. Offen ist, <b>wo</b> es erscheint: A, B oder C.
+</div>
+<div class="wrap"><p class="note" id="note"></p><div class="vp" id="vp"><div class="screen" id="scr"></div></div></div>
+<script>
+const APPS = [
+  { n: "Moon – Wikipedia", s: "Chrome · en.wikipedia.org", g: "\uf266", c: "#d0d0d0" },
+  { n: "luneo", s: "kitty · claude", g: "\uf120", c: "#e68e0d" },
+  { n: "Gmail", s: "Posteingang (3)", g: "\uf0e0", c: "#ea4335", badge: 3 },
+  { n: "Backlog", s: "Google Sheets", g: "\uf0ce", c: "#34a853" },
+  { n: "spark-gateway", s: "kitty · nvim", g: "\uf121", c: "#8ab4f8" },
+  { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
+];
+const Q = new URLSearchParams(location.search);
+let V = Q.get("v") || "A", K = Q.get("k") || "L", T = +(Q.get("t") || 0), M = Q.get("m") || "laptop";
+const NOTES = {
+  A: "<b>A · über der Seite:</b> Popup oben mittig über dem Browser-Tab (wie ein kleiner Spotlight), die Seite dahinter leicht abgedunkelt. Im Dual View über der fokussierten Hälfte.",
+  B: "<b>B · am Adressfeld:</b> Das Adressfeld in der Spalte wird zur Eingabe und klappt nach rechts über die Seite auf (wie eine Adressleiste mit Vorschlägen). Das Auge bleibt dort, wo die Adresse ohnehin steht.",
+  C: "<b>C · oben im Tab:</b> Eine Eingabe über die volle Breite oben im Tab, Vorschläge darunter; fühlt sich an wie Chromes eigene Adressleiste, nur solange man tippt.",
+};
+const tile = (a, cls = "") => `<div class="tile ${cls}" style="--c:${a.c}">${a.g}</div>`;
+const W_ = { g: "\uf266", c: "#d0d0d0" }, YT = { g: "\uf167", c: "#ff4e45" }, NASA = { g: "\uf135", c: "#5aa0ff" }, TAD = { g: "\uf186", c: "#e0b84f" }, GQ = { g: "\uf002", c: "#8a8477" };
+function rows() {
+  const r = [];
+  const row = (ic, t, u, k, on) => `<div class="row${on ? " on" : ""}">${tile(ic)}<span class="t">${t}</span><span class="u">${u}</span><span class="k">${k}</span></div>`;
+  const newK = K === "L" ? "hier öffnen" : "neue App";
+  if (!T) {
+    if (K === "L") {
+      r.push(`<div class="grp">Diese Seite</div>`);
+      r.push(row(W_, "Moon – Wikipedia", "en.wikipedia.org/wiki/Moon", "neu laden ↵", true));
+      r.push(`<div class="grp">Zuletzt besucht</div>`);
+      r.push(row(TAD, "Mondphasen Dezember 2026", "timeanddate.de/mond/phasen", ""));
+      r.push(row(NASA, "Moon: NASA Science", "science.nasa.gov/moon", ""));
+      r.push(row(YT, "Synthwave Mix – YouTube", "youtube.com/watch?v=…", "offen · springen"));
+    } else {
+      r.push(`<div class="grp">Offene Tabs</div>`);
+      r.push(row(APPS[0], "Moon – Wikipedia", "en.wikipedia.org", "springen", true));
+      r.push(row(APPS[2], "Gmail", "mail.google.com", "springen"));
+      r.push(row(APPS[3], "Backlog", "docs.google.com", "springen"));
+      r.push(`<div class="grp">Lesezeichen</div>`);
+      r.push(row({ g: "\uf09b", c: "#ddd" }, "tangowerk/luneo", "github.com", ""));
+      r.push(row(NASA, "Moon: NASA Science", "science.nasa.gov/moon", ""));
+    }
+  } else {
+    r.push(row(GQ, "mond ph", "Im Web suchen", newK + " ↵", true));
+    r.push(`<div class="grp">Lesezeichen</div>`);
+    r.push(row(TAD, "<b>Mond</b><b>ph</b>asen Dezember 2026", "timeanddate.de/<b>mond</b>/<b>ph</b>asen", ""));
+    r.push(`<div class="grp">Verlauf</div>`);
+    r.push(row(W_, "<b>Mond</b>phase – Wikipedia", "de.wikipedia.org/wiki/<b>Mond</b><b>ph</b>ase", ""));
+    r.push(row(NASA, "<b>Moon</b> <b>Ph</b>ases – NASA", "science.nasa.gov/moon/phases", ""));
+  }
+  return r.join("");
+}
+function input() {
+  if (T) return `<i class="q">\uf002</i><span class="v">mond ph<span class="caret"></span></span>`;
+  if (K === "L") return `<i>\uf023</i><span class="v"><span class="sel">https://en.wikipedia.org/wiki/Moon</span><span class="caret"></span></span>`;
+  return `<i class="q">\uf002</i><span class="v"><span class="caret"></span><span class="ph">Adresse oder Suche</span></span>`;
+}
+function foot() {
+  return K === "L"
+    ? `<div class="foot"><span><kbd>↵</kbd>hier öffnen</span><span><kbd>Strg ↵</kbd>als neue App</span><span><kbd>Esc</kbd>schließen</span></div>`
+    : `<div class="foot"><span><kbd>↵</kbd>als neue App</span><span><kbd>Strg ↵</kbd>hier öffnen</span><span><kbd>Esc</kbd>schließen</span></div>`;
+}
+const pop = (style, cls = "") => `<div class="pop ${cls}" style="${style}"><div class="inp">${input()}${K === "T" ? `<span class="mode">neuer Tab</span>` : ""}</div>${rows()}${foot()}</div>`;
+const btns = () => `<div class="btns"><span>\uf060</span><span>\uf061</span><span>\uf021</span><span class="star">\uf005</span></div>`;
+function column(narrow) {
+  const lw = narrow ? 170 : 244;
+  const rws = APPS.map((a, i) => `<div class="ent ${i === 0 ? "vis" : ""}">${tile(a)}<div class="tx"><div class="n">${a.n}</div>${narrow ? "" : `<div class="s">${a.s}</div>`}</div>${a.badge ? `<span class="badge">${a.badge}</span>` : ""}</div>`).join("");
+  const edit = V === "B";
+  const addr = `<div class="addr${edit ? " edit" : ""}"><i>\uf023</i><span class="h">${narrow ? "wikipedia.org/wiki/Moon" : "en.wikipedia.org/wiki/Moon"}</span></div>`;
+  const chips = narrow
+    ? `<div class="chips2" style="grid-template-columns:1fr 1fr"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf240</i>72 %</span></div>`
+    : `<div class="pills"><span class="pill"><i>\uf028</i>35 %</span><span class="pill"><i>\uf6ff</i>Ethernet</span><span class="pill"><i>\uf240</i>72 %</span><span class="pill"><i>\uf0f3</i>3</span></div>`;
+  return { lw, html: `<div class="col" style="width:${lw}px">
+    <div style="display:flex;align-items:center;gap:10px;padding:2px 4px"><div class="clock">17:42</div><div class="date">${narrow ? "Mo<br>21. Dez." : "Montag<br>21. Dezember"}</div></div>
+    <div class="dots" style="padding:0 4px"><span class="dot"></span>${narrow ? "1 Agent" : "Agenten: 1 arbeitet"}</div>
+    <div class="srch"><span style="font-family:var(--mono)">\uf002</span>Suche<span class="k">${narrow ? "" : "Super"}</span></div>
+    <div class="wb" id="wb">${btns()}${addr}</div>
+    <div class="sec">Apps<span class="r">${APPS.length}</span></div>
+    <div class="apps">${rws}</div>
+    <div class="bottom">${chips}</div>
+  </div>` };
+}
+const webPage = () => `<div class="wt">Moon</div><div class="img"></div>
+  <p>The <b>Moon</b> is Earth's only natural satellite. It orbits around Earth at an average distance of 384,399 km, about 30 times Earth's diameter. Tidal forces have synchronized its orbit with its rotation, so that it always faces Earth with the same side.</p>
+  <p>Its phases, from new moon over the first quarter to full moon and back, follow a cycle of about 29.5 days. The lunar surface is covered in regolith and marked by impact craters, maria of solidified lava and highlands.</p>
+  <p>It was first reached by a spacecraft in 1959; humans landed on it six times between 1969 and 1972.</p>`;
+function render() {
+  const [W, H] = M === "laptop" ? [1280, 800] : [3440, 1440];
+  const narrow = W < 1600, g = 5;
+  const c = column(narrow);
+  const x0 = c.lw + g, y0 = g, aw = W - x0 - g, ah = H - 2 * g;
+  let w = aw, x = x0;
+  if (!narrow) { w = Math.min(aw, Math.round(ah * 1.6)); x = x0 + Math.round((aw - w) / 2); }
+  let html = c.html + `<div class="app web focus" style="left:${x}px;top:${y0}px;width:${w}px;height:${ah}px">${webPage()}</div>`;
+  if (V === "A") {
+    const pw = Math.min(640, w - 80);
+    html += `<div class="dim" style="left:${x}px;top:${y0}px;width:${w}px;height:${ah}px"></div>`;
+    html += pop(`left:${x + Math.round((w - pw) / 2)}px;top:${y0 + Math.round(ah * 0.12)}px;width:${pw}px`);
+  } else if (V === "B") {
+    // anchored at the column's address field, opening over the page
+    html += pop(`left:${10}px;top:0px;width:${Math.min(620, w + c.lw - 60)}px`, "anch");
+  } else {
+    html += `<div class="dim" style="left:${x}px;top:${y0}px;width:${w}px;height:${ah}px"></div>`;
+    html += pop(`left:${x}px;top:${y0}px;width:${w}px`, "bar");
+  }
+  const scr = document.getElementById("scr");
+  scr.style.width = W + "px"; scr.style.height = H + "px";
+  scr.innerHTML = html;
+  const an = scr.querySelector(".pop.anch"), ad = scr.querySelector("#wb .addr");
+  if (an && ad) an.style.top = ad.offsetTop - 10 + "px";
+  const vp = document.getElementById("vp");
+  const avail = Math.min(document.querySelector(".wrap").clientWidth - 40, 1500);
+  const s = Math.min(1, avail / W);
+  scr.style.transform = `scale(${s})`;
+  vp.style.width = W * s + "px"; vp.style.height = H * s + "px";
+  document.getElementById("note").innerHTML = NOTES[V] + (M === "wide" ? " (Ultrawide verkleinert dargestellt.)" : "");
+}
+const ST = () => ({ v: V, k: K, t: String(T), m: M });
+function marks() { document.querySelectorAll("header button").forEach(b => { const k = Object.keys(b.dataset)[0]; b.classList.toggle("on", ST()[k] === b.dataset[k]); }); }
+document.querySelectorAll("header button").forEach(b => b.onclick = () => {
+  const k = Object.keys(b.dataset)[0], v = b.dataset[k];
+  if (k === "v") V = v; else if (k === "k") K = v; else if (k === "t") T = +v; else M = v;
+  marks(); render();
+});
+addEventListener("resize", render);
+marks(); render();
+</script>
+</body>
+</html>
