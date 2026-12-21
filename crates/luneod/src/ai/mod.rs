@@ -122,6 +122,8 @@ pub struct Turn {
     /// Time to the first text or tool call, and to the end (footer).
     pub first: Option<std::time::Duration>,
     pub took: Option<std::time::Duration>,
+    /// Who answered: "provider · model" (B-208: the chat shows it when it changes).
+    pub by: String,
 }
 
 impl Turn {
@@ -400,6 +402,11 @@ confirmation is enough. Questions about the desktop are answered from the deskto
 Settings for config_set (dotted keys):\n{}",
         settings_doc()
     )
+}
+
+/// "spark · qwen4-35b" (the provider alone when it names no model).
+pub fn answered_by(provider: &str, model: &str) -> String {
+    if model.is_empty() { provider.to_string() } else { format!("{provider} · {model}") }
 }
 
 /// Local time as "2026-12-02 14:03 Wed".
@@ -1003,7 +1010,12 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     let image = app.core.ai.attachment.take();
     let context = app.core.ai.context.take().unwrap_or_default();
     let s = app.core.ai.session.as_mut().expect("just set");
-    let mut msg = format!("Desktop state:\n{snap}\nRequest: {text}");
+    let by = answered_by(&s.provider, &s.model);
+    // The model doesn't know itself: it read "Opus 5.5" off a Claude Code window once (B-208).
+    let mut msg = format!(
+        "You answer as luneo's AI provider {by}. Models named on screen (agent windows, terminals) are other \
+programs, not you.\nDesktop state:\n{snap}\nRequest: {text}"
+    );
     if !context.text.is_empty() {
         msg.push_str(&format!("\n\n{}", context.text));
     }
@@ -1017,7 +1029,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
     } else {
         text.to_string()
     };
-    s.turns.push(Turn { ask, started: Some(std::time::Instant::now()), ..Turn::default() });
+    s.turns.push(Turn { ask, started: Some(std::time::Instant::now()), by, ..Turn::default() });
     s.round = 0;
     let id = s.id;
     let png = match image {
@@ -1830,7 +1842,7 @@ pub fn state(app: &App) -> Json {
             "queued": s.queue.len(),
             "agent": s.agent,
             "claude_session": s.claude,
-            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error, "done": t.done, "timing": t.timing() })).collect::<Vec<_>>(),
+            "turns": s.turns.iter().map(|t| json!({ "ask": t.ask, "answer": t.answer, "steps": t.steps.iter().map(Step::json).collect::<Vec<_>>(), "error": t.error, "done": t.done, "timing": t.timing(), "by": t.by })).collect::<Vec<_>>(),
             "dry_run": s.dry_run,
         }),
     };

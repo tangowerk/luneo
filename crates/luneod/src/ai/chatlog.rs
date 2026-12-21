@@ -32,6 +32,9 @@ pub struct StoredTurn {
     /// Unix seconds.
     #[serde(default)]
     pub at: u64,
+    /// Who answered ("provider · model"; empty in chats from before 2026-12-21).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub by: String,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug)]
@@ -182,6 +185,7 @@ pub fn turns_of(s: &Session, old: &[StoredTurn]) -> Vec<StoredTurn> {
             steps: t.steps.iter().map(|x| StoredStep { effect: x.effect.clone(), ok: x.ok, irreversible: x.irreversible }).collect(),
             error: t.error.clone(),
             at: old.get(i).map_or_else(crate::items::unix_now, |o| o.at),
+            by: t.by.clone(),
         })
         .collect()
 }
@@ -196,6 +200,7 @@ pub fn display_turns(chat: &Chat) -> Vec<Turn> {
             steps: t.steps.iter().map(|x| Step { effect: x.effect.clone(), ok: x.ok, irreversible: x.irreversible, output: None }).collect(),
             error: t.error.clone(),
             done: true,
+            by: t.by.clone(),
             ..Turn::default()
         })
         .collect()

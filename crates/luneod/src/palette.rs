@@ -4666,6 +4666,10 @@ fn paint_ai(c: &mut Canvas, t: &Theme, p: &Palette, v: &AiView, x: f32, y: f32, 
         if !turn.done && answer.is_empty() && turn.steps.is_empty() {
             push(&mut lines, ("…".into(), af, t.faint, 16.0, None), None);
         }
+        // Who answered, on the first answer shown and when it changes (B-208).
+        if !turn.by.is_empty() && (i == 0 || v.turns[i - 1].by != turn.by) {
+            push(&mut lines, (fit(c, &turn.by, kf, tw - 16.0), kf, t.faint, 16.0, None), None);
+        }
     }
     *p.ai_text.borrow_mut() = lines.iter().map(|l| (l.0.clone(), l.4)).collect();
     let pick = p.ai_pick.map(|(a, b)| (a.min(b), a.max(b)));
