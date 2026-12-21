@@ -76,7 +76,7 @@ pub struct Bound {
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199;
 /// v31 live views, PiP; v32 window live views, PiP step 2; v33 live views in luneod's windows, PiP step 3).
-pub const VERSION: u32 = 33;
+pub const VERSION: u32 = 34;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global

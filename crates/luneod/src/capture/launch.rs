@@ -522,9 +522,13 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
     // A luneo-wm test monitor takes windows of claimed processes only: the script waits for a
     // line on stdin, sent once luneod claimed its pid (testwm::exec).
     let on_wm_test = super::testmon::is_test(&ws);
-    // X windows can't go to a test monitor (luneo-wm places Wayland surfaces of claimed processes):
-    // without DISPLAY an X-only program fails instead of opening on the person's screen (Take 9 #56).
-    let mut sh = String::from(if on_wm_test { "read -r _go || exit 1\nunset DISPLAY\n" } else { "" });
+    // X programs there get the test monitor's own X display (luneo-wm v34, B-211 step 4); without
+    // one no DISPLAY: an X-only program fails instead of opening on the person's screen (Take 9 #56).
+    let x = on_wm_test.then(|| match super::testwm::display(app, &ws) {
+        Some(d) => format!("export DISPLAY={}\n", sh_quote(&d)),
+        None => "unset DISPLAY\n".to_string(),
+    });
+    let mut sh = x.map(|x| String::from("read -r _go || exit 1\n") + &x).unwrap_or_default();
     sh += &(String::from("echo $$ > ") + &sh_quote(&pidf.to_string_lossy()) + "\n");
     if let Some(d) = &cwd {
         sh += &format!("cd {} || exit 127\n", sh_quote(&d.to_string_lossy()));
@@ -532,6 +536,10 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
     for (k, v) in &a.env {
         if k.is_empty() || !k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             return reply(app, Err(format!("env: bad name {k:?}")));
+        }
+        // The person's displays stay out of reach of a test monitor's programs.
+        if on_wm_test && matches!(k.as_str(), "DISPLAY" | "WAYLAND_DISPLAY" | "WAYLAND_SOCKET") {
+            return reply(app, Err(format!("env: {k} is set by luneo on a test monitor")));
         }
         sh += &format!("export {k}={}\n", sh_quote(v));
     }

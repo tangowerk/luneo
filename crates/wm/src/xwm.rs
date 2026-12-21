@@ -46,7 +46,7 @@ use crate::state::Wm;
 
 /// What the focus thread should do: focus an X window (its id, its WM_HINTS input flag) or
 /// nothing.
-enum Focus {
+pub enum Focus {
     Window(u32, bool),
     None,
 }
@@ -350,7 +350,7 @@ pub fn focus_changed(wm: &mut Wm, focused: Option<&WlSurface>) {
     }
 }
 
-fn focus_thread(display: &str, rx: mpsc::Receiver<Focus>) {
+pub fn focus_thread(display: &str, rx: mpsc::Receiver<Focus>) {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, InputFocus};
     let Ok((conn, _)) = x11rb::rust_connection::RustConnection::connect(Some(display)) else {
@@ -449,7 +449,7 @@ fn forget(wm: &mut Wm, x: &X11Surface) {
     if wm.wins.iter().all(|w| w.window.x11_surface().is_none()) {
         wm.xw.focus = None;
         wm.xw.focused_x = None;
-        crate::xwayland::idle(wm, true);
+        crate::xwayland::idle(wm, &None, true);
     }
 }
 
@@ -488,11 +488,12 @@ fn x_focused(wm: &Wm) -> bool {
 
 impl XwmHandler for Wm {
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
-        let x = &mut self.xwayland;
-        match x.xwm.as_mut().filter(|w| w.id() == xwm) {
-            Some(w) => w,
-            None => x.retired.iter_mut().find(|w| w.id() == xwm).expect("X window manager"),
-        }
+        self.xshell_cur = Some(xwm);
+        std::iter::once(&mut self.xwayland)
+            .chain(self.xtests.iter_mut())
+            .flat_map(|x| x.xwm.iter_mut().chain(x.retired.iter_mut()))
+            .find(|w| w.id() == xwm)
+            .expect("X window manager")
     }
 
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
@@ -501,6 +502,9 @@ impl XwmHandler for Wm {
 
     /// A window wants to be shown: it becomes a window of ours, placed at its first buffer.
     fn map_window_request(&mut self, xwm: XwmId, window: X11Surface) {
+        if let Some(name) = crate::xwayland::vout_of(self, xwm) {
+            return crate::xtest::map(self, &name, window);
+        }
         if !live(self, xwm) {
             return;
         }
@@ -519,10 +523,13 @@ impl XwmHandler for Wm {
             .and_then(|c| c.get_credentials(&self.dh).ok())
             .map_or(0, |c| c.pid);
         self.add_window(Window::new_x11_window(window), pid, client_pid);
-        crate::xwayland::idle(self, false);
+        crate::xwayland::idle(self, &None, false);
     }
 
     fn mapped_override_redirect_window(&mut self, xwm: XwmId, window: X11Surface) {
+        if let Some(name) = crate::xwayland::vout_of(self, xwm) {
+            return crate::xtest::map_or(self, &name, window);
+        }
         if !live(self, xwm) {
             return;
         }
@@ -533,14 +540,20 @@ impl XwmHandler for Wm {
         place_or(self, &window);
     }
 
-    fn unmapped_window(&mut self, _xwm: XwmId, window: X11Surface) {
+    fn unmapped_window(&mut self, xwm: XwmId, window: X11Surface) {
+        if let Some(name) = crate::xwayland::vout_of(self, xwm) {
+            return crate::xtest::forget(self, &name, &window, false);
+        }
         forget(self, &window);
         if !window.is_override_redirect() {
             let _ = window.set_mapped(false);
         }
     }
 
-    fn destroyed_window(&mut self, _xwm: XwmId, window: X11Surface) {
+    fn destroyed_window(&mut self, xwm: XwmId, window: X11Surface) {
+        if let Some(name) = crate::xwayland::vout_of(self, xwm) {
+            return crate::xtest::forget(self, &name, &window, true);
+        }
         forget(self, &window);
     }
 
@@ -557,6 +570,9 @@ impl XwmHandler for Wm {
         h: Option<u32>,
         _reorder: Option<Reorder>,
     ) {
+        if crate::xwayland::vout_of(self, xwm).is_some() {
+            return crate::xtest::configure_request(self, &window, x, y, w, h);
+        }
         if !live(self, xwm) {
             return;
         }
@@ -600,10 +616,13 @@ impl XwmHandler for Wm {
     }
 
     fn property_notify(&mut self, xwm: XwmId, window: X11Surface, property: WmWindowProperty) {
-        if !live(self, xwm) {
+        if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
             return;
         }
-        if !matches!(property, WmWindowProperty::Title | WmWindowProperty::Class) {
+        if crate::xwayland::vout_of(self, xwm).is_some() {
+            return crate::vout::renamed(self, &window);
+        }
+        if !live(self, xwm) {
             return;
         }
         let Some(id) = win_of(self, &window) else { return };
@@ -623,12 +642,18 @@ impl XwmHandler for Wm {
     }
 
     fn fullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if crate::vout::x_fullscreen(self, &window, true) {
+            return;
+        }
         if let Some(id) = win_of(self, &window) {
             self.set_fullscreen(id, 1);
         }
     }
 
     fn unfullscreen_request(&mut self, _xwm: XwmId, window: X11Surface) {
+        if crate::vout::x_fullscreen(self, &window, false) {
+            return;
+        }
         if let Some(id) = win_of(self, &window) {
             self.set_fullscreen(id, 0);
         }
@@ -723,23 +748,57 @@ impl XwmHandler for Wm {
 
     fn disconnected(&mut self, xwm: XwmId) {
         // A retired manager's end (luneo-wm ended its server, xwayland.rs): it goes now.
-        if !live(self, xwm) {
-            self.xwayland.retired.retain(|w| w.id() != xwm);
+        if !live(self, xwm) && crate::xwayland::vout_of(self, xwm).is_none() {
+            for x in std::iter::once(&mut self.xwayland).chain(self.xtests.iter_mut()) {
+                x.retired.retain(|w| w.id() != xwm);
+            }
             return;
         }
         eprintln!("luneo-wm: X window manager lost its connection");
-        crate::xwayland::exited(self);
+        let key = crate::xwayland::vout_of(self, xwm);
+        crate::xwayland::exited(self, &key);
     }
 }
 
 impl XWaylandShellHandler for Wm {
+    /// The shell state of the X server whose window manager Smithay asked for last (it does so
+    /// before each serial lookup or insert). Smithay's state matches X windows to wl_surfaces by
+    /// serial alone and never forgets an entry, while each Xwayland counts serials from 1: with one
+    /// map for all, a virtual output's X window could take a surface of the person's X server (or
+    /// a dead one of an earlier run). Each run has a map of its own.
     fn xwayland_shell_state(&mut self) -> &mut XWaylandShellState {
-        &mut self.xwayland_shell_state
+        let owns = |x: &crate::xwayland::Xwayland, id: XwmId| {
+            x.xwm.iter().chain(x.retired.iter()).any(|w| w.id() == id)
+        };
+        let which = self.xshell_cur.and_then(|id| {
+            if owns(&self.xwayland, id) && self.xwayland.shell.is_some() {
+                return Some(None);
+            }
+            self.xtests.iter().position(|x| owns(x, id) && x.shell.is_some()).map(Some)
+        });
+        match which {
+            Some(None) => self.xwayland.shell.as_mut().expect("checked"),
+            Some(Some(i)) => self.xtests[i].shell.as_mut().expect("checked"),
+            None => &mut self.xwayland_shell_state,
+        }
     }
 
     /// The X window has its wl_surface: placed when it has a picture already (else at its next
     /// commit, as Wayland windows).
-    fn surface_associated(&mut self, _xwm: XwmId, surface: WlSurface, window: X11Surface) {
+    fn surface_associated(&mut self, xwm: XwmId, surface: WlSurface, window: X11Surface) {
+        if xdebug() {
+            eprintln!("luneo-wm: X window {} has its surface (ours: {:?})", window.window_id(), win_of(self, &window));
+        }
+        // A virtual output's X window goes there now, buffer or not: it gets frame callbacks only
+        // there (waiting for a commit could wait for ever).
+        if crate::xwayland::vout_of(self, xwm).is_some() {
+            if let Some(w) = win_of(self, &window).and_then(|id| self.win(id)).map(|w| w.window.clone()) {
+                crate::vout::claim(self, &w);
+            } else if window.is_override_redirect() {
+                crate::vout::kick(self);
+            }
+            return;
+        }
         let Some(id) = win_of(self, &window) else {
             if window.is_override_redirect() {
                 self.schedule_redraw();

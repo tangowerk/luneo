@@ -97,6 +97,7 @@ pub fn remove_output(app: &mut App, name: &str) {
     super::testseat::forget(app, name);
     // Claims still waiting for luneo-wm's answer fail: their programs never start.
     let st = &mut app.cap.testmon.wm;
+    st.displays.retain(|(n, _)| n != name);
     let (gone, rest): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut st.pending).into_iter().partition(|p| p.name == name);
     st.pending = rest.into();
     for p in gone {
@@ -114,6 +115,20 @@ pub struct State {
     /// claim_process requests waiting for their claim_done (v12), oldest first.
     pending: std::collections::VecDeque<Pending>,
     next: u64,
+    /// The test monitors' own X displays (luneo-wm test_display, v34): output, display.
+    displays: Vec<(String, String)>,
+}
+
+/// luneo-wm gave test monitor `name` the X display `display`.
+pub fn x_display(app: &mut App, name: &str, display: &str) {
+    let d = &mut app.cap.testmon.wm.displays;
+    d.retain(|(n, _)| n != name);
+    d.push((name.to_string(), display.to_string()));
+}
+
+/// The X display of test monitor `name`, if it has one.
+pub fn display(app: &App, name: &str) -> Option<String> {
+    app.cap.testmon.wm.displays.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
 }
 
 struct Pending {

@@ -90,8 +90,15 @@ pub fn seat_name_for(id: u64) -> String {
     format!("{PREFIX}{id}")
 }
 
+/// A virtual output's Xwayland (xwayland.rs): it sees only that output's test seat.
+pub struct XSeat(pub u64);
+
 /// Whether `client` sees the seat global `data` (state.rs's GlobalDispatch for wl_seat).
 pub fn can_view(client: &Client, data: &SeatGlobalData<Wm>) -> bool {
+    if let Some(x) = client.get_data::<smithay::xwayland::XWaylandClientData>() {
+        let id = x.user_data().get::<XSeat>().map(|s| s.0);
+        return visible(id, &[], seat_name(data).as_deref());
+    }
     let Some(state) = client.get_data::<ClientState>() else { return visible(None, &[], seat_name(data).as_deref()) };
     let shown = state.shown_seats.lock().unwrap().clone();
     visible(state.vout.get().copied(), &shown, seat_name(data).as_deref())
@@ -137,6 +144,11 @@ fn under(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<(WlSurface, Point<
     if let Some((s, at, _)) = crate::vout::layer_surface_under(wm, i, &[Layer::Overlay, Layer::Top], p) {
         return Some((s, at));
     }
+    // Menus and tooltips of its X windows (xtest.rs).
+    let o = &wm.vouts.outs[i].output;
+    if let Some(hit) = crate::xtest::or_under(wm, &o.name(), o.current_location(), p) {
+        return Some(hit);
+    }
     if let Some((s, at)) = window_under(wm, i, p) {
         return Some((s, at));
     }
@@ -168,7 +180,7 @@ fn press_target(wm: &Wm, i: usize, p: Point<f64, Logical>) -> Option<WlSurface> 
         let loc = Point::<i32, Logical>::default() - w.geometry().loc;
         w.surface_under(p - loc.to_f64(), WindowSurfaceType::ALL).is_some()
     });
-    hit.and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone())
+    hit.and_then(crate::vout::root_of)
 }
 
 /// Moves the test pointer of `output` to a fraction of its size (absolute motion).
@@ -244,9 +256,9 @@ pub fn refocus(wm: &mut Wm, i: usize) {
     }
     let focus = keyboard.current_focus();
     let v = &wm.vouts.outs[i];
-    let window = |s: &WlSurface| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == s));
+    let window = |s: &WlSurface| v.windows.iter().any(|w| crate::vout::root_of(w).as_ref() == Some(s));
     let keep = focus.clone().filter(|f| window(f) || wanting.iter().any(|(s, _)| s == f));
-    let front = v.windows.last().and_then(|w| w.toplevel()).map(|t| t.wl_surface().clone());
+    let front = v.windows.last().and_then(crate::vout::root_of);
     let target = exclusive.or(new).or(keep).or(front);
     if target != focus {
         keyboard.set_focus(wm, target, SERIAL_COUNTER.next_serial());

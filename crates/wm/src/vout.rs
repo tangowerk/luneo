@@ -7,8 +7,9 @@
 //!   real output (`advertise`).
 //! - Claims (A-13 review): only processes claimed with claim_process (pid + start time) and their
 //!   descendants give windows to a virtual output, matching its app_id (empty: any). app_id alone
-//!   never moves a window: the person's own kitty would otherwise vanish there. X windows stay on
-//!   the real outputs (W10a: one Xwayland serves them all and sees only the person's seat).
+//!   never moves a window: the person's own kitty would otherwise vanish there. X windows of the
+//!   person's Xwayland stay on the real outputs; each virtual output has an X display of its own
+//!   whose windows all go there (B-211 step 4, xwayland.rs, xtest.rs).
 //! - Such a toplevel leaves `Wm::wins` at its first commit and lives here: maximized to the
 //!   output's size, never focused by the person's seat, in no window event, not in the space.
 //!   Commits of its surfaces (popups too) queue one frame tick (`FRAME` later): frame callbacks,
@@ -115,8 +116,16 @@ struct Meta {
     pid: i32,
 }
 
-/// A toplevel's app id and title.
+/// A window's root surface (xdg toplevel or X window).
+pub fn root_of(w: &Window) -> Option<WlSurface> {
+    smithay::wayland::seat::WaylandFocus::wl_surface(w).map(|s| s.into_owned())
+}
+
+/// A window's app id and title.
 fn names(window: &Window) -> (String, String) {
+    if window.x11_surface().is_some() {
+        return crate::xwm::names(window);
+    }
     let Some(t) = window.toplevel() else { return Default::default() };
     with_states(t.wl_surface(), |s| {
         s.data_map.get::<XdgToplevelSurfaceData>().map(|d| {
@@ -354,6 +363,12 @@ pub fn create(
     if show && res.version() >= 12 && let Some(id) = seat_id {
         res.test_seat(name.to_string(), crate::tseat::seat_name_for(id));
     }
+    // An X display of its own (B-211 step 4): X programs started there show there.
+    if let Some(display) = crate::xwayland::for_vout(wm, name, seat_id.unwrap_or(0))
+        && res.version() >= 34
+    {
+        res.test_display(name.to_string(), display);
+    }
 }
 
 /// remove_virtual_output: only its creator may.
@@ -514,8 +529,12 @@ fn drop_at(wm: &mut Wm, i: usize) {
             v.output.leave(t.wl_surface());
             t.send_close();
         }
-        wm.vouts.orphans.push(w);
+        // X windows go with the output's X server (below), never anywhere else.
+        if w.x11_surface().is_none() {
+            wm.vouts.orphans.push(w);
+        }
     }
+    crate::xwayland::vout_gone(wm, &v.output.name());
     for (_, _, t) in v.watches.drain(..) {
         wm.handle.remove(t);
     }
@@ -575,14 +594,16 @@ fn disconnect_lingering(wm: &mut Wm, id: u64, name: &str) {
 /// A new toplevel's first commit (still in `wins`, not placed): when its process is claimed by a
 /// virtual output (and the app_id matches) it moves there and gets its configure. True when taken.
 pub fn claim(wm: &mut Wm, window: &Window) -> bool {
-    if wm.vouts.outs.iter().all(|v| !v.any_claim()) {
+    if wm.vouts.outs.iter().all(|v| !v.any_claim()) && wm.xtests.is_empty() {
         return false;
     }
     settle_ended(wm);
     let Some(pos) = wm.wins.iter().position(|w| &w.window == window && !w.placed) else { return false };
+    if let Some(x) = window.x11_surface() {
+        return claim_x(wm, pos, x.clone());
+    }
     let client_pid = wm.wins[pos].client_pid;
-    // X windows stay on the real outputs (module text).
-    if client_pid <= 0 || window.x11_surface().is_some() {
+    if client_pid <= 0 {
         return false;
     }
     let Some(toplevel) = window.toplevel().cloned() else { return false };
@@ -615,13 +636,90 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     true
 }
 
+/// An X window of a virtual output's own X server (`wins[pos]`, not placed): it goes there (the
+/// person's X windows stay on the real outputs).
+fn claim_x(wm: &mut Wm, pos: usize, x: smithay::xwayland::X11Surface) -> bool {
+    let Some(name) = x.xwm_id().and_then(|id| crate::xwayland::vout_of(wm, id)) else { return false };
+    let Some(i) = wm.vouts.outs.iter().position(|v| v.output.name() == name) else { return false };
+    let win = wm.wins.remove(pos);
+    wm.space.unmap_elem(&win.window);
+    let output = wm.vouts.outs[i].output.clone();
+    let full = win.fullscreen || win.want_fullscreen || x.is_fullscreen();
+    eprintln!("luneo-wm: X window {} ({:?}) goes to virtual output {name}", win.id, x.class());
+    x_place(&output, &x, full);
+    if let Some(s) = x.wl_surface() {
+        output.enter(&s);
+        wm.send_scale(&s);
+    }
+    let (app_id, title) = names(&win.window);
+    let pid = win.pid;
+    let m = Meta { id: win.id, app_id, title, pid };
+    wm.vouts.outs[i].windows.push(win.window);
+    wm.vouts.outs[i].meta.push(m.clone());
+    send_meta(wm, &wm.vouts.outs[i].owner, &name, &m);
+    crate::tseat::refocus(wm, i);
+    crate::xwayland::idle(wm, &Some(name), false);
+    // Frame callbacks from here on: Xwayland may wait for one since a commit made before.
+    tick_soon(wm);
+    true
+}
+
+/// An X window fills its virtual output (at the output's place in X's root window).
+fn x_place(output: &Output, x: &smithay::xwayland::X11Surface, full: bool) {
+    let (w, h) = crate::screens::size_of(output);
+    let _ = x.set_fullscreen(full);
+    let _ = x.set_maximized(!full);
+    let _ = x.configure(smithay::utils::Rectangle::new(output.current_location(), (w, h).into()));
+}
+
+/// (Un)fullscreen request of a virtual output's X window: granted at its size. False: not one.
+pub fn x_fullscreen(wm: &mut Wm, x: &smithay::xwayland::X11Surface, on: bool) -> bool {
+    let Some(v) = wm.vouts.outs.iter().find(|v| v.windows.iter().any(|w| w.x11_surface() == Some(x))) else {
+        return false;
+    };
+    x_place(&v.output, x, on);
+    true
+}
+
+/// A virtual output's X window places itself again: it keeps filling the output.
+pub fn x_keep(wm: &Wm, x: &smithay::xwayland::X11Surface) -> bool {
+    let Some(v) = wm.vouts.outs.iter().find(|v| v.windows.iter().any(|w| w.x11_surface() == Some(x))) else {
+        return false;
+    };
+    x_place(&v.output, x, x.is_fullscreen());
+    true
+}
+
+/// A virtual output's X window changed its title or class: its creator hears it.
+pub fn renamed(wm: &mut Wm, x: &smithay::xwayland::X11Surface) {
+    if let Some(root) = x.wl_surface() {
+        committed(wm, &root);
+    }
+}
+
+/// A virtual output's X window went (unmapped or destroyed). True when it was one.
+pub fn x_closed(wm: &mut Wm, x: &smithay::xwayland::X11Surface) -> bool {
+    for i in 0..wm.vouts.outs.len() {
+        if let Some(p) = wm.vouts.outs[i].windows.iter().position(|w| w.x11_surface() == Some(x)) {
+            wm.vouts.outs[i].windows.remove(p);
+            if p < wm.vouts.outs[i].meta.len() {
+                let m = wm.vouts.outs[i].meta.remove(p);
+                send_closed(wm, &wm.vouts.outs[i].owner, m.id);
+            }
+            crate::tseat::refocus(wm, i);
+            return true;
+        }
+    }
+    false
+}
+
 /// The virtual output a window or layer surface (or a popup of one) lives on.
 pub fn output_of_surface(wm: &Wm, surface: &WlSurface) -> Option<Output> {
     let root = tree_root(wm, surface);
     wm.vouts
         .outs
         .iter()
-        .find(|v| v.windows.iter().any(|w| w.toplevel().is_some_and(|t| *t.wl_surface() == root)))
+        .find(|v| v.windows.iter().any(|w| root_of(w).as_ref() == Some(&root)))
         .map(|v| v.output.clone())
         .or_else(|| layer_index(wm, &root).map(|i| wm.vouts.outs[i].output.clone()))
 }
@@ -778,13 +876,13 @@ pub fn tree_root(wm: &Wm, surface: &WlSurface) -> WlSurface {
 
 /// Whether a root surface is an orphan (a window of a removed virtual output).
 pub fn orphaned(wm: &Wm, root: &WlSurface) -> bool {
-    wm.vouts.orphans.iter().any(|w| w.toplevel().is_some_and(|t| t.wl_surface() == root))
+    wm.vouts.orphans.iter().any(|w| root_of(w).as_ref() == Some(root))
 }
 
 /// A commit of a root surface that isn't in `wins`: one of ours gets `on_commit` and a frame
 /// tick soon (an orphan only `on_commit`).
 pub fn committed(wm: &mut Wm, root: &WlSurface) {
-    let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
+    let is = |w: &Window| root_of(w).as_ref() == Some(root);
     let at = wm.vouts.outs.iter().enumerate().find_map(|(i, v)| v.windows.iter().position(is).map(|p| (i, p)));
     if let Some((i, p)) = at {
         let v = &mut wm.vouts.outs[i];
@@ -806,15 +904,20 @@ pub fn committed(wm: &mut Wm, root: &WlSurface) {
     } else if layer_index(wm, root).is_some() {
         // A subsurface or popup of one of its layer surfaces (A-15 review): its frame clock too.
         tick_soon(wm);
+    } else if let Some(w) = wm.xtests.iter().flat_map(|x| x.ors.iter()).find(|w| is(w)) {
+        // A menu or tooltip of a virtual output's X window.
+        w.on_commit();
+        tick_soon(wm);
     }
 }
 
 /// Whether a root surface is a window or layer surface of a virtual output (or an orphan of a
 /// removed one).
 pub fn owns(wm: &Wm, root: &WlSurface) -> bool {
-    let is = |w: &Window| w.toplevel().is_some_and(|t| t.wl_surface() == root);
+    let is = |w: &Window| root_of(w).as_ref() == Some(root);
     wm.vouts.outs.iter().flat_map(|v| v.windows.iter()).chain(wm.vouts.orphans.iter()).any(is)
         || layer_index(wm, root).is_some()
+        || wm.xtests.iter().flat_map(|x| x.ors.iter()).any(is)
 }
 
 /// A toplevel went away: true when it was one of ours (or an orphan).
@@ -860,15 +963,17 @@ fn tick_soon(wm: &mut Wm) {
         wm.vouts.last_tick = Some(now);
         let mut released = crate::games::Released::new(FRAME);
         let watched: Vec<bool> = wm.vouts.outs.iter().map(|v| watched(wm, v, now)).collect();
+        // Menus and tooltips of their X windows (xtest.rs).
+        let ors: Vec<Vec<Window>> = wm.vouts.outs.iter().map(|v| crate::xtest::ors(wm, &v.output.name())).collect();
         let mut next_slow: Option<Duration> = None;
-        for (v, watched) in wm.vouts.outs.iter_mut().zip(watched) {
+        for ((v, watched), ors) in wm.vouts.outs.iter_mut().zip(watched).zip(ors) {
             if let Some(wait) = idle_wait(watched, v.last_frame, now) {
                 next_slow = Some(next_slow.map_or(wait, |n| n.min(wait)));
                 continue;
             }
             v.last_frame = Some(now);
             let o = &v.output;
-            for w in &v.windows {
+            for w in v.windows.iter().chain(&ors) {
                 w.send_frame(o, now, None, |_, _| Some(o.clone()));
                 if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(w) {
                     released.tree(&s, now, true);
@@ -1023,6 +1128,13 @@ pub fn surface_elements<R: crate::gfx::Gfx>(wm: &Wm, renderer: &mut R, output: &
         }
     };
     layer_elements(renderer, &mut out, &[Layer::Overlay, Layer::Top]);
+    // Menus and tooltips of its X windows: at their place in X's root window.
+    let origin = output.current_location();
+    for w in crate::xtest::ors(wm, &output.name()).iter().rev() {
+        let Some(x) = w.x11_surface() else { continue };
+        let at: Point<i32, Physical> = (x.geometry().loc - origin).to_f64().to_physical(scale).to_i32_round();
+        out.extend(w.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, scale.into(), 1.0));
+    }
     for w in v.windows.iter().rev() {
         let at: Point<i32, Physical> =
             (Point::<f64, Logical>::default() - w.geometry().loc.to_f64()).to_physical(scale).to_i32_round();

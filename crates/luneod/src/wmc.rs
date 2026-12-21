@@ -71,7 +71,7 @@ const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
 /// the stage: B-199, v31 live views: PiP, v32 window live views, v33 live views in luneod's windows).
-pub const VERSION: u32 = 33;
+pub const VERSION: u32 = 34;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -664,6 +664,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             event,
             ev::Event::Done | ev::Event::Pointer { .. } | ev::Event::KeyCaptured { .. } | ev::Event::ClaimDone { .. }
                 | ev::Event::TestSeat { .. }
+                | ev::Event::TestDisplay { .. }
                 | ev::Event::KeyboardRouted { .. }
                 | ev::Event::SuperHeld { .. }
                 | ev::Event::ModsHeld { .. }
@@ -845,6 +846,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::ClaimDone { name, pid, ok } => crate::capture::testwm::claim_done(app, &name, pid, ok != 0),
             ev::Event::TestSeat { name, seat } => crate::capture::testseat::announced(app, &name, &seat),
+            ev::Event::TestDisplay { name, display } => crate::capture::testwm::x_display(app, &name, &display),
             // A-16: luneod doesn't wait for the route's answer (a refused route drops the
             // keyboard: its keys go nowhere).
             ev::Event::KeyboardRouted { .. } => {}

@@ -192,9 +192,17 @@ pub struct Wm {
     pub idle: crate::idle::Idle,
     /// XWayland, started on demand (W10a, xwayland.rs).
     pub xwayland: crate::xwayland::Xwayland,
+    /// The virtual outputs' X displays (B-211 step 4, xwayland.rs, xtest.rs).
+    pub xtests: Vec<crate::xwayland::Xwayland>,
     /// The X window manager's own state (W10a, xwm.rs).
     pub xw: crate::xwm::Xw,
     pub xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState,
+    /// An empty xwayland_shell state without a global: each X server run gets a copy of its own
+    /// (xwayland.rs `Xwayland::shell`, xwm.rs `xwayland_shell_state`).
+    pub xshell_blank: smithay::wayland::xwayland_shell::XWaylandShellState,
+    /// The X window manager Smithay asked for last (xwm.rs `xwm_state`): its server's shell state
+    /// answers the next serial lookup.
+    pub xshell_cur: Option<smithay::xwayland::xwm::XwmId>,
     /// Colour matrices (nightlight) and output power (W6, ctm.rs, power.rs).
     pub ctm: crate::ctm::Ctm,
     pub power: crate::power::Power,
@@ -333,8 +341,16 @@ impl Wm {
             lock: crate::lock::Lock::new(&dh),
             idle: crate::idle::Idle::new(&dh, handle.clone()),
             xwayland: Default::default(),
+            xtests: Vec::new(),
             xw: Default::default(),
             xwayland_shell_state: smithay::wayland::xwayland_shell::XWaylandShellState::new::<Wm>(&dh),
+            xshell_blank: {
+                // Made before any client connects, its global gone at once (only its empty map is used).
+                let s = smithay::wayland::xwayland_shell::XWaylandShellState::new::<Wm>(&dh);
+                dh.remove_global::<Wm>(s.global());
+                s
+            },
+            xshell_cur: None,
             ctm: crate::ctm::Ctm::new(&dh),
             power: crate::power::Power::new(&dh),
             vkbd: Default::default(),
@@ -1197,6 +1213,8 @@ impl SeatHandler for Wm {
         if !crate::tseat::is_test(self, seat) {
             crate::constraints::focus_changed(self, focused);
             crate::xwm::focus_changed(self, focused);
+        } else {
+            crate::xtest::focus_changed(self, seat, focused);
         }
     }
 

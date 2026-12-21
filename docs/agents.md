@@ -121,13 +121,16 @@ nothing shows, no picture, capture or input for 2 s, gets frame callbacks about 
 input brings the full rate back at once and waits up to 50 ms for the apps' current picture). Programs there
 are silent: each test monitor has its own sink (never in the output list) that their streams are pinned to; the
 PiP's speaker button plays it on the default output, a recording of the test monitor always takes its sound;
-fullscreen requests there are granted at the test monitor's size: programs started there with `exec workspace=…` can be typed into by window
-address while the user keeps working; after a mouse action there the pointer and focus go back
-to the user. It goes when the user ends the grant, or 60 s after the connection closed (a new
-connection of the same agent takes it over); windows the agent didn't start come to the user's
-workspace. `desktop_state` also shows luneo's own panel and toasts and the panel
-AI's state; `panel:ask` and `panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly,
-`panel:ai_wait` returns its answer.
+fullscreen requests there are granted at the test monitor's size; X11 programs started there get the test monitor's
+own X display (an Xwayland of its own, started by the first of them and ended with the test monitor), so they show
+there too and never on the person's screens. Typing on a test monitor uses a keymap that stays the same for ASCII,
+Latin-1 and € (X apps apply a new keymap a moment late and lost the keys right after it). Programs started there
+with `exec workspace=…` can be typed into by window address while the user keeps working; after a mouse action
+there the pointer and focus go back to the user. It goes when the user ends the grant, or 60 s after the connection
+closed (a new connection of the same agent takes it over); windows the agent didn't start come to the user's
+workspace. `desktop_state` also shows luneo's own panel and toasts and the panel AI's state; `panel:ask` and
+`panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly, `panel:ai_wait`
+returns its answer.
 
 ## Coding-agent sessions (B-189)
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,

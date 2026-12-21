@@ -18,6 +18,13 @@
 //! display is taken again and watched for the next client. Three crashes within 10 s stop that.
 //!
 //! `LUNEO_WM_XWAYLAND=0` turns it off; without `Xwayland` in PATH there is no DISPLAY.
+//!
+//! Virtual outputs (B-211 step 4): each gets an X display of its own the same way (`for_vout`,
+//! told to its creator with test_display), with its own Xwayland started by the first X client
+//! there and ended with the output (or idle like this one). It sees only the output's test seat
+//! (tseat::can_view), its windows live on the output (xtest.rs), and it shares no clipboard.
+//! A program's X windows thus never reach the person's screens, nothing is proxied (Xwayland
+//! talks to luneo-wm directly), and a test monitor without X programs costs no X server.
 
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixListener;
@@ -51,7 +58,11 @@ const ENV_PATH: &str = "LUNEO_XWL_PATH";
 
 #[derive(Default)]
 pub struct Xwayland {
-    n: Option<u32>,
+    /// The virtual output it serves (None: the person's X display).
+    pub vout: Option<String>,
+    /// That output's test seat (its X server sees only that one).
+    pub seat_id: u64,
+    pub n: Option<u32>,
     /// Path socket and abstract socket while nobody serves the display.
     listeners: Vec<UnixListener>,
     watches: Vec<RegistrationToken>,
@@ -68,6 +79,68 @@ pub struct Xwayland {
     handed_over: bool,
     /// The idle check after the last X window (`idle`).
     idle: Option<RegistrationToken>,
+    /// A virtual output's: its override-redirect windows (menus, tooltips) and keyboard focus
+    /// (xtest.rs). The person's use `Wm::xw`.
+    pub ors: Vec<smithay::desktop::Window>,
+    pub focus: Option<std::sync::mpsc::Sender<crate::xwm::Focus>>,
+    pub focused_x: Option<u32>,
+    /// This server run's X window ↔ wl_surface matching (xwm.rs `xwayland_shell_state`).
+    pub shell: Option<smithay::wayland::xwayland_shell::XWaylandShellState>,
+}
+
+/// Which X display: the person's (None) or a virtual output's (its name).
+pub type Key = Option<String>;
+
+/// The instance of `key`.
+pub fn inst<'a>(wm: &'a mut Wm, key: &Key) -> Option<&'a mut Xwayland> {
+    match key {
+        None => Some(&mut wm.xwayland),
+        Some(name) => wm.xtests.iter_mut().find(|x| x.vout.as_ref() == Some(name)),
+    }
+}
+
+pub fn inst_ref<'a>(wm: &'a Wm, key: &Key) -> Option<&'a Xwayland> {
+    match key {
+        None => Some(&wm.xwayland),
+        Some(name) => wm.xtests.iter().find(|x| x.vout.as_ref() == Some(name)),
+    }
+}
+
+/// The virtual output whose running X window manager is `xwm` (None: the person's, or none).
+pub fn vout_of(wm: &Wm, xwm: smithay::xwayland::xwm::XwmId) -> Option<String> {
+    wm.xtests.iter().find(|x| x.xwm.as_ref().is_some_and(|w| w.id() == xwm)).and_then(|x| x.vout.clone())
+}
+
+/// A new virtual output gets an X display of its own (watched: its first X client starts its
+/// Xwayland). Returns the display name.
+pub fn for_vout(wm: &mut Wm, name: &str, seat_id: u64) -> Option<String> {
+    if !wanted() || seat_id == 0 {
+        return None;
+    }
+    let mut x = Xwayland::default();
+    x.vout = Some(name.to_string());
+    x.seat_id = seat_id;
+    let n = take_display(&mut x)?;
+    wm.xtests.push(x);
+    watch_key(wm, &Some(name.to_string()));
+    eprintln!("luneo-wm: virtual output {name} has X display :{n}");
+    Some(format!(":{n}"))
+}
+
+/// The virtual output went: its X server ends (its windows went with the output), its display is
+/// free again.
+pub fn vout_gone(wm: &mut Wm, name: &str) {
+    let Some(p) = wm.xtests.iter().position(|x| x.vout.as_deref() == Some(name)) else { return };
+    let mut x = wm.xtests.remove(p);
+    for t in x.watches.drain(..).chain(x.idle.take()).chain(x.server.take()) {
+        wm.handle.remove(t);
+    }
+    // Its manager's connection reports the end later: the person's instance keeps it till then.
+    wm.xwayland.retired.extend(x.xwm.take());
+    wm.xwayland.retired.append(&mut x.retired);
+    x.client = None;
+    eprintln!("luneo-wm: virtual output {name}: its X display goes");
+    // Drop: our lock and sockets go (Smithay's went with its server).
 }
 
 /// How long Xwayland lives on without X windows before luneo-wm checks for clients.
@@ -126,6 +199,13 @@ pub fn reserve(x: &mut Xwayland) -> Option<String> {
         eprintln!("luneo-wm: no XWayland (Xwayland missing or LUNEO_WM_XWAYLAND=0)");
         return None;
     }
+    let name = format!(":{}", take_display(x)?);
+    let _ = DISPLAY.set(name.clone());
+    Some(name)
+}
+
+/// A free display number, its lock and sockets.
+fn take_display(x: &mut Xwayland) -> Option<u32> {
     let _ = std::fs::create_dir_all("/tmp/.X11-unix");
     for n in 0..64 {
         if !take_lock(n) {
@@ -135,9 +215,7 @@ pub fn reserve(x: &mut Xwayland) -> Option<String> {
             Ok(l) => {
                 x.n = Some(n);
                 x.listeners = l;
-                let name = format!(":{n}");
-                let _ = DISPLAY.set(name.clone());
-                return Some(name);
+                return Some(n);
             }
             Err(e) => {
                 eprintln!("luneo-wm: X display :{n}: {e}");
@@ -186,14 +264,24 @@ fn listen(n: u32) -> std::io::Result<Vec<UnixListener>> {
 
 /// Watches the sockets: the first X client starts Xwayland.
 pub fn watch(wm: &mut Wm) {
-    let fds: Vec<_> = wm.xwayland.listeners.iter().filter_map(|l| l.try_clone().ok()).collect();
+    watch_key(wm, &None);
+}
+
+fn watch_key(wm: &mut Wm, key: &Key) {
+    let Some(x) = inst(wm, key) else { return };
+    let fds: Vec<_> = x.listeners.iter().filter_map(|l| l.try_clone().ok()).collect();
     for l in fds {
-        let token = wm.handle.insert_source(Generic::new(l, Interest::READ, Mode::Level), |_, _, wm| {
-            start(wm);
+        let k = key.clone();
+        let token = wm.handle.insert_source(Generic::new(l, Interest::READ, Mode::Level), move |_, _, wm| {
+            start(wm, &k);
             Ok(PostAction::Continue)
         });
         match token {
-            Ok(t) => wm.xwayland.watches.push(t),
+            Ok(t) => {
+                if let Some(x) = inst(wm, key) {
+                    x.watches.push(t);
+                }
+            }
             Err(e) => eprintln!("luneo-wm: X socket watch: {e}"),
         }
     }
@@ -224,11 +312,14 @@ fn set_cloexec(fd: std::os::fd::BorrowedFd<'_>, on: bool) {
     let _ = fcntl_setfd(fd, if on { FdFlags::CLOEXEC } else { FdFlags::empty() });
 }
 
-fn start(wm: &mut Wm) {
-    for t in wm.xwayland.watches.drain(..) {
-        wm.handle.remove(t);
+fn start(wm: &mut Wm, key: &Key) {
+    let handle = wm.handle.clone();
+    let blank = wm.xshell_blank.clone();
+    let Some(x) = inst(wm, key) else { return };
+    for t in x.watches.drain(..) {
+        handle.remove(t);
     }
-    let Some(n) = wm.xwayland.n else { return };
+    let Some(n) = x.n else { return };
     let dir = match wrapper_dir() {
         Ok(d) => d,
         Err(e) => {
@@ -240,59 +331,84 @@ fn start(wm: &mut Wm) {
     let mut wrapped = std::ffi::OsString::from(dir.as_os_str());
     wrapped.push(":");
     wrapped.push(&path);
-    let fds: Vec<String> = wm.xwayland.listeners.iter().map(|l| l.as_raw_fd().to_string()).collect();
+    let fds: Vec<String> = x.listeners.iter().map(|l| l.as_raw_fd().to_string()).collect();
     let envs = [("PATH", wrapped), (ENV_PATH, path), (ENV_FDS, std::ffi::OsString::from(fds.join(" ")))];
     // Our sockets stay open across exec for this one child; Smithay takes the lock again.
-    for l in &wm.xwayland.listeners {
+    for l in &x.listeners {
         set_cloexec(l.as_fd(), false);
     }
     let _ = std::fs::remove_file(format!("/tmp/.X{n}-lock"));
-    wm.xwayland.handed_over = true;
-    let res = XWayland::spawn(&wm.dh, Some(n), envs, false, std::process::Stdio::null(), std::process::Stdio::null(), |_| {});
-    for l in &wm.xwayland.listeners {
+    x.handed_over = true;
+    let seat_id = x.seat_id;
+    // A fresh serial map for this run (see xwm.rs `xwayland_shell_state`).
+    x.shell = Some(blank);
+    let listeners = std::mem::take(&mut x.listeners);
+    let null = std::process::Stdio::null;
+    let res = XWayland::spawn(&wm.dh, Some(n), envs, false, null(), null(), |data| {
+        // A virtual output's X server sees only its test seat (tseat::can_view); tagged before it
+        // binds anything (its first requests are read after this returns).
+        if seat_id != 0 {
+            data.insert_if_missing_threadsafe(|| crate::tseat::XSeat(seat_id));
+        }
+    });
+    for l in &listeners {
         set_cloexec(l.as_fd(), true);
     }
     // Xwayland has them now (or nothing does: the display is taken again below).
-    wm.xwayland.listeners.clear();
+    drop(listeners);
     let (server, client) = match res {
         Ok(s) => s,
         Err(e) => {
             eprintln!("luneo-wm: Xwayland start: {e}");
-            return exited(wm);
+            return exited(wm, key);
         }
     };
     eprintln!("luneo-wm: X client on :{n}: Xwayland started");
-    wm.xwayland.client = Some(client.clone());
+    if let Some(name) = key {
+        crate::xtest::started(wm, name, &client);
+    }
+    let Some(x) = inst(wm, key) else { return };
+    x.client = Some(client.clone());
+    let k = key.clone();
     let token = wm.handle.insert_source(server, move |ev, _, wm| match ev {
-        XWaylandEvent::Ready { x11_socket, display_number } => {
-            crate::xwm::ready(wm, x11_socket, client.clone(), display_number);
-        }
+        XWaylandEvent::Ready { x11_socket, display_number } => match &k {
+            None => crate::xwm::ready(wm, x11_socket, client.clone(), display_number),
+            Some(name) => crate::xtest::ready(wm, name, x11_socket, client.clone(), display_number),
+        },
         XWaylandEvent::Error => {
-            eprintln!("luneo-wm: Xwayland failed to start");
-            exited(wm);
+            eprintln!("luneo-wm: Xwayland on :{display} failed to start", display = n);
+            exited(wm, &k);
         }
     });
     match token {
-        Ok(t) => wm.xwayland.server = Some(t),
+        Ok(t) => {
+            if let Some(x) = inst(wm, key) {
+                x.server = Some(t);
+            }
+        }
         Err(e) => {
             eprintln!("luneo-wm: Xwayland source: {e}");
-            exited(wm);
+            exited(wm, key);
         }
     }
 }
 
 /// The X server is gone (or never came): its windows go, the display is taken again (a moment
 /// later: the dead server's abstract socket may still be bound) and watched.
-pub fn exited(wm: &mut Wm) {
-    ended(wm, true);
+pub fn exited(wm: &mut Wm, key: &Key) {
+    ended(wm, key, true);
 }
 
-fn ended(wm: &mut Wm, crash: bool) {
-    crate::xwm::gone(wm);
-    if let Some(t) = wm.xwayland.idle.take() {
-        wm.handle.remove(t);
+fn ended(wm: &mut Wm, key: &Key, crash: bool) {
+    match key {
+        None => crate::xwm::gone(wm),
+        Some(name) => crate::xtest::gone(wm, name),
     }
-    let x = &mut wm.xwayland;
+    let handle = wm.handle.clone();
+    let Some(x) = inst(wm, key) else { return };
+    if let Some(t) = x.idle.take() {
+        handle.remove(t);
+    }
     // Its connection's end comes later when luneo-wm ended it (`disconnected` drops it then); a
     // crash reported that end already.
     let old = x.xwm.take();
@@ -300,9 +416,11 @@ fn ended(wm: &mut Wm, crash: bool) {
         x.retired.extend(old);
     }
     x.client = None;
+    x.focus = None;
+    x.focused_x = None;
     if let Some(t) = x.server.take() {
         // Drops Smithay's XWayland: its lock file and path socket go with it.
-        wm.handle.remove(t);
+        handle.remove(t);
     }
     let now = Instant::now();
     x.exits.retain(|t| now - *t < Duration::from_secs(10));
@@ -314,15 +432,17 @@ fn ended(wm: &mut Wm, crash: bool) {
         return;
     }
     let mut tries = 0;
+    let key = key.clone();
     let _ = wm.handle.insert_source(Timer::from_duration(Duration::from_millis(100)), move |_, _, wm| {
-        let Some(n) = wm.xwayland.n else { return TimeoutAction::Drop };
+        let Some(x) = inst(wm, &key) else { return TimeoutAction::Drop };
+        let Some(n) = x.n else { return TimeoutAction::Drop };
         tries += 1;
         if take_lock(n) {
             match listen(n) {
                 Ok(l) => {
-                    wm.xwayland.listeners = l;
-                    wm.xwayland.handed_over = false;
-                    watch(wm);
+                    x.listeners = l;
+                    x.handed_over = false;
+                    watch_key(wm, &key);
                     eprintln!("luneo-wm: Xwayland ended; waiting for the next X client on :{n}");
                     return TimeoutAction::Drop;
                 }
@@ -342,25 +462,38 @@ fn ended(wm: &mut Wm, crash: bool) {
     });
 }
 
-/// X windows exist again (`false`) or the last one went (`true`): the idle check is (re)armed.
-pub fn idle(wm: &mut Wm, none_left: bool) {
-    if let Some(t) = wm.xwayland.idle.take() {
-        wm.handle.remove(t);
+/// Whether the X server of `key` has windows (the person's: in `wins`; a virtual output's: on it).
+fn has_windows(wm: &Wm, key: &Key) -> bool {
+    match key {
+        None => wm.wins.iter().any(|w| w.window.x11_surface().is_some()),
+        Some(name) => crate::xtest::has_windows(wm, name),
     }
-    if !none_left || wm.xwayland.xwm.is_none() {
+}
+
+/// X windows exist again (`false`) or the last one went (`true`): the idle check is (re)armed.
+pub fn idle(wm: &mut Wm, key: &Key, none_left: bool) {
+    let handle = wm.handle.clone();
+    let Some(x) = inst(wm, key) else { return };
+    if let Some(t) = x.idle.take() {
+        handle.remove(t);
+    }
+    if !none_left || x.xwm.is_none() {
         return;
     }
-    let t = wm.handle.insert_source(Timer::from_duration(IDLE), |_, _, wm| {
-        wm.xwayland.idle = None;
-        check_clients(wm);
+    let k = key.clone();
+    let t = handle.insert_source(Timer::from_duration(IDLE), move |_, _, wm| {
+        if let Some(x) = inst(wm, &k) {
+            x.idle = None;
+        }
+        check_clients(wm, &k);
         TimeoutAction::Drop
     });
-    wm.xwayland.idle = t.ok();
+    x.idle = t.ok();
 }
 
 /// Counts X clients (XRes) on a thread; with none but ours Xwayland ends.
-fn check_clients(wm: &mut Wm) {
-    let Some(n) = wm.xwayland.n else { return };
+fn check_clients(wm: &mut Wm, key: &Key) {
+    let Some(n) = inst_ref(wm, key).and_then(|x| x.n) else { return };
     let (tx, rx) = smithay::reexports::calloop::channel::channel::<usize>();
     let display = format!(":{n}");
     let spawned = std::thread::Builder::new().name("x-clients".into()).spawn(move || {
@@ -380,19 +513,21 @@ fn check_clients(wm: &mut Wm) {
     if spawned.is_err() {
         return;
     }
-    let _ = wm.handle.insert_source(rx, |ev, _, wm| {
+    let key = key.clone();
+    let _ = wm.handle.insert_source(rx, move |ev, _, wm| {
         let smithay::reexports::calloop::channel::Event::Msg(count) = ev else { return };
         if crate::xwm::xdebug() {
-            eprintln!("luneo-wm: X clients: {count}");
+            eprintln!("luneo-wm: X clients on :{n}: {count}");
         }
-        if count > 0 || wm.wins.iter().any(|w| w.window.x11_surface().is_some()) || wm.xwayland.xwm.is_none() {
+        let windows = has_windows(wm, &key);
+        if count > 0 || windows || inst_ref(wm, &key).is_none_or(|x| x.xwm.is_none()) {
             if count > 0 {
                 // Retried later: a windowless client (tray) may leave.
-                idle(wm, wm.wins.iter().all(|w| w.window.x11_surface().is_none()));
+                idle(wm, &key, !windows);
             }
             return;
         }
-        eprintln!("luneo-wm: no X client for {} s: Xwayland ends", IDLE.as_secs());
-        ended(wm, false);
+        eprintln!("luneo-wm: no X client on :{n} for {} s: Xwayland ends", IDLE.as_secs());
+        ended(wm, &key, false);
     });
 }

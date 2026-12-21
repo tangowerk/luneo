@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="33">
+  <interface name="luneo_wm_v1" version="34">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -883,6 +883,17 @@
         (with the window events of what changed). Super+1–9 is the app in place n.
       </description>
       <arg name="windows" type="array"/>
+    </event>
+
+    <event name="test_display" since="34">
+      <description summary="the X display of a virtual output (B-211)">
+        Sent after create_virtual_output to its creator when luneo-wm runs X for it: programs
+        started for that output with DISPLAY=display get an Xwayland of their own, started by
+        the first X client and ended with the output. Their X windows are windows of the output
+        like Wayland ones (test_window, its test seat, its captures). Not sent without Xwayland.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="display" type="string"/>
     </event>
 
     <request name="show_app" since="28">

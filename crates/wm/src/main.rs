@@ -28,6 +28,7 @@ mod look;
 mod power;
 mod present;
 mod xwayland;
+mod xtest;
 mod xwm;
 mod capture;
 mod claims;

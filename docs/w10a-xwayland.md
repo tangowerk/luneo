@@ -53,8 +53,19 @@ in the background. luneo-wm now runs Xwayland itself and manages its windows wit
 - Scale: Xwayland's client scale is the smallest output scale (docked with a monitor at 1: 1, so
   X apps see real pixels there; a laptop at 1.5 alone: 1.5). Wayland has no per-output client scale, so on
   mixed scales X windows on the higher-scale output are scaled up.
-- X windows never go to a virtual output (test monitor): one Xwayland serves all and sees only the
-  person's seat.
+- Virtual outputs (test monitors, B-211 step 4): each gets an X display of its own, announced to
+  its creator with luneo_wm_v1 test_display (v34); luneod starts programs there with that DISPLAY.
+  Its Xwayland starts with the first X client and ends with the output (or 30 s idle like this
+  one). It sees only the output's test seat; every X window of it fills the output (fullscreen on
+  request) and stays put, its menus and tooltips are drawn and hit at their X place relative to
+  the output, the X focus follows the test keyboard, and it shares no clipboard. The person's
+  Xwayland never shows on a test monitor and a test one never on the person's screens.
+- Smithay matches X windows to wl_surfaces by serial in one map it never prunes, while every
+  Xwayland counts serials from 1: each server run gets a map of its own (`Wm::xshell_blank`,
+  `XwmHandler::xwm_state` notes which server Smithay works for). Without it a second test
+  monitor's X window took a dead surface of the first one (black picture), and one could have
+  taken a surface of the person's X server; the person's server after an idle restart had the
+  same risk.
 - `LUNEO_WM_XDEBUG=1`: override-redirect placement, selections and the idle check are logged.
 
 ## Tested (wm guest, 2026-12-15)
