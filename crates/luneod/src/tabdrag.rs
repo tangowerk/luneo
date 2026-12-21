@@ -128,11 +128,27 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
         Some((_, Hit::Frame(FHit::App(a) | FHit::Close(a) | FHit::Pip(a)))) => {
             let a = *a;
             if mine(a) {
-                None
-            } else if crate::browser::tabs::can_merge(app, a, win) {
-                Some(Target::Join(a))
-            } else {
-                Some(Target::Own(Some(a)))
+                return None;
+            }
+            // The entry's edges place the tab as an app of its own before or after it (KC
+            // 2026-12-21: drop it anywhere); its middle joins a website app.
+            let apps = entries(hits);
+            let r = apps.iter().find(|(w, _)| *w == a).map(|(_, r)| *r)?;
+            let edge = (r[3] * 0.25).clamp(6.0, 12.0);
+            let merge = crate::browser::tabs::can_merge(app, a, win);
+            let upper = y < r[1] + r[3] / 2.0;
+            let after = || {
+                let i = apps.iter().position(|(w, _)| *w == a)?;
+                apps.get(i + 1).map(|(w, _)| *w)
+            };
+            // A website app's rows hang below its entry: its lower edge is not the entry's end.
+            let i = apps.iter().position(|(w, _)| *w == a)?;
+            let ends = apps.get(i + 1).is_none_or(|(_, n)| n[1] - (r[1] + r[3]) < 10.0);
+            let low = if ends { r[1] + r[3] - edge } else { f32::INFINITY };
+            match (merge, upper) {
+                (true, _) if y >= r[1] + edge && y < low => Some(Target::Join(a)),
+                (_, true) => Some(Target::Own(Some(a))),
+                (_, false) => Some(Target::Own(after())),
             }
         }
         // The rest of the browser block: nothing.
@@ -143,6 +159,23 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
             (y >= top && y < bottom).then_some(Target::Own(None))
         }
     }
+}
+
+/// The list's entries top to bottom with their rows' rectangles (an entry's FHit::App regions joined).
+fn entries(hits: &crate::panel::Hits) -> Vec<(u32, [f32; 4])> {
+    let mut out: Vec<(u32, [f32; 4])> = Vec::new();
+    for (r, h) in hits.regions() {
+        let Hit::Frame(FHit::App(w)) = h else { continue };
+        match out.iter_mut().find(|(x, _)| x == w) {
+            Some((_, q)) => {
+                let (top, bottom) = (q[1].min(r[1]), (q[1] + q[3]).max(r[1] + r[3]));
+                (q[1], q[3]) = (top, bottom - top);
+            }
+            None => out.push((*w, *r)),
+        }
+    }
+    out.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    out
 }
 
 /// Dropping tab `win` at index `i` of its app's tabs (before the tab there): None where it is
@@ -192,7 +225,7 @@ pub fn release(app: &mut App, out: &str) -> bool {
         }
         Some(Target::Join(a)) => crate::browser::tabs::move_to_app(app, win, a, out),
         Some(Target::Own(before)) => {
-            crate::browser::tabs::detach(app, win, before);
+            crate::browser::tabs::detach(app, win, Some(before.unwrap_or(0)));
         }
         None => {}
     }

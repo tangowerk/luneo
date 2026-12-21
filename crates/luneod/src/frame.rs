@@ -777,6 +777,13 @@ pub fn name_of(app: &mut App, w: &crate::wmc::Window) -> String {
 
 /// An app's identity for its place (B-199 S3): a terminal by its project folder, else the
 /// program (its app id).
+/// Tells luneo-wm app `id`'s identity now (a tab leaving its app takes one of its own at once, so
+/// the place it is dropped at sticks).
+pub fn set_key(app: &mut App, id: u32, key: &str) {
+    crate::wmc::set_app_key(app, id, key);
+    app.ui.frame.keys.insert(id, key.to_string());
+}
+
 fn key_of(app: &mut App, w: &crate::wmc::Window) -> String {
     if let Some(k) = crate::browser::place_key(app, w) {
         return k;

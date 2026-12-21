@@ -138,23 +138,52 @@ pub fn move_tab(app: &mut App, win: u32, to: usize) {
     crate::frame::touch(app);
 }
 
-/// Tab `win` leaves its app: an app of its own, hidden, at the end of the list (`before`: at
-/// that app's place instead). When its app showed it, the next tab shows there. False: it is no
-/// tab of an app with others.
+/// Tab `win` leaves its app: an app of its own, hidden, before app `before` (0: at the end of the
+/// list; None: where the wm keeps it). When its app showed it, the next tab shows there. False: it
+/// is no tab of an app with others.
 pub fn detach(app: &mut App, win: u32, before: Option<u32>) -> bool {
-    let Some((tab, _)) = tab_of(app, win) else { return false };
+    let Some((tab, t)) = tab_of(app, win) else { return false };
+    let base = format!("web:{}", super::host(&t.url));
     if tabs_of(app, win).len() < 2 {
         return false;
     }
     show_neighbour(app, win);
     crate::wmc::set_tab(app, win, 0, false);
-    // The group keeps its key with one tab left: the app keeps its place.
+    // The tabs it leaves; their group keeps its key, so that app keeps its place.
+    let owner: Option<Vec<i64>> = app.ui.browser.groups.iter().find(|g| g.tabs.contains(&tab)).map(|g| g.tabs.iter().copied().filter(|t| *t != tab).collect());
     app.ui.browser.groups.iter_mut().for_each(|g| g.tabs.retain(|t| *t != tab));
-    if let Some(n) = before.and_then(|b| app.core.wm.apps.iter().position(|a| *a == b)) {
-        crate::wmc::move_place(app, win, n as u32 + 1);
-    }
+    // The tab gets a place key of its own (luneo-wm keeps apps with one key together): its site's,
+    // numbered when another app has it.
+    let used: Vec<String> = app.ui.browser.groups.iter().map(|g| g.key.clone()).collect();
+    let key = std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}#{n}"))).find(|k| !used.contains(k)).unwrap_or(base);
+    app.ui.browser.groups.push(Group { tabs: vec![tab], key: key.clone() });
+    crate::frame::set_key(app, win, &key);
+    // Without a place asked for: right after its old app.
+    let before = before.or_else(|| {
+        let shown = owner?.iter().find_map(|t| window_of_tab(app, *t).filter(|w| app.core.wm.apps.contains(w)))?;
+        let i = app.core.wm.apps.iter().position(|a| *a == shown)?;
+        Some(app.core.wm.apps.iter().skip(i + 1).find(|a| **a != win).copied().unwrap_or(0))
+    });
+    place(app, win, before);
     crate::frame::touch(app);
     true
+}
+
+/// Moves app `win` before app `b` in the list (`b` 0: to the end; None: where it is).
+fn place(app: &mut App, win: u32, before: Option<u32>) {
+    let apps = &app.core.wm.apps;
+    let from = apps.iter().position(|a| *a == win);
+    let n = match before {
+        None => return,
+        // luneo-wm clamps to its list (which already holds the tab as an app, luneod's not yet).
+        Some(0) => u32::MAX,
+        Some(b) => {
+            let Some(n) = apps.iter().position(|a| *a == b) else { return };
+            // Taken out first: past its own place the list is one shorter.
+            if from.is_some_and(|f| f < n) { n as u32 } else { n as u32 + 1 }
+        }
+    };
+    crate::wmc::move_place(app, win, n);
 }
 
 /// "Open as own app" (a row's menu): tab `win` leaves its app and shows on `out` in its place.
