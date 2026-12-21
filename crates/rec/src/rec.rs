@@ -77,6 +77,8 @@ pub struct Opts {
     /// Stream mode sound: Opus packets to this fd, from `audio_target`'s monitor.
     pub audio_fd: Option<i32>,
     pub audio_target: Option<String>,
+    /// Desktop sound from this sink instead of the default one (`--desktop-sink`).
+    pub desktop_sink: Option<String>,
     /// Milliseconds per audio packet (the device's choice).
     pub audio_ms: u32,
 }
@@ -434,7 +436,7 @@ impl Rec {
             .open(&self.opts.path)
             .map_err(|e| format!("{}: {e}", self.opts.path.display()))?;
         if self.opts.desktop || self.opts.mic {
-            match Audio::start(self.clock.clone(), self.opts.desktop, self.opts.mic) {
+            match Audio::start(self.clock.clone(), self.opts.desktop, self.opts.mic, self.opts.desktop_sink.clone()) {
                 Ok(a) => self.audio = Some(a),
                 Err(e) => self.event(serde_json::json!({"event": "warning", "message": format!("no audio: {e}")})),
             }

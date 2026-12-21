@@ -114,6 +114,8 @@ impl Saved {
 /// The bar's controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Btn {
+    /// A test monitor's sound on the person's speakers, or silent (B-211 step 4).
+    Sound,
     Larger,
     Close,
 }
@@ -554,6 +556,7 @@ pub fn redraw(app: &mut App, r: &Role) {
     }
     let (hover, over) = (p.hover, p.over);
     let title = if hover { name(app, &src) } else { String::new() };
+    let sound = sound_of(app, &src);
     let resizing = app.ui.pip.drag.as_ref().is_some_and(|d| d.src == src && d.resize);
     let t = app.theme;
     let radius = 10.0;
@@ -579,10 +582,23 @@ pub fn redraw(app: &mut App, r: &Role) {
             c.rrect(DOT_X, cy - d / 2.0, d, d, d / 2.0, col);
             tx = DOT_X + d + 8.0;
         }
-        let room = w - tx - LARGER_W - BTN_W - 12.0;
+        let sw = if sound.is_some() { BTN_W } else { 0.0 };
+        let room = w - tx - LARGER_W - BTN_W - sw - 12.0;
         if room > 30.0 {
             let s = crate::panel::fit(c, &title, f, room);
             c.text(tx, cy, &s, f, t.text);
+        }
+        if let Some(on) = sound {
+            let sx = w - BTN_W - LARGER_W - BTN_W;
+            if over == Some(Btn::Sound) {
+                c.rrect(sx + 2.0, 4.0, BTN_W - 4.0, BAR - 8.0, 6.0, t.surface_hi);
+            }
+            // Speaker on: the sound plays on the person's output; off: the test monitor is silent.
+            let gf = crate::panel::icon(15.0);
+            let g = if on { "\u{f057e}" } else { "\u{f0581}" };
+            let gw = c.measure(g, gf);
+            let col = if on { t.accent } else if over == Some(Btn::Sound) { t.text } else { t.muted };
+            c.text(sx + (BTN_W - gw) / 2.0, cy, g, gf, col);
         }
         let lx = w - BTN_W - LARGER_W;
         if over == Some(Btn::Larger) {
@@ -604,8 +620,8 @@ pub fn redraw(app: &mut App, r: &Role) {
     });
 }
 
-/// The bar's control at surface-local x, y of a PiP `w` wide.
-fn btn_at(w: f32, x: f32, y: f32) -> Option<Btn> {
+/// The bar's control at surface-local x, y of a PiP `w` wide (`sound`: it has the speaker button).
+fn btn_at(w: f32, x: f32, y: f32, sound: bool) -> Option<Btn> {
     if !(0.0..BAR).contains(&y) || x < 0.0 || x >= w {
         return None;
     }
@@ -613,9 +629,18 @@ fn btn_at(w: f32, x: f32, y: f32) -> Option<Btn> {
         Some(Btn::Close)
     } else if x >= w - BTN_W - LARGER_W {
         Some(Btn::Larger)
+    } else if sound && x >= w - 2.0 * BTN_W - LARGER_W {
+        Some(Btn::Sound)
     } else {
         None
     }
+}
+
+/// A test monitor's speaker state (None: no speaker button: an app, or no sink).
+fn sound_of(app: &App, src: &Src) -> Option<bool> {
+    let Src::Test(n) = src else { return None };
+    crate::capture::testsound::sink_of(app, n)?;
+    Some(crate::capture::testsound::speaker(app, n))
 }
 
 /// Whether x, y lies on the inner edges (towards the monitor's middle) of a PiP `w` × `h`.
@@ -623,7 +648,7 @@ fn on_edge(corner: Corner, w: f32, h: f32, x: f32, y: f32) -> bool {
     let ex = if corner.right() { x < EDGE } else { x > w - EDGE };
     let ey = if corner.bottom() { y < EDGE } else { y > h - EDGE };
     // The top edge of a bottom PiP is the bar's: only its first px, away from the buttons.
-    (ex || ey) && btn_at(w, x, y).is_none()
+    (ex || ey) && btn_at(w, x, y, true).is_none()
 }
 
 /// Brings the app to the front on the PiP's monitor (it hides the PiP there); a test monitor's
@@ -686,7 +711,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 marker(app);
                 return true;
             }
-            set_hover(app, &src, true, btn_at(w, x, y));
+            let snd = sound_of(app, &src).is_some();
+            set_hover(app, &src, true, btn_at(w, x, y, snd));
         }
         Input::Click(_, x, y) => {
             let (x, y) = (*x, *y);
@@ -705,8 +731,18 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             }
             let w = app.surface_size(&r).map_or(0.0, |s| s.0 as f32);
             if press.is_some_and(|p| p.src == src) {
-                match btn_at(w, x, y) {
+                let snd = sound_of(app, &src).is_some();
+                match btn_at(w, x, y, snd) {
                     Some(Btn::Close) => close_btn(app, &src),
+                    Some(Btn::Sound) => {
+                        if let Src::Test(n) = &src {
+                            let on = !crate::capture::testsound::speaker(app, n);
+                            if let Err(e) = crate::capture::testsound::set_speaker(app, n, on) {
+                                eprintln!("luneod: test sound {n}: {e}");
+                            }
+                            redraw(app, &r);
+                        }
+                    }
                     _ => bring(app, &src),
                 }
             }

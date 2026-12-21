@@ -21,6 +21,7 @@ makedepends=(git cargo shaderc clang pkgconf)
 optdepends=(
   'xorg-xwayland: X11 apps (Steam, games) in the luneo session'
   'udisks2: mount USB sticks and SD cards'
+  'pipewire-audio: agent test monitor sound on your speakers (PiP speaker button, pw-loopback)'
   'avahi: Moonlight devices find the luneo host on the network by themselves'
   'steam-devices: gamepads from Moonlight devices (write access to /dev/uinput)'
   'power-profiles-daemon: power profile per power source'

@@ -286,6 +286,7 @@ pub fn state(app: &App) -> Json {
             "pids": m.pids,
             "geometry": m.geo.map(|g| [g.0, g.1, g.2, g.3]),
             "preview": super::preview::state(app, &m.name),
+            "sound": super::testsound::state(app, &m.name),
             "seat": super::testseat::state(app).as_array().into_iter().flatten().find(|s| s["output"] == m.name.as_str()),
         }))
         .collect::<Vec<_>>())

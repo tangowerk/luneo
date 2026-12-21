@@ -15,6 +15,7 @@ pub mod preview;
 pub mod testmon;
 pub mod testwm;
 pub mod testseat;
+pub mod testsound;
 pub mod control;
 pub mod edit;
 pub mod out;
@@ -208,6 +209,7 @@ pub struct Cap {
     pub launch: launch::Launch,
     pub testmon: testmon::TestMon,
     pub preview: preview::Previews,
+    pub testsound: testsound::State,
     pub edit: edit::Edits,
     pub a11y: crate::a11y::A11y,
     /// Takes the next picked colour instead of the clipboard (the setup's colour editor).

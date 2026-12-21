@@ -91,6 +91,7 @@ fn wait_output(app: &mut App, name: String, start: Instant, done: Done) {
 /// Removes a virtual output (luneo-wm asks its windows to close).
 pub fn remove_output(app: &mut App, name: &str) {
     super::preview::close(app, name);
+    super::testsound::sync(app);
     // Agent input there stops at once (its pointer and keyboard go first), and luneod's seat of it.
     super::control::forget_test_output(app, name);
     super::testseat::forget(app, name);
@@ -225,6 +226,7 @@ pub fn create(app: &mut App, client: u64, size: (i64, i64, f64), reply: Reply) {
                 forget(app, &n);
             } else {
                 super::preview::created(app, &n);
+                super::testsound::sync(app);
             }
             reply(app, r.map(|t| (t, Vec::new())))
         }),

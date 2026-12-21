@@ -346,6 +346,17 @@ pub fn start(
         Area::Window(w) => args.extend(["--window".into(), w.stable.clone()]),
     }
     let onoff = |b: bool| if b { "on".to_string() } else { "off".to_string() };
+    // A test monitor's recording always takes its own sound (its silent sink, B-211): never the
+    // person's desktop sound.
+    let test_sink = match &area {
+        Area::Output(n) | Area::Region(n, _) => super::testsound::sink_of(app, n),
+        Area::Window(_) => None,
+    };
+    let mut audio = audio;
+    if let Some(s) = &test_sink {
+        audio.desktop = true;
+        args.extend(["--desktop-sink".into(), s.clone()]);
+    }
     args.extend([
         "--out".into(),
         path.to_string_lossy().into_owned(),

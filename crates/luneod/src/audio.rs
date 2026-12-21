@@ -86,7 +86,13 @@ pub struct Stream {
     pub pinned: bool,
     pub percent: Option<u8>,
     pub muted: bool,
+    /// The process that made it (`application.process.id`, else the client's pid).
+    #[serde(skip)]
+    pub pid: Option<u32>,
 }
+
+/// Node names of the test monitors' own sinks (B-211): never offered as outputs.
+pub const TEST_SINK_PREFIX: &str = "luneo-test-sink.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Class {
@@ -700,6 +706,7 @@ impl Audio {
                     pinned: s.targets.contains_key(id),
                     percent,
                     muted,
+                    pid: n.client.and_then(|c| s.clients.get(&c).copied()),
                 }
             })
             .collect();
@@ -748,6 +755,12 @@ impl Audio {
     /// Plays stream `id` on sink `output` (None: back to following the default output).
     pub fn move_stream(&mut self, id: u32, output: Option<&str>) -> Result<(), String> {
         crate::guest_gate("audio.pipewire")?;
+        self.retarget(id, output)
+    }
+
+    /// [`Self::move_stream`] without the guest gate: a test monitor's streams onto its own sink
+    /// (never the person's speakers).
+    pub fn retarget(&mut self, id: u32, output: Option<&str>) -> Result<(), String> {
         {
             let s = self.shared.borrow();
             let (md, _) = s.metadata.as_ref().ok_or("no PipeWire default metadata")?;
@@ -813,7 +826,7 @@ impl Audio {
         let mut v: Vec<Output> = s
             .nodes
             .iter()
-            .filter(|(_, n)| n.class == class)
+            .filter(|(_, n)| n.class == class && !n.name.starts_with(TEST_SINK_PREFIX))
             .filter(|(_, n)| match (n.device_id.and_then(|d| s.devices.get(&d)), n.profile_device) {
                 // Hide unplugged ports (ALSA jacks); devices without routes in that direction
                 // (Bluetooth until its routes arrive) always show.
@@ -854,6 +867,36 @@ impl Audio {
         Ok(())
     }
 
+    /// The serial a stream is pinned to (`target.object`), if any.
+    pub fn target_of(&self, id: u32) -> Option<String> {
+        self.shared.borrow().targets.get(&id).cloned()
+    }
+
+    /// Sink `name`'s `object.serial` (what `target.object` names), once PipeWire listed it.
+    pub fn sink_serial(&self, name: &str) -> Option<String> {
+        self.shared.borrow().nodes.values().find(|n| n.class == Class::Sink && n.name == name).and_then(|n| n.serial.clone())
+    }
+
+    /// A silent sink of luneod's own (`support.null-audio-sink`): a test monitor's programs play
+    /// there (B-211). It lives as long as the returned node proxy and this connection.
+    pub fn null_sink(&self, name: &str, desc: &str) -> Result<pw::node::Node, String> {
+        let props = pw::properties::properties! {
+            "factory.name" => "support.null-audio-sink",
+            "media.class" => "Audio/Sink",
+            "node.name" => name,
+            "node.description" => desc,
+            "audio.position" => "[ FL FR ]",
+            "node.virtual" => "true",
+            "priority.session" => "1",
+            "priority.driver" => "1",
+            "object.linger" => "false",
+            "monitor.channel-volumes" => "true",
+        };
+        let node = self._core.create_object::<pw::node::Node>("adapter", &props).map_err(|e| format!("null sink {name}: {e}"))?;
+        self.iterate();
+        Ok(node)
+    }
+
     pub fn default_output(&self) -> Option<String> {
         self.shared.borrow().default_sink.clone()
     }
@@ -891,6 +934,7 @@ pub fn start(app: &mut App) {
         })
         .ok();
     app.core.audio = Some(Audio { token, ..audio });
+    crate::capture::testsound::sync(app);
 }
 
 fn retry_later(app: &mut App) {
@@ -908,6 +952,7 @@ fn poll(app: &mut App) {
             app.handle().remove(t);
         }
         app.core.audio = None;
+        crate::capture::testsound::audio_lost(app);
         retry_later(app);
         return;
     }
@@ -942,5 +987,6 @@ fn poll(app: &mut App) {
     if changed {
         crate::palette::audio_changed(app);
         crate::frame::touch(app);
+        crate::capture::testsound::route(app);
     }
 }

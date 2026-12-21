@@ -26,7 +26,7 @@ use calloop_wayland_source::WaylandSource;
 use wayland_client::{Connection, globals::registry_queue_init};
 
 const USAGE: &str = "usage: luneo-rec (--output NAME [--crop X,Y,W,H] | --window ID) --out FILE \
-[--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] \
+[--fps N] [--quality low|medium|high|near-lossless] [--cursor on|off] [--desktop on|off] [--desktop-sink NODE] \
 [--mic on|off] [--max-seconds N] [--camera DEV|auto] [--camera-on on|off] [--camera-rect FX,FY,FW] \
 [--camera-border RRGGBB] [--codec h264|h265] [--cfr on|off] [--encoder auto|vulkan|vaapi|x264]
        luneo-rec --output NAME --stream-fd FD [--size WxH] [--fps N] [--codec h264|h265] (frames to FD, `idr` on stdin)
@@ -95,6 +95,7 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
         size: None,
         audio_fd: None,
         audio_target: None,
+        desktop_sink: None,
         audio_ms: 5,
     };
     let mut it = args.iter();
@@ -165,6 +166,7 @@ fn parse(args: &[String]) -> Result<rec::Opts, String> {
             }
             "--audio-fd" => opts.audio_fd = Some(need(v)?.parse().map_err(|_| "--audio-fd takes a number")?),
             "--audio-target" => opts.audio_target = Some(need(v)?),
+            "--desktop-sink" => opts.desktop_sink = Some(need(v)?),
             "--audio-ms" => opts.audio_ms = need(v)?.parse().map_err(|_| "--audio-ms takes a number")?,
             "--max-seconds" => opts.max_secs = Some(need(v)?.parse().map_err(|_| "--max-seconds takes a number")?),
             _ => return Err(format!("unknown argument {a}\n{USAGE}")),

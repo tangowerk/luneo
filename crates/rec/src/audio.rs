@@ -159,7 +159,7 @@ pub struct Audio {
 
 impl Audio {
     /// Starts the PipeWire thread with the enabled streams.
-    pub fn start(clock: Arc<Clock>, desktop: bool, mic: bool) -> Result<Audio, String> {
+    pub fn start(clock: Arc<Clock>, desktop: bool, mic: bool, sink: Option<String>) -> Result<Audio, String> {
         let shared = Arc::new(Shared { clock, tracks: Mutex::new([Track::default(), Track::default()]) });
         let (tx, rx) = pw::channel::channel::<()>();
         let errors = Arc::new(Mutex::new(Vec::new()));
@@ -168,7 +168,7 @@ impl Audio {
         let thread = std::thread::Builder::new()
             .name("luneo-rec-audio".into())
             .spawn(move || {
-                if let Err(e) = run(sh, rx, desktop, mic, &ready_tx) {
+                if let Err(e) = run(sh, rx, desktop, mic, sink, &ready_tx) {
                     er.lock().unwrap().push(e.clone());
                     let _ = ready_tx.send(Err(e));
                 }
@@ -230,6 +230,7 @@ fn run(
     quit: pw::channel::Receiver<()>,
     desktop: bool,
     mic: bool,
+    desktop_sink: Option<String>,
     ready: &std::sync::mpsc::Sender<Result<(), String>>,
 ) -> Result<(), String> {
     let e = |e: pw::Error| e.to_string();
@@ -254,6 +255,10 @@ fn run(
         };
         if sink {
             props.insert(*pw::keys::STREAM_CAPTURE_SINK, "true");
+            // A given sink (a test monitor's own, B-211) instead of the default one.
+            if let Some(t) = &desktop_sink {
+                props.insert("target.object", t.as_str());
+            }
         }
         let stream = pw::stream::StreamRc::new(core.clone(), if sink { "luneo desktop audio" } else { "luneo microphone" }, props)
             .map_err(e)?;
