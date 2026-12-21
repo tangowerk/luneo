@@ -131,7 +131,9 @@ pub fn sync(app: &mut App) {
     if !on || app.ui.browser.warm.gave_up {
         return;
     }
-    let mut argv = vec![prog.to_string(), "--no-startup-window".into(), KEEP.into()];
+    // Links go through luneo (`luneo url`, luneo-links.desktop): Chrome would call itself not the
+    // default browser in an infobar on every window.
+    let mut argv = vec![prog.to_string(), "--no-startup-window".into(), "--no-default-browser-check".into(), KEEP.into()];
     if let Some(d) = test_dir {
         argv.push(format!("--user-data-dir={}", d.display()));
         argv.push("--no-first-run".into());

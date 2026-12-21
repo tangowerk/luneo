@@ -314,7 +314,8 @@ fn url(urls: &[String], dry_run: bool) -> ExitCode {
         return ExitCode::FAILURE;
     };
     use std::os::unix::process::CommandExt;
-    let e = std::process::Command::new(prog).args(left).exec();
+    // luneo-links.desktop is the http(s) handler: Chrome isn't "the default browser" (no infobar).
+    let e = std::process::Command::new(prog).arg("--no-default-browser-check").args(left).exec();
     eprintln!("luneo url: {prog}: {e}");
     ExitCode::FAILURE
 }
