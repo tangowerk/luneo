@@ -4,7 +4,10 @@
 //! right; below up to three lines, an image's thumbnail, the files' names. A click edits it (text: the
 //! small editor crate::clipedit, an image: the screenshot editor); on hover one button by kind (open a
 //! link, show a path's folder, read an image's text). A password manager's offer stays masked, and
-//! while a recording or screen share runs the card shows only kind and length.
+//! while a recording or screen share runs the card shows only kind and length. Its foot holds Copy and
+//! Paste, which press the copy or paste key in the window that has the keyboard (the frame never takes
+//! it): Ctrl+C / Ctrl+V, in a terminal Ctrl+Shift+C / Ctrl+Shift+V. With an empty clipboard the card
+//! keeps only its head and these two.
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +25,8 @@ const PAD_Y: f32 = 7.0;
 const HEAD_H: f32 = 14.0;
 const LINE_H: f32 = 17.0;
 const THUMB_H: f32 = 46.0;
+/// The Copy / Paste row.
+const FOOT_H: f32 = 22.0;
 /// Characters of a text the card looks at (it shows three lines).
 const LOOK: usize = 400;
 
@@ -41,6 +46,8 @@ pub enum Kind {
     Image,
     Files,
     Secret,
+    /// Nothing luneo reads (the card keeps Copy and Paste).
+    Empty,
 }
 
 /// The hover button.
@@ -80,7 +87,7 @@ pub struct View {
     button: Option<Btn>,
 }
 
-/// The card for output `out` (None: the clipboard is empty or holds nothing luneo reads).
+/// The card for output `out`.
 pub fn view(app: &mut App, out: &str) -> Option<View> {
     let cur = app.clip.current.clone();
     let hidden = private(app);
@@ -88,7 +95,11 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
     let age = age(app.clip.current_at);
     let mut v = View { kind: Kind::Text, head: String::new(), age, body: String::new(), image: None, swatch: None, hidden, hover, button: None };
     match cur {
-        Current::None => return None,
+        Current::None => {
+            v.kind = Kind::Empty;
+            v.head = "Clipboard empty".into();
+            v.age = String::new();
+        }
         Current::Secret => {
             v.kind = Kind::Secret;
             v.head = "Password manager".into();
@@ -209,8 +220,12 @@ fn colour(s: &str) -> Option<(u8, u8, u8)> {
 
 /// The card's height in the column (the body's lines decide).
 pub fn height(c: &mut Canvas, t: &Theme, v: &View, w: f32) -> f32 {
-    let body = if v.image.is_some() { THUMB_H } else { body_lines(c, t, v, w - 18.0).len() as f32 * LINE_H };
-    PAD_Y + HEAD_H + 4.0 + body + PAD_Y + 1.0
+    let body = match v.kind {
+        Kind::Empty => 0.0,
+        _ if v.image.is_some() => THUMB_H,
+        _ => body_lines(c, t, v, w - 18.0).len() as f32 * LINE_H,
+    };
+    PAD_Y + HEAD_H + 4.0 + body + 6.0 + FOOT_H + PAD_Y
 }
 
 fn body_font(t: &Theme, v: &View) -> luneo_render::Font {
@@ -257,6 +272,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
         Kind::Colour => "\u{f1fc}",
         Kind::Image => "\u{f03e}",
         Kind::Secret => "\u{f023}",
+        Kind::Empty => "\u{f0ea}",
     };
     let glyph = if v.hidden { "\u{f03d}" } else { glyph };
     let gx = x + 9.0;
@@ -286,6 +302,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
     let head = panel::fit(c, &v.head, hf, (right - tx).max(0.0));
     c.text(tx, hy, &head, hf, t.faint);
     let by = y + PAD_Y + HEAD_H + 4.0;
+    paint_foot(c, t, x, y + h - PAD_Y - FOOT_H, w, hits);
+    if v.kind == Kind::Empty {
+        return;
+    }
     if let Some((key, size, meta)) = &v.image {
         let tw = 74.0;
         if !c.image(x + 9.0, by, tw, THUMB_H, 5.0, *key) {
@@ -316,6 +336,30 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
     }
     for (i, l) in body_lines(c, t, v, bw).iter().enumerate() {
         c.text(lx, by + i as f32 * LINE_H + LINE_H / 2.0, l, f, col);
+    }
+}
+
+/// Copy and Paste, side by side at the card's foot.
+fn paint_foot(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits: &mut Hits) {
+    let gf = panel::icon(10.0);
+    let lf = panel::ui(t, 11.0, false);
+    let bw = (w - 18.0 - 6.0) / 2.0;
+    for (i, (g, label, hit)) in [("\u{f0c5}", "Copy", FHit::ClipCopy), ("\u{f0ea}", "Paste", FHit::ClipPaste)].into_iter().enumerate() {
+        let bx = x + 9.0 + i as f32 * (bw + 6.0);
+        c.rrect(bx, y, bw, FOOT_H, 6.0, t.surface);
+        c.border(bx, y, bw, FOOT_H, 6.0, 1.0, t.line);
+        let tw = c.measure(g, gf) + 5.0 + c.measure(label, lf);
+        let tx = bx + (bw - tw) / 2.0;
+        let gw = c.text(tx, y + FOOT_H / 2.0, g, gf, t.muted);
+        c.text(tx + gw + 5.0, y + FOOT_H / 2.0, label, lf, t.text);
+        hits.push(bx, y, bw, FOOT_H, Hit::Frame(hit));
+    }
+}
+
+/// Copy or Paste in the window that has the keyboard.
+pub fn key(app: &mut App, paste: bool) {
+    if let Err(e) = crate::clipboard::key_in_focused(app, paste) {
+        eprintln!("luneod: clipboard card: {e}");
     }
 }
 

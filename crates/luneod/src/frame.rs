@@ -129,6 +129,9 @@ pub enum FHit {
     /// The clipboard card (B-218): edit; its hover button.
     Clip,
     ClipAct,
+    /// Its foot: copy / paste in the window that has the keyboard.
+    ClipCopy,
+    ClipPaste,
 }
 
 /// Whether an app shows, and where.
@@ -1589,7 +1592,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id)) => Some(id),
                 _ => None,
             };
-            crate::clipcard::set_hover(app, &o, matches!(hit, Some(FHit::Clip | FHit::ClipAct)));
+            crate::clipcard::set_hover(app, &o, matches!(hit, Some(FHit::Clip | FHit::ClipAct | FHit::ClipCopy | FHit::ClipPaste)));
             set_hover(app, &o, over);
             if !crate::tabdrag::motion(app, &o, *x, *y) {
                 crate::dualview::motion(app, &o, *x, *y);
@@ -1692,6 +1695,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::ClipAct => crate::clipcard::act(app),
+        FHit::ClipCopy => crate::clipcard::key(app, false),
+        FHit::ClipPaste => crate::clipcard::key(app, true),
         FHit::TabMenuClose(w) => crate::browser::close_tab(app, w),
         FHit::WebNewTab(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::New, w, Some(out.to_string())),
         FHit::WebMore(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::Tabs, w, Some(out.to_string())),

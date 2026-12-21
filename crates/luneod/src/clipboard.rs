@@ -1036,18 +1036,42 @@ fn paste_later(app: &mut App) {
 }
 
 const KEY_LEFTSHIFT: u32 = 42;
+const KEY_LEFTCTRL: u32 = 29;
 const KEY_INSERT: u32 = 110;
+const KEY_C: u32 = 46;
+const KEY_V: u32 = 47;
+const MOD_SHIFT: u32 = 1;
+const MOD_CTRL: u32 = 4;
 
-/// Keymap of the virtual keyboard: just Shift and Insert (evdev codes + 8).
+/// Keymap of the virtual keyboard: Shift, Control, Insert, C and V (evdev codes + 8).
 const KEYMAP: &str = "xkb_keymap {
-xkb_keycodes \"luneo\" { minimum = 8; maximum = 255; <LFSH> = 50; <INS> = 118; };
+xkb_keycodes \"luneo\" { minimum = 8; maximum = 255; <LFSH> = 50; <LCTL> = 37; <INS> = 118; <AB03> = 54; <AB04> = 55; };
 xkb_types \"luneo\" { include \"complete\" };
 xkb_compat \"luneo\" { include \"complete\" };
-xkb_symbols \"luneo\" { key <LFSH> { [ Shift_L ] }; key <INS> { [ Insert ] }; modifier_map Shift { <LFSH> }; };
+xkb_symbols \"luneo\" { key <LFSH> { [ Shift_L ] }; key <LCTL> { [ Control_L ] }; key <INS> { [ Insert ] };
+  key <AB03> { [ c, C ] }; key <AB04> { [ v, V ] }; modifier_map Shift { <LFSH> }; modifier_map Control { <LCTL> }; };
 };
 ";
 
+/// Copy or paste in the focused window (the frame's clipboard card, B-218): Ctrl+C / Ctrl+V, in a
+/// terminal Ctrl+Shift+C / Ctrl+Shift+V (Ctrl+C there would stop the running program).
+pub fn key_in_focused(app: &mut App, paste: bool) -> Result<(), String> {
+    let focus = app.core.wm.focus.0;
+    let w = crate::wmc::window(&app.core.wm, focus).ok_or("no window has the keyboard")?;
+    // By class, or by the program behind the window (a terminal started with its own class).
+    let comm = (w.pid > 0).then(|| std::fs::read_to_string(format!("/proc/{}/comm", w.pid)).unwrap_or_default());
+    let term = crate::launch::is_terminal(&w.app_id) || comm.is_some_and(|c| crate::launch::is_terminal(c.trim()));
+    let key = if paste { KEY_V } else { KEY_C };
+    let mods: &[(u32, u32)] = if term { &[(KEY_LEFTCTRL, MOD_CTRL), (KEY_LEFTSHIFT, MOD_SHIFT)] } else { &[(KEY_LEFTCTRL, MOD_CTRL)] };
+    combo(app, mods, key)
+}
+
 fn shift_insert(app: &mut App) -> Result<(), String> {
+    combo(app, &[(KEY_LEFTSHIFT, MOD_SHIFT)], KEY_INSERT)
+}
+
+/// Presses `key` with the modifier keys `mods` ((evdev code, xkb mask)) on luneo's virtual keyboard.
+fn combo(app: &mut App, mods: &[(u32, u32)], key: u32) -> Result<(), String> {
     if app.clip.vkb.is_none() {
         let (Some(mgr), Some(seat)) = (app.clip.vkb_mgr.as_ref(), app.seat()) else {
             return Err("the compositor offers no virtual keyboard".into());
@@ -1059,11 +1083,17 @@ fn shift_insert(app: &mut App) -> Result<(), String> {
     }
     let kb = app.clip.vkb.as_ref().expect("created");
     let t = now_ms();
-    kb.key(t, KEY_LEFTSHIFT, 1);
-    kb.modifiers(1, 0, 0, 0);
-    kb.key(t, KEY_INSERT, 1);
-    kb.key(t + 1, KEY_INSERT, 0);
-    kb.key(t + 1, KEY_LEFTSHIFT, 0);
+    let mut mask = 0;
+    for &(k, m) in mods {
+        kb.key(t, k, 1);
+        mask |= m;
+        kb.modifiers(mask, 0, 0, 0);
+    }
+    kb.key(t, key, 1);
+    kb.key(t + 1, key, 0);
+    for &(k, _) in mods.iter().rev() {
+        kb.key(t + 1, k, 0);
+    }
     kb.modifiers(0, 0, 0, 0);
     Ok(())
 }

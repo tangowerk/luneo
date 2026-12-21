@@ -1110,6 +1110,8 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::TabMenuClose(w) => (format!("web:tab-menu-close:{}", crate::wmc::addr(*w)), "Close (tab menu)".into(), ""),
                 FHit::Clip => ("clipboard".into(), "Clipboard card".into(), "click: edit the clipboard's content"),
                 FHit::ClipAct => ("clipboard:act".into(), "Clipboard card button (open / folder / text / edit)".into(), ""),
+                FHit::ClipCopy => ("clipboard:copy".into(), "Copy (in the window with the keyboard)".into(), ""),
+                FHit::ClipPaste => ("clipboard:paste".into(), "Paste (in the window with the keyboard)".into(), ""),
             };
             let rf = format!("panel:frame:{key}{suffix}");
             if !seen.insert(rf.clone()) {
