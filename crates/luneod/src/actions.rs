@@ -77,7 +77,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "music.search",
         class: Class::ReadOnly,
-        summary: "Search YouTube for music: returns the results (id, title, channel, duration in s) for music.play; the panel's music mode (panel mode \"music\") lists them too. A hit with duration 0 is a channel (id UC…, detail \"channel\": music.play plays its 25 newest videos) or a live stream (runs until stopped)",
+        summary: "Search YouTube for music: returns the results (id, title, channel, duration in s) for music.play. A hit with duration 0 is a channel (id UC…, detail \"channel\": music.play plays its 25 newest videos) or a live stream (runs until stopped)",
         schema: schema::<MusicSearchParams>,
         run: music_search,
     },
@@ -150,6 +150,20 @@ pub const ACTIONS: &[Def] = &[
         summary: "Stop the music luneo plays",
         schema: schema::<EmptyMusicParams>,
         run: music_stop,
+    },
+    Def {
+        name: "music.jump",
+        class: Class::ReadOnly,
+        summary: "Play entry `index` (0 = first) of luneo's music queue now",
+        schema: schema::<MusicIndexParams>,
+        run: music_jump,
+    },
+    Def {
+        name: "music.remove",
+        class: Class::ReadOnly,
+        summary: "Take entry `index` out of luneo's music queue",
+        schema: schema::<MusicIndexParams>,
+        run: music_remove,
     },
     Def {
         name: "whatsapp.status",
@@ -602,9 +616,23 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "media.control",
         class: Class::ReadOnly,
-        summary: "Play/pause, next or previous track, or cycle repeat (off → list → track) on the media player that started playing last",
+        summary: "Play/pause, next or previous track, or cycle repeat (off → list → track) on the active media player",
         schema: schema::<MediaParams>,
         run: media_control,
+    },
+    Def {
+        name: "media.seek",
+        class: Class::ReadOnly,
+        summary: "Seek the active player: `to` 0–1 of the track or `by` seconds",
+        schema: schema::<MediaSeekParams>,
+        run: media_seek,
+    },
+    Def {
+        name: "media.volume",
+        class: Class::ReadOnly,
+        summary: "Set the active media player's own volume (percent; system volume: audio.volume)",
+        schema: schema::<MediaVolumeParams>,
+        run: media_volume,
     },
     Def {
         name: "clipboard.clear",
@@ -1441,6 +1469,72 @@ struct MusicPlayParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct EmptyMusicParams {}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MusicIndexParams {
+    index: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MediaSeekParams {
+    to: Option<f64>,
+    by: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct MediaVolumeParams {
+    percent: f64,
+}
+
+fn music_jump(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MusicIndexParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: format!("play queue entry {}", p.index), inverse: None, key: None, state: Json::Null });
+    }
+    let effect = crate::music::jump(app, p.index).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn music_remove(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MusicIndexParams = params(p)?;
+    if dry {
+        return Ok(Outcome { effect: format!("remove queue entry {}", p.index), inverse: None, key: None, state: Json::Null });
+    }
+    let effect = crate::music::remove(app, p.index).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+fn media_seek(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MediaSeekParams = params(p)?;
+    let what = match (p.to, p.by) {
+        (Some(f), None) => format!("to {:.0} %", f.clamp(0.0, 1.0) * 100.0),
+        (None, Some(s)) => format!("by {s} s"),
+        _ => return Err(Error::new(code::INVALID_PARAMS, "give either to (0–1) or by (seconds)")),
+    };
+    if dry {
+        return Ok(Outcome { effect: format!("seek {what}"), inverse: None, key: None, state: Json::Null });
+    }
+    let player = match (p.to, p.by) {
+        (Some(f), _) => crate::media::seek_to(app, f),
+        (_, Some(s)) => crate::media::seek_by(app, s),
+        _ => unreachable!(),
+    }
+    .map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect: format!("seek {what} ({player})"), inverse: None, key: None, state: Json::Null })
+}
+
+fn media_volume(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: MediaVolumeParams = params(p)?;
+    let v = (p.percent / 100.0).clamp(0.0, 1.0);
+    if dry {
+        return Ok(Outcome { effect: format!("player volume {:.0} %", v * 100.0), inverse: None, key: None, state: Json::Null });
+    }
+    let effect = crate::media::set_volume(app, v).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    Ok(Outcome { effect: format!("player volume {effect}"), inverse: None, key: None, state: Json::Null })
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -3565,6 +3659,8 @@ mod tests {
         "music.play",
         "music.search",
         "music.stop",
+        "music.jump",
+        "music.remove",
         "dictate.start", // the real microphone (LUNEO_GUEST_ALLOW=dictate. with LUNEO_DICTATE_FILE)
         "dictate.stop",
         "dictate.cancel",
@@ -3596,6 +3692,8 @@ mod tests {
         "lock",
         "idle.stay_awake",
         "media.control",
+        "media.seek",
+        "media.volume",
         "system.suspend",
         "system.hibernate",
         "system.logout",

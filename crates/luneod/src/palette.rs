@@ -28,6 +28,7 @@ use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
 pub mod chatctx;
+pub mod music;
 mod chatpick;
 mod dirs;
 pub use dirs::{DirFor, open_folders};
@@ -1371,74 +1372,7 @@ fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
 /// under it, B-demo #8): the player row is always there, and a search running over shown
 /// results is told in their group title.
 fn music_entries(app: &App) -> Vec<Entry> {
-    let m = &app.ui.music;
-    let mut v = Vec::new();
-    let starting = crate::music::starting(app);
-    let mut e = match &m.player {
-        _ if starting.is_some() => {
-            let now = starting.unwrap_or_default();
-            let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("starting: {now} …"), call("music.stop", json!({})));
-            e.tag = Some("starting");
-            e
-        }
-        Some((_, tracks)) => {
-            let now = tracks.first().map_or(String::new(), |t| t.title.clone());
-            let mut e = Entry::new(Kind::System, "music:stop", "Stop", format!("playing: {now}"), call("music.stop", json!({})));
-            e.tag = Some("playing");
-            e
-        }
-        // Another player (a browser tab, Spotify …) has a title, as the frame shows it: Enter
-        // plays or pauses it (Take 9: the app said "Nothing playing" next to a paused title).
-        None if let Some(v) = crate::media::view(app) => {
-            let what = if v.artist.is_empty() { v.title.clone() } else { format!("{} · {}", v.title, v.artist) };
-            let (title, tag) = if v.playing { ("Pause", "playing") } else { ("Play", "paused") };
-            let detail = format!("{tag} in {}: {what}", v.player);
-            let mut e = Entry::new(Kind::System, "music:other", title, detail, call("media.control", json!({ "cmd": "play-pause" })));
-            e.tag = Some(tag);
-            e
-        }
-        None => {
-            let mut e = Entry::new(Kind::System, "music:idle", "Nothing playing", "a result plays from there on", Run::None);
-            e.tag = Some("");
-            e
-        }
-    };
-    e.glyph = Some("\u{f04db}");
-    e.group = "Playing".into();
-    v.push(e);
-    let q = app.ui.pal.open.as_ref().map_or(String::new(), |p| p.query.trim().to_string());
-    if let Some(s) = m.searching.as_ref().filter(|_| m.results.is_empty()) {
-        let mut e = Entry::new(Kind::System, "music:searching", format!("Searching YouTube for \"{s}\" …"), "", Run::None);
-        e.glyph = Some("\u{f0349}");
-        e.tag = Some("");
-        e.group = "YouTube".into();
-        v.push(e);
-    } else if let Some(err) = &m.error {
-        let mut e = Entry::new(Kind::System, "music:error", "Search failed", err.clone(), Run::None);
-        e.warn = true;
-        e.tag = Some("");
-        e.group = "YouTube".into();
-        v.push(e);
-    } else if m.results.is_empty() || q.is_empty() && m.query.is_empty() {
-        let mut e = Entry::new(Kind::System, "music:hint", "Type to search YouTube", "Enter plays a result and the ones after it", Run::None);
-        e.glyph = Some("\u{f075a}");
-        e.tag = Some("");
-        e.group = "YouTube".into();
-        v.push(e);
-    }
-    for (i, t) in m.results.iter().enumerate() {
-        let rest: Vec<&crate::music::Track> = m.results[i..].iter().collect();
-        let mut e = Entry::new(Kind::System, format!("music:{}", t.id), t.title.clone(), t.detail(), call("music.play", json!({ "tracks": rest })));
-        e.glyph = Some("\u{f075a}");
-        e.tag = Some("youtube");
-        e.group = match &m.searching {
-            Some(s) => format!("Searching YouTube for \"{s}\" …"),
-            None if m.query.is_empty() => "Results".into(),
-            None => format!("Results for \"{}\"", m.query),
-        };
-        v.push(e);
-    }
-    v
+    music::entries(app)
 }
 
 /// Search results arrived or the player started / stopped: refresh an open music mode.
@@ -1486,6 +1420,12 @@ pub fn open_chat(app: &mut App, chat: &str) {
 }
 
 pub fn music_changed(app: &mut App) {
+    crate::pages::also(app, Mode::Music, music_changed_here);
+    music_changed_here(app);
+}
+
+/// The player's position moved (a tick a second while playing): an open music page follows.
+pub fn music_progress(app: &mut App) {
     crate::pages::also(app, Mode::Music, music_changed_here);
     music_changed_here(app);
 }
@@ -4247,6 +4187,15 @@ pub fn key(app: &mut App, k: KeyIn) {
         }
         Keysym::Left if k.ctrl => edit_at(app, |q, c| *c = word_start(q, *c)),
         Keysym::Right if k.ctrl => edit_at(app, |q, c| *c = word_end(q, *c)),
+        Keysym::Left | Keysym::Right if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
+            let by = if k.sym == Keysym::Left { -music::SEEK_STEP } else { music::SEEK_STEP };
+            if let Err(e) = crate::media::seek_by(app, by)
+                && let Some(p) = app.ui.pal.open.as_mut()
+            {
+                p.note = Some((e, true));
+            }
+            draw(app);
+        }
         Keysym::Left => edit_at(app, |q, c| *c = prev_char(q, *c)),
         Keysym::Right => edit_at(app, |q, c| *c = next_char(q, *c)),
         // An empty input: the first or last row (Take 10 #89); with text, the cursor.
@@ -4304,6 +4253,12 @@ pub fn key(app: &mut App, k: KeyIn) {
                         p.sub = None;
                         p.confirm = None;
                         p.note = None;
+                        // A result plays: the page shows the queue it started (typing brings the
+                        // results back).
+                        if p.mode == Mode::Music && e.key.starts_with("music:") && music::queue_index(&e.key).is_none() && !in_sub {
+                            p.query.clear();
+                            p.cursor = 0;
+                        }
                     }
                     mode_changed(app);
                     draw(app);
@@ -4364,6 +4319,26 @@ pub fn key(app: &mut App, k: KeyIn) {
                     p.scroll = sc;
                 }
             }
+        }
+        Keysym::Delete if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
+            if let Some(i) = selected(p).and_then(|e| music::queue_index(&e.key)) {
+                match crate::music::remove(app, i) {
+                    Ok(m) | Err(m) => {
+                        if let Some(p) = app.ui.pal.open.as_mut() {
+                            p.note = Some((m, false));
+                        }
+                    }
+                }
+                draw(app);
+            }
+        }
+        Keysym::space if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
+            if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
+                if let Some(p) = app.ui.pal.open.as_mut() {
+                    p.note = Some((e, true));
+                }
+            }
+            draw(app);
         }
         Keysym::Delete if k.ctrl => edit_at(app, |q, c| {
             let e = word_end(q, *c);
@@ -4525,6 +4500,11 @@ pub fn draw(app: &mut App) -> bool {
 /// The AI view model if the main area shows the conversation.
 pub fn ai_model(app: &App) -> Option<AiView> {
     ai_view_model(app)
+}
+
+/// A sub list (a row's choices) is open.
+pub fn in_sub(p: &Palette) -> bool {
+    p.sub.is_some()
 }
 
 /// The main area shows the dashboard (empty query in the full search).
@@ -5423,7 +5403,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Audio => format!("←→ volume (shift: 1 %) · enter default / mute · tab actions · {back}"),
-                    Mode::Music => format!("type to search YouTube · enter plays from there on · media keys pause / skip · {back}"),
+                    Mode::Music => format!("type to search YouTube · enter plays · space pause · ←→ seek 10 s · del removes from the queue · {back}"),
                     Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),

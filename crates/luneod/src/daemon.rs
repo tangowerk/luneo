@@ -450,6 +450,7 @@ pub fn run() -> Result<(), String> {
     crate::bluetooth::start(&mut app);
     crate::network::start(&mut app);
     crate::wired::check(&mut app);
+    crate::music::restore(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);

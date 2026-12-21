@@ -47,11 +47,34 @@ pub struct Player {
     pub loop_status: Option<String>,
     /// Order of the last start of playback (higher: later).
     stamp: u64,
+    /// Track length (µs, 0: unknown) and the position (µs) at `pos_at`: MPRIS doesn't signal the
+    /// position as it moves, so it runs on from the last reading while playing.
+    pub length: u64,
+    pos: u64,
+    pos_at: Option<Instant>,
+    /// The player's own volume (0–1), if it has one.
+    pub volume: Option<f64>,
+    pub can_seek: bool,
 }
 
 impl Player {
     pub fn playing(&self) -> bool {
         self.status == "Playing"
+    }
+
+    /// The position now (µs).
+    pub fn position(&self) -> u64 {
+        let run = match (self.playing(), self.pos_at) {
+            (true, Some(at)) => at.elapsed().as_micros() as u64,
+            _ => 0,
+        };
+        let p = self.pos + run;
+        if self.length > 0 { p.min(self.length) } else { p }
+    }
+
+    fn set_position(&mut self, us: u64) {
+        self.pos = us;
+        self.pos_at = Some(Instant::now());
     }
 
     /// Short name for display: the part after the prefix, without instance suffix.
@@ -83,6 +106,22 @@ pub struct Media {
     follow: Option<(String, Instant)>,
     /// Cover URLs asked for (http(s), B-009; each once per run).
     asked: std::collections::HashSet<String>,
+    /// Position requests on the way: reply serial → player name.
+    pos_asks: std::collections::HashMap<u32, String>,
+    /// The progress tick runs (while a player plays).
+    ticking: bool,
+}
+
+/// Where the active player is in its track, for the music page and the frame's progress line.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Progress {
+    /// Seconds.
+    pub position: f64,
+    /// Seconds (0: unknown, e.g. a live stream).
+    pub length: f64,
+    pub playing: bool,
+    pub volume: Option<f64>,
+    pub can_seek: bool,
 }
 
 struct Fd(RawFd);
@@ -119,13 +158,23 @@ pub fn start(app: &mut App) {
     for rule in [
         "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0namespace='org.mpris.MediaPlayer2'",
         "type='signal',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/mpris/MediaPlayer2',arg0='org.mpris.MediaPlayer2.Player'",
+        "type='signal',interface='org.mpris.MediaPlayer2.Player',member='Seeked',path='/org/mpris/MediaPlayer2'",
     ] {
         if let Err(e) = conn.add_match_no_cb(rule) {
             eprintln!("luneod: media match: {e}");
         }
     }
     let fd = conn.channel().watch().fd;
-    let mut m = Media { conn, inbox, players: Vec::new(), stamps: 0, follow: None, asked: Default::default() };
+    let mut m = Media {
+        conn,
+        inbox,
+        players: Vec::new(),
+        stamps: 0,
+        follow: None,
+        asked: Default::default(),
+        pos_asks: Default::default(),
+        ticking: false,
+    };
     let names: Vec<String> = m
         .conn
         .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", CALL_TIMEOUT)
@@ -151,6 +200,7 @@ pub fn start(app: &mut App) {
     }
     app.core.media = Some(m);
     pump(app);
+    tick(app);
     let arts: Vec<String> = app.core.media.as_ref().map(|m| m.players.iter().map(|p| p.art.clone()).collect()).unwrap_or_default();
     for a in arts {
         fetch_cover(app, &a);
@@ -188,14 +238,32 @@ fn add_player(m: &mut Media, name: &str) {
 
 fn apply(p: &mut Player, props: &PropMap) {
     if let Some(s) = prop_cast::<String>(props, "PlaybackStatus") {
+        // The position so far stays; from here it runs on (or stands).
+        let now = p.position();
         p.status = s.clone();
+        p.set_position(now);
+    }
+    if let Some(v) = prop_cast::<f64>(props, "Volume") {
+        p.volume = Some(*v);
+    }
+    if let Some(b) = prop_cast::<bool>(props, "CanSeek") {
+        p.can_seek = *b;
+    }
+    if let Some(v) = props.get("Position").and_then(|v| v.0.as_i64()) {
+        p.set_position(v.max(0) as u64);
     }
     if let Some(s) = prop_cast::<String>(props, "LoopStatus") {
         p.loop_status = Some(s.clone());
     }
     if let Some(md) = prop_cast::<PropMap>(props, "Metadata") {
         let s = |k: &str| prop_cast::<String>(md, k).cloned().unwrap_or_default();
-        p.title = s("xesam:title");
+        let title = s("xesam:title");
+        if title != p.title && !props.contains_key("Position") {
+            // A new track starts at 0 (the player's reply to the position request corrects it).
+            p.set_position(0);
+        }
+        p.length = md.get("mpris:length").and_then(|v| v.0.as_i64().or_else(|| v.0.as_u64().map(|u| u as i64))).unwrap_or(0).max(0) as u64;
+        p.title = title;
         p.album = s("xesam:album");
         p.art = s("mpris:artUrl");
         p.artist = match md.get("xesam:artist") {
@@ -233,6 +301,16 @@ fn pump(app: &mut App) {
 }
 
 fn handle(app: &mut App, msg: Message) {
+    if msg.msg_type() == MessageType::MethodReturn {
+        let Some(m) = app.core.media.as_mut() else { return };
+        let Some(name) = msg.get_reply_serial().and_then(|s| m.pos_asks.remove(&s)) else { return };
+        let Ok(v) = msg.read1::<dbus::arg::Variant<Box<dyn RefArg>>>() else { return };
+        if let (Some(us), Some(p)) = (v.0.as_i64(), m.players.iter_mut().find(|p| p.name == name)) {
+            p.set_position(us.max(0) as u64);
+            crate::ui::media_progress(app);
+        }
+        return;
+    }
     if msg.msg_type() != MessageType::Signal {
         return;
     }
@@ -241,6 +319,7 @@ fn handle(app: &mut App, msg: Message) {
     let sender = msg.sender().map(|s| s.to_string()).unwrap_or_default();
     let before = view_of(m);
     let mut changed_player: Option<String> = None;
+    let mut progress = false;
     match member.as_str() {
         "NameOwnerChanged" if sender == "org.freedesktop.DBus" => {
             let Ok((name, _old, new)) = msg.read3::<String, String, String>() else { return };
@@ -266,13 +345,31 @@ fn handle(app: &mut App, msg: Message) {
                 *stamps += 1;
                 p.stamp = *stamps;
             }
-            changed_player = Some(p.name.clone());
+            let name = p.name.clone();
+            if props.contains_key("PlaybackStatus") || props.contains_key("Metadata") {
+                ask_position(m, &name);
+            }
+            changed_player = Some(name);
+            progress = props.contains_key("Volume") || props.contains_key("Position");
+        }
+        "Seeked" => {
+            let Ok(us) = msg.read1::<i64>() else { return };
+            let Some(p) = m.players.iter_mut().find(|p| p.owner == sender) else { return };
+            p.set_position(us.max(0) as u64);
+            crate::ui::media_progress(app);
+            return;
         }
         _ => return,
     }
     let after = view_of(m);
-    if let Some((_, _, art, _)) = &after {
-        fetch_cover(app, art);
+    if after.is_some()
+        && let Some(art) = app.core.media.as_ref().and_then(active).map(|p| art_of(app, p))
+    {
+        fetch_cover(app, &art);
+    }
+    tick(app);
+    if progress {
+        crate::ui::media_progress(app);
     }
     let Some(m) = app.core.media.as_mut() else { return };
     let follow = matches!((&m.follow, &changed_player), (Some((n, until)), Some(c)) if n == c && Instant::now() < *until);
@@ -282,6 +379,135 @@ fn handle(app: &mut App, msg: Message) {
             show_osd(app);
         }
     }
+}
+
+/// Asks a player for its position (the reply arrives through the bus source).
+fn ask_position(m: &mut Media, name: &str) {
+    let Ok(msg) = Message::new_method_call(name, PATH, PROPS, "Get") else { return };
+    let msg = msg.append2(PLAYER, "Position");
+    if let Ok(serial) = m.conn.send(msg) {
+        m.pos_asks.insert(serial, name.to_string());
+        if m.pos_asks.len() > 32 {
+            m.pos_asks.clear();
+        }
+    }
+}
+
+/// While a player plays, the progress moves: one tick a second refreshes what shows it.
+fn tick(app: &mut App) {
+    let Some(m) = app.core.media.as_mut() else { return };
+    if m.ticking || !m.players.iter().any(Player::playing) {
+        return;
+    }
+    m.ticking = true;
+    let t = calloop::timer::Timer::from_duration(Duration::from_secs(1));
+    let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
+        let Some(m) = app.core.media.as_mut() else { return calloop::timer::TimeoutAction::Drop };
+        if !m.players.iter().any(Player::playing) {
+            m.ticking = false;
+            return calloop::timer::TimeoutAction::Drop;
+        }
+        crate::ui::media_progress(app);
+        calloop::timer::TimeoutAction::ToDuration(Duration::from_secs(1))
+    });
+}
+
+/// The queue track luneo's mpv plays, when `p` is that mpv.
+fn luneo_track<'a>(app: &'a App, p: &Player) -> Option<&'a crate::music::Track> {
+    let (pid, tracks) = app.ui.music.player.as_ref()?;
+    if p.pid != Some(*pid) {
+        return None;
+    }
+    crate::music::current(app).and_then(|i| tracks.get(i))
+}
+
+/// The player's cover URL, else YouTube's thumbnail of luneo's track (mpv gives none).
+fn art_of(app: &App, p: &Player) -> String {
+    if !p.art.is_empty() {
+        return p.art.clone();
+    }
+    luneo_track(app, p).filter(|t| !t.id.is_empty() && !t.is_channel()).map_or(String::new(), |t| format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", t.id))
+}
+
+/// The title player process `pid` shows (luneo's mpv).
+pub fn title_of_pid(app: &App, pid: u32) -> Option<String> {
+    app.core.media.as_ref()?.players.iter().find(|p| p.pid == Some(pid)).map(|p| p.title.clone())
+}
+
+/// Whether the active player is luneo's own mpv.
+pub fn active_is_luneo(app: &App) -> bool {
+    let Some((pid, _)) = app.ui.music.player.as_ref() else { return false };
+    app.core.media.as_ref().and_then(active).is_some_and(|p| p.pid == Some(*pid))
+}
+
+/// The active player's progress.
+pub fn progress(app: &App) -> Option<Progress> {
+    let p = active(app.core.media.as_ref()?)?;
+    // Right after a track change mpv knows no length yet: luneo's queue does.
+    let known = luneo_track(app, p).map_or(0.0, |t| t.duration as f64);
+    let length = if p.length > 0 { p.length as f64 / 1e6 } else { known };
+    Some(Progress {
+        position: p.position() as f64 / 1e6,
+        length,
+        playing: p.playing(),
+        volume: p.volume,
+        can_seek: p.can_seek && p.length > 0,
+    })
+}
+
+/// Moves the active player to `frac` (0–1) of its track.
+pub fn seek_to(app: &mut App, frac: f64) -> Result<String, String> {
+    let m = app.core.media.as_mut().ok_or("no session bus")?;
+    let p = active(m).ok_or("no media player")?;
+    if p.length == 0 || !p.can_seek {
+        return Err("this track can't be sought".into());
+    }
+    let target = (frac.clamp(0.0, 1.0) * p.length as f64) as i64;
+    let by = target - p.position() as i64;
+    seek(app, by)
+}
+
+/// Moves the active player by `secs` (negative: back).
+pub fn seek_by(app: &mut App, secs: f64) -> Result<String, String> {
+    seek(app, (secs * 1e6) as i64)
+}
+
+fn seek(app: &mut App, by_us: i64) -> Result<String, String> {
+    let m = app.core.media.as_mut().ok_or("no session bus")?;
+    let name = active(m).ok_or("no media player")?.name.clone();
+    let msg = Message::new_method_call(&name, PATH, PLAYER, "Seek").map_err(|e| e.to_string())?.append1(by_us);
+    m.conn.send(msg).map_err(|_| "send failed".to_string())?;
+    m.conn.channel().flush();
+    // Shown at once; the player's Seeked signal confirms it.
+    if let Some(p) = m.players.iter_mut().find(|p| p.name == name) {
+        let to = (p.position() as i64 + by_us).max(0) as u64;
+        let to = if p.length > 0 { to.min(p.length) } else { to };
+        p.set_position(to);
+    }
+    let short = active(m).map(|p| p.short().to_string()).unwrap_or_default();
+    crate::ui::media_progress(app);
+    Ok(short)
+}
+
+/// Sets the active player's own volume (0–1).
+pub fn set_volume(app: &mut App, v: f64) -> Result<String, String> {
+    let m = app.core.media.as_mut().ok_or("no session bus")?;
+    let p = active(m).ok_or("no media player")?;
+    if p.volume.is_none() {
+        return Err("this player has no volume of its own".into());
+    }
+    let name = p.name.clone();
+    let v = v.clamp(0.0, 1.0);
+    let msg = Message::new_method_call(&name, PATH, PROPS, "Set")
+        .map_err(|e| e.to_string())?
+        .append3(PLAYER, "Volume", dbus::arg::Variant(v));
+    m.conn.send(msg).map_err(|_| "send failed".to_string())?;
+    m.conn.channel().flush();
+    if let Some(p) = m.players.iter_mut().find(|p| p.name == name) {
+        p.volume = Some(v);
+    }
+    crate::ui::media_progress(app);
+    Ok(format!("{} %", (v * 100.0).round()))
 }
 
 /// The player media keys go to: the one that started playing last (playing ones first).
@@ -307,10 +533,11 @@ pub fn track_key(app: &App) -> Option<String> {
 /// The active player for display (None: no player).
 pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;
-    let cover = match p.art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
+    let art = art_of(app, p);
+    let cover = match art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
         Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
-        None => Some(cover_path(&p.art))
-            .filter(|c| (is_remote(&p.art) || is_data(&p.art)) && c.is_file())
+        None => Some(cover_path(&art))
+            .filter(|c| (is_remote(&art) || is_data(&art)) && c.is_file())
             .map(|c| app.images.file_fit(&c, crate::images::Fit::Cover)),
     };
     // luneo's mpv names a YouTube track by its URL (watch?v=…) until yt-dlp has resolved it:
@@ -324,6 +551,12 @@ pub fn view(app: &App) -> Option<View> {
         if artist.is_empty() {
             artist = t.channel.clone();
         }
+    }
+    // mpv names no artist for a YouTube track: luneo's queue knows the channel.
+    if artist.is_empty()
+        && let Some(t) = luneo_track(app, p)
+    {
+        artist = t.channel.clone();
     }
     Some(View { title, artist, player: p.short().to_string(), playing: p.playing(), cover, repeat: p.loop_status.clone() })
 }
@@ -513,6 +746,8 @@ pub fn state(app: &App) -> Json {
         "active": active(m).map(|p| p.name.clone()),
         "players": m.players.iter().map(|p| json!({
             "name": p.name, "status": p.status, "title": p.title, "artist": p.artist, "art": p.art,
+            "position": (p.position() as f64 / 1e5).round() / 10.0, "length": (p.length as f64 / 1e5).round() / 10.0,
+            "volume": p.volume, "can_seek": p.can_seek,
         })).collect::<Vec<_>>(),
     })
 }

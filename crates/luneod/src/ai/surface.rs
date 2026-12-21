@@ -189,7 +189,16 @@ pub const GROUPS: &[Group] = &[
     Group {
         name: "media",
         intro: "Media players (MPRIS) and luneo's music player (YouTube search, mpv).",
-        ops: &[("control", "media_control"), ("search", "music_search"), ("play", "music_play"), ("stop", "music_stop")],
+        ops: &[
+            ("control", "media_control"),
+            ("seek", "media_seek"),
+            ("volume", "media_volume"),
+            ("search", "music_search"),
+            ("play", "music_play"),
+            ("stop", "music_stop"),
+            ("jump", "music_jump"),
+            ("remove", "music_remove"),
+        ],
     },
     Group {
         name: "network",
@@ -345,7 +354,9 @@ impl Profile {
         match self {
             Profile::Full => true,
             Profile::Core => match group {
-                "audio" | "notify" | "media" | "network" | "bluetooth" | "system" => true,
+                "audio" | "notify" | "network" | "bluetooth" | "system" => true,
+                // The queue and the player's own volume stay with external agents (tool list size).
+                "media" => !matches!(op, "jump" | "remove" | "volume"),
                 "display" => op != "network_test",
                 // Dictation needs the user's voice: the user starts it, not the panel's AI.
                 "desktop" => !op.starts_with("dictate"),

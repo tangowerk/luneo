@@ -47,6 +47,8 @@ const PILL_GAP: f32 = 8.0;
 
 const I_PLAY: &str = "\u{f04b}";
 const I_PAUSE: &str = "\u{f04c}";
+const I_PREV: &str = "\u{f04ae}";
+const I_NEXT: &str = "\u{f04ad}";
 const I_BELL: &str = "\u{f009a}";
 const I_NOTE: &str = "\u{f039e}";
 /// A note or checklist line under the focused app (B-199 S4).
@@ -95,6 +97,8 @@ pub enum FHit {
     Chip(&'static str),
     Music,
     MusicPlay,
+    MusicPrev,
+    MusicNext,
     /// The agent sessions' dots: the Agents app.
     Agents,
     /// An app (window id).
@@ -181,6 +185,8 @@ struct MusicView {
     artist: String,
     playing: bool,
     cover: Option<u64>,
+    /// Progress in steps of 1/240 (about a pixel of the line: the frame repaints only when it moves).
+    prog: Option<u16>,
 }
 
 /// One agent session's dot in the frame (B-189).
@@ -547,7 +553,8 @@ fn top_view(app: &App, output: &str) -> TopView {
     // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
     // the System menu (B-208: the start page has no System box any more).
     chips.push(chip("menu", "\u{f011}", "Power".into(), false, false));
-    let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover });
+    let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
+    let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover, prog });
     use crate::agents::Phase;
     let mut agents: Vec<Dot> = app
         .core
@@ -1139,12 +1146,28 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
             let gw = c.measure(g, panel::icon(14.0));
             c.text(x + (art - gw) / 2.0, cy, g, panel::icon(14.0), t.accent);
         }
+        // Previous, play/pause, next from the right (the small frame: play/pause only).
         let pg = if m.playing { I_PAUSE } else { I_PLAY };
         let pf = panel::icon(14.0);
-        let pw = c.measure(pg, pf);
-        let px = w - PAD - 4.0 - pw;
-        c.text(px, cy, pg, pf, t.accent);
-        hits.push(px - 8.0, y, pw + 12.0, mh, Hit::Frame(FHit::MusicPlay));
+        let sf = panel::icon(12.0);
+        let bw = 20.0;
+        let mut bx = w - PAD - bw;
+        let buttons: &[(&str, FHit)] =
+            if v.small { &[(pg, FHit::MusicPlay)] } else { &[(I_NEXT, FHit::MusicNext), (pg, FHit::MusicPlay), (I_PREV, FHit::MusicPrev)] };
+        for (g, h) in buttons {
+            let (f, col) = if *h == FHit::MusicPlay { (pf, t.accent) } else { (sf, t.text) };
+            let gw = c.measure(g, f);
+            c.text(bx + (bw - gw) / 2.0, cy, g, f, col);
+            hits.push(bx, y, bw, mh, Hit::Frame(h.clone()));
+            bx -= bw;
+        }
+        let px = bx + bw;
+        if let Some(pr) = m.prog {
+            let (lx, lw) = (PAD + 2.0, w - 2.0 * PAD - 4.0);
+            let ly = y + mh + 2.0;
+            c.rrect(lx, ly, lw, 2.0, 1.0, t.line);
+            c.rrect(lx, ly, lw * pr as f32 / 240.0, 2.0, 1.0, t.accent);
+        }
         let tx = x + art + 9.0;
         let tw = px - 10.0 - tx;
         let tf = panel::ui(t, 12.0, false);
@@ -1396,8 +1419,13 @@ fn act(app: &mut App, out: &str, h: FHit) {
             let url = crate::browser::tab_of(app, id).map(|(_, t)| t.url.clone()).unwrap_or_default();
             crate::palette::edit_address(app, Some(out.to_string()), id, &url);
         }
-        FHit::MusicPlay => {
-            if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
+        FHit::MusicPlay | FHit::MusicPrev | FHit::MusicNext => {
+            let cmd = match h {
+                FHit::MusicPrev => crate::media::Cmd::Previous,
+                FHit::MusicNext => crate::media::Cmd::Next,
+                _ => crate::media::Cmd::PlayPause,
+            };
+            if let Err(e) = crate::media::command(app, cmd, false) {
                 eprintln!("luneod: frame: {e}");
             }
         }

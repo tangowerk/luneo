@@ -458,6 +458,8 @@ fn spawn_player(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result
     let mut argv = crate::spawn::systemd_run_scope();
     argv.push(format!("--unit={unit}"));
     argv.extend(["mpv", "--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, TITLE_ARG].iter().map(|s| s.to_string()));
+    // The music page's queue (jump to a track, take one out) talks to mpv through this socket.
+    argv.push(format!("--input-ipc-server={}", ipc_path().display()));
     argv.extend(volume.map(|v| format!("--volume={v}")));
     // The first track's stream resolved ahead plays directly; its options only for that entry.
     let stream = app.ui.music.streams.get(&first.id).filter(|s| s.at.elapsed() < STREAM_FRESH && s.available_at <= unix_now()).cloned();
@@ -486,6 +488,7 @@ fn spawn_player(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result
         Some(Box::new(move |app: &mut App, _code| {
             if app.ui.music.player.as_ref().is_some_and(|(p, _)| *p == mine.get()) {
                 app.ui.music.player = None;
+                save(app);
                 crate::palette::music_changed(app);
             }
         })),
@@ -493,11 +496,116 @@ fn spawn_player(app: &mut App, tracks: Vec<Track>, volume: Option<u8>) -> Result
     .map_err(|e| if e.contains("No such file") { "mpv isn't installed".to_string() } else { e })?;
     me.set(pid);
     app.ui.music.player = Some((pid, tracks));
+    save(app);
     crate::palette::music_changed(app);
     Ok(match volume {
         Some(v) => format!("playing {} at {v} %", first.title),
         None => format!("playing {}", first.title),
     })
+}
+
+/// The queue of the running player on disk: mpv runs on through a luneod restart (update), and
+/// the new luneod takes its queue over ([`restore`]).
+fn queue_file() -> std::path::PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state")
+    });
+    base.join("luneo/music-queue.json")
+}
+
+fn save(app: &App) {
+    let f = queue_file();
+    let r = match &app.ui.music.player {
+        Some((pid, tracks)) => {
+            let _ = std::fs::create_dir_all(f.parent().unwrap_or(std::path::Path::new("/")));
+            std::fs::write(&f, json!({ "pid": pid, "tracks": tracks }).to_string())
+        }
+        None => match std::fs::remove_file(&f) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            r => r,
+        },
+    };
+    if let Err(e) = r {
+        eprintln!("luneod: music queue {}: {e}", f.display());
+    }
+}
+
+/// At start: a player luneo started before still runs: its queue comes back, and its end is
+/// noticed (pidfd).
+pub fn restore(app: &mut App) {
+    let Ok(text) = std::fs::read_to_string(queue_file()) else { return };
+    let Ok(v) = serde_json::from_str::<Json>(&text) else { return };
+    let Some(pid) = v["pid"].as_u64().map(|p| p as u32) else { return };
+    let Ok(tracks) = serde_json::from_value::<Vec<Track>>(v["tracks"].clone()) else { return };
+    if !strays().contains(&(pid as i32)) {
+        app.ui.music.player = None;
+        save(app);
+        return;
+    }
+    let Some(fd) = crate::spawn::pidfd(pid) else { return };
+    let src = calloop::generic::Generic::new(fd, calloop::Interest::READ, calloop::Mode::Level);
+    let _ = app.handle().insert_source(src, move |_, _, app: &mut App| {
+        if app.ui.music.player.as_ref().is_some_and(|(p, _)| *p == pid) {
+            app.ui.music.player = None;
+            save(app);
+            crate::palette::music_changed(app);
+        }
+        Ok(calloop::PostAction::Remove)
+    });
+    eprintln!("luneod: music: took over the running player ({} tracks)", tracks.len());
+    app.ui.music.player = Some((pid, tracks));
+}
+
+/// mpv's control socket (one luneo player at a time).
+fn ipc_path() -> std::path::PathBuf {
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+    dir.join(if crate::guest() { "luneo-music-guest.sock" } else { "luneo-music.sock" })
+}
+
+/// Sends one command to luneo's mpv (no reply read: mpv's events arrive through MPRIS).
+fn ipc(cmd: Json) -> Result<(), String> {
+    use std::io::Write;
+    let mut s = std::os::unix::net::UnixStream::connect(ipc_path()).map_err(|e| format!("player control: {e}"))?;
+    s.set_write_timeout(Some(Duration::from_millis(200))).ok();
+    s.write_all(format!("{}\n", json!({ "command": cmd })).as_bytes()).map_err(|e| format!("player control: {e}"))
+}
+
+/// The queue entry luneo's mpv plays now: its MPRIS title matched against the queue (mpv names
+/// a YouTube entry by its URL until yt-dlp resolved it).
+pub fn current(app: &App) -> Option<usize> {
+    let (pid, tracks) = app.ui.music.player.as_ref()?;
+    let title = crate::media::title_of_pid(app, *pid)?;
+    tracks.iter().position(|t| !t.title.is_empty() && t.title == title).or_else(|| tracks.iter().position(|t| !t.id.is_empty() && title.contains(&t.id)))
+}
+
+/// Plays queue entry `i` now.
+pub fn jump(app: &mut App, i: usize) -> Result<String, String> {
+    let title = app.ui.music.player.as_ref().and_then(|(_, t)| t.get(i)).map(|t| t.title.clone()).ok_or("no such track in the queue")?;
+    ipc(json!(["playlist-play-index", i]))?;
+    ipc(json!(["set_property", "pause", false]))?;
+    crate::palette::music_changed(app);
+    Ok(format!("playing {title}"))
+}
+
+/// Takes queue entry `i` out (the one playing: the next one plays).
+pub fn remove(app: &mut App, i: usize) -> Result<String, String> {
+    let n = app.ui.music.player.as_ref().map_or(0, |(_, t)| t.len());
+    if i >= n {
+        return Err("no such track in the queue".into());
+    }
+    if n == 1 {
+        stop(app);
+        crate::palette::music_changed(app);
+        return Ok("music stopped".into());
+    }
+    ipc(json!(["playlist-remove", i]))?;
+    let title = match app.ui.music.player.as_mut() {
+        Some((_, t)) => t.remove(i).title,
+        None => String::new(),
+    };
+    save(app);
+    crate::palette::music_changed(app);
+    Ok(format!("removed {title}"))
 }
 
 /// A channel or playlist plays its first 25 videos (yt-dlp would resolve a whole channel first).
@@ -526,6 +634,7 @@ fn strays() -> Vec<i32> {
 /// Stops the player, and any other player luneo started that it lost track of.
 pub fn stop(app: &mut App) -> bool {
     let mut had = app.ui.music.player.take().is_some();
+    save(app);
     if let Some(p) = app.ui.music.pending.take() {
         if let Some(t) = p.timer {
             app.handle().remove(t);

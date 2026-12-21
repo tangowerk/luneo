@@ -924,7 +924,11 @@ fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, s
     palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
     search_hits(app, g, gap, &mut hits);
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
-    let by = g.y + SEARCH_H + t.border;
+    let mut by = g.y + SEARCH_H + t.border;
+    // The music page: "Now playing" above its list.
+    if p.mode == palette::Mode::Music && !palette::in_sub(p) && palette::music::shows(app) {
+        by += palette::music::paint_now(c, t, app, g.x, by, g.w, &mut hits);
+    }
     let fy = g.y + g.h - FOOT_H;
     palette::paint_main(c, t, p, ai, g.x + gap, by + gap, g.w - 2.0 * gap, fy - by - 2.0 * gap, &mut hits);
     c.rect(g.x, fy, g.w, t.border, t.line);
@@ -1078,6 +1082,8 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::Chip(c) => (format!("chip:{c}"), format!("Status chip {c}: opens its view"), ""),
                 FHit::Music => ("music".into(), "Music: opens the Music app".into(), ""),
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
+                FHit::MusicPrev => ("music:previous".into(), "Music: previous track".into(), ""),
+                FHit::MusicNext => ("music:next".into(), "Music: next track".into(), ""),
                 FHit::Agents => ("agents".into(), "Agent sessions (dots): opens the Agents app".into(), ""),
                 FHit::App(id) => match place(*id) {
                     Some(n) => (format!("app:{n}"), format!("{} (place {n})", name(*id)), "click: show it here; shift+click: beside the focused app"),
@@ -1213,6 +1219,11 @@ fn card_rows(app: &App) -> Vec<Json> {
                 let n = format!("{cmd:?}").to_lowercase();
                 push(format!("panel:media:{n}"), n, "Media", json!({}));
             }
+            Hit::MediaBar(kind, ..) => {
+                let n = format!("{kind:?}").to_lowercase();
+                let note = "a click at the centre goes to 50 %; ref panel:mediabar:<seek|volume>@N clicks at N %";
+                push(format!("panel:mediabar:{n}"), format!("{n} bar"), "Media", json!({ "note": note }));
+            }
             Hit::Item(id) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
             Hit::Dismiss(id) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
             Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
@@ -1267,7 +1278,7 @@ fn settle_poll<T: 'static>(
 
 pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
     let (base, pct) = match r.rsplit_once('@') {
-        Some((b, n)) if r.starts_with("panel:level:") => {
+        Some((b, n)) if r.starts_with("panel:level:") || r.starts_with("panel:mediabar:") => {
             (b, Some(n.trim_end_matches('%').parse::<f64>().map_err(|_| format!("{r}: @ takes a percentage"))?.clamp(0.0, 100.0)))
         }
         _ => (r, None),
@@ -1350,6 +1361,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, false);
         }
         Some(Hit::Level(i, bx, bw)) => palette::level_press(app, i, x, bx, bw),
+        Some(Hit::MediaBar(kind, bx, bw)) => palette::music::bar_click(app, kind, x, bx, bw),
         Some(Hit::QuickMenu(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;

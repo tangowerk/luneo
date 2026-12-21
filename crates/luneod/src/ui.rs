@@ -480,6 +480,13 @@ pub fn media_changed(app: &mut App) {
     card::refresh(app);
 }
 
+/// The active player's position or volume moved (a tick a second while playing): the frame's
+/// progress line and an open music page follow.
+pub fn media_progress(app: &mut App) {
+    crate::frame::touch(app);
+    crate::palette::music_progress(app);
+}
+
 pub fn status_changed(app: &mut App) {
     crate::frame::touch(app);
     card::shadow::touch(app);
@@ -651,7 +658,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Frame(_) | Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::ChatBig | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
+        Hit::Frame(_) | Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::ChatBig | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) | Hit::MediaBar(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),

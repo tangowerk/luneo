@@ -154,6 +154,8 @@ pub enum Hit {
     QuickMenu(usize),
     /// Volume bar of an audio row (row index, bar x, bar width): click or drag sets the level.
     Level(usize, f32, f32),
+    /// The music page's time or volume bar (bar x, bar width): a click seeks / sets the volume.
+    MediaBar(crate::palette::music::BarKind, f32, f32),
     /// Setup: navigation entry, option row, a toggle, an entry of the open choice list.
     SetupNav(usize),
     SetupRow(usize),
