@@ -760,6 +760,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
+                // The start page first: an app that ended it shows without waiting for the rest.
+                crate::card::stage_changed(app);
                 if crate::card::is_open(app) {
                     crate::overview::refresh(app);
                     crate::card::refresh(app);
@@ -774,7 +776,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::frame::wm_changed(app);
                 crate::pip::sync(app);
                 crate::dualview::wm_changed(app);
-                crate::card::stage_changed(app);
                 crate::settle::wm_changed(app);
                 crate::pages::wm_changed(app);
                 crate::games::sync(app);

@@ -92,6 +92,8 @@ pub struct State {
     /// in): its view still says "start", which is the old one. Reopening right after a close took
     /// that for the new start view and closed the page again on the answer (Take 9 fixes).
     start_left: Option<(String, Instant)>,
+    /// The next close unmaps at once (luneo-wm ended the start page: no fade over the new app).
+    gone_now: bool,
     /// The start page stays on its monitor while another one is active (a click there): it
     /// takes no keyboard until it is clicked or Super+Space asks for it there. Empty monitors
     /// show still copies of it (`shadow`).
@@ -424,7 +426,8 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     if start {
         leave_start(app);
     }
-    if start || matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) {
+    let now = std::mem::take(&mut app.ui.card.gone_now);
+    if start || now || matches!(app.ui.card.phase, Phase::Pending | Phase::Hidden) || !app.is_mapped(&Role::Card) {
         app.ui.card.phase = Phase::Hidden;
         app.unmap(&Role::Card);
         app.unmap(&Role::Catcher);
@@ -488,6 +491,18 @@ fn leave_start(app: &mut App) {
     app.ui.card.start_seen = false;
 }
 
+/// luneo-wm ended the start view (an app was shown on its monitor): the page goes in the same
+/// moment, not with a fade that lay over the new app for ~100 ms (its first fade frame alone took
+/// that long; 2026-12-21 Chrome measurement).
+fn ended_by_wm(app: &mut App) {
+    app.ui.card.start = false;
+    app.ui.card.start_seen = false;
+    app.ui.card.gone_now = true;
+    close(app);
+    app.ui.card.gone_now = false;
+    app.flush_wayland();
+}
+
 /// luneo-wm shows the start view on `out`, and it isn't the one luneod just ended.
 fn start_shows(app: &App, out: &str) -> bool {
     !just_left(app, out) && crate::wmc::view_on(&app.core.wm, out).is_some_and(|v| v.layout == "start")
@@ -527,9 +542,7 @@ fn views_changed(app: &mut App) {
         // luneo-wm ended it (an app was shown on its monitor).
         let ended = crate::wmc::view_on(st, &out).is_some_and(|v| v.layout != "start") && app.ui.card.start_seen;
         if ended {
-            app.ui.card.start = false;
-            app.ui.card.start_seen = false;
-            close(app);
+            ended_by_wm(app);
             return views_changed(app);
         }
         if let Some(o) = active_empty.filter(|o| app.frame_zone(Some(o)) != (0.0, 0.0)) {
@@ -555,11 +568,7 @@ fn views_changed(app: &mut App) {
         let layout = crate::wmc::view_on(&app.core.wm, &out).map(|v| v.layout.clone());
         match layout.as_deref() {
             Some("start") if !just_left(app, &out) => app.ui.card.start_seen = true,
-            Some(_) if app.ui.card.start_seen => {
-                app.ui.card.start = false;
-                app.ui.card.start_seen = false;
-                close(app);
-            }
+            Some(_) if app.ui.card.start_seen => ended_by_wm(app),
             _ => {}
         }
         return;
