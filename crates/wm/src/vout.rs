@@ -49,7 +49,7 @@ use smithay::utils::{Logical, Physical, Point, Transform};
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, Layer, LayerSurface as WlrLayerSurface};
-use smithay::wayland::shell::xdg::XdgToplevelSurfaceData;
+use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 
 use crate::claims::{self, Claim, proc_stat};
 use crate::state::Wm;
@@ -600,18 +600,9 @@ pub fn claim(wm: &mut Wm, window: &Window) -> bool {
     let output = wm.vouts.outs[i].output.clone();
     eprintln!("luneo-wm: window {} ({app_id:?}) goes to virtual output {}", win.id, output.name());
     let (w, h) = crate::screens::size_of(&output);
-    toplevel.with_pending_state(|s| {
-        s.size = Some((w, h).into());
-        s.states.set(xdg_toplevel::State::Maximized);
-        for st in [
-            xdg_toplevel::State::TiledLeft,
-            xdg_toplevel::State::TiledRight,
-            xdg_toplevel::State::TiledTop,
-            xdg_toplevel::State::TiledBottom,
-        ] {
-            s.states.set(st);
-        }
-    });
+    // A fullscreen request made before it came here (games, players at their start) stands.
+    let full = win.fullscreen || win.want_fullscreen || toplevel.with_pending_state(|s| s.states.contains(xdg_toplevel::State::Fullscreen));
+    set_states(&toplevel, (w, h), full);
     toplevel.send_configure();
     output.enter(toplevel.wl_surface());
     let (app_id, title) = names(&win.window);
@@ -955,6 +946,44 @@ pub fn woken(wm: &mut Wm, name: &str) {
     if was < wm.start.elapsed() {
         tick_soon(wm);
     }
+}
+
+/// A virtual output's window fills it: maximized and tiled, or fullscreen on request.
+fn set_states(toplevel: &ToplevelSurface, (w, h): (i32, i32), full: bool) {
+    const TILED: [xdg_toplevel::State; 4] = [
+        xdg_toplevel::State::TiledLeft,
+        xdg_toplevel::State::TiledRight,
+        xdg_toplevel::State::TiledTop,
+        xdg_toplevel::State::TiledBottom,
+    ];
+    toplevel.with_pending_state(|s| {
+        s.size = Some((w, h).into());
+        if full {
+            s.states.set(xdg_toplevel::State::Fullscreen);
+            s.states.unset(xdg_toplevel::State::Maximized);
+            for st in TILED {
+                s.states.unset(st);
+            }
+        } else {
+            s.states.unset(xdg_toplevel::State::Fullscreen);
+            s.states.set(xdg_toplevel::State::Maximized);
+            for st in TILED {
+                s.states.set(st);
+            }
+        }
+    });
+}
+
+/// (Un)fullscreen request of a virtual output's window (B-211 step 4): granted at the output's
+/// size. False: no window of a virtual output.
+pub fn fullscreen(wm: &mut Wm, surface: &ToplevelSurface, on: bool) -> bool {
+    let Some(v) = wm.vouts.outs.iter().find(|v| v.windows.iter().any(|w| w.toplevel() == Some(surface))) else { return false };
+    let output = v.output.clone();
+    set_states(surface, crate::screens::size_of(&output), on);
+    if surface.is_initial_configure_sent() {
+        surface.send_configure();
+    }
+    true
 }
 
 /// The root surfaces of the virtual outputs' windows.

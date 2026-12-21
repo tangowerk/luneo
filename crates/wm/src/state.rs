@@ -829,6 +829,9 @@ impl XdgShellHandler for Wm {
 
     /// Fullscreen on the output its workspace lies on, or pseudo fullscreen (pseudofs.rs).
     fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<wl_output::WlOutput>) {
+        if crate::vout::fullscreen(self, &surface, true) {
+            return;
+        }
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
         let was = self.win(id).is_some_and(|w| w.fullscreen || w.pseudo_fs);
         self.app_fullscreen(id, true);
@@ -839,6 +842,9 @@ impl XdgShellHandler for Wm {
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if crate::vout::fullscreen(self, &surface, false) {
+            return;
+        }
         let Some(id) = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id) else { return };
         let was = self.win(id).is_some_and(|w| w.fullscreen || w.want_fullscreen || w.pseudo_fs);
         self.app_fullscreen(id, false);
