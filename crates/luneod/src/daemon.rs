@@ -428,6 +428,7 @@ pub fn run() -> Result<(), String> {
     crate::apptheme::sync(&mut app);
     crate::browser::setup(&mut app);
     crate::browser::warm::start(&mut app);
+    crate::wmfds::start(&mut app);
     crate::browser::links::sync(&mut app);
     crate::a11y::enable_bridge(&mut app);
     if let Err(e) = watch_config(&mut app) {

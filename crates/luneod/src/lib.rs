@@ -69,6 +69,7 @@ pub mod setup_device;
 pub mod charge;
 pub mod fingerprint;
 pub mod approve;
+pub mod wmfds;
 pub mod bluetooth;
 pub mod network;
 pub mod monitors;

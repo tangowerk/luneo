@@ -111,7 +111,7 @@ pub fn peer(app: &App, client: u64) -> Option<crate::procid::Proc> {
     c.peer.filter(|p| p.alive())
 }
 
-fn cred_pid(fd: std::os::fd::RawFd) -> Option<i32> {
+pub(crate) fn cred_pid(fd: std::os::fd::RawFd) -> Option<i32> {
     let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
     let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
     // SAFETY: getsockopt into a local ucred of the given size.

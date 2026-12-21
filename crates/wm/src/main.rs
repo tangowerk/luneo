@@ -94,15 +94,18 @@ Inside: Ctrl+Alt+Enter opens a terminal ($LUNEO_WM_TERMINAL, else the first inst
 xdg-terminal-exec, foot, kitty, alacritty, …). As the session (drm), that terminal also opens by
 itself with a note when no luneod is there 20 s after the start or after it left.";
 
-/// Every client buffer, pool, keymap and sync file is an open fd here: the usual soft limit of 1024
-/// ran out with many Chrome windows (2026-12-21), and then fds clients send are dropped and the
-/// client dies with a protocol error. The soft limit goes up to the hard one.
+/// Open files luneo-wm may hold. Every client buffer, pool, keymap and sync file is one; normal use
+/// is ~150. At the limit fds that clients send are dropped and they die with a protocol error (a
+/// leak hit the usual 1024 on 2026-12-21), so there is room, but not so much that a leak goes
+/// unseen: luneod warns from 1024 on (wmfds.rs).
+const NOFILE: libc::rlim_t = 4096;
+
 fn raise_nofile() {
     // SAFETY: getrlimit/setrlimit with a valid struct.
     unsafe {
         let mut r: libc::rlimit = std::mem::zeroed();
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 && r.rlim_cur < r.rlim_max {
-            r.rlim_cur = r.rlim_max;
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 && r.rlim_cur < NOFILE {
+            r.rlim_cur = NOFILE.min(r.rlim_max);
             libc::setrlimit(libc::RLIMIT_NOFILE, &r);
         }
     }

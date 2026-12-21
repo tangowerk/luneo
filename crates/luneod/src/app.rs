@@ -1732,6 +1732,12 @@ impl App {
     }
 
     /// Whether the compositor sent something luneod hasn't read yet.
+    /// The compositor's pid (the peer of the Wayland socket).
+    pub fn compositor_pid(&self) -> Option<i32> {
+        use std::os::fd::AsRawFd;
+        crate::ipc::cred_pid(self.conn.backend().poll_fd().as_raw_fd())
+    }
+
     fn wayland_unread(&self) -> bool {
         use std::os::fd::AsRawFd;
         let fd = self.conn.backend().poll_fd().as_raw_fd();
