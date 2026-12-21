@@ -136,6 +136,18 @@ header.ctl .lbl { color: #888; margin-left: 12px; }
 .row.on .k { color: var(--accent); }
 .foot { display: flex; gap: 14px; padding: 7px 14px; border-top: 1px solid var(--line); font: 11px var(--ui); color: var(--faint); }
 .foot kbd { font: 10.5px var(--mono); color: var(--muted); border: 1px solid var(--line2); border-radius: 4px; padding: 0 4px; margin-right: 4px; }
+/* compact (B, KC 2026-12-21) */
+.pop.anch { border-radius: 9px; }
+.pop.anch .inp { height: 32px; padding: 0 9px; gap: 7px; font-size: 12.5px; }
+.pop.anch .inp i { font-size: 11px; }
+.pop.anch .inp .caret { height: 14px; }
+.pop.anch .grp { padding: 5px 9px 1px; font-size: 10.5px; }
+.pop.anch .row { padding: 3px 9px; gap: 7px; font-size: 12px; }
+.pop.anch .row .tile { width: 18px; height: 18px; border-radius: 5px; font-size: 10px; }
+.pop.anch .row .u { font-size: 11px; }
+.pop.anch .row .k { font-size: 10px; }
+.pop.anch .foot { padding: 4px 9px; gap: 10px; font-size: 10px; }
+.pop.anch .foot kbd { font-size: 9.5px; }
 .addr.edit { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 </style>
 </head>
@@ -143,7 +155,7 @@ header.ctl .lbl { color: #888; margin-left: 12px; }
 <header class="ctl">
   <span class="lbl">Variante</span>
   <button data-v="A">A · über der Seite</button>
-  <button data-v="B">B · am Adressfeld</button>
+  <button data-v="B">B · am Adressfeld (kompakt, gewählt)</button>
   <button data-v="C">C · oben im Tab</button>
   <span class="lbl">Taste</span>
   <button data-k="L">Strg+L Adresse</button>
@@ -174,10 +186,10 @@ const APPS = [
   { n: "YouTube", s: "Synthwave Mix", g: "\uf167", c: "#ff4e45" },
 ];
 const Q = new URLSearchParams(location.search);
-let V = Q.get("v") || "A", K = Q.get("k") || "L", T = +(Q.get("t") || 0), M = Q.get("m") || "laptop";
+let V = Q.get("v") || "B", K = Q.get("k") || "L", T = +(Q.get("t") || 0), M = Q.get("m") || "laptop";
 const NOTES = {
   A: "<b>A · über der Seite:</b> Popup oben mittig über dem Browser-Tab (wie ein kleiner Spotlight), die Seite dahinter leicht abgedunkelt. Im Dual View über der fokussierten Hälfte.",
-  B: "<b>B · am Adressfeld:</b> Das Adressfeld in der Spalte wird zur Eingabe und klappt nach rechts über die Seite auf (wie eine Adressleiste mit Vorschlägen). Das Auge bleibt dort, wo die Adresse ohnehin steht.",
+  B: "<b>B · am Adressfeld:</b> Das Adressfeld in der Spalte wird zur Eingabe und klappt nach rechts über die Seite auf (wie eine Adressleiste mit Vorschlägen). Das Auge bleibt dort, wo die Adresse ohnehin steht. Kompakt: Eingabe so hoch wie das Adressfeld, kleine Zeilen. Strg+T frisch geöffnet: nur die Eingabe, Treffer erst beim Tippen.",
   C: "<b>C · oben im Tab:</b> Eine Eingabe über die volle Breite oben im Tab, Vorschläge darunter; fühlt sich an wie Chromes eigene Adressleiste, nur solange man tippt.",
 };
 const tile = (a, cls = "") => `<div class="tile ${cls}" style="--c:${a.c}">${a.g}</div>`;
@@ -194,6 +206,8 @@ function rows() {
       r.push(row(TAD, "Mondphasen Dezember 2026", "timeanddate.de/mond/phasen", ""));
       r.push(row(NASA, "Moon: NASA Science", "science.nasa.gov/moon", ""));
       r.push(row(YT, "Synthwave Mix – YouTube", "youtube.com/watch?v=…", "offen · springen"));
+    } else if (V === "B") {
+      return "";
     } else {
       r.push(`<div class="grp">Offene Tabs</div>`);
       r.push(row(APPS[0], "Moon – Wikipedia", "en.wikipedia.org", "springen", true));
@@ -261,7 +275,7 @@ function render() {
     html += pop(`left:${x + Math.round((w - pw) / 2)}px;top:${y0 + Math.round(ah * 0.12)}px;width:${pw}px`);
   } else if (V === "B") {
     // anchored at the column's address field, opening over the page
-    html += pop(`left:${10}px;top:0px;width:${Math.min(620, w + c.lw - 60)}px`, "anch");
+    html += pop(`left:${10}px;top:0px;width:${narrow ? 440 : 480}px`, "anch");
   } else {
     html += `<div class="dim" style="left:${x}px;top:${y0}px;width:${w}px;height:${ah}px"></div>`;
     html += pop(`left:${x}px;top:${y0}px;width:${w}px`, "bar");
@@ -270,7 +284,7 @@ function render() {
   scr.style.width = W + "px"; scr.style.height = H + "px";
   scr.innerHTML = html;
   const an = scr.querySelector(".pop.anch"), ad = scr.querySelector("#wb .addr");
-  if (an && ad) an.style.top = ad.offsetTop - 10 + "px";
+  if (an && ad) an.style.top = ad.offsetTop - 3 + "px";
   const vp = document.getElementById("vp");
   const avail = Math.min(document.querySelector(".wrap").clientWidth - 40, 1500);
   const s = Math.min(1, avail / W);
