@@ -2,7 +2,7 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::Start, time, uart};
+use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::{self, Start}, time, uart};
 use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp, udp};
@@ -10,7 +10,7 @@ use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, IpAddress, IpCidr};
 
 static TCP_RX: Global<[u8; 65535]> = Global::new([0; 65535]);
-static TCP_TX: Global<[u8; 256]> = Global::new([0; 256]);
+static TCP_TX: Global<[u8; 4096]> = Global::new([0; 4096]);
 
 const HOST_NAME: DhcpOption = DhcpOption { kind: 12, data: b"luneo-beam" };
 const LINK_CHECK_US: u64 = 250_000;
@@ -144,6 +144,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
         let up = time::micros() - start;
         if up >= next_link_check {
             next_link_check = up + LINK_CHECK_US;
+            restart::watchdog();
             if eth.update_link() {
                 match eth.link() {
                     Some(l) => println!("link {} Mbit/s{}", l.mbit, if l.full_duplex { "" } else { " half duplex" }),

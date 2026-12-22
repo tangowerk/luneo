@@ -2,8 +2,9 @@
 //!
 //! Little endian: "LBUP", format 0, action, two zero bytes, build (u64, seconds since 1970), length of the kernel and
 //! of the config (u32 each), eight zero bytes, kernel, config, signature over all bytes before it. Over TCP the length
-//! of the package (u32) comes first; the receiver answers with one line of text, "OK ..." or "ERROR ...". Length 0 asks for the state instead:
-//! "OK STATE build N", with the state ram, card, trial or confirmed (a trial that has just become permanent).
+//! of the package (u32) comes first; the receiver answers with one line of text, "OK ..." or "ERROR ...".
+//! Length 0 asks for the state instead: "OK STATE build N", with the state ram, card, trial or confirmed (a trial that
+//! has just become permanent). LOG_REQUEST as the length asks for the log.
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
 
@@ -21,6 +22,8 @@ pub const MAX_KERNEL: usize = 8 << 20;
 /// One sector, so that it can be replaced in a single write.
 pub const MAX_CONFIG: usize = 512;
 pub const MAX_PACKAGE: usize = HEADER + MAX_KERNEL + MAX_CONFIG + SIGNATURE;
+
+pub const LOG_REQUEST: u32 = u32::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]

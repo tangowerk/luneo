@@ -5,12 +5,13 @@
 //!             [--no-wait]
 //!
 //! beam-update status ADDRESS[:PORT]                 how the receiver was started, and the build on its card
+//! beam-update log ADDRESS[:PORT]                    the receiver's log, also of the start before (after a crash)
 //!
 //! `run` starts the kernel until the next boot. `install` writes it to the card, restarts the receiver and waits until
 //! the new kernel has made itself permanent; if that one doesn't work, the old one comes back.
 
 use luneo_beam_proto::PORT;
-use luneo_beam_update::{Action, SigningKey, Update};
+use luneo_beam_update::{Action, LOG_REQUEST, SigningKey, Update};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
@@ -36,7 +37,11 @@ fn run() -> Result<()> {
             println!("{}", exchange(&with_port(address), &[])?);
             Ok(())
         }
-        _ => Err("usage: beam-update keygen KEYFILE [PUBFILE] | status ADDRESS | run|install --key KEYFILE ADDRESS [--kernel FILE] \
+        ["log", address] => {
+            print!("{}", log(&with_port(address))?);
+            Ok(())
+        }
+        _ => Err("usage: beam-update keygen KEYFILE [PUBFILE] | status ADDRESS | log ADDRESS | run|install --key KEYFILE ADDRESS [--kernel FILE] \
                   [--config FILE] [--no-wait]"
             .into()),
     }
@@ -126,6 +131,16 @@ fn exchange(address: &str, package: &[u8]) -> Result<String> {
         return Err(format!("receiver: {}", answer.trim()).into());
     }
     Ok(answer.trim().into())
+}
+
+fn log(address: &str) -> Result<String> {
+    let to = address.to_socket_addrs()?.next().ok_or("unknown address")?;
+    let mut stream = TcpStream::connect_timeout(&to, Duration::from_secs(3))?;
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(&LOG_REQUEST.to_le_bytes())?;
+    let mut text = Vec::new();
+    stream.read_to_end(&mut text)?;
+    Ok(String::from_utf8_lossy(&text).into())
 }
 
 fn read_key(path: &str) -> Result<SigningKey> {

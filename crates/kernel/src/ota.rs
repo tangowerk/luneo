@@ -2,9 +2,9 @@
 //! card (scripts/ota.sh sends one).
 
 use crate::restart::{self, Origin, Start};
-use crate::{card, load, println, time};
+use crate::{card, load, log, println, time};
 use core::fmt::Write;
-use luneo_beam_update::{Action, HEADER, MAX_PACKAGE, Update, VerifyingKey};
+use luneo_beam_update::{Action, HEADER, LOG_REQUEST, MAX_PACKAGE, Update, VerifyingKey};
 use smoltcp::socket::tcp;
 
 const KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/update.key"));
@@ -18,6 +18,8 @@ enum State {
     /// Collecting: the length first, then the package.
     Receiving { length: [u8; 4], got: usize },
     Answered,
+    /// The log, this many bytes in the staging memory, sent up to `at`.
+    Sending { len: usize, at: usize },
     /// At this time: starts the kernel in the package, of this length, or without one restarts the device.
     Starting { kernel: Option<usize>, at: u64 },
 }
@@ -51,13 +53,11 @@ impl Ota {
                 Ok(build) => {
                     println!("trial passed, build {build} is permanent");
                     self.confirmed = true;
-                    restart::watchdog_off();
                     return;
                 }
                 Err(e) => println!("trial: {e:?}"),
             }
         } else if time::micros() - self.began < TRIAL_US {
-            restart::watchdog();
             return;
         }
         println!("trial failed, going back");
@@ -93,6 +93,19 @@ impl Ota {
             socket.abort();
             return;
         }
+        if let State::Sending { len, at } = &mut self.state {
+            while *at < *len
+                && let Ok(n @ 1..) = socket.send_slice(&load::staging(*len)[*at..])
+            {
+                *at += n;
+                self.heard = time::micros();
+            }
+            if at == len {
+                self.state = State::Answered;
+                socket.close();
+            }
+            return;
+        }
         let State::Receiving { length, got } = &mut self.state else { return };
         while socket.can_recv() {
             self.heard = time::micros();
@@ -114,6 +127,10 @@ impl Ota {
             if !matches!(result, Ok(1..)) {
                 break;
             }
+        }
+        if *got == 4 && u32::from_le_bytes(*length) == LOG_REQUEST {
+            self.state = State::Sending { len: log::read(load::staging(log::MAX_TEXT)), at: 0 };
+            return;
         }
         let len = u32::from_le_bytes(*length) as usize;
         if *got < 4 || (len <= MAX_PACKAGE && *got < 4 + len) {

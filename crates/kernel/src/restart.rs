@@ -118,14 +118,6 @@ fn arm(ticks: u32) {
     }
 }
 
-pub fn watchdog_off() {
-    // SAFETY: a register of the power manager.
-    unsafe {
-        let control = read_volatile(RSTC as *const u32) & 0xFF_FFFF & !RESET_MASK;
-        write_volatile(RSTC as *mut u32, PASSWORD | control);
-    }
-}
-
 /// Makes the next start use tryboot.txt.
 pub fn request_trial() -> Result<(), mailbox::Error> {
     mailbox::property(mailbox::SET_REBOOT_FLAGS, [1]).map(|_| ())

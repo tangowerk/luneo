@@ -4,7 +4,7 @@
 //! the UART has the device in hand anyway, so there is no further check.
 
 use crate::restart::FROM_RAM;
-use crate::{eth, mmu, println, time, uart};
+use crate::{eth, mmu, println, restart, time, uart};
 use core::arch::{asm, global_asm};
 use core::ptr::addr_of;
 
@@ -113,8 +113,11 @@ fn receive() -> Option<usize> {
         return None;
     }
     let mut crc = !0u32;
-    for to in staging(len) {
+    for (i, to) in staging(len).iter_mut().enumerate() {
         let b = byte()?;
+        if i % 4096 == 0 {
+            restart::watchdog();
+        }
         *to = b;
         crc ^= b as u32;
         for _ in 0..8 {

@@ -9,6 +9,7 @@ mod fb;
 mod global;
 mod led;
 mod load;
+mod log;
 mod mailbox;
 mod mmu;
 mod net;
@@ -36,16 +37,15 @@ const MODE: Mode = Mode::Hdmi480p60;
 extern "C" fn main(tree: usize) -> ! {
     // SAFETY: called once, on the only running core, before anything depends on the caches.
     unsafe { mmu::init() };
+    log::init();
     led::init();
     uart::init();
     println!();
     println!("luneo-beam {} (Raspberry Pi 4, EL{})", env!("CARGO_PKG_VERSION"), current_el());
     let start = restart::Start::new(tree);
     println!("started from {:?}, bootloader {}", start.origin, start.bootloader.unwrap_or(0));
-    if start.origin == restart::Origin::Trial {
-        // From here on every way to hang or crash ends with the old kernel.
-        restart::watchdog();
-    }
+    // From here on every way to hang or crash ends with a restart, on trial with the old kernel.
+    restart::watchdog();
     board();
     full_speed();
 
@@ -126,12 +126,17 @@ fn current_el() -> u64 {
     el >> 2 & 3
 }
 
-/// The end, except that a new kernel can still come over the UART.
+/// The end, except that a new kernel can still come over the UART for a while. Then the device restarts, and the log of
+/// this start can be read over the network.
 fn halt() -> ! {
+    const WAIT_US: u64 = 10_000_000;
+    restart::watchdog();
     let mut loader = load::Loader::new(0);
-    loop {
+    let end = time::micros() + WAIT_US;
+    while time::micros() < end {
         loader.poll();
     }
+    restart::restart();
 }
 
 #[unsafe(no_mangle)]

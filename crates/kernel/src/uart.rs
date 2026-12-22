@@ -1,6 +1,6 @@
 //! Log output: PL011 on GPIO 14/15, 115200 8N1. In SCART mode the DPI output needs these pins.
 
-use crate::{PERIPHERALS, global::Global, mailbox};
+use crate::{PERIPHERALS, global::Global, log, mailbox};
 use core::fmt;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -112,6 +112,7 @@ struct Uart;
 
 impl fmt::Write for Uart {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        log::add(s.as_bytes());
         for b in s.bytes() {
             if b == b'\n' {
                 out(b'\r');

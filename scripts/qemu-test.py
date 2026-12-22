@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Boots the kernel in QEMU's Raspberry Pi 4, checks the UART log and the test pattern, then sends pictures to it.
 
-The picture is kept in target/qemu.ppm. QEMU has no HDMI or DPI timing: this proves nothing about the signal.
+Arguments: names of single tests, e.g. pictures modes. The picture is kept in target/qemu.ppm. QEMU has no HDMI or DPI timing: this proves nothing about the signal.
 """
 import concurrent.futures
 import json
@@ -54,11 +54,11 @@ def run(name, kernel, until, after=None, extra=(), network=True):
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         try:
-            def wait(text):
-                end = time.monotonic() + TIMEOUT
-                while text.encode() not in log and qemu.poll() is None and time.monotonic() < end:
+            def wait(text, count=1, timeout=TIMEOUT):
+                end = time.monotonic() + timeout
+                while log.count(text.encode()) < count and qemu.poll() is None and time.monotonic() < end:
                     time.sleep(0.02)
-                return text.encode() in log
+                return log.count(text.encode()) >= count
 
             if wait(until) and after:
                 after(qmp_path, wait, port)
@@ -88,6 +88,17 @@ def screenshot(qmp_path, name="qemu"):
             while "return" not in (answer := json.loads(f.readline())):
                 if "error" in answer:
                     raise AssertionError(f"FAILED {command['execute']}: {answer['error']}")
+
+
+def shows(qmp_path, name, sent):
+    """Whether exactly this picture appears; on a busy computer QEMU needs a while for the last packets."""
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        time.sleep(0.1)
+        screenshot(qmp_path, name)
+        if (ROOT / f"target/{name}.ppm").read_bytes() == sent.read_bytes():
+            return True
+    return False
 
 
 def check_pattern():
@@ -122,9 +133,7 @@ def pictures(qmp_path, wait, port):
     sent = ROOT / "target/sent.ppm"
     sent.write_bytes(b"P6\n720 480\n255\n" + data)
     send(port, "--ppm", sent)
-    time.sleep(0.3)
-    screenshot(qmp_path)
-    assert (ROOT / "target/qemu.ppm").read_bytes() == sent.read_bytes(), "received picture differs"
+    assert shows(qmp_path, "qemu", sent), "received picture differs"
     send(port, "--ppm", sent, "--rgb565", "--raw")
     time.sleep(0.3)
     screenshot(qmp_path)
@@ -153,9 +162,7 @@ def switch_modes(qmp_path, wait, port):
         pixels = bytes(c for y in range(height) for x in range(width) for c in (x * 255 // width, y * 255 // height, x & 255))
         sent.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
         send(port, "--mode", mode, "--ppm", sent, "--seconds", "0.25")
-        time.sleep(0.3)
-        screenshot(qmp_path, "qemu-modes")
-        assert (ROOT / "target/qemu-modes.ppm").read_bytes() == sent.read_bytes(), f"received picture differs in {mode}"
+        assert shows(qmp_path, "qemu-modes", sent), f"received picture differs in {mode}"
 
 
 def reload_after_fault():
@@ -187,7 +194,7 @@ def updates(_, wait, port):
     assert wait("address 10.0.2.15/24"), "no address from DHCP"
     assert "wrong signature" in update(port, "run", ROOT / "target/other.key", "normal")
     with socket.create_connection(("127.0.0.1", port)) as s:
-        s.sendall(b"\xff" * 5000)
+        s.sendall(b"\xfe" * 5000)
         assert b"too large" in s.recv(100)
     with socket.create_connection(("127.0.0.1", port)) as s:
         s.sendall(b"\x00\x10\x00\x00" + b"x" * 100)  # cut off
@@ -195,6 +202,12 @@ def updates(_, wait, port):
     assert update(port, "run", ROOT / "target/test.key", "normal").startswith("OK")
     assert wait("starting the update"), "update not started"
     time.sleep(1.5)
+    # The log of both starts, whole although it is longer than the TCP buffer.
+    log = subprocess.run([ROOT / "target/release/beam-update", "log", f"127.0.0.1:{port}"], stdout=subprocess.PIPE, text=True,
+                         check=True, timeout=10).stdout
+    before, now = log.split("--- this start\n")
+    assert before.startswith("--- the start before\n\nluneo-beam ") and "update refused: wrong signature" in before, log
+    assert before.rstrip().endswith("starting the update") and "started from Ram" in now, log
 
 
 CARD = ROOT / "target/test-sdcard.img"
@@ -313,14 +326,22 @@ def test_modes():
     assert re.findall(r"^mode (\S+) after", log, re.M) == ["576p50", "720p50", "720p60", "480p60"]
 
 
+def test_crash_restarts():
+    """Without a loader on the UART the device restarts after 10 s, and the log tells why."""
+    log = run("restart after a crash", "fault", "far ", lambda _, wait, port: wait("luneo-beam 0.1.0", count=2, timeout=14))
+    assert log.count("luneo-beam 0.1.0") == 2, "no restart after a crash"
+
+
 def test_fault():
     log = run("fault report", "fault", "far ")
     assert "EXCEPTION sync" in log and "far 0x100000000" in log
     reload_after_fault()
 
 
+TESTS = (test_updates, installs, test_pictures, test_modes, test_crash_restarts, test_fault)
+
 with concurrent.futures.ThreadPoolExecutor() as pool:
-    tests = [pool.submit(test) for test in (test_updates, installs, test_pictures, test_modes, test_fault)]
+    tests = [pool.submit(test) for test in TESTS if not sys.argv[1:] or test.__name__.removeprefix("test_") in sys.argv[1:]]
 failed = [test.exception() for test in tests if test.exception()]
 del os.environ["LUNEO_BEAM_UPDATE_PUB"]
 subprocess.run([ROOT / "scripts/build.sh"], check=True, stdout=subprocess.DEVNULL)  # leave the normal kernel
