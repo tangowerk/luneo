@@ -135,7 +135,6 @@ struct Receiver {
     buffers: &'static mut Buffers<RX_COUNT>,
     consumed: u16,
     produced: u16,
-    logged: u32,
 }
 
 struct Transmitter {
@@ -194,7 +193,7 @@ impl Ethernet {
         let _ = phy_read(1); // the first transaction may fail
         phy_read(1).ok_or(Error::Phy)?;
         Ok(Self {
-            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received, logged: 0 },
+            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received },
             tx: Transmitter { buffers: tx_buffers, produced: sent },
             link: None,
         })
@@ -383,11 +382,6 @@ impl phy::RxToken for RxToken<'_> {
         } else {
             &[] // too short for a header: the stack ignores it
         };
-        if rx.logged < 3 {
-            rx.logged += 1;
-            let descriptor = read(RX + rx.consumed as usize % RX_COUNT * 12);
-            println!("eth: frame status {status:#x} descriptor {descriptor:#x} bytes {:02x?}", &buffer[60..84]);
-        }
         let result = f(frame);
         rx.consumed = rx.consumed.wrapping_add(1);
         write(RX_CONSUMED, rx.consumed as u32);

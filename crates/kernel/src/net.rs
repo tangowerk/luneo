@@ -6,7 +6,7 @@ use crate::{eth::Ethernet, fb::Framebuffer, global::Global, led, load::Loader, p
 use luneo_beam_proto::{MAX_PACKET, PORT};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, udp};
-use smoltcp::time::Instant;
+use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, IpCidr};
 
 static PICTURE: Global<Picture> = Global::new(Picture::new());
@@ -36,6 +36,10 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
     let options = [HOST_NAME];
     let mut dhcp = dhcpv4::Socket::new();
     dhcp.set_outgoing_options(&options);
+    // A switch may drop the first request right after the link came up, and the default is to wait 10 s.
+    let mut retry = dhcp.get_retry_config();
+    retry.discover_timeout = Duration::from_secs(2);
+    dhcp.set_retry_config(retry);
     let mut storage = [SocketStorage::EMPTY; 2];
     let mut sockets = SocketSet::new(&mut storage[..]);
     let socket = sockets.add(socket);
@@ -67,7 +71,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
         match sockets.get_mut::<dhcpv4::Socket>(dhcp).poll() {
             None => {}
             Some(dhcpv4::Event::Configured(lease)) => {
-                println!("address {} port {PORT}", lease.address);
+                println!("address {} port {PORT}, {} ms after the start", lease.address, time::micros() / 1000 - start / 1000);
                 interface.update_ip_addrs(|a| {
                     a.clear();
                     let _ = a.push(IpCidr::Ipv4(lease.address));
@@ -101,7 +105,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
             if seconds <= 3 || seconds.is_multiple_of(60) {
                 println!("up {seconds} s");
             }
-            if interface.ipv4_addr().is_none() && (seconds <= 5 || seconds.is_multiple_of(10)) {
+            if interface.ipv4_addr().is_none() && seconds.is_multiple_of(10) {
                 eth.log_counters();
             }
             let s = picture.take_stats();
