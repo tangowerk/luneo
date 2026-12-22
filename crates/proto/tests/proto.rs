@@ -196,7 +196,7 @@ fn pace(period_ns: u32, work: usize, spread: usize, lost_percent: usize, hiccup:
             let vsync = local(start.seq as f64 * period) + 100 + pacer.delay_us() as u64;
             error = error.max(start.at_us.abs_diff(vsync));
         }
-        pacer.sent(start.seq);
+        pacer.sent(start.seq, 0);
         let took = (work + rng.below(spread + 1) + if rng.below(100) == 0 { hiccup } else { 0 }) as u64;
         busy_until = start.at_us + took / 2; // the rest is the receiver's part
         let done = (start.at_us + took - 5_000_000) as f64 / (1.0 - 20e-6);
@@ -223,6 +223,59 @@ fn frames_begin_as_late_as_possible() {
     // Work that just fits begins at the vsync; work that takes longer gets a steady place before the vsync after.
     assert!(pace(16_651_555, 15_000, 300, 0, 0).0 < 400);
     assert_eq!(pace(16_651_555, 20_000, 300, 0, 0).1, 0);
+}
+
+/// An application that takes `app(frame)` us before 1000 us of work of ours. Returns the start at the end, and how far it
+/// moved in the second half.
+fn pace_app(app: impl Fn(u32) -> u32) -> (u32, u32) {
+    pace_app_for(app, 4000)
+}
+
+fn pace_app_for(app: impl Fn(u32) -> u32, frames: u32) -> (u32, u32) {
+    let period = 16_641u64;
+    let mut pacer = Pacer::new(RESERVE_US);
+    let mut ready = 0;
+    let (mut low, mut high) = (u32::MAX, 0);
+    for seq in 1..frames {
+        let at = seq as u64 * period;
+        let v = Vsync {
+            session: 1, seq, time_us: at, period_ns: 16_641_000, shown_frame: 0, missing_lines: 0, mode: Mode::Hdmi480p60,
+            lower_field: false, ready_us: ready, audio: None,
+        };
+        pacer.report(&v, at);
+        let start = pacer.next(at).unwrap();
+        let took = app(seq);
+        pacer.sent(start.seq, took);
+        ready = ((start.seq as u64 + 1) * period).saturating_sub(start.at_us + took as u64 + 1000) as u32;
+        if seq > frames / 2 {
+            (low, high) = (low.min(pacer.delay_us()), high.max(pacer.delay_us()));
+        }
+    }
+    (pacer.delay_us(), high - low)
+}
+
+#[test]
+fn pacer_knows_the_application() {
+    // Ideal: 16641 - 1000 - 1500 = 14141, minus what the application always needs.
+    let (start, moved) = pace_app(|_| 0);
+    assert!((13_900..=14_141).contains(&start) && moved < 100, "{start} {moved}");
+    let (start, moved) = pace_app(|_| 5000);
+    assert!((8_800..=9_141).contains(&start) && moved < 100, "{start} {moved}");
+    // Late now and then: the start stays.
+    let (start, moved) = pace_app(|i| if i % 50 == 0 { 15_000 } else { 200 });
+    assert!(start > 13_500 && moved < 200, "{start} {moved}");
+    let (start, moved) = pace_app(|i| if i % 50 == 0 { 9_000 } else { 200 });
+    assert!(start > 13_500 && moved < 200, "{start} {moved}");
+    // A game that stutters while it starts: soon forgotten.
+    let mut found = 0;
+    for frames in [900, 1200] {
+        let (start, _) = pace_app_for(|i| if i < 200 && i % 3 == 0 { 12_000 + i * 20 } else { 200 }, frames);
+        println!("after {frames} frames with a bad start: {start}");
+        found = start;
+    }
+    assert!(found > 12_500, "{found}");
+    // Slower than a frame: begins at once.
+    assert_eq!(pace_app(|_| 20_000).0, 0);
 }
 
 #[test]
