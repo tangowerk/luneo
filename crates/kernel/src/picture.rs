@@ -3,7 +3,7 @@
 use crate::display::Display;
 use crate::fb::PAGES;
 use crate::{global::Global, println, time};
-use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Mode, Packet, PixelFormat, lz4};
+use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Mode, Packet, PixelFormat, dither, lz4};
 
 /// Blocks in flight at the same time.
 const SLOTS: usize = 8;
@@ -147,9 +147,16 @@ impl Picture {
         }
         let Some(frame) = self.current.as_mut().filter(|f| f.number == info.frame) else { return session };
         let Some(page) = frame.page else { return session };
+        // The SCART output only has the upper 6 bits per colour.
+        let mode = display.mode();
+        let six_bits = mode.is_scart().then(|| mode.timing().interlaced);
         for (i, source) in pixels.chunks_exact(line_bytes).enumerate() {
             let y = first + i;
-            draw(info.format, source, display.fb.line(page, y));
+            let line = display.fb.line(page, y);
+            draw(info.format, source, line);
+            if let Some(interlaced) = six_bits {
+                dither(line, y, interlaced);
+            }
             let (word, bit) = (y / 64, 1 << (y % 64));
             if frame.seen[word] & bit == 0 {
                 frame.seen[word] |= bit;

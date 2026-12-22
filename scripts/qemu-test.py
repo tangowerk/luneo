@@ -154,6 +154,16 @@ def pictures(qmp_path, wait, port):
     screenshot(qmp_path)
 
 
+def dithered(pixels, width, interlaced):
+    """What the receiver makes of a picture for the 6 bits of SCART, before the lower 2 are cut off."""
+    out = bytearray(pixels)
+    for i, value in enumerate(pixels):
+        x, y = i // 3 % width, i // 3 // width
+        threshold = ((0, 2), (3, 1))[(y // 2 if interlaced else y) % 2][x % 2]
+        out[i] = min(255, value + (threshold if i % 3 == 1 else 3 - threshold))
+    return bytes(out)
+
+
 def switch_modes(qmp_path, wait, port):
     """Every mode, the first one again at the end: the picture has the new size and arrives whole."""
     assert wait("address 10.0.2.15/24"), "no address from DHCP"
@@ -162,8 +172,12 @@ def switch_modes(qmp_path, wait, port):
         sent = ROOT / f"target/sent-{mode}.ppm"
         pixels = bytes(c for y in range(height) for x in range(width) for c in (x * 255 // width, y * 255 // height, x & 255))
         sent.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
+        if mode in ("240p60", "576i50"):
+            pixels = dithered(pixels, width, interlaced=mode == "576i50")
+        want = ROOT / f"target/want-{mode}.ppm"
+        want.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
         send(port, "--mode", mode, "--ppm", sent, "--seconds", "0.25")
-        assert shows(qmp_path, "qemu-modes", sent), f"received picture differs in {mode}"
+        assert shows(qmp_path, "qemu-modes", want), f"received picture differs in {mode}"
 
 
 def reload_after_fault():

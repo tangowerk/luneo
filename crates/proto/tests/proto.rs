@@ -227,3 +227,31 @@ fn lz4_refuses_bad_offsets() {
     assert_eq!(lz4::decode(&[0x10, b'a', 0, 0, 0], &mut out), Err(lz4::Error::Offset));
     assert_eq!(lz4::decode(&[0x10, b'a', 2, 0, 0], &mut out), Err(lz4::Error::Offset));
 }
+
+#[test]
+fn dithering_keeps_the_brightness() {
+    for interlaced in [false, true] {
+        for v in 0..=255u32 {
+            // Two pixels of every line, as a 6 bit output shows them; lines of one field.
+            let step = 1 + interlaced as usize;
+            for field in 0..step {
+                let mut sums = [0; 3];
+                for y in [field, field + step] {
+                    let mut line = [v * 0x01_0101; 2];
+                    dither(&mut line, y, interlaced);
+                    for p in line {
+                        assert_eq!(p >> 24, 0);
+                        for (c, sum) in sums.iter_mut().enumerate() {
+                            *sum += (p >> (8 * c) & 0xFF) >> 2;
+                        }
+                    }
+                }
+                // Four samples in steps of 4: the sum is the 8 bit value again, white from 252 on.
+                assert_eq!(sums, [v.min(252); 3], "{v}");
+            }
+        }
+    }
+    let mut odd = [0x00FF_0001; 721];
+    dither(&mut odd, 0, false);
+    assert!(odd.iter().all(|p| p >> 16 == 0xFF));
+}
