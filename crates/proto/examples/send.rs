@@ -1,11 +1,12 @@
 //! Sends a test picture to a receiver: a moving pattern, or a binary PPM file.
 //!
 //! cargo run --release --example send -- ADDRESS[:PORT] [--ppm FILE] [--size 720x480] [--fps 60] [--seconds 10]
-//!     [--rgb565] [--raw] [--lines 16] [--mbit 0]
+//!     [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
 //!
 //! --mbit spreads the packets of a frame at that rate; 0 sends them at once.
+//! --lock draws and sends each frame when the receiver reports a vsync, and measures when it gets on the screen.
 
-use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, PORT, PixelFormat, fragments};
+use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, PORT, Packet, PixelFormat, Vsync, fragments};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,7 @@ fn main() -> Result<()> {
     let (mut fps, mut seconds, mut lines) = (60.0, 10.0, 16);
     let mut mbit = 0.0f64;
     let (mut format, mut raw) = (PixelFormat::Rgb888, false);
+    let mut lock = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -33,6 +35,7 @@ fn main() -> Result<()> {
             "--mbit" => mbit = value()?.parse()?,
             "--rgb565" => format = PixelFormat::Rgb565,
             "--raw" => raw = true,
+            "--lock" => lock = true,
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
@@ -57,13 +60,18 @@ fn main() -> Result<()> {
     let period = Duration::from_secs_f64(1.0 / fps);
     let count = ((seconds * fps) as u32).max(1);
     let (mut bytes, mut late, mut packets) = (0u64, 0, 0u64);
+    let mut clock = Clock::default();
     let start = Instant::now();
     let mut packet = [0; MAX_PACKET];
     for frame in 0..count {
         let due = start + period * frame;
-        match due.checked_duration_since(Instant::now()) {
-            Some(wait) => std::thread::sleep(wait),
-            None => late += (Instant::now() - due > period) as u32,
+        if lock {
+            clock.wait(&socket, session, frame)?;
+        } else {
+            match due.checked_duration_since(Instant::now()) {
+                Some(wait) => std::thread::sleep(wait),
+                None => late += (Instant::now() - due > period) as u32,
+            }
         }
         let began = Instant::now();
         let mut frame_bytes = 0;
@@ -116,7 +124,87 @@ fn main() -> Result<()> {
     }
     let took = start.elapsed().as_secs_f64();
     println!("{count} frames, {packets} packets, {:.1} Mbit/s, {late} frames late", bytes as f64 * 8e-6 / took);
+    if lock {
+        clock.print();
+    }
     Ok(())
+}
+
+/// Follows the receiver's vsync reports.
+#[derive(Default)]
+struct Clock {
+    last: Option<Vsync>,
+    /// Per frame: the vsync that started it.
+    started: Vec<Option<u32>>,
+    /// How many frames were on the screen after 0, 1, 2 ... vsyncs.
+    delays: [u32; 8],
+    lost_reports: u32,
+    repeated: u32,
+    torn: u32,
+    timeouts: u32,
+    ready: Vec<u32>,
+}
+
+impl Clock {
+    /// Returns at the next vsync, or after 100 ms without a report (as before the first frame).
+    fn wait(&mut self, socket: &UdpSocket, session: u32, frame: u32) -> Result<()> {
+        let mut seq = None;
+        if frame > 0 {
+            // Reports that came while the last frame was sent are late already: only the newest counts.
+            socket.set_nonblocking(true)?;
+            while let Some(v) = receive(socket, session) {
+                self.take(v);
+            }
+            socket.set_nonblocking(false)?;
+            socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+            match receive(socket, session) {
+                Some(v) => {
+                    self.take(v);
+                    seq = Some(v.seq);
+                }
+                None => self.timeouts += 1,
+            }
+        }
+        self.started.push(seq);
+        Ok(())
+    }
+
+    fn take(&mut self, v: Vsync) {
+        if let Some(last) = self.last {
+            self.lost_reports += v.seq.wrapping_sub(last.seq).saturating_sub(1);
+            if v.ready_us == 0 {
+                self.repeated += 1;
+            }
+        }
+        if v.ready_us > 0 {
+            self.ready.push(v.ready_us);
+            self.torn += (v.missing_lines > 0) as u32;
+            if let Some(Some(started)) = self.started.get(v.shown_frame as usize) {
+                self.delays[(v.seq.wrapping_sub(*started) as usize).min(7)] += 1;
+            }
+        }
+        self.last = Some(v);
+    }
+
+    fn print(&mut self) {
+        self.ready.sort_unstable();
+        let at = |part: usize| self.ready.get(self.ready.len() * part / 100).copied().unwrap_or(0);
+        println!("frames on the screen after 0, 1, 2 ... vsyncs: {:?}", self.delays);
+        println!("ready before the vsync: least {} us, 1 % {} us, median {} us", at(0), at(1), at(50));
+        println!(
+            "vsyncs without a new frame {}, reports lost {}, timeouts {}, frames with missing lines {}, period {} ns",
+            self.repeated, self.lost_reports, self.timeouts, self.torn, self.last.map_or(0, |v| v.period_ns)
+        );
+    }
+}
+
+fn receive(socket: &UdpSocket, session: u32) -> Option<Vsync> {
+    let mut packet = [0; MAX_PACKET];
+    let len = socket.recv(&mut packet).ok()?;
+    match Packet::parse(&packet[..len]) {
+        Ok(Packet::Vsync(v)) if v.session == session => Some(v),
+        _ => None,
+    }
 }
 
 /// A gradient with a bright bar that moves 4 pixels per frame.

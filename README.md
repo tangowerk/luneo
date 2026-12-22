@@ -4,7 +4,7 @@ Turns a Raspberry Pi 4 into a network display for [luneo](https://github.com/tan
 over SCART (Pi2SCART) and HDMI displays. Bare metal Rust, no operating system.
 
 Early development: the kernel gets an address by DHCP and shows pictures sent to UDP port 24198. No pairing yet: any
-host in the network can send. luneo itself can't send yet.
+host in the network can send. Frames change in the vsync, and the sender gets a report of every vsync to render on. luneo itself can't send yet.
 
 - `crates/proto`: the wire protocol (`no_std`, no allocation), used by sender and receiver
 - `crates/kernel`: the receiver, `kernel8.img`

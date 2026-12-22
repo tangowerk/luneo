@@ -1,0 +1,195 @@
+//! Page flips and the vertical sync.
+//!
+//! The firmware sets the mode up; then the pixel valve of the HDMI port tells the time, and the address of the picture
+//! is changed directly in the display list of the compositor (HVS). It reads the address when the front porch begins,
+//! right after the last visible line, so a page presented before that is on the screen in the next frame. QEMU has
+//! neither: there a timer stands in, and the firmware flips.
+
+use crate::fb::{Framebuffer, PAGES};
+use crate::{PERIPHERALS, mailbox, println, time};
+use core::ptr::{read_volatile, write_volatile};
+
+const HVS: usize = PERIPHERALS + 0x40_0000;
+const LISTS: usize = HVS + 0x20;
+const CHANNELS: usize = HVS + 0x40;
+const LIST_MEMORY: usize = HVS + 0x4000;
+/// Of a plane without scaling in a display list.
+const POINTER_WORD: usize = 5;
+/// RAM as the GPU sees it, past its caches.
+const BUS: u32 = 0xC000_0000;
+
+const INTERRUPT_ENABLE: usize = 0x24;
+const INTERRUPT_STATUS: usize = 0x28;
+const FRONT_PORCH: u32 = 1 << 7;
+
+/// How far the prediction may be off.
+const SLACK_NS: u64 = 200_000;
+/// Frames to measure the period with. The display's clock and the CPU's timer come from the same crystal: once is enough.
+const MEASURED_FRAMES: u64 = 30;
+const NOMINAL_PERIOD_NS: u64 = 16_666_667;
+
+fn read(address: usize) -> u32 {
+    // SAFETY: only called with registers of the pixel valves and the HVS.
+    unsafe { read_volatile(address as *const u32) }
+}
+
+fn write(address: usize, value: u32) {
+    // SAFETY: as in read.
+    unsafe { write_volatile(address as *mut u32, value) }
+}
+
+/// The picture stopped and the next one begins.
+#[derive(Clone, Copy)]
+pub struct Vsync {
+    pub seq: u32,
+    pub time_us: u64,
+    pub period_ns: u32,
+    /// The page the screen shows from now on.
+    pub page: usize,
+}
+
+struct Hardware {
+    pixel_valve: usize,
+    /// Address of the word with the picture's address.
+    pointer: usize,
+}
+
+pub struct Display {
+    pub fb: Framebuffer,
+    hardware: Option<Hardware>,
+    seq: u32,
+    reported: u32,
+    time_ns: u64,
+    period_ns: u64,
+    shown: usize,
+    presented: usize,
+    /// Per page: free again from this vsync on.
+    free_from: [u32; PAGES],
+}
+
+impl Display {
+    pub fn new(fb: Framebuffer) -> Self {
+        let hardware = Hardware::find(&fb);
+        println!("vsync from {}", if hardware.is_some() { "the pixel valve" } else { "a timer" });
+        let (time_ns, period_ns) = match &hardware {
+            Some(h) => h.measure(),
+            None => (time::micros() * 1000, NOMINAL_PERIOD_NS),
+        };
+        Self {
+            fb,
+            hardware,
+            seq: 0,
+            reported: 0,
+            time_ns,
+            period_ns,
+            shown: 0,
+            presented: 0,
+            free_from: [0; PAGES],
+        }
+    }
+
+    /// Call often: returns the latest vsync if it is a new one.
+    pub fn vsync(&mut self) -> Option<Vsync> {
+        self.tick();
+        if self.seq == self.reported {
+            return None;
+        }
+        self.reported = self.seq;
+        Some(Vsync {
+            seq: self.seq,
+            time_us: self.time_ns / 1000,
+            period_ns: self.period_ns as u32,
+            page: self.shown,
+        })
+    }
+
+    fn tick(&mut self) {
+        let now = time::micros() * 1000;
+        match &self.hardware {
+            Some(h) => {
+                if read(h.pixel_valve + INTERRUPT_STATUS) & FRONT_PORCH == 0 {
+                    return;
+                }
+                write(h.pixel_valve + INTERRUPT_STATUS, FRONT_PORCH);
+            }
+            None if now < self.time_ns + self.period_ns => return,
+            None => {}
+        }
+        // Several may have passed unseen. A call can only be late, never early, and the period is well known, so the
+        // earlier of time and prediction is right. The extra microsecond makes up for the period's small error.
+        let passed = ((now - self.time_ns + SLACK_NS) / self.period_ns).max(1);
+        self.seq = self.seq.wrapping_add(passed as u32);
+        self.time_ns = now.min(self.time_ns + passed * self.period_ns + 1000);
+        self.shown = self.presented;
+    }
+
+    /// A page that is neither on the screen nor about to be.
+    pub fn free_page(&self) -> Option<usize> {
+        (0..PAGES).find(|&p| p != self.presented && self.seq.wrapping_sub(self.free_from[p]) as i32 >= 0)
+    }
+
+    pub fn presented(&self) -> usize {
+        self.presented
+    }
+
+    /// Shows the page from the next vsync on.
+    pub fn present(&mut self, page: usize) {
+        if page == self.presented {
+            return;
+        }
+        self.tick();
+        match &self.hardware {
+            Some(h) => write(h.pointer, self.fb.page_address(page) as u32 | BUS),
+            None => self.fb.pan(page),
+        }
+        // If a vsync came just now, the change may have missed it: count it for the old page, which then stays for one
+        // more.
+        self.tick();
+        self.free_from[self.presented] = self.seq.wrapping_add(1);
+        self.presented = page;
+    }
+}
+
+impl Hardware {
+    fn find(fb: &Framebuffer) -> Option<Self> {
+        let pixel_valve = match mailbox::property(mailbox::DISPLAY_ID, [0]) {
+            Ok([2]) => PERIPHERALS + 0x20_A000,
+            Ok([7]) => PERIPHERALS + 0x21_6000,
+            _ => return None,
+        };
+        let want = fb.page_address(0) as u32 | BUS;
+        let pointer = (0..3).filter(|c| read(CHANNELS + c * 16) >> 31 == 1).find_map(|c| {
+            let list = read(LISTS + c * 4) as usize & 0xFFF;
+            let pointer = LIST_MEMORY + (list + POINTER_WORD) * 4;
+            (read(pointer) == want).then_some(pointer)
+        })?;
+        // The status only shows enabled interrupts. None reach the CPU: they are masked there.
+        write(pixel_valve + INTERRUPT_ENABLE, FRONT_PORCH);
+        let found = Self { pixel_valve, pointer };
+        found.wait().then_some(found)
+    }
+
+    /// Waits for the next vsync; false: none came.
+    fn wait(&self) -> bool {
+        write(self.pixel_valve + INTERRUPT_STATUS, FRONT_PORCH);
+        let deadline = time::micros() + 100_000;
+        while read(self.pixel_valve + INTERRUPT_STATUS) & FRONT_PORCH == 0 {
+            if time::micros() > deadline {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Time of the last vsync and the period, in ns.
+    fn measure(&self) -> (u64, u64) {
+        self.wait();
+        let start = time::micros();
+        for _ in 0..MEASURED_FRAMES {
+            self.wait();
+        }
+        let end = time::micros();
+        write(self.pixel_valve + INTERRUPT_STATUS, FRONT_PORCH);
+        (end * 1000, (end - start) * 1000 / MEASURED_FRAMES)
+    }
+}

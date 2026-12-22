@@ -13,8 +13,7 @@ const LINE: usize = 64;
 // MAIR indices
 const DEVICE: u64 = 0;
 const CACHED: u64 = 1;
-const UNCACHED: u64 = 2;
-const MAIR: u64 = 0x04 | 0xFF << 8 | 0x44 << 16;
+const MAIR: u64 = 0x04 | 0xFF << 8;
 
 const VALID: u64 = 1;
 const TABLE: u64 = 3;
@@ -87,22 +86,14 @@ pub unsafe fn init() {
     }
 }
 
-/// Maps the 2 MiB blocks around a region uncached, for memory the GPU reads.
-///
-/// # Safety
-/// The blocks must not hold this program.
-pub unsafe fn uncached(address: usize, len: usize) {
-    clean_invalidate(address, len);
-    let level2 = TABLES.level2.get() as *mut u64;
-    for i in address / BLOCK..(address + len).div_ceil(BLOCK) {
-        assert!(i * BLOCK < DEVICES);
-        // SAFETY: a valid index; the entry is taken out before it changes, as the architecture asks.
-        unsafe {
-            level2.add(i).write_volatile(0);
-            asm!("dsb ish", "tlbi vmalle1", "dsb ish", "isb", options(nostack));
-            level2.add(i).write_volatile(block(i * BLOCK, UNCACHED));
-            asm!("dsb ish", "isb", options(nostack));
+/// Writes cached data back to RAM, for another bus master that only reads.
+pub fn clean(address: usize, len: usize) {
+    // SAFETY: cache maintenance doesn't change what the program sees.
+    unsafe {
+        for line in (address & !(LINE - 1)..address + len).step_by(LINE) {
+            asm!("dc cvac, {}", in(reg) line, options(nostack));
         }
+        asm!("dsb sy", options(nostack));
     }
 }
 

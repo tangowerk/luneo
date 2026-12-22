@@ -8,7 +8,7 @@ pub const PORT: u16 = 24198;
 pub const MAX_PACKET: usize = 1472;
 pub const HEADER: usize = 8;
 pub const LINES_HEADER: usize = HEADER + 20;
-pub const VSYNC_LEN: usize = HEADER + 24;
+pub const VSYNC_LEN: usize = HEADER + 28;
 /// Largest block a receiver takes, both encoded and decoded.
 pub const MAX_BLOCK: usize = 64 * 1024;
 /// Payload of every fragment of a block except the last, which holds the rest.
@@ -83,7 +83,8 @@ pub struct Lines<'a> {
     pub data: &'a [u8],
 }
 
-/// Receiver to sender at every vertical sync: the clock luneo renders on.
+/// Receiver to sender at every vertical sync: the clock luneo renders on. The sync is the moment after the last visible
+/// line, when the receiver picks the next frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Vsync {
     pub session: u32,
@@ -96,6 +97,8 @@ pub struct Vsync {
     pub shown_frame: u32,
     /// Lines of that frame which had not arrived in time.
     pub missing_lines: u16,
+    /// How long before this vsync that frame was ready, 0 if it was on the screen before already. The sender's reserve.
+    pub ready_us: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -129,6 +132,7 @@ impl<'a> Packet<'a> {
                     period_ns: u32_at(p, 20),
                     shown_frame: u32_at(p, 24),
                     missing_lines: u16_at(p, 28),
+                    ready_us: u32_at(p, 32),
                 }))
             }
             t => Err(Error::Type(t)),
@@ -204,6 +208,7 @@ impl Vsync {
         put(out, 24, &self.shown_frame.to_le_bytes());
         put(out, 28, &self.missing_lines.to_le_bytes());
         put(out, 30, &[0, 0]);
+        put(out, 32, &self.ready_us.to_le_bytes());
         Ok(VSYNC_LEN)
     }
 }

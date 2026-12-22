@@ -30,6 +30,7 @@ const RBUF_CONTROL: usize = 0x300;
 /// bytes to align the IP header.
 const RBUF_STATUS_BLOCK: u32 = 1 << 0;
 const RBUF_ALIGN: u32 = 1 << 1;
+const RBUF_OVERFLOWS: usize = 0x394;
 const RBUF_SIZE_CONTROL: usize = 0x3B4;
 const TBUF_CONTROL: usize = 0x600;
 const TBUF_STATUS_BLOCK: u32 = 1 << 0;
@@ -236,8 +237,8 @@ impl Ethernet {
     }
 
     /// Frames the hardware threw away because the ring was full; wraps.
-    pub fn discarded(&self) -> u16 {
-        (read(RX_PRODUCED) >> 16) as u16
+    pub fn discarded(&self) -> u32 {
+        (read(RX_PRODUCED) >> 16).wrapping_add(read(RBUF_OVERFLOWS))
     }
 }
 

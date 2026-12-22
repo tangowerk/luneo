@@ -2,6 +2,7 @@
 #![no_std]
 #![no_main]
 
+mod display;
 mod eth;
 mod fb;
 mod global;
@@ -36,6 +37,7 @@ extern "C" fn main() -> ! {
     println!();
     println!("luneo-beam {} (Raspberry Pi 4, EL{})", env!("CARGO_PKG_VERSION"), current_el());
     board();
+    full_speed();
 
     let mut fb = match fb::Framebuffer::new(WIDTH, HEIGHT) {
         Ok(fb) => fb,
@@ -43,8 +45,9 @@ extern "C" fn main() -> ! {
     };
     println!("framebuffer {}x{} pitch {} at {:#x}", fb.width, fb.height, fb.pitch, fb.address());
     let start = time::micros();
-    pattern::draw(&mut fb);
+    pattern::draw(&mut fb, 0);
     println!("pattern drawn in {} us", time::micros() - start);
+    let display = display::Display::new(fb);
     println!("ready");
 
     #[cfg(feature = "fault-test")]
@@ -59,10 +62,22 @@ extern "C" fn main() -> ! {
         Ok(eth) => {
             uart::buffer();
             // SAFETY: called once.
-            unsafe { net::run(eth, mac, &mut fb) }
+            unsafe { net::run(eth, mac, display) }
         }
         Err(e) => panic!("no Ethernet: {e:?}"),
     }
+}
+
+/// The firmware leaves the CPU at its lowest clock (600 MHz) and expects the system to raise it. It still slows the CPU
+/// down on its own when it gets too hot.
+fn full_speed() {
+    const ARM: u32 = 3;
+    let rate = || mailbox::property(mailbox::CLOCK_RATE, [ARM, 0]).map_or(0, |[_, hz]| hz / 1_000_000);
+    let before = rate();
+    if let Ok([_, max]) = mailbox::property(mailbox::MAX_CLOCK_RATE, [ARM, 0]) {
+        let _ = mailbox::property(mailbox::SET_CLOCK_RATE, [ARM, max, 0]);
+    }
+    println!("cpu {} MHz, was {before}", rate());
 }
 
 fn mac() -> Option<[u8; 6]> {

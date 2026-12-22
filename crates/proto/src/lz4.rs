@@ -18,8 +18,13 @@ pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
         s += 1;
 
         let n = length(src, &mut s, token >> 4)?;
-        let literals = src.get(s..).and_then(|r| r.get(..n)).ok_or(Error::Truncated)?;
-        dst[d..].get_mut(..n).ok_or(Error::Overflow)?.copy_from_slice(literals);
+        if n <= WIDE && src.len() - s >= WIDE && dst.len() - d >= WIDE {
+            // Copies too much, which the next sequence overwrites.
+            dst[d..d + WIDE].copy_from_slice(&wide(src, s));
+        } else {
+            let literals = src.get(s..).and_then(|r| r.get(..n)).ok_or(Error::Truncated)?;
+            dst[d..].get_mut(..n).ok_or(Error::Overflow)?.copy_from_slice(literals);
+        }
         s += n;
         d += n;
         if s == src.len() {
@@ -38,14 +43,42 @@ pub fn decode(src: &[u8], dst: &mut [u8]) -> Result<usize, Error> {
         if n > dst.len() - d {
             return Err(Error::Overflow);
         }
-        // An overlapping match repeats its last `offset` bytes: each copy doubles what can be copied next.
-        let start = d - offset;
-        let end = d + n;
-        while d < end {
-            let step = (d - start).min(end - d);
-            dst.copy_within(start..start + step, d);
-            d += step;
+        repeat(dst, d, offset, n);
+        d += n;
+    }
+}
+
+/// Copies this long compile to two instructions; most matches and literals are short.
+const WIDE: usize = 16;
+
+fn wide(from: &[u8], at: usize) -> [u8; WIDE] {
+    let mut bytes = [0; WIDE];
+    bytes.copy_from_slice(&from[at..at + WIDE]);
+    bytes
+}
+
+/// Appends `n` bytes at `d` that repeat what is `offset` before them; the two may overlap. May write more than `n`
+/// inside `dst`.
+fn repeat(dst: &mut [u8], mut d: usize, offset: usize, n: usize) {
+    let end = d + n;
+    let mut distance = offset;
+    if distance < WIDE {
+        // A short pattern also repeats at every multiple of its length.
+        distance = WIDE.next_multiple_of(offset);
+        let head = end.min(d + distance);
+        while d < head {
+            dst[d] = dst[d - offset];
+            d += 1;
         }
+    }
+    while d < end && dst.len() - d >= WIDE {
+        let bytes = wide(dst, d - distance);
+        dst[d..d + WIDE].copy_from_slice(&bytes);
+        d += WIDE;
+    }
+    while d < end {
+        dst[d] = dst[d - distance];
+        d += 1;
     }
 }
 

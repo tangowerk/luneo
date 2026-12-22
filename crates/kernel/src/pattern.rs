@@ -5,10 +5,10 @@ use crate::fb::Framebuffer;
 
 const BARS: [u32; 8] = [0xFFFFFF, 0xFFFF00, 0x00FFFF, 0x00FF00, 0xFF00FF, 0xFF0000, 0x0000FF, 0x000000];
 
-pub fn draw(fb: &mut Framebuffer) {
+pub fn draw(fb: &mut Framebuffer, page: usize) {
     let (w, h) = (fb.width, fb.height);
     for y in 0..h {
-        for (x, p) in fb.line(y).iter_mut().enumerate() {
+        for (x, p) in fb.line(page, y).iter_mut().enumerate() {
             *p = if x == 0 || y == 0 || x == w - 1 || y == h - 1 {
                 0xFFFFFF
             } else if y < h * 5 / 8 {
@@ -22,4 +22,5 @@ pub fn draw(fb: &mut Framebuffer) {
             };
         }
     }
+    fb.show_lines(page, 0, h);
 }

@@ -60,9 +60,9 @@ fn lines(p: &[u8]) -> Lines<'_> {
 
 #[test]
 fn vsync_layout_and_round_trip() {
-    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3 };
+    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3, ready_us: 5000 };
     let mut p = [0xff; VSYNC_LEN];
-    assert_eq!(v.write(&mut p), Ok(32));
+    assert_eq!(v.write(&mut p), Ok(36));
     assert_eq!(p[..12], [b'L', b'B', 0, 2, 7, 0, 0, 0, 9, 0, 0, 0]);
     assert_eq!(p[12..20], [8, 7, 6, 5, 4, 3, 2, 1]);
     assert_eq!(Packet::parse(&p), Ok(Packet::Vsync(v)));

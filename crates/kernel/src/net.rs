@@ -2,23 +2,23 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{eth::Ethernet, fb::Framebuffer, global::Global, led, load::Loader, picture::Picture, println, time, uart};
-use luneo_beam_proto::{MAX_PACKET, PORT};
+use crate::{display::Display, eth::Ethernet, led, load::Loader, picture::Picture, println, time, uart};
+use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, udp};
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, IpCidr};
 
-static PICTURE: Global<Picture> = Global::new(Picture::new());
-
 const HOST_NAME: DhcpOption = DhcpOption { kind: 12, data: b"luneo-beam" };
 const LINK_CHECK_US: u64 = 250_000;
+/// A sender that is silent for this long gets no more vsync reports.
+const SENDER_TIMEOUT_US: u64 = 1_000_000;
 
 /// # Safety
 /// Once.
-pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
+pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
     // SAFETY: the caller calls once.
-    let picture = unsafe { PICTURE.get() };
+    let mut picture = unsafe { Picture::new() };
     let now = || Instant::from_micros(time::micros() as i64);
 
     let mut config = Config::new(EthernetAddress(mac).into());
@@ -48,22 +48,60 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
     let mut loader = Loader::new();
     let start = time::micros();
     let mut next_link_check = 0;
+    let mut sender = None;
+    let (mut shown_ready, mut least_ready, mut repeated, mut period_ns) = (0, u32::MAX, 0, 0);
     let mut seconds = 0;
     let mut discarded = eth.discarded();
     let mut dropped = 0;
+    let mut longest = 0;
+    let mut last_turn = time::micros();
     loop {
+        let turn = time::micros();
+        longest = longest.max(turn - last_turn);
+        last_turn = turn;
         // A bounded number of frames, so the rest gets its turn under full load.
-        for _ in 0..64 {
+        for _ in 0..16 {
             match interface.poll_ingress_single(now(), &mut eth, &mut sockets) {
                 PollIngressSingleResult::None => break,
                 PollIngressSingleResult::PacketProcessed => {}
                 PollIngressSingleResult::SocketStateChanged => {
                     let socket = sockets.get_mut::<udp::Socket>(socket);
-                    while let Ok((data, _)) = socket.recv() {
-                        picture.packet(data, fb);
+                    while let Ok((data, from)) = socket.recv() {
+                        // The display belongs to one sender until that one is silent.
+                        let only = sender.map(|(_, session, _)| session);
+                        if let Some(session) = picture.packet(data, only, &mut display) {
+                            sender = Some((from.endpoint, session, time::micros()));
+                        }
                     }
                 }
             }
+        }
+        if let Some(vsync) = display.vsync() {
+            let page = picture.page(vsync.page);
+            let ready = core::mem::replace(&mut shown_ready, page.ready_us) != page.ready_us;
+            let ready_us = if ready { vsync.time_us.saturating_sub(page.ready_us) as u32 } else { 0 };
+            sender = sender.filter(|(_, _, heard)| time::micros() - heard < SENDER_TIMEOUT_US);
+            if let Some((endpoint, session, _)) = sender {
+                if ready {
+                    least_ready = least_ready.min(ready_us);
+                } else {
+                    repeated += 1;
+                }
+                let report = Vsync {
+                    session,
+                    seq: vsync.seq,
+                    time_us: vsync.time_us,
+                    period_ns: vsync.period_ns,
+                    shown_frame: page.frame,
+                    missing_lines: page.missing,
+                    ready_us,
+                };
+                let mut packet = [0; VSYNC_LEN];
+                if report.write(&mut packet).is_ok() {
+                    let _ = sockets.get_mut::<udp::Socket>(socket).send_slice(&packet, endpoint);
+                }
+            }
+            period_ns = vsync.period_ns;
         }
         interface.poll_maintenance(now());
         interface.poll_egress(now(), &mut eth, &mut sockets);
@@ -113,9 +151,12 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
             (discarded, dropped) = (eth.discarded(), picture.dropped());
             if s.packets > 0 || lost > 0 {
                 println!(
-                    "picture: {} frames, {} blocks, {} packets, {} kbit; incomplete {given_up}, discarded {lost}, bad {}",
-                    s.frames, s.blocks, s.packets, s.bytes / 125, s.bad
+                    "picture: {} frames, {} torn, {} skipped, {repeated} repeated, ready {} us before vsync, period {period_ns} ns; \
+                     {} packets, {} kbit; blocks incomplete {given_up}, discarded {lost}, longest turn {longest} us, foreign {}, bad {}",
+                    s.frames, s.torn, s.skipped, if least_ready == u32::MAX { 0 } else { least_ready },
+                    s.packets, s.bytes / 125, s.foreign, s.bad
                 );
+                (least_ready, repeated, longest) = (u32::MAX, 0, 0);
             }
         }
         uart::poll();

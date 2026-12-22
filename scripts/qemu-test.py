@@ -126,7 +126,10 @@ def pictures(qmp_path, wait):
         for i in range(200):
             junk = random.Random(i).randbytes(i * 7)
             s.sendto(junk if i % 2 else b"LB\0\1" + junk, ("127.0.0.1", PORT))
-    send()
+    out = subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{PORT}", "--lock", "--seconds", "1"],
+                         check=True, stdout=subprocess.PIPE, text=True).stdout
+    print(out)
+    assert "timeouts 0" in out, "no vsync reports"
     time.sleep(1.2)
     screenshot(qmp_path)
 
@@ -151,7 +154,7 @@ def reload_after_fault():
 subprocess.run(["cargo", "build", "--quiet", "--release", "--example", "send"], cwd=ROOT, check=True)
 log = run("boot", [], "up 1 s", pictures)
 assert "EL1" in log and "EXCEPTION" not in log and "PANIC" not in log
-assert "picture: " in log
+assert "picture: " in log and "vsync from a timer" in log
 shutil.copy(ROOT / "target/kernel8.img", ROOT / "target/reload.img")
 log = run("fault report", ["--features", "fault-test"], "far ")
 assert "EXCEPTION sync" in log and "far 0x100000000" in log

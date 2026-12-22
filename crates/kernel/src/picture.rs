@@ -1,18 +1,44 @@
-//! Received line blocks to the framebuffer. No buffering yet: lines show as soon as their block is complete.
+//! Received line blocks to pages of the framebuffer, complete frames to the screen.
 
-use crate::fb::Framebuffer;
-use luneo_beam_proto::{Assembler, Encoding, MAX_BLOCK, Packet, PixelFormat, lz4};
+use crate::display::Display;
+use crate::fb::PAGES;
+use crate::{global::Global, time};
+use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Packet, PixelFormat, lz4};
 
 /// Blocks in flight at the same time.
 const SLOTS: usize = 8;
 
+// Large, and all zero so that they take no space in the kernel file.
+static ASSEMBLER: Global<Assembler<SLOTS, MAX_BLOCK>> = Global::new(Assembler::new());
+static DECODED: Global<[u8; MAX_BLOCK]> = Global::new([0; MAX_BLOCK]);
+
 pub struct Picture {
-    assembler: Assembler<SLOTS, MAX_BLOCK>,
-    decoded: [u8; MAX_BLOCK],
-    frame: u32,
-    lines: usize,
+    assembler: &'static mut Assembler<SLOTS, MAX_BLOCK>,
+    decoded: &'static mut [u8; MAX_BLOCK],
+    current: Option<Frame>,
+    /// What the pages hold.
+    pages: [Page; PAGES],
     stats: Stats,
 }
+
+/// The newest frame, being received or done.
+struct Frame {
+    session: u32,
+    number: u32,
+    /// None: presented already, or no page was free.
+    page: Option<usize>,
+    missing: usize,
+    seen: [u64; MAX_LINES / 64],
+}
+
+#[derive(Clone, Copy)]
+pub struct Page {
+    pub frame: u32,
+    pub missing: u16,
+    pub ready_us: u64,
+}
+
+const MAX_LINES: usize = 1088;
 
 #[derive(Clone, Copy, Default)]
 pub struct Stats {
@@ -21,14 +47,24 @@ pub struct Stats {
     pub blocks: u32,
     /// Frames of which every line arrived.
     pub frames: u32,
+    /// Frames presented with lines missing.
+    pub torn: u32,
+    /// Frames for which no page was free: the sender is faster than the display.
+    pub skipped: u32,
+    /// Packets of a second sender.
+    pub foreign: u32,
     /// Packets or blocks that made no sense.
     pub bad: u32,
 }
 
 impl Picture {
-    pub const fn new() -> Self {
-        let stats = Stats { packets: 0, bytes: 0, blocks: 0, frames: 0, bad: 0 };
-        Self { assembler: Assembler::new(), decoded: [0; MAX_BLOCK], frame: 0, lines: 0, stats }
+    /// # Safety
+    /// Once.
+    pub unsafe fn new() -> Self {
+        let page = Page { frame: 0, missing: 0, ready_us: 0 };
+        // SAFETY: the caller calls once.
+        let (assembler, decoded) = unsafe { (ASSEMBLER.get(), DECODED.get()) };
+        Self { assembler, decoded, current: None, pages: [page; PAGES], stats: Stats::default() }
     }
 
     /// Counts since the last call.
@@ -41,17 +77,28 @@ impl Picture {
         self.assembler.dropped
     }
 
-    pub fn packet(&mut self, data: &[u8], fb: &mut Framebuffer) {
+    pub fn page(&self, page: usize) -> Page {
+        self.pages[page]
+    }
+
+    /// Returns the sender's session if the packet was used. With `only`, other sessions are ignored.
+    pub fn packet(&mut self, data: &[u8], only: Option<u32>, display: &mut Display) -> Option<u32> {
         self.stats.packets += 1;
         self.stats.bytes += data.len() as u64;
         let Ok(Packet::Lines(fragment)) = Packet::parse(data) else {
             self.stats.bad += 1;
-            return;
+            return None;
         };
-        let Some(block) = self.assembler.push(&fragment) else { return };
+        if only.is_some_and(|s| s != fragment.info.session) {
+            self.stats.foreign += 1;
+            return None;
+        }
+        let session = Some(fragment.info.session);
+        let Some(block) = self.assembler.push(&fragment) else { return session };
         let info = block.info;
+        let (width, height) = (display.fb.width, display.fb.height);
         let (first, lines) = (info.first_line as usize, info.lines as usize);
-        let line_bytes = fb.width * info.format.bytes();
+        let line_bytes = width * info.format.bytes();
         let size = lines * line_bytes;
         let pixels = match info.encoding {
             Encoding::Raw => Some(block.data),
@@ -60,23 +107,59 @@ impl Picture {
                 _ => None,
             },
         };
-        let Some(pixels) = pixels.filter(|p| p.len() == size && first + lines <= fb.height) else {
+        let Some(pixels) = pixels.filter(|p| p.len() == size && first + lines <= height) else {
             self.stats.bad += 1;
-            return;
+            return None;
         };
-        for (i, source) in pixels.chunks_exact(line_bytes).enumerate() {
-            draw(info.format, source, fb.line(first + i));
-        }
         self.stats.blocks += 1;
-        if self.frame != info.frame {
-            self.frame = info.frame;
-            self.lines = 0;
+        if starts_frame(&self.current, &info) {
+            finish(&mut self.current, &mut self.pages, &mut self.stats, display);
+            let page = display.free_page();
+            self.stats.skipped += page.is_none() as u32;
+            self.current =
+                Some(Frame { session: info.session, number: info.frame, page, missing: height, seen: [0; MAX_LINES / 64] });
         }
-        self.lines += lines;
-        if self.lines == fb.height {
-            self.stats.frames += 1;
+        let Some(frame) = self.current.as_mut().filter(|f| f.number == info.frame) else { return session };
+        let Some(page) = frame.page else { return session };
+        for (i, source) in pixels.chunks_exact(line_bytes).enumerate() {
+            let y = first + i;
+            draw(info.format, source, display.fb.line(page, y));
+            let (word, bit) = (y / 64, 1 << (y % 64));
+            if frame.seen[word] & bit == 0 {
+                frame.seen[word] |= bit;
+                frame.missing -= 1;
+            }
+        }
+        display.fb.show_lines(page, first, lines);
+        if frame.missing == 0 {
+            finish(&mut self.current, &mut self.pages, &mut self.stats, display);
+        }
+        session
+    }
+}
+
+fn starts_frame(current: &Option<Frame>, info: &BlockInfo) -> bool {
+    match current {
+        Some(f) => f.session != info.session || (info.frame.wrapping_sub(f.number) as i32) > 0,
+        None => true,
+    }
+}
+
+/// Presents the current frame if that hasn't happened; missing lines come from the frame before.
+fn finish(current: &mut Option<Frame>, pages: &mut [Page; PAGES], stats: &mut Stats, display: &mut Display) {
+    let Some(frame) = current else { return };
+    let Some(page) = frame.page.take() else { return };
+    if frame.missing == 0 {
+        stats.frames += 1;
+    } else {
+        stats.torn += 1;
+        for y in (0..display.fb.height).filter(|y| frame.seen[y / 64] >> (y % 64) & 1 == 0) {
+            display.fb.copy_line(display.presented(), page, y);
+            display.fb.show_lines(page, y, 1);
         }
     }
+    pages[page] = Page { frame: frame.number, missing: frame.missing as u16, ready_us: time::micros() };
+    display.present(page);
 }
 
 fn draw(format: PixelFormat, source: &[u8], line: &mut [u32]) {
