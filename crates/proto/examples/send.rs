@@ -83,6 +83,7 @@ fn main() -> Result<()> {
                 &moving
             }
         };
+        let drawn = Instant::now();
         let encoded = match format {
             PixelFormat::Rgb888 => picture.clone(),
             PixelFormat::Rgb565 => picture
@@ -121,6 +122,8 @@ fn main() -> Result<()> {
                 packets += 1;
             }
         }
+        clock.drawing.push((drawn - began).as_micros() as u32);
+        clock.sending.push(drawn.elapsed().as_micros() as u32);
     }
     let took = start.elapsed().as_secs_f64();
     println!("{count} frames, {packets} packets, {:.1} Mbit/s, {late} frames late", bytes as f64 * 8e-6 / took);
@@ -143,6 +146,9 @@ struct Clock {
     torn: u32,
     timeouts: u32,
     ready: Vec<u32>,
+    drawing: Vec<u32>,
+    /// Encoding and handing over to the system, which waits when the network is busy.
+    sending: Vec<u32>,
 }
 
 impl Clock {
@@ -187,6 +193,11 @@ impl Clock {
     }
 
     fn print(&mut self) {
+        for (name, times) in [("drawing", &mut self.drawing), ("sending", &mut self.sending)] {
+            times.sort_unstable();
+            let at = |part: usize| times[(times.len() - 1) * part / 100];
+            println!("{name}: median {} us, 99 % {} us, most {} us", at(50), at(99), at(100));
+        }
         self.ready.sort_unstable();
         let at = |part: usize| self.ready.get(self.ready.len() * part / 100).copied().unwrap_or(0);
         println!("frames on the screen after 0, 1, 2 ... vsyncs: {:?}", self.delays);
