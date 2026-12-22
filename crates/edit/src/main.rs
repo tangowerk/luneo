@@ -21,58 +21,19 @@ mod image;
 mod model;
 mod paint;
 
-use std::collections::HashMap;
 use std::io::Write;
-use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use calloop::timer::{TimeoutAction, Timer};
-use calloop::{EventLoop, LoopHandle};
-use luneo_render::theme::{self, FONT_FILES, ICON_FONT, Theme, ThemeName, Token};
-use luneo_render::{DRM_FORMAT_ARGB8888, Font, ImagePool, NewBuffer, Present, RenderError, Renderer, Rgba};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_dispatch2, delegate_registry,
-    dispatch2::Dispatch2,
-    dmabuf::{DmabufFeedback, DmabufHandler, DmabufState},
-    output::{OutputHandler, OutputState},
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler, cursor_shape::CursorShapeManager},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    reexports::calloop_wayland_source::WaylandSource,
-};
-use wayland_client::{
-    Connection, Proxy, QueueHandle,
-    globals::registry_queue_init,
-    protocol::{wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
-};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
-    fractional_scale::v1::client::{wp_fractional_scale_manager_v1, wp_fractional_scale_v1},
-    linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_feedback_v1},
-    linux_drm_syncobj::v1::client::{
-        wp_linux_drm_syncobj_manager_v1, wp_linux_drm_syncobj_surface_v1, wp_linux_drm_syncobj_timeline_v1,
-    },
-    viewporter::client::{wp_viewport, wp_viewporter},
-};
+use luneo_kit::window::keyboard::{KeyEvent, Keysym, Modifiers};
+use luneo_kit::window::Shape as Cursor;
+use luneo_kit::{Cx, Options, Pointer, ThemeArgs, inside};
+use luneo_render::theme::{FONT_FILES, ICON_FONT, Theme};
+use luneo_render::{Canvas, Font, Rgba};
 
 use crate::image::Img;
 use crate::model::{Doc, History, Obj, Pt, Shape, Tool};
 use crate::paint::Xf;
-
-type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 
 pub const APP_ID: &str = "luneo-edit";
 /// Texture key of the visible image part.
@@ -97,13 +58,12 @@ struct Opts {
 }
 
 fn parse_args() -> Result<Opts, String> {
-    let mut theme_name = ThemeName::Ember;
-    let mut overrides = Vec::new();
+    let mut theme = ThemeArgs::default();
     let mut o = Opts {
         file: None,
         out: None,
         objects: None,
-        theme: *theme::theme(theme_name),
+        theme: theme.theme(),
         scale120: None,
         apply: false,
         snapshot: None,
@@ -111,19 +71,13 @@ fn parse_args() -> Result<Opts, String> {
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
+        if theme.take(&a, || args.next())? {
+            continue;
+        }
         let mut val = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
         match a.as_str() {
             "--out" => o.out = Some(val("--out")?.into()),
             "--objects" => o.objects = Some(val("--objects")?.into()),
-            "--theme" => {
-                let v = val("--theme")?;
-                theme_name = ThemeName::parse(&v).ok_or_else(|| format!("unknown theme {v}"))?;
-            }
-            "--override" => {
-                let v = val("--override")?;
-                let (k, t) = v.split_once('=').ok_or("--override needs KEY=VALUE")?;
-                overrides.push((k.to_string(), Token::parse(t)));
-            }
             "--scale120" => o.scale120 = val("--scale120")?.parse().ok(),
             "--apply" => o.apply = true,
             "--clipboard" => o.clipboard = true,
@@ -139,12 +93,7 @@ fn parse_args() -> Result<Opts, String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    o.theme = *theme::theme(theme_name);
-    for (k, v) in overrides {
-        if let Err(e) = theme::apply_override(&mut o.theme, &k, &v) {
-            eprintln!("luneo-edit: {e}");
-        }
-    }
+    o.theme = theme.theme();
     Ok(o)
 }
 
@@ -267,10 +216,6 @@ fn toolbar(lw: f32) -> Bar {
     (out, [x0, BAR_Y, width, BAR_H], seps)
 }
 
-fn inside(r: [f32; 4], x: f32, y: f32) -> bool {
-    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
-}
-
 enum Drag {
     None,
     /// Drawing the draft object.
@@ -291,44 +236,18 @@ struct View {
     manual: bool,
 }
 
-struct App {
-    qh: QueueHandle<App>,
-    handle: LoopHandle<'static, App>,
-    registry_state: RegistryState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    compositor: CompositorState,
-    xdg: XdgShell,
-    frac_mgr: Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
-    viewporter: Option<wp_viewporter::WpViewporter>,
-    dmabuf: DmabufState,
-    syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
-    /// For the renderer's wl_shm path (B-134).
-    shm: Option<wl_shm::WlShm>,
-    cursor_mgr: Option<CursorShapeManager>,
-    feedback: Option<DmabufFeedback>,
-    renderer: Option<Renderer>,
-    /// Compositor device and modifiers, to make a new renderer after a lost device.
-    gpu_target: (Option<u64>, Vec<u64>),
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<(wl_pointer::WlPointer, Option<WpCursorShapeDeviceV1>)>,
-    pointer_serial: u32,
-    mods: Modifiers,
-
-    window: Option<Window>,
-    viewport: Option<wp_viewport::WpViewport>,
-    frac: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
-    sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
-    scale120: u32,
+struct Editor {
     logical: (u32, u32),
-    configured: bool,
-    pool: ImagePool,
-    /// Timeline None: wl_shm buffer.
-    buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
-    frame_pending: bool,
-    dirty: bool,
+    /// Physical per logical pixel.
+    scale: f32,
+    mods: Modifiers,
+    cursor: Cursor,
+    /// Where the visible image part is drawn (logical px).
+    view_box: Option<[f32; 4]>,
     /// (source rect, physical size) of the uploaded view texture.
     view_tex: Option<([i64; 4], u32, u32)>,
+    /// A frame is due ([`Editor::settle`]).
+    dirty: bool,
 
     theme: Theme,
     out: PathBuf,
@@ -353,8 +272,10 @@ struct App {
     hover: Option<Btn>,
     text_boxes: Vec<(usize, f32, f32)>,
     view: View,
-    note: Option<(String, Instant)>,
-    note_timer: Option<calloop::RegistrationToken>,
+    note: Option<String>,
+    /// Counts the notes: the timer of an older one leaves a newer one alone.
+    note_seq: u64,
+    note_timed: u64,
     confirm_discard: bool,
     fonts: Option<cpu::Fonts>,
     exit: bool,
@@ -368,47 +289,15 @@ fn run(o: Opts) -> Result<(), String> {
     let doc = load_doc(o.objects.as_deref(), false, &img, o.theme.accent)?;
     let out = o.out.clone().unwrap_or_else(|| default_out(&file));
 
-    let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
-    let (globals, event_queue) = registry_queue_init::<App>(&conn).map_err(|e| e.to_string())?;
-    let qh = event_queue.handle();
-    let mut event_loop: EventLoop<App> = EventLoop::try_new().map_err(|e| e.to_string())?;
-    let handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(handle.clone()).map_err(|e| e.to_string())?;
-
     let unit = model::unit(img.w, img.h);
-    let mut app = App {
-        qh: qh.clone(),
-        handle: handle.clone(),
-        registry_state: RegistryState::new(&globals),
-        output_state: OutputState::new(&globals, &qh),
-        seat_state: SeatState::new(&globals, &qh),
-        compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
-        xdg: XdgShell::bind(&globals, &qh).map_err(|_| "compositor lacks xdg-shell")?,
-        frac_mgr: globals.bind(&qh, 1..=1, GlobalData).ok(),
-        viewporter: globals.bind(&qh, 1..=1, GlobalData).ok(),
-        dmabuf: DmabufState::new(&globals, &qh),
-        syncobj: globals.bind(&qh, 1..=1, GlobalData).ok(),
-        shm: globals.bind(&qh, 1..=1, GlobalData).ok(),
-        cursor_mgr: CursorShapeManager::bind(&globals, &qh).ok(),
-        feedback: None,
-        renderer: None,
-        gpu_target: (None, Vec::new()),
-        keyboard: None,
-        pointer: None,
-        pointer_serial: 0,
-        mods: Modifiers::default(),
-        window: None,
-        viewport: None,
-        frac: None,
-        sync: None,
-        scale120: o.scale120.unwrap_or(120),
+    let editor = Editor {
         logical: (0, 0),
-        configured: false,
-        pool: ImagePool::default(),
-        buffers: HashMap::new(),
-        frame_pending: false,
-        dirty: true,
+        scale: 1.0,
+        mods: Modifiers::default(),
+        cursor: Cursor::Default,
+        view_box: None,
         view_tex: None,
+        dirty: false,
         theme: o.theme,
         out,
         img,
@@ -432,111 +321,45 @@ fn run(o: Opts) -> Result<(), String> {
         text_boxes: Vec::new(),
         view: View { k: 1.0, ox: 0.0, oy: 0.0, manual: false },
         note: None,
-        note_timer: None,
+        note_seq: 0,
+        note_timed: 0,
         confirm_discard: false,
         fonts: None,
         exit: false,
         clipboard: o.clipboard,
     };
-    let r = app.init_gpu(&mut event_loop)?;
-    app.renderer = Some(r);
-
-    if let Some(dir) = o.snapshot.clone() {
-        return app.snapshot(&dir);
-    }
-
-    let surface = app.compositor.create_surface(&qh);
-    app.frac = app.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, GlobalData));
-    app.viewport = app.viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, GlobalData));
-    app.update_sync(&surface);
-    let w = app.xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
-    w.set_app_id(APP_ID);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    w.set_title(format!("Annotate – {name}"));
-    w.set_min_size(Some(((toolbar(f32::MAX / 4.0).1[2] + 16.0) as u32, 420)));
-    w.commit();
-    app.window = Some(w);
-
-    while !app.exit {
-        event_loop.dispatch(None, &mut app).map_err(|e| e.to_string())?;
+    let opts = Options {
+        app_id: APP_ID,
+        title: format!("Annotate – {name}"),
+        min_size: Some(((toolbar(f32::MAX / 4.0).1[2] + 16.0) as u32, 420)),
+        theme: o.theme,
+        scale120: o.scale120.unwrap_or(120),
+        image_budget: luneo_kit::images::BUDGET,
+    };
+    if let Some(dir) = &o.snapshot {
+        return snapshot(opts, editor, dir);
     }
+    luneo_kit::run(opts, |_| Ok(editor))?;
     emit(serde_json::json!({ "event": "closed" }));
     Ok(())
 }
 
-impl App {
-    fn init_gpu(&mut self, event_loop: &mut EventLoop<'static, App>) -> Result<Renderer, String> {
-        let feedback = self.dmabuf.get_default_feedback(&self.qh).is_ok();
-        let t = Instant::now();
-        while feedback && self.feedback.is_none() && t.elapsed() < Duration::from_secs(2) {
-            event_loop.dispatch(Some(Duration::from_millis(50)), self).map_err(|e| e.to_string())?;
-        }
-        let (dev, mods) = match self.feedback.take() {
-            Some(fb) => {
-                let dev = fb.main_device();
-                let table = fb.format_table();
-                let mut mods: Vec<u64> = fb
-                    .tranches()
-                    .iter()
-                    .filter(|t| t.device == dev)
-                    .flat_map(|t| t.formats.iter())
-                    .filter_map(|&i| table.get(i as usize))
-                    .filter(|f| f.format == DRM_FORMAT_ARGB8888)
-                    .map(|f| f.modifier)
-                    .collect();
-                mods.sort_unstable();
-                mods.dedup();
-                (Some(dev), mods)
-            }
-            None => (None, Vec::new()),
-        };
-        let r = Renderer::new(dev, &mods, FONT_FILES);
-        self.gpu_target = (dev, mods);
-        r
-    }
+/// GPU frame and CPU export as PAM files (checks without a screen).
+fn snapshot(o: Options, mut e: Editor, dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    e.hover = Some(Btn::Tool(Tool::Arrow));
+    let (mut e, w, h, px) = luneo_kit::snapshot(o, (1400, 900), |_| Ok(e), |_| true)?;
+    write_pam(&dir.join("window.pam"), w, h, &px)?;
+    let res = e.export()?;
+    write_pam(&dir.join("export.pam"), res.w, res.h, &res.px)?;
+    println!("{}", dir.display());
+    Ok(())
+}
 
-    /// The Vulkan device is gone: drop its images and start over on a new one (the document
-    /// lives on the CPU, so nothing is lost).
-    fn gpu_lost(&mut self) {
-        eprintln!("luneo-edit: GPU device lost; restarting the renderer");
-        for (_, (b, t)) in self.buffers.drain() {
-            b.destroy();
-            if let Some(t) = t {
-                t.destroy();
-            }
-        }
-        // The images belong to the lost device: leave them to the process exit.
-        std::mem::forget(std::mem::take(&mut self.pool));
-        self.renderer = None;
-        let (dev, mods) = &self.gpu_target;
-        match Renderer::new(*dev, mods, FONT_FILES) {
-            Ok(r) => {
-                self.renderer = Some(r);
-                // The new device may present the other way (dmabuf ↔ shm).
-                if let Some(surface) = self.window.as_ref().map(|w| w.wl_surface().clone()) {
-                    self.update_sync(&surface);
-                }
-                // From the loop, not from inside `present`.
-                self.handle.insert_idle(|app| app.redraw());
-            }
-            Err(e) => eprintln!("luneo-edit: no renderer ({e}); the window stays as it is, saving still works"),
-        }
-    }
-
-    /// Explicit sync only on the dmabuf path: shm buffers carry no syncobj points (they come
-    /// back by wl_buffer.release), and a syncobj surface with a shm buffer is a protocol error.
-    fn update_sync(&mut self, surface: &wl_surface::WlSurface) {
-        let dmabuf = self.renderer.as_ref().is_some_and(|r| r.path().present == Present::Dmabuf);
-        match (dmabuf, self.sync.take()) {
-            (true, None) => self.sync = self.syncobj.as_ref().map(|m| m.get_surface(surface, &self.qh, GlobalData)),
-            (true, Some(sync)) => self.sync = Some(sync),
-            (false, Some(sync)) => sync.destroy(),
-            (false, None) => {}
-        }
-    }
-
+impl Editor {
     fn scale(&self) -> f32 {
-        self.scale120 as f32 / 120.0
+        self.scale
     }
 
     /// Image area (logical): below the toolbar, above the footer.
@@ -569,31 +392,17 @@ impl App {
 
     fn redraw(&mut self) {
         self.dirty = true;
-        if !self.frame_pending {
-            self.present();
-        }
     }
 
     fn set_note(&mut self, text: impl Into<String>) {
-        self.note = Some((text.into(), Instant::now()));
-        if let Some(t) = self.note_timer.take() {
-            self.handle.remove(t);
-        }
-        self.note_timer = self
-            .handle
-            .insert_source(Timer::from_duration(NOTE), |_, _, app: &mut App| {
-                app.note_timer = None;
-                app.note = None;
-                app.redraw();
-                TimeoutAction::Drop
-            })
-            .ok();
+        self.note = Some(text.into());
+        self.note_seq += 1;
         self.redraw();
     }
 
     /// Puts the visible part of the image at the window's pixel size as texture. Returns the
     /// logical box it is drawn at.
-    fn update_view_texture(&mut self) -> Option<[f32; 4]> {
+    fn update_view_texture(&mut self, cx: &mut Cx<Self>) -> Option<[f32; 4]> {
         let s = self.scale();
         let a = self.area();
         let (k, ox, oy) = (self.view.k, self.view.ox, self.view.oy);
@@ -612,13 +421,12 @@ impl App {
         let sw = ((x1 - x0) / s / k) as f64;
         let sh = ((y1 - y0) / s / k) as f64;
         let id = [(sx * 64.0) as i64, (sy * 64.0) as i64, (sw * 64.0) as i64, (sh * 64.0) as i64];
-        let r = self.renderer.as_mut()?;
-        if self.view_tex != Some((id, dw, dh)) {
+        if self.view_tex != Some((id, dw, dh)) || !cx.has_image((VIEW_KEY, dw, dh)) {
             if let Some((_, w, h)) = self.view_tex.take() {
-                r.drop_image((VIEW_KEY, w, h));
+                cx.drop_image((VIEW_KEY, w, h));
             }
             let px = image::view(&self.img, sx, sy, sw, sh, dw, dh);
-            if !r.put_image((VIEW_KEY, dw, dh), px) {
+            if !cx.put_image((VIEW_KEY, dw, dh), px) {
                 return None;
             }
             self.view_tex = Some((id, dw, dh));
@@ -626,10 +434,9 @@ impl App {
         Some([x0 / s, y0 / s, dw as f32 / s, dh as f32 / s])
     }
 
-    /// Builds the frame into the renderer's canvas.
-    fn paint(&mut self) {
+    fn draw(&mut self, c: &mut Canvas) {
         let (lw, lh) = (self.logical.0 as f32, self.logical.1 as f32);
-        let view_box = self.update_view_texture();
+        let view_box = self.view_box;
         let s = self.scale();
         let xf = self.xf();
         let t = self.theme;
@@ -638,8 +445,6 @@ impl App {
         let (tool, color, width) = (self.tool, self.color, self.width);
         let colors = model::colors(t.accent);
         let area = self.area();
-        let Some(r) = self.renderer.as_mut() else { return };
-        let mut c = r.canvas(s);
         c.rect(0.0, 0.0, lw, lh, t.surface);
         // Checkerboard-free backdrop under the image: transparent images show the surface tint.
         let img_box = [xf.ox, xf.oy, self.img.w as f32 * xf.k, self.img.h as f32 * xf.k];
@@ -650,9 +455,9 @@ impl App {
             c.image(b[0], b[1], b[2], b[3], 0.0, VIEW_KEY);
         }
         let src = self.img.src();
-        self.text_boxes = paint::draw_doc(&mut c, &self.doc.objs, xf, &src, unit, self.editing);
+        self.text_boxes = paint::draw_doc(c, &self.doc.objs, xf, &src, unit, self.editing);
         if let Some(d) = &self.draft {
-            paint::draw_obj(&mut c, d, xf, &src, unit, false);
+            paint::draw_obj(c, d, xf, &src, unit, false);
         }
         // Crop: dim outside, outline inside.
         let crop = self.crop_draft.or(self.doc.crop);
@@ -754,7 +559,7 @@ impl App {
         let small = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
         let (msg, col) = if self.confirm_discard {
             ("Unsaved changes: Esc again discards them, Enter saves".to_string(), t.warn)
-        } else if let Some((n, _)) = &self.note {
+        } else if let Some(n) = &self.note {
             (n.clone(), t.text)
         } else if let Some(b) = hover {
             (b.tip(), t.text)
@@ -779,108 +584,6 @@ impl App {
         let info = format!("{} × {} · {:.0} %", cw, ch, xf.k * s * 100.0);
         let iw = c.measure(&info, small);
         c.text(lw - 16.0 - iw, fy, &info, small, t.muted);
-        let _ = c;
-    }
-
-    fn present(&mut self) {
-        if !self.configured || self.logical.0 == 0 || self.renderer.is_none() {
-            return;
-        }
-        let s = self.scale();
-        let (lw, lh) = self.logical;
-        let (w, h) = ((lw as f32 * s).round() as u32, (lh as f32 * s).round() as u32);
-        self.paint();
-        let r = self.renderer.as_mut().expect("renderer");
-        let frame = match r.try_render(&mut self.pool, w, h) {
-            Ok(f) => f,
-            Err(RenderError::Lost) => return self.gpu_lost(),
-            Err(e) => {
-                // Nothing submitted; `dirty` stays set and the next event draws again.
-                eprintln!("luneo-edit: frame skipped ({e})");
-                return;
-            }
-        };
-        let _ = r.take_missing();
-        for id in self.pool.take_freed() {
-            if let Some((b, t)) = self.buffers.remove(&id) {
-                b.destroy();
-                if let Some(t) = t {
-                    t.destroy();
-                }
-            }
-        }
-        let Some(win) = &self.window else { return };
-        if let Some(new) = frame.new {
-            let entry = match &new.buf {
-                NewBuffer::Dmabuf { modifier, planes, timeline } => {
-                    let Some(syncobj) = &self.syncobj else { return };
-                    let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
-                    for (plane, (fd, offset, stride)) in planes.iter().enumerate() {
-                        params.add(fd.as_fd(), plane as u32, *offset, *stride, *modifier);
-                    }
-                    let (buffer, _) = params.create_immed(
-                        new.w as i32,
-                        new.h as i32,
-                        DRM_FORMAT_ARGB8888,
-                        zwp_linux_buffer_params_v1::Flags::empty(),
-                        &self.qh,
-                    );
-                    (buffer, Some(syncobj.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
-                }
-                NewBuffer::Shm { fd, stride, size } => {
-                    let Some(shm) = &self.shm else { return };
-                    let pool = shm.create_pool(fd.as_fd(), *size as i32, &self.qh, GlobalData);
-                    let fmt = wl_shm::Format::Argb8888;
-                    let buffer = pool.create_buffer(0, new.w as i32, new.h as i32, *stride as i32, fmt, &self.qh, ShmRelease);
-                    pool.destroy();
-                    (buffer, None)
-                }
-            };
-            self.buffers.insert(frame.id, entry);
-        }
-        let Some((buffer, timeline)) = self.buffers.get(&frame.id) else { return };
-        let surface = win.wl_surface();
-        match &self.viewport {
-            Some(v) => v.set_destination(lw as i32, lh as i32),
-            None => surface.set_buffer_scale(s.ceil() as i32),
-        }
-        match (&self.sync, timeline) {
-            (Some(sync), Some(timeline)) => {
-                sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
-                sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
-            }
-            (None, None) => {}
-            // A dmabuf needs explicit sync here (no implicit-sync fallback in the editor).
-            _ => return,
-        }
-        surface.attach(Some(buffer), 0, 0);
-        surface.damage_buffer(0, 0, w as i32, h as i32);
-        surface.frame(&self.qh, smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()));
-        surface.commit();
-        self.frame_pending = true;
-        self.dirty = false;
-    }
-
-    /// GPU frame and CPU export as PAM files (checks without a screen).
-    fn snapshot(&mut self, dir: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        self.logical = (1400, 900);
-        self.fit();
-        self.hover = Some(Btn::Tool(Tool::Arrow));
-        // Twice: the first frame lays out text boxes.
-        for _ in 0..2 {
-            self.paint();
-        }
-        let s = self.scale();
-        let (w, h) = ((1400.0 * s).round() as u32, (900.0 * s).round() as u32);
-        let r = self.renderer.as_mut().expect("renderer");
-        let px = r.snapshot(w, h)?;
-        write_pam(&dir.join("window.pam"), w, h, &px)?;
-        let fonts = self.fonts.get_or_insert_with(|| cpu::Fonts::new(FONT_FILES));
-        let res = image::render(&self.img, &self.doc, fonts, self.unit)?;
-        write_pam(&dir.join("export.pam"), res.w, res.h, &res.px)?;
-        println!("{}", dir.display());
-        Ok(())
     }
 
     fn export(&mut self) -> Result<Img, String> {
@@ -949,27 +652,26 @@ impl App {
         self.redraw();
     }
 
-    fn update_cursor(&self) {
-        let Some((_, Some(dev))) = &self.pointer else { return };
+    fn update_cursor(&mut self) {
         let (x, y) = self.pointer_at;
         let shape = if self.hover.is_some() || inside(toolbar(self.logical.0 as f32).1, x, y) {
-            wp_cursor_shape_device_v1::Shape::Default
+            Cursor::Default
         } else if self.space || matches!(self.drag, Drag::Pan { .. }) {
-            wp_cursor_shape_device_v1::Shape::Grabbing
+            Cursor::Grabbing
         } else {
             match self.tool {
                 Tool::Select => {
                     if matches!(self.drag, Drag::Move { .. }) {
-                        wp_cursor_shape_device_v1::Shape::Move
+                        Cursor::Move
                     } else {
-                        wp_cursor_shape_device_v1::Shape::Default
+                        Cursor::Default
                     }
                 }
-                Tool::Text => wp_cursor_shape_device_v1::Shape::Text,
-                _ => wp_cursor_shape_device_v1::Shape::Crosshair,
+                Tool::Text => Cursor::Text,
+                _ => Cursor::Crosshair,
             }
         };
-        dev.set_shape(self.pointer_serial, shape);
+        self.cursor = shape;
     }
 
     /// Colour or width picked: also applies to the selected object.
@@ -1217,7 +919,7 @@ impl App {
         self.redraw();
     }
 
-    fn key(&mut self, e: KeyEvent) {
+    fn typed(&mut self, e: &KeyEvent) {
         let ctrl = self.mods.ctrl;
         let shift = self.mods.shift;
         let sym = e.keysym;
@@ -1326,14 +1028,23 @@ impl App {
         (a[0] + a[2] / 2.0, a[1] + a[3] / 2.0)
     }
 
-    fn on_scale(&mut self, scale120: u32) {
-        if scale120 != self.scale120 {
-            self.scale120 = scale120;
-            if !self.view.manual {
-                self.fit();
-            }
-            self.redraw();
+    /// Passes on what an event asked for: a frame, the cursor, the note's timer, the end.
+    fn settle(&mut self, cx: &mut Cx<Self>) {
+        if std::mem::take(&mut self.dirty) {
+            cx.redraw();
         }
+        cx.cursor(self.cursor);
+        if self.note_timed != self.note_seq {
+            self.note_timed = self.note_seq;
+            let n = self.note_seq;
+            cx.after(NOTE, move |e: &mut Editor, cx| {
+                if e.note_seq == n {
+                    e.note = None;
+                    cx.redraw();
+                }
+            });
+        }
+        cx.exit |= self.exit;
     }
 }
 
@@ -1371,248 +1082,83 @@ fn write_pam(path: &Path, w: u32, h: u32, px: &[u8]) -> Result<(), String> {
     f.write_all(px).map_err(|e| e.to_string())
 }
 
-/// User data for the extra protocol objects.
-struct GlobalData;
+impl luneo_kit::App for Editor {
+    fn prepare(&mut self, cx: &mut Cx<Self>) {
+        self.view_box = self.update_view_texture(cx);
+    }
 
-macro_rules! ignore_events {
-    ($($t:ty),* $(,)?) => {$(
-        impl Dispatch2<$t, App> for GlobalData {
-            fn event(&self, _: &mut App, _: &$t, _: <$t as Proxy>::Event, _: &Connection, _: &QueueHandle<App>) {}
-        }
-    )*};
-}
+    fn paint(&mut self, _: &mut Cx<Self>, c: &mut Canvas, _: f32, _: f32) {
+        self.draw(c);
+    }
 
-ignore_events!(
-    wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-    wp_viewporter::WpViewporter,
-    wp_viewport::WpViewport,
-    wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1,
-    wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1,
-    wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1,
-    wl_shm::WlShm,
-    wayland_client::protocol::wl_shm_pool::WlShmPool,
-);
+    fn first_size(&self, s: f32) -> (u32, u32) {
+        // Unconstrained: the image at most 1:1, within 1600×1000. At least as wide as the toolbar
+        // (os-tester 0.7.0 C2: 760 cut off Redo and the rest).
+        let min = toolbar(f32::MAX / 4.0).1[2] + 16.0;
+        let w = (self.img.w as f32 / s + 24.0).clamp(min.max(760.0), 1600.0_f32.max(min));
+        let h = (self.img.h as f32 / s + BAR_Y + BAR_H + 10.0 + FOOT_H + 6.0).clamp(460.0, 1000.0);
+        (w as u32, h as u32)
+    }
 
-/// User data of wl_shm buffers: their release frees the image for the next frame.
-struct ShmRelease;
-
-impl Dispatch2<wl_buffer::WlBuffer, App> for ShmRelease {
-    fn event(&self, app: &mut App, buffer: &wl_buffer::WlBuffer, event: wl_buffer::Event, _: &Connection, _: &QueueHandle<App>) {
-        if let wl_buffer::Event::Release = event
-            && let Some(r) = &app.renderer
-            && let Some((&id, _)) = app.buffers.iter().find(|(_, (b, _))| b == buffer)
-        {
-            r.buffer_released(&app.pool, id);
+    fn resized(&mut self, cx: &mut Cx<Self>) {
+        let (w, h) = cx.size();
+        self.logical = (w as u32, h as u32);
+        self.scale = cx.scale();
+        if !self.view.manual {
+            self.fit();
         }
     }
-}
 
-impl Dispatch2<wp_fractional_scale_v1::WpFractionalScaleV1, App> for GlobalData {
-    fn event(
-        &self,
-        app: &mut App,
-        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _: &Connection,
-        _: &QueueHandle<App>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            app.on_scale(scale);
-        }
-    }
-}
-
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+    fn close(&mut self, cx: &mut Cx<Self>) -> bool {
         // Closing the window keeps nothing (like Esc twice); changes were visible on screen.
         // An image from the clipboard goes back there changed (KC 2026-12-21: closing the editor
         // lost the edit).
-        if self.clipboard && self.changed() {
-            return self.save(true, true);
+        if !(self.clipboard && self.changed()) {
+            return true;
         }
-        self.exit = true;
+        self.save(true, true);
+        self.settle(cx);
+        false
     }
 
-    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window, cfg: WindowConfigure, _: u32) {
-        let size = match cfg.new_size {
-            (Some(w), Some(h)) => (w.get(), h.get()),
-            _ if self.logical.0 > 0 => self.logical,
-            _ => {
-                // Unconstrained: the image at most 1:1, within 1600×1000.
-                let s = self.scale();
-                // At least as wide as the toolbar (os-tester 0.7.0 C2: 760 cut off Redo and the rest).
-                let min = toolbar(f32::MAX / 4.0).1[2] + 16.0;
-                let w = (self.img.w as f32 / s + 24.0).clamp(min.max(760.0), 1600.0_f32.max(min));
-                let h = (self.img.h as f32 / s + BAR_Y + BAR_H + 10.0 + FOOT_H + 6.0).clamp(460.0, 1000.0);
-                (w as u32, h as u32)
-            }
-        };
-        let first = !self.configured;
-        let resized = size != self.logical;
-        self.logical = size;
-        self.configured = true;
-        if first || (resized && !self.view.manual) {
-            self.fit();
+    fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, repeat: bool) {
+        // Held keys repeat only while typing a text.
+        if repeat && self.editing.is_none() {
+            return;
         }
-        self.dirty = true;
-        if !self.frame_pending || first {
-            self.present();
-        }
+        self.mods = cx.mods;
+        self.typed(e);
+        self.settle(cx);
     }
-}
 
-impl KeyboardHandler for App {
-    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {
-        self.space = false;
-    }
-    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
-        self.key(e);
-    }
-    // Repeats come through the callback given to get_keyboard_with_repeat.
-    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
-    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
+    fn key_up(&mut self, cx: &mut Cx<Self>, e: &KeyEvent) {
         if e.keysym == Keysym::space {
             self.space = false;
             self.update_cursor();
+            self.settle(cx);
         }
     }
-    fn update_modifiers(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, m: Modifiers, _: RawModifiers, _: u32) {
-        self.mods = m;
-    }
-}
 
-impl PointerHandler for App {
-    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
-        for e in events {
-            let (x, y) = (e.position.0 as f32, e.position.1 as f32);
-            match e.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.pointer_serial = serial;
-                    self.pointer_at = (x, y);
-                    self.update_cursor();
-                }
-                PointerEventKind::Leave { .. } => {
-                    if self.hover.take().is_some() {
-                        self.redraw();
-                    }
-                }
-                PointerEventKind::Motion { .. } => self.motion(x, y),
-                PointerEventKind::Press { button, .. } => self.press(x, y, button),
-                PointerEventKind::Release { .. } => self.release(x, y),
-                PointerEventKind::Axis { vertical, .. } => {
-                    let steps = if vertical.discrete != 0 {
-                        vertical.discrete as f32
-                    } else if vertical.value120 != 0 {
-                        vertical.value120 as f32 / 120.0
-                    } else {
-                        (vertical.absolute / 15.0) as f32
-                    };
-                    if steps != 0.0 {
-                        self.zoom_at(1.15f32.powf(-steps), x, y);
-                    }
+    fn focus(&mut self, _: &mut Cx<Self>, on: bool) {
+        self.space &= on;
+    }
+
+    fn pointer(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Pointer) {
+        match p {
+            Pointer::Move => {
+                self.motion(x, y);
+                self.update_cursor();
+            }
+            Pointer::Leave => {
+                if self.hover.take().is_some() {
+                    self.redraw();
                 }
             }
+            Pointer::Press { button, .. } => self.press(x, y, button),
+            Pointer::Release { .. } => self.release(x, y),
+            Pointer::Scroll { steps, .. } if steps != 0.0 => self.zoom_at(1.15f32.powf(-steps), x, y),
+            Pointer::Scroll { .. } => {}
         }
+        self.settle(cx);
     }
 }
-
-impl DmabufHandler for App {
-    fn dmabuf_state(&mut self) -> &mut DmabufState {
-        &mut self.dmabuf
-    }
-    fn dmabuf_feedback(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        proxy: &zwp_linux_dmabuf_feedback_v1::ZwpLinuxDmabufFeedbackV1,
-        feedback: DmabufFeedback,
-    ) {
-        self.feedback = Some(feedback);
-        proxy.destroy();
-    }
-    fn created(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, _: wl_buffer::WlBuffer) {}
-    fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
-        eprintln!("luneo-edit: dmabuf import failed");
-    }
-    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, factor: i32) {
-        if self.frac_mgr.is_none() {
-            self.on_scale(factor as u32 * 120);
-        }
-    }
-    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
-        self.frame_pending = false;
-        if self.dirty {
-            self.present();
-        }
-    }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
-        if cap == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|app: &mut App, _: &wl_keyboard::WlKeyboard, e: KeyEvent| {
-                if app.editing.is_some() {
-                    app.key(e);
-                }
-            });
-            match self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat) {
-                Ok(k) => self.keyboard = Some(k),
-                Err(e) => eprintln!("luneo-edit: keyboard: {e}"),
-            }
-        }
-        if cap == Capability::Pointer
-            && self.pointer.is_none()
-            && let Ok(p) = self.seat_state.get_pointer(qh, &seat)
-        {
-            let shape = self.cursor_mgr.as_ref().map(|m| m.get_shape_device(&p, qh));
-            self.pointer = Some((p, shape));
-        }
-    }
-    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat, cap: Capability) {
-        if cap == Capability::Keyboard
-            && let Some(k) = self.keyboard.take()
-        {
-            k.release();
-        }
-        if cap == Capability::Pointer
-            && let Some((p, shape)) = self.pointer.take()
-        {
-            if let Some(s) = shape {
-                s.destroy();
-            }
-            p.release();
-        }
-    }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-    registry_handlers![OutputState, SeatState];
-}
-
-delegate_registry!(App);
-delegate_dispatch2!(App);

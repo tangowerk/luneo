@@ -1893,16 +1893,13 @@ dependencies = [
 name = "luneo-edit"
 version = "0.7.1"
 dependencies = [
- "calloop 0.14.5",
  "cosmic-text",
+ "luneo-kit",
  "luneo-render",
  "png",
  "serde",
  "serde_json",
- "smithay-client-toolkit 0.21.1",
  "tiny-skia",
- "wayland-client",
- "wayland-protocols",
  "zune-jpeg",
 ]
 
@@ -2053,7 +2050,6 @@ dependencies = [
  "png",
  "qrcode",
  "regex-lite",
- "resvg",
  "rusqlite",
  "schemars",
  "serde",

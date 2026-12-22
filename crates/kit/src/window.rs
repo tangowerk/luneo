@@ -220,7 +220,7 @@ pub struct Cx<A: App> {
     sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
     configured: bool,
     pool: ImagePool,
-    /// Timeline None: wl_shm buffer.
+    /// Timeline None: wl_shm or implicit sync; wl_buffer.release frees the image.
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     frame_pending: bool,
     dirty: bool,
@@ -548,6 +548,15 @@ impl<A: App> Cx<A> {
         }
     }
 
+    /// The compositor let go of a buffer; with explicit sync its timeline says so instead.
+    fn released(&self, buffer: &wl_buffer::WlBuffer) {
+        if let Some(r) = &self.renderer
+            && let Some((&id, (_, None))) = self.buffers.iter().find(|(_, (b, _))| b == buffer)
+        {
+            r.buffer_released(&self.pool, id);
+        }
+    }
+
     fn pixels(&self) -> (u32, u32) {
         let s = self.scale();
         ((self.logical.0 as f32 * s).round() as u32, (self.logical.1 as f32 * s).round() as u32)
@@ -587,6 +596,7 @@ impl<A: App> Cx<A> {
     /// Renders the canvas and hands the frame to the compositor.
     fn present(&mut self) {
         let (w, h) = self.pixels();
+        let scale = self.scale();
         let Some(r) = self.renderer.as_mut() else { return };
         let frame = match r.try_render(&mut self.pool, w, h) {
             Ok(f) => f,
@@ -610,7 +620,6 @@ impl<A: App> Cx<A> {
         if let Some(new) = frame.new {
             let entry = match &new.buf {
                 NewBuffer::Dmabuf { modifier, planes, timeline } => {
-                    let Some(syncobj) = &self.syncobj else { return };
                     let Ok(params) = self.dmabuf.create_params(&self.qh) else { return };
                     for (plane, (fd, offset, stride)) in planes.iter().enumerate() {
                         params.add(fd.as_fd(), plane as u32, *offset, *stride, *modifier);
@@ -622,7 +631,7 @@ impl<A: App> Cx<A> {
                         zwp_linux_buffer_params_v1::Flags::empty(),
                         &self.qh,
                     );
-                    (buffer, Some(syncobj.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
+                    (buffer, self.syncobj.as_ref().map(|m| m.import_timeline(timeline.as_fd(), &self.qh, GlobalData)))
                 }
                 NewBuffer::Shm { fd, stride, size } => {
                     let Some(shm) = &self.shm else { return };
@@ -639,15 +648,17 @@ impl<A: App> Cx<A> {
         let surface = win.wl_surface();
         match &self.viewport {
             Some(v) => v.set_destination(self.logical.0 as i32, self.logical.1 as i32),
-            None => surface.set_buffer_scale(self.scale().ceil() as i32),
+            None => surface.set_buffer_scale(scale.ceil() as i32),
         }
         match (&self.sync, timeline) {
             (Some(sync), Some(timeline)) => {
                 sync.set_acquire_point(timeline, (frame.acquire >> 32) as u32, frame.acquire as u32);
                 sync.set_release_point(timeline, (frame.release >> 32) as u32, frame.release as u32);
             }
-            (None, None) => {}
-            // A dmabuf needs explicit sync here (no implicit-sync fallback).
+            // wl_shm, or a compositor without drm-syncobj (nested ones): drawn before the commit.
+            (None, None) => {
+                r.wait_drawn(&self.pool, frame.id, frame.acquire, Duration::from_millis(200));
+            }
             _ => return,
         }
         surface.attach(Some(buffer), 0, 0);
@@ -858,11 +869,8 @@ struct ShmRelease;
 
 impl<A: App> Dispatch2<wl_buffer::WlBuffer, Win<A>> for ShmRelease {
     fn event(&self, w: &mut Win<A>, buffer: &wl_buffer::WlBuffer, event: wl_buffer::Event, _: &Connection, _: &QueueHandle<Win<A>>) {
-        if let wl_buffer::Event::Release = event
-            && let Some(r) = &w.cx.renderer
-            && let Some((&id, _)) = w.cx.buffers.iter().find(|(_, (b, _))| b == buffer)
-        {
-            r.buffer_released(&w.cx.pool, id);
+        if let wl_buffer::Event::Release = event {
+            w.cx.released(buffer);
         }
     }
 }
@@ -1074,7 +1082,9 @@ impl<A: App> DmabufHandler for Win<A> {
     fn failed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1) {
         eprintln!("{}: dmabuf import failed", self.cx.app_id);
     }
-    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_buffer::WlBuffer) {}
+    fn released(&mut self, _: &Connection, _: &QueueHandle<Self>, buffer: &wl_buffer::WlBuffer) {
+        self.cx.released(buffer);
+    }
 }
 
 impl<A: App> CompositorHandler for Win<A> {
