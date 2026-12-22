@@ -12,10 +12,10 @@ const INSTRUMENTS: usize = 128;
 const SEMITONE: i32 = 64;
 const HIGHEST_PERIOD: i32 = 120 * SEMITONE;
 const KEY_OFF: u8 = 97;
-/// Samples until a new volume is reached, and until what a note cuts off has faded: hard steps click.
-const RAMP: f32 = 1.0 / 160.0;
+/// Per sample, for a new volume and for what a note cuts off: hard steps click, but more than 1 ms takes the bite away.
+const RAMP: f32 = 1.0 / 48.0;
 /// Of all channels together.
-const LOUDNESS: f32 = 0.30;
+const LOUDNESS: f32 = 0.21;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Loop {
@@ -56,6 +56,10 @@ struct Channel {
     instrument: u8,
     playing: bool,
     backwards: bool,
+    /// Whether it went around at least once.
+    looped: bool,
+    /// A note began in this tick: at full volume at once.
+    fresh: bool,
     /// In samples from the instrument's start, 32 bits behind the point.
     at: u64,
     step: u64,
@@ -92,6 +96,8 @@ const NO_CHANNEL: Channel = Channel {
     instrument: 0,
     playing: false,
     backwards: false,
+    looped: false,
+    fresh: false,
     at: 0,
     step: 0,
     volume: 0,
@@ -319,7 +325,7 @@ impl<const N: usize> Module<N> {
     fn begin(&mut self, index: usize) {
         let channel = &mut self.channels[index];
         let cell = channel.cell;
-        (channel.arpeggio, channel.bend) = (0, if matches!(cell.effect, 4 | 6) { channel.bend } else { 0 });
+        (channel.arpeggio, channel.bend) = (0, 0);
         if (1..=INSTRUMENTS as u8).contains(&cell.instrument) {
             channel.instrument = cell.instrument - 1;
         }
@@ -358,8 +364,13 @@ impl<const N: usize> Module<N> {
             4 => {
                 keep(&mut channel.vibrato_speed, cell.value >> 4);
                 keep(&mut channel.vibrato_depth, cell.value & 15);
+                channel.bend();
             }
-            5 | 6 | 10 => keep(&mut channel.slide, cell.value),
+            5 | 10 => keep(&mut channel.slide, cell.value),
+            6 => {
+                keep(&mut channel.slide, cell.value);
+                channel.bend();
+            }
             12 => channel.volume = cell.value.min(64) as i32,
             13 => self.leave = Some((cell.value >> 4) as u16 * 10 + (cell.value & 15) as u16),
             15 if cell.value >= 32 => self.tempo = cell.value as u32,
@@ -417,7 +428,8 @@ impl<const N: usize> Default for Module<N> {
 impl Channel {
     fn trigger(&mut self, offset: u32) {
         (self.tail, self.fade) = (self.last, 1.0);
-        (self.at, self.playing, self.backwards) = ((offset as u64) << 32, true, false);
+        (self.at, self.playing, self.backwards, self.looped, self.fresh) =
+            ((offset as u64) << 32, true, false, false, true);
     }
 
     /// Every tick but the first of a row.
@@ -460,9 +472,14 @@ impl Channel {
         self.volume = (self.volume + if up > 0 { up as i32 } else { -(down as i32) }).clamp(0, 64);
     }
 
-    fn vibrate(&mut self) {
+    /// As in MilkyTracker the first tick of a row has the vibrato already, but doesn't move it on.
+    fn bend(&mut self) {
         // The table goes to 127, FT2's to 255.
         self.bend = crate::SINE[self.vibrato_at as usize] as i32 * 2 * self.vibrato_depth as i32 / 32;
+    }
+
+    fn vibrate(&mut self) {
+        self.bend();
         self.vibrato_at = self.vibrato_at.wrapping_add(self.vibrato_speed * 4);
     }
 
@@ -489,9 +506,30 @@ impl Channel {
     /// Volume and pitch for the mixer.
     fn update(&mut self) {
         let volume = self.volume as f32 / 64.0;
-        self.want = [256 - self.pan as u32, self.pan as u32].map(|part| volume * root(part as f32 / 256.0));
+        // Straight, as MilkyTracker and OpenMPT do; FT2 itself takes the square root.
+        self.want = [256 - self.pan as u32, self.pan as u32].map(|part| volume * part as f32 / 128.0);
+        if core::mem::take(&mut self.fresh) {
+            self.gain = self.want;
+        }
         let period = (self.period + self.bend - self.arpeggio * SEMITONE).clamp(0, HIGHEST_PERIOD);
         self.step = step(period);
+    }
+
+    /// The sample at a place around the current one, as the loop joins them.
+    fn near(&self, at: i64, instrument: &Instrument, samples: &[i8]) -> f32 {
+        let (start, end) = (instrument.loop_start as i64, instrument.end as i64);
+        let at = match instrument.kind {
+            Loop::Forward if at >= end => start + (at - end) % (end - start),
+            Loop::PingPong if at >= end => (2 * end - 1 - at).max(start),
+            Loop::Forward if at < start && self.looped => (end + at - start).max(start),
+            Loop::PingPong if at < start && self.looped => (2 * start - 1 - at).min(end - 1),
+            _ => at,
+        };
+        // Silence before the start and behind the end.
+        if !(0..end).contains(&at) {
+            return 0.0;
+        }
+        samples.get(instrument.start as usize + at as usize).copied().unwrap_or(0) as f32
     }
 
     fn next(&mut self, instrument: &Instrument, samples: &[i8]) -> f32 {
@@ -499,15 +537,11 @@ impl Channel {
         if !self.playing || index >= instrument.end {
             return 0.0;
         }
-        let sample = |i: u32| samples.get((instrument.start + i) as usize).copied().unwrap_or(0) as f32;
-        let after = match instrument.kind {
-            _ if index + 1 < instrument.end => sample(index + 1),
-            Loop::None => 0.0,
-            Loop::Forward => sample(instrument.loop_start),
-            Loop::PingPong => sample(index),
-        };
+        let [a, b, c, d] = [-1, 0, 1, 2].map(|i| self.near(index as i64 + i, instrument, samples));
         let part = self.at as u32 as f32 / 4_294_967_296.0;
-        let value = (sample(index) + (after - sample(index)) * part) / 128.0;
+        // A cubic through the samples (Catmull-Rom): straight lines would dull the highs.
+        let value = b + 0.5 * part * (c - a + part * (2.0 * a - 5.0 * b + 4.0 * c - d + part * (3.0 * (b - c) + d - a)));
+        let value = value / 128.0;
 
         let (start, end) = ((instrument.loop_start as u64) << 32, (instrument.end as u64) << 32);
         if self.backwards {
@@ -520,6 +554,7 @@ impl Channel {
         } else {
             self.at += self.step;
             if self.at >= end {
+                self.looped = true;
                 match instrument.kind {
                     Loop::None => {
                         // Fades out, as it may not end at zero.
@@ -555,18 +590,6 @@ fn step(period: i32) -> u64 {
     let octaves = semitone as i32 / 12 - 4;
     let unit = (8363.0 / RATE as f32 * ratio * 16_777_216.0) as u64;
     if octaves >= 0 { unit << 8 << octaves } else { unit << 8 >> -octaves }
-}
-
-/// Square root of 0 to 1 (Newton).
-fn root(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut y = (1.0 + x) / 2.0;
-    for _ in 0..6 {
-        y = (y + x / y) / 2.0;
-    }
-    y
 }
 
 #[cfg(test)]
