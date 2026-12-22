@@ -24,7 +24,7 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::channel::{Event, Sender, channel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
+use smithay::utils::{Physical, Rectangle, Size, Transform};
 
 use crate::state::Wm;
 
@@ -34,7 +34,7 @@ const LINES: usize = 16;
 const GONE: Duration = Duration::from_secs(2);
 /// How often the mode is asked for: also keeps the display ours while nothing changes.
 const ASK: Duration = Duration::from_millis(300);
-/// A pointer that rests this long over a fullscreen window isn't drawn: nobody at the TV set moves it out of the way.
+/// Over a fullscreen window the pointer is only drawn this long after it was moved: nobody at the TV set moves it out of the way.
 const POINTER_REST: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -59,8 +59,8 @@ struct Screen {
     fs_bg: Id,
     /// Callbacks went out after this vsync, the game's frame isn't there yet.
     waiting: Option<Tick>,
-    /// Where the pointer was last and since when.
-    pointer: (Point<f64, Logical>, Instant),
+    /// Since when a fullscreen window covers it.
+    game: Option<Instant>,
 }
 
 /// What the threads share.
@@ -221,7 +221,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
                 texture: None,
                 fs_bg: Id::new(),
                 waiting: None,
-                pointer: (Point::default(), Instant::now()),
+                game: None,
             });
         }
         Msg::Down => down(wm, i),
@@ -278,6 +278,11 @@ fn is_game(wm: &Wm, output: &Output, root: &WlSurface) -> bool {
         .is_some_and(|w| w.fullscreen && w.placed && wm.space.element_location(&w.window) == Some(at.loc))
 }
 
+/// Whether the pointer is drawn: over a game (there since `game`) only when it was moved since then, and lately.
+fn shows_pointer(game: Option<Instant>, moved: Option<Instant>, now: Instant) -> bool {
+    game.is_none_or(|since| moved.is_some_and(|m| m > since && now.saturating_duration_since(m) < POINTER_REST))
+}
+
 /// Draws the screen and hands it to the sender if anything changed.
 fn draw(wm: &mut Wm, i: usize, tick: Tick) -> bool {
     let renderer: *mut GlesRenderer = match crate::backend::renderer(wm) {
@@ -301,14 +306,11 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let (name, size, fs_bg) = (s.output.name(), s.size, s.fs_bg.clone());
     let scale = s.output.current_scale().fractional_scale();
     let output = s.output.clone();
-    let pointer = wm.pointer_screen;
-    if s.pointer.0 != pointer
-        && let Some(s) = &mut wm.beams.list[i].screen
-    {
-        s.pointer = (pointer, drawn);
-    }
-    let rests = wm.beams.list[i].screen.as_ref().is_some_and(|s| s.pointer.1.elapsed() >= POINTER_REST);
-    let cursor = !(rests && wm.wins.iter().any(|w| w.surface().is_some_and(|root| is_game(wm, &output, &root))));
+    let covered = wm.wins.iter().any(|w| w.surface().is_some_and(|root| is_game(wm, &output, &root)));
+    let moved = wm.pointer_moved;
+    let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
+    s.game = covered.then(|| s.game.unwrap_or(drawn));
+    let cursor = shows_pointer(s.game, moved, drawn);
     let elems = crate::capture::elements(wm, renderer, &crate::capture::Src::Output(name), cursor, fs_bg);
     let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
     let damage = s.damage.get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
@@ -560,6 +562,18 @@ fn print_stats(link: &Link, delay: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_over_a_game() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(shows_pointer(None, None, at(0)));
+        // Moved to start the game, then left alone: never over it.
+        assert!(!shows_pointer(Some(at(1000)), Some(at(500)), at(1001)));
+        assert!(!shows_pointer(Some(at(1000)), None, at(1001)));
+        assert!(shows_pointer(Some(at(1000)), Some(at(5000)), at(6900)));
+        assert!(!shows_pointer(Some(at(1000)), Some(at(5000)), at(7000)));
+    }
 
     #[test]
     fn modes_from_the_config() {

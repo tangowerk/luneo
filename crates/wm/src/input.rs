@@ -139,6 +139,7 @@ fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             key(wm, event.key_code().raw(), event.state(), Event::time_msec(&event), Some(device));
         }
         InputEvent::PointerMotionAbsolute { event } => {
+            wm.pointer_moved = Some(std::time::Instant::now());
             // Nested: the host window shows the outputs side by side. DRM (tablets, touchscreens):
             // over the whole screen layout.
             let p = if wm.udev.is_none() {
@@ -150,6 +151,7 @@ fn handle_event<B: InputBackend>(wm: &mut Wm, event: InputEvent<B>) {
             crate::screens::pointer_to_global(wm, p, event.time_msec());
         }
         InputEvent::PointerMotion { event } => {
+            wm.pointer_moved = Some(std::time::Instant::now());
             crate::constraints::motion(wm, event.delta(), event.delta_unaccel(), event.time(), event.time_msec());
         }
         InputEvent::PointerButton { event } => {

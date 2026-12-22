@@ -106,6 +106,8 @@ pub struct Wm {
     pub cursor_client: Option<smithay::reexports::wayland_server::backend::ClientId>,
     /// Where the pointer is on the output (the world moves under it in flights).
     pub pointer_screen: Point<f64, Logical>,
+    /// When somebody last moved it (not luneo-wm itself, which puts it on a window that gets the focus).
+    pub pointer_moved: Option<std::time::Instant>,
     /// Pointer constraints, relative pointer, shortcut inhibitors (A-06).
     pub constraints: crate::constraints::Constraints,
 
@@ -283,6 +285,7 @@ impl Wm {
             cursor: CursorImageStatus::default_named(),
             cursor_client: None,
             pointer_screen: Point::default(),
+            pointer_moved: None,
             constraints: crate::constraints::Constraints::new(&dh),
             wins: Vec::new(),
             next_win: 0,
