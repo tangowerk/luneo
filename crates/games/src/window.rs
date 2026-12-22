@@ -67,6 +67,8 @@ struct Games {
     collected: Option<Arc<Vec<PathBuf>>>,
     collecting: bool,
     adding: HashSet<PathBuf>,
+    /// Added since the last typing: stay where they were clicked, so the rows don't move under the pointer.
+    added: HashSet<PathBuf>,
     scroll: f32,
     max: f32,
     /// What the arrow keys reach: hit, x, top, bottom in the page.
@@ -124,7 +126,7 @@ impl Games {
     fn new(page: Page) -> Games {
         Games {
             conf: Conf::default(), list: Vec::new(), ready: false, now: None, starting: None, page, trail: Vec::new(), find: Input::new(1), finding: false,
-            collected: None, collecting: false, adding: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
+            collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
     }
@@ -257,6 +259,7 @@ impl Games {
 
     fn typed(&mut self, cx: &mut Cx<Self>) {
         (self.sel, self.scroll) = (None, 0.0);
+        self.added.clear();
         if self.find.text().trim().is_empty() {
             if self.page == Page::Find {
                 self.back();
@@ -324,6 +327,7 @@ impl Games {
                     Ok(to) => {
                         let name = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                         a.say(cx, format!("{} added", library::title(&name)));
+                        a.added.insert(to.canonicalize().unwrap_or(to));
                         // Its cover is fetched with the next list.
                         a.ready = false;
                         a.reload(cx);
@@ -594,7 +598,7 @@ impl Games {
 
     fn find_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col) {
         let q = self.find.text().to_string();
-        let mine: Vec<Entry> = self.list.iter().filter(|e| library::matches(&e.game.name, &q) || library::matches(&e.title, &q)).cloned().collect();
+        let mine: Vec<Entry> = self.list.iter().filter(|e| !self.added.contains(&e.game.path)).filter(|e| library::matches(&e.game.name, &q) || library::matches(&e.title, &q)).cloned().collect();
         if !mine.is_empty() {
             label(c, t, k, "Your games");
             for e in &mine {
@@ -619,8 +623,15 @@ impl Games {
             if n > MOST {
                 return lines(c, t, k, "", "More found. Type another word.");
             }
-            let right = if self.adding.contains(p) { "copying …" } else { "Add" };
-            self.row(cx, c, t, k, &name, s, Hit::Add(p.clone()), right);
+            let have = self.list.iter().find(|e| e.game.system.id == s.id && e.game.path.file_name() == p.file_name()).map(|e| e.game.path.clone());
+            let (hit, right) = match have {
+                Some(own) => {
+                    let new = self.added.contains(&own);
+                    (Hit::Go(Page::Game(own)), if new { "added" } else { "in your games" })
+                }
+                None => (Hit::Add(p.clone()), if self.adding.contains(p) { "copying …" } else { "Add" }),
+            };
+            self.row(cx, c, t, k, &name, s, hit, right);
         }
         if n == 0 {
             lines(c, t, k, "Nothing found there", &self.conf.collections.join(", "));
@@ -979,14 +990,16 @@ fn theme() -> Option<ThemeArgs> {
 }
 
 /// For checks: `--snapshot FILE WxH [list|find:WORDS|game:TITLE]` writes one frame as a picture,
-/// `--clicks MS:X,Y;…` clicks into the open window at these times.
+/// `--find WORDS` types into the search and `--clicks MS:X,Y;…` clicks into the open window at these times.
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
-    let (mut t, mut given, mut shot, mut clicks) = (ThemeArgs::default(), false, None, Vec::new());
+    let (mut t, mut given, mut shot, mut clicks, mut words) = (ThemeArgs::default(), false, None, Vec::new(), None);
     while let Some(a) = args.next() {
         if t.take(&a, || args.next())? {
             given = true;
         } else if a == "--snapshot" {
             shot = args.next().zip(args.next()).map(|(f, s)| (f, s, args.next().unwrap_or_default()));
+        } else if a == "--find" {
+            words = Some(args.next().ok_or("--find needs words")?);
         } else if a == "--clicks" {
             let one = |s: &str| {
                 let (ms, at) = s.split_once(':')?;
@@ -1007,6 +1020,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         cx.hold(Duration::from_millis(250));
         let mut a = Games::new(Page::List(None));
         a.reload(cx);
+        if let Some(q) = words {
+            cx.after(Duration::from_millis(1500), move |a: &mut Games, cx| {
+                a.find.set(&q);
+                a.typed(cx);
+                cx.redraw();
+            });
+        }
         for (ms, x, y) in clicks {
             cx.after(Duration::from_millis(ms), move |a: &mut Games, cx| {
                 use luneo_kit::App;

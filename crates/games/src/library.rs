@@ -145,8 +145,9 @@ pub struct Entry {
 /// "Legend of Zelda, The - A Link (USA) (Rev 1)" → "The Legend of Zelda - A Link".
 pub fn title(name: &str) -> String {
     let t = name.split(['(', '[']).next().unwrap_or(name).trim();
-    let t = if t.is_empty() { name } else { t };
-    let (main, rest) = t.split_once(" - ").map_or((t, None), |(a, b)| (a, Some(b)));
+    // File names can't have an "&" in the usual collections.
+    let t = &if t.is_empty() { name } else { t }.replace(" _ ", " & ");
+    let (main, rest) = t.split_once(" - ").map_or((t.as_str(), None), |(a, b)| (a, Some(b)));
     let main = match main.rsplit_once(", ") {
         Some((m, a @ ("The" | "A" | "An" | "Der" | "Die" | "Das"))) => format!("{a} {m}"),
         _ => main.to_string(),
@@ -244,6 +245,7 @@ mod tests {
             ("Pop'n TwinBee - Rainbow Bell Adventures (Europe)", "Pop'n TwinBee - Rainbow Bell Adventures"),
             ("Kirby's Adventure (USA) (Rev 1)", "Kirby's Adventure"),
             ("Me, Myself (Europe)", "Me, Myself"),
+            ("Owl _ Bear (World)", "Owl & Bear"),
             ("(odd)", "(odd)"),
         ] {
             assert_eq!(title(name), want);

@@ -153,7 +153,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
-        c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" => window::run(std::env::args().skip(1)),
+        c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" || c == "--find" => window::run(std::env::args().skip(1)),
         _ => Err(USAGE.into()),
     };
     let Err(e) = done else { return ExitCode::SUCCESS };
