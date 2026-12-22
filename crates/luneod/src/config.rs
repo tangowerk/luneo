@@ -83,6 +83,7 @@ pub struct Config {
     pub input: luneo_wmconf::Input,
     pub look: luneo_wmconf::Look,
     pub window_rule: Vec<luneo_wmconf::WindowRule>,
+    pub beam: Vec<luneo_wmconf::Beam>,
     pub render: luneo_wmconf::Render,
 }
 
@@ -1107,6 +1108,7 @@ impl Config {
             input: self.input.clone(),
             look: self.look.clone(),
             window_rules: self.window_rule.clone(),
+            beams: self.beam.clone(),
             games: luneo_wmconf::Games { tearing: self.games.tearing },
             focus: luneo_wmconf::Focus {
                 gray: self.focus.gray,
@@ -2080,6 +2082,7 @@ mod tests {
         ("output", "luneo-wm monitors"),
         ("input", "luneo-wm keyboard and pointer"),
         ("look", "luneo-wm look"),
+        ("beam", "TV sets in the network: get a screen and sound (sensitive in ai::mcp)"),
         ("window_rule", "luneo-wm rules: match, workspace, output, fullscreen, floating, size; no commands"),
     ];
 
@@ -2214,6 +2217,9 @@ mod tests {
         ("theme.name", false, "a theme name"),
         ("theme.overrides.*", false, "colour tokens, checked as #rrggbb at parse"),
         ("whatsapp.control_word", false, "a word (whatsapp is sensitive in ai::mcp)"),
+        ("beam[].name", false, "letters, digits, - _ . (wmconf checks it)"),
+        ("beam[].address", false, "host or IP: gets a screen and sound (sensitive in ai::mcp)"),
+        ("beam[].mode", false, "a mode's name (luneo-wm checks it)"),
         ("window_rule[].workspace", false, "a workspace name or 1-9"),
         ("window_rule[].match.app_id", false, "a regex"),
         ("window_rule[].match.title", false, "a regex"),

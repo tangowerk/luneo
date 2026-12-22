@@ -234,3 +234,14 @@ fn output_mirror() {
     let back = toml::to_string(&c.outputs[1]).unwrap();
     assert!(!back.contains("mirror"), "none is not written: {back}");
 }
+
+#[test]
+fn beams() {
+    let c = parse("[[beam]]\nname = \"tv\"\naddress = \"luneo-beam\"\nmode = \"240p60-256\"\nshift = [22, -1]\n").unwrap();
+    assert_eq!((c.beams[0].shift, c.beams[0].enabled), ([22, -1], true));
+    for bad in ["name = \"a b\"\naddress = \"x\"", "name = \"\"\naddress = \"x\"", "name = \"tv\"\naddress = \" \""] {
+        assert!(parse(&format!("[[beam]]\nmode = \"576i50\"\n{bad}\n")).is_err(), "{bad}");
+    }
+    let twice = "[[beam]]\nname = \"tv\"\naddress = \"x\"\nmode = \"576i50\"\n".repeat(2);
+    assert!(parse(&twice).is_err());
+}

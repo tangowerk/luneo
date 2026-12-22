@@ -1879,6 +1879,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-beam-proto"
+version = "0.1.0"
+
+[[package]]
 name = "luneo-cast"
 version = "0.7.1"
 dependencies = [
@@ -2045,7 +2049,9 @@ dependencies = [
  "calloop 0.14.5",
  "inotify",
  "libc",
+ "luneo-beam-proto",
  "luneo-wmconf",
+ "lz4_flex",
  "serde_json",
  "smithay",
  "wayland-backend",
@@ -2105,6 +2111,12 @@ dependencies = [
  "xkbcommon",
  "zune-jpeg",
 ]
+
+[[package]]
+name = "lz4_flex"
+version = "0.11.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
 
 [[package]]
 name = "memchr"

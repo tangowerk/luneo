@@ -45,6 +45,26 @@ pub struct WmConfig {
     pub focus: Focus,
     #[serde(default)]
     pub render: Render,
+    #[serde(default, rename = "beam", skip_serializing_if = "Vec::is_empty")]
+    pub beams: Vec<Beam>,
+}
+
+/// `[[beam]]` (B-198): a luneo-beam receiver in the network (a TV set over SCART). Its screen is there while it answers.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beam {
+    /// The screen is called NET-<name>.
+    pub name: String,
+    /// Host name or IP address, with ":port" if it isn't the usual one.
+    pub address: String,
+    /// The receiver's mode, e.g. "576i50" or "240p60-256" (with the pixels of a console).
+    pub mode: String,
+    /// Moves the picture on the TV: [right in 1/720 of its width, down in lines]. Changes at once.
+    #[serde(default)]
+    pub shift: [i16; 2],
+    #[serde(default = "yes")]
+    pub enabled: bool,
 }
 
 /// `[render]` (B-141): what luneo-wm draws with. Read at its start (a change needs a new login).
@@ -775,6 +795,18 @@ impl WmConfig {
             }
             if let Some(s) = o.scale.filter(|s| !(s.is_finite() && (0.25..=10.0).contains(s))) {
                 return err(format!("{at}: scale {s} is outside 0.25 … 10"));
+            }
+        }
+        for (i, b) in self.beams.iter().enumerate() {
+            let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+            if b.name.is_empty() || b.name.len() > 40 || !b.name.chars().all(plain) {
+                return err(format!("[[beam]] #{}: name {:?}: up to 40 ASCII letters, digits and - _ .", i + 1, b.name));
+            }
+            if self.beams[..i].iter().any(|p| p.name == b.name) {
+                return err(format!("[[beam]] #{} ({:?}): a second entry for the same name", i + 1, b.name));
+            }
+            if b.address.trim().is_empty() {
+                return err(format!("[[beam]] #{} ({:?}): address is empty", i + 1, b.name));
             }
         }
         for (key, v) in [("gap", self.look.gap), ("gap_out", self.look.gap_out)] {

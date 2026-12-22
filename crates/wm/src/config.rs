@@ -190,9 +190,9 @@ pub fn reload(wm: &mut Wm) {
     let mut what = Vec::new();
     let (input, outputs, look, rules) =
         (old.input != new.input, old.outputs != new.outputs, old.look != new.look, old.window_rules != new.window_rules);
-    let (games, focus) = (old.games != new.games, old.focus != new.focus);
+    let (games, focus, beams) = (old.games != new.games, old.focus != new.focus, old.beams != new.beams);
     for (changed, name) in
-        [(input, "input"), (outputs, "output"), (look, "look"), (rules, "window_rule"), (games, "games"), (focus, "focus")]
+        [(input, "input"), (outputs, "output"), (look, "look"), (rules, "window_rule"), (games, "games"), (focus, "focus"), (beams, "beam")]
     {
         if changed {
             what.push(name);
@@ -207,6 +207,9 @@ pub fn reload(wm: &mut Wm) {
     }
     if look {
         crate::look::config_changed(wm, &old.look);
+    }
+    if beams {
+        crate::beam::config_changed(wm);
     }
     if focus {
         // Grey / darker windows change at once.

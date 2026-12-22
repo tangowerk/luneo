@@ -236,6 +236,8 @@ pub struct Wm {
     /// Virtual outputs for test desktops (luneo_wm_v1 v10, A-13).
     pub vouts: crate::vout::VOuts,
     pub netouts: crate::netout::NetOuts,
+    /// Receivers of luneo-beam (B-198).
+    pub beams: crate::beam::Beams,
     /// Touch points that are down (touch.rs).
     pub touch: crate::touch::Touch,
     /// A focus_window_quiet runs (A-10): no flight to a window an output shows already.
@@ -313,6 +315,7 @@ impl Wm {
             zoom: Default::default(),
             vouts,
             netouts: Default::default(),
+            beams: Default::default(),
             touch: Default::default(),
             drag: None,
             held: None,
@@ -542,6 +545,7 @@ impl CompositorHandler for Wm {
         if !crate::vout::owns(self, &root) || crate::live::shows_root(self, &root) {
             self.schedule_redraw();
         }
+        crate::beam::committed(self, &root);
     }
 }
 
