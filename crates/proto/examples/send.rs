@@ -243,6 +243,9 @@ impl Clock {
             }
         }
         socket.set_nonblocking(false)?;
+        if let Some(s) = start {
+            self.pacer.0.sent(s.seq);
+        }
         self.started.push(start.map(|s| s.seq));
         Ok(())
     }

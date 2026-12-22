@@ -196,6 +196,7 @@ fn pace(period_ns: u32, work: usize, spread: usize, lost_percent: usize, hiccup:
             let vsync = local(start.seq as f64 * period) + 100 + pacer.delay_us() as u64;
             error = error.max(start.at_us.abs_diff(vsync));
         }
+        pacer.sent(start.seq);
         let took = (work + rng.below(spread + 1) + if rng.below(100) == 0 { hiccup } else { 0 }) as u64;
         busy_until = start.at_us + took / 2; // the rest is the receiver's part
         let done = (start.at_us + took - 5_000_000) as f64 / (1.0 - 20e-6);

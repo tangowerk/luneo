@@ -20,6 +20,7 @@ pub struct Pacer {
     /// Start of a frame after the vsync.
     delay: u32,
     begun: Option<u32>,
+    sent: Option<u32>,
     least: u32,
     seen: u32,
     window: u32,
@@ -45,11 +46,16 @@ pub struct Start {
 
 impl Pacer {
     pub fn new(reserve_us: u32) -> Self {
-        Self { reserve: reserve_us, last: None, offset: 0, delay: 0, begun: None, least: u32::MAX, seen: 0, window: WINDOW, settle: 0 }
+        Self { reserve: reserve_us, last: None, offset: 0, delay: 0, begun: None, sent: None, least: u32::MAX, seen: 0, window: WINDOW, settle: 0 }
     }
 
     pub fn delay_us(&self) -> u32 {
         self.delay
+    }
+
+    /// The frame begun after vsync `seq` is on its way. Without this call (nothing changed, nothing sent) it can't be late.
+    pub fn sent(&mut self, seq: u32) {
+        self.sent = Some(seq);
     }
 
     /// Takes a report that arrived at `now`, in microseconds of any steady clock.
@@ -74,8 +80,8 @@ impl Pacer {
             self.settle -= 1;
             return;
         }
-        // Zero: the frame that should be there isn't.
-        let late = v.ready_us == 0 && self.begun.is_some_and(|b| b.wrapping_sub(v.seq) as i32 >= -1);
+        // Zero: no new frame. That is only bad if one was sent for this vsync.
+        let late = v.ready_us == 0 && self.sent == Some(v.seq.wrapping_sub(1));
         if v.ready_us == 0 && !late {
             return;
         }
