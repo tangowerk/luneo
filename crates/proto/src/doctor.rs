@@ -139,10 +139,10 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
 /// the profile's preferences), or not yet: how to load it (os-tester 0.7.0 D8).
 fn browser_ext(daemon: Option<&serde_json::Value>) -> (Level, String) {
     const HOW: &str = "load it once: open chrome://extensions, turn on Developer mode, Load unpacked → ~/.local/share/luneo/browser-ext";
-    if daemon.and_then(|d| d.pointer("/browser/connected")).and_then(|b| b.as_bool()) == Some(true) {
+    if daemon.and_then(|d| d.pointer("/ui/browser/connected")).and_then(|b| b.as_bool()) == Some(true) {
         return (Level::Ok, String::new());
     }
-    let Some(id) = daemon.and_then(|d| d.pointer("/browser/extension")).and_then(|i| i.as_str()) else {
+    let Some(id) = daemon.and_then(|d| d.pointer("/ui/browser/extension")).and_then(|i| i.as_str()) else {
         return (Level::Optional, HOW.into());
     };
     let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config"));
