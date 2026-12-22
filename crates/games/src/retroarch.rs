@@ -10,7 +10,7 @@ use crate::catalogue::Way;
 use crate::game::Game;
 
 /// Where RetroArch's own files are (saves, states, controller profiles): shared with a RetroArch started by hand.
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
     base.unwrap_or_else(|| crate::home().join(".config")).join("retroarch")
 }

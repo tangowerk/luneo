@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Games
+Name[de]=Spiele
+Comment=Retro games on the TV set
+Comment[de]=Retro-Spiele auf dem Fernseher
+Exec=luneo-games
+Icon=applications-games
+Terminal=false
+Categories=Game;
+Keywords=retro;spiele;games;tv;fernseher;nes;snes;c64;
+StartupWMClass=luneo-games

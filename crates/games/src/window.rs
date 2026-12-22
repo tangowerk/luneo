@@ -1,0 +1,1060 @@
+//! The window: systems left, covers right, a page per game. Games run in their own unit and stay when it closes.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use luneo_kit::draw::{centred, fit, icon, mix, tint, ui};
+use luneo_kit::images::Fit;
+use luneo_kit::input::{Edit, Input};
+use luneo_kit::window::Shape;
+use luneo_kit::window::keyboard::{KeyEvent, Keysym};
+use luneo_kit::{Cx, Hits, Options, Paste, Pointer, ThemeArgs};
+use luneo_render::theme::Theme;
+use luneo_render::{Canvas, Rgba};
+use serde_json::{Value, json};
+
+use crate::catalogue::{self, Norm, SYSTEMS, System};
+use crate::library::{self, Conf, Entry, Now};
+use crate::{covers, program};
+
+const NARROW: f32 = 700.0;
+const SIDE_W: f32 = 320.0;
+const FIND_H: f32 = 60.0;
+const BAR_H: f32 = 76.0;
+const LABEL: f32 = 44.0;
+/// Cover, name and system.
+const UNDER: f32 = 52.0;
+const ROW: f32 = 64.0;
+/// Rows of the search in the collections.
+const MOST: usize = 60;
+
+#[derive(Clone, PartialEq, Debug)]
+enum Page {
+    List(Option<&'static str>),
+    Game(PathBuf),
+    Find,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+enum Hit {
+    Find,
+    ClearFind,
+    Go(Page),
+    Back,
+    Start(PathBuf, bool),
+    Quit,
+    Norm(PathBuf, Norm),
+    Add(PathBuf),
+    ClearNote,
+}
+
+struct Games {
+    conf: Conf,
+    list: Vec<Entry>,
+    ready: bool,
+    now: Option<Now>,
+    /// Asked to start, the launcher hasn't said it runs yet.
+    starting: Option<(PathBuf, Instant)>,
+    page: Page,
+    trail: Vec<(Page, f32)>,
+    find: Input,
+    finding: bool,
+    /// The files of the collections, once somebody searched.
+    collected: Option<Arc<Vec<PathBuf>>>,
+    collecting: bool,
+    adding: HashSet<PathBuf>,
+    scroll: f32,
+    max: f32,
+    /// What the arrow keys reach: hit, x, top, bottom in the page.
+    cells: Vec<(Hit, f32, f32, f32)>,
+    sel: Option<usize>,
+    follow: bool,
+    hits: Hits<Hit>,
+    hover: Option<Hit>,
+    press: Option<(f32, f32, Hit)>,
+    note: Option<String>,
+    note_at: Instant,
+    ticking: bool,
+}
+
+/// Where a page is written.
+struct Col {
+    x: f32,
+    w: f32,
+    y: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl Col {
+    fn sees(&self, h: f32) -> bool {
+        self.y + h > self.top && self.y < self.bottom
+    }
+}
+
+fn span(secs: u64) -> String {
+    match secs / 60 {
+        0 => "less than a minute".into(),
+        m if m < 60 => format!("{m} min"),
+        m => format!("{} h {} min", m / 60, m % 60),
+    }
+}
+
+fn ago(last: u64) -> String {
+    match library::now().saturating_sub(last) / 86_400 {
+        0 => "in the last 24 hours".into(),
+        1 => "yesterday".into(),
+        d if d < 60 => format!("{d} days ago"),
+        d => format!("{} months ago", d / 30),
+    }
+}
+
+fn norm_name(n: Norm) -> &'static str {
+    match n {
+        Norm::Pal => "PAL",
+        Norm::Ntsc => "NTSC",
+    }
+}
+
+impl Games {
+    fn new(page: Page) -> Games {
+        Games {
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, starting: None, page, trail: Vec::new(), find: Input::new(1), finding: false,
+            collected: None, collecting: false, adding: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
+            hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
+        }
+    }
+
+    fn say(&mut self, cx: &mut Cx<Self>, s: String) {
+        self.note = Some(s);
+        self.note_at = Instant::now();
+        cx.after(Duration::from_millis(6100), |a: &mut Games, cx| {
+            if a.note_at.elapsed() >= Duration::from_secs(6) {
+                a.note = None;
+                cx.redraw();
+            }
+        });
+        cx.redraw();
+    }
+
+    /// Reads the games again; missing covers follow.
+    fn reload(&mut self, cx: &mut Cx<Self>) {
+        let read = || {
+            let conf = Conf::load();
+            let list = library::load(conf.as_ref().unwrap_or(&Conf::default()));
+            (conf, list, library::running())
+        };
+        cx.spawn(read, |a: &mut Games, cx, (conf, list, now)| {
+            match conf {
+                Ok(c) => a.conf = c,
+                Err(e) => a.say(cx, e),
+            }
+            a.list = list;
+            a.set_now(now);
+            if !std::mem::replace(&mut a.ready, true) {
+                a.covers(cx);
+            }
+            a.tick(cx);
+            cx.show();
+        });
+    }
+
+    fn set_now(&mut self, now: Option<Now>) {
+        if now.is_some() || self.starting.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(20)) {
+            self.starting = None;
+        }
+        self.now = now;
+    }
+
+    /// While a game runs or starts, looks every second whether that is still so.
+    fn tick(&mut self, cx: &mut Cx<Self>) {
+        if self.ticking || (self.now.is_none() && self.starting.is_none()) {
+            return;
+        }
+        self.ticking = true;
+        cx.after(Duration::from_secs(1), |a: &mut Games, cx| {
+            a.ticking = false;
+            let (now, starting) = (library::running(), a.starting.is_some());
+            let ended = a.now.is_some() && now.is_none();
+            // The minutes in the bar.
+            let minute = now.as_ref().is_some_and(|n| library::now().saturating_sub(n.since) % 60 == 0);
+            if now != a.now || minute || starting {
+                a.set_now(now);
+                cx.redraw();
+            }
+            if ended {
+                a.reload(cx);
+            }
+            a.tick(cx);
+        });
+    }
+
+    fn covers(&self, cx: &Cx<Self>) {
+        let want: Vec<(&'static System, String)> =
+            self.list.iter().map(|e| (e.game.system, e.game.name.clone())).filter(|(s, n)| covers::wanted(s, n)).collect();
+        if want.is_empty() || std::env::var_os("LUNEO_GAMES_OFFLINE").is_some() {
+            return;
+        }
+        let tx = cx.sender();
+        std::thread::spawn(move || {
+            // A system whose list didn't come isn't asked for each of its games.
+            let mut failed = HashSet::new();
+            for (s, name) in want {
+                if failed.contains(s.id) {
+                    continue;
+                }
+                match covers::fetch(s, &name) {
+                    Ok(true) => {
+                        if tx.send(Box::new(|_: &mut Games, cx: &mut Cx<Games>| cx.redraw())).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        eprintln!("luneo-games: covers for {}: {e}", s.name);
+                        failed.insert(s.id);
+                    }
+                }
+            }
+        });
+    }
+
+    fn entry(&self, p: &Path) -> Option<&Entry> {
+        self.list.iter().find(|e| e.game.path == p)
+    }
+
+    fn go(&mut self, p: Page) {
+        if p == self.page {
+            return;
+        }
+        let old = std::mem::replace(&mut self.page, p);
+        if matches!(self.page, Page::List(_)) {
+            self.trail.clear();
+        } else {
+            self.trail.push((old, self.scroll));
+        }
+        (self.scroll, self.sel, self.finding) = (0.0, None, self.page == Page::Find);
+    }
+
+    fn back(&mut self) {
+        let (p, y) = self.trail.pop().unwrap_or((Page::List(None), 0.0));
+        (self.page, self.scroll, self.sel) = (p, y, None);
+        self.finding = self.page == Page::Find;
+    }
+
+    fn clear_find(&mut self) {
+        self.find.set("");
+        self.finding = false;
+        if self.page == Page::Find {
+            self.back();
+        }
+        self.trail.retain(|p| p.0 != Page::Find);
+    }
+
+    fn typed(&mut self, cx: &mut Cx<Self>) {
+        (self.sel, self.scroll) = (None, 0.0);
+        if self.find.text().trim().is_empty() {
+            if self.page == Page::Find {
+                self.back();
+            }
+            self.finding = true;
+            return;
+        }
+        self.go(Page::Find);
+        self.finding = true;
+        self.collect(cx);
+    }
+
+    fn collect(&mut self, cx: &mut Cx<Self>) {
+        if self.collected.is_some() || self.collecting || self.conf.collections.is_empty() {
+            return;
+        }
+        self.collecting = true;
+        let dirs = self.conf.collections();
+        cx.spawn(move || library::collected(&dirs), |a: &mut Games, cx, l| {
+            a.collecting = false;
+            a.collected = Some(Arc::new(l));
+            cx.redraw();
+        });
+    }
+
+    fn start(&mut self, cx: &mut Cx<Self>, p: PathBuf, resume: bool) {
+        if self.now.is_some() || self.starting.is_some() {
+            return self.say(cx, "A game is already running. Quit it first.".into());
+        }
+        // Its own unit: it goes on when this window closes.
+        let mut c = luneo_proto::spawn::command("systemd-run");
+        c.args(["--user", "--quiet", "--collect", &format!("--unit=luneo-game-{}", library::now())]);
+        for k in ["WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "LUNEO_CONFIG"] {
+            if let Ok(v) = std::env::var(k) {
+                c.arg(format!("--setenv={k}={v}"));
+            }
+        }
+        c.arg(program("luneo-games")).arg("run").arg(&p);
+        if resume {
+            c.arg("--resume");
+        }
+        self.starting = Some((p, Instant::now()));
+        cx.spawn(move || c.output(), |a: &mut Games, cx, r| {
+            if !r.as_ref().is_ok_and(|o| o.status.success()) {
+                a.starting = None;
+                a.say(cx, "The game couldn't be started (systemd-run).".into());
+            }
+        });
+        self.tick(cx);
+    }
+
+    fn add(&mut self, cx: &mut Cx<Self>, p: PathBuf) {
+        if !self.adding.insert(p.clone()) {
+            return;
+        }
+        let conf = self.conf.clone();
+        cx.spawn(
+            move || {
+                let r = library::add(&conf, &p);
+                (p, r)
+            },
+            |a: &mut Games, cx, (p, r)| {
+                a.adding.remove(&p);
+                match r {
+                    Ok(to) => {
+                        let name = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        a.say(cx, format!("{} added", library::title(&name)));
+                        // Its cover is fetched with the next list.
+                        a.ready = false;
+                        a.reload(cx);
+                    }
+                    Err(e) => a.say(cx, format!("Not added: {e}")),
+                }
+            },
+        );
+    }
+
+    fn click(&mut self, cx: &mut Cx<Self>, h: Hit) {
+        match h {
+            Hit::Find => {}
+            Hit::ClearFind => self.clear_find(),
+            Hit::Go(p) => self.go(p),
+            Hit::Back => self.back(),
+            Hit::Start(p, resume) => self.start(cx, p, resume),
+            Hit::Quit => {
+                // Asked again: the number may belong to something else by now.
+                if let Some(n) = library::running() {
+                    // SAFETY: plain syscall; it is our launcher, which quits the game and puts the TV back.
+                    unsafe { libc::kill(n.pid, libc::SIGTERM) };
+                }
+            }
+            Hit::Norm(p, norm) => {
+                if let Err(e) = library::change(&p, |x| x.norm = Some(norm)) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.game.norm = norm;
+                }
+            }
+            Hit::Add(p) => self.add(cx, p),
+            Hit::ClearNote => self.note = None,
+        }
+    }
+
+    /// The next cell in a direction, by place.
+    fn step(&mut self, k: Keysym) {
+        let Some(i) = self.sel.filter(|i| *i < self.cells.len()) else {
+            self.sel = (!self.cells.is_empty()).then_some(0);
+            self.follow = true;
+            return;
+        };
+        let (x, y) = (self.cells[i].1, self.cells[i].2);
+        let next = match k {
+            Keysym::Right => Some(i + 1).filter(|i| *i < self.cells.len()),
+            Keysym::Left => i.checked_sub(1),
+            _ => {
+                let down = k == Keysym::Down;
+                let far = |c: &(Hit, f32, f32, f32)| ((c.2 - y).abs() * 100.0 + (c.1 - x).abs()) as i64;
+                (0..self.cells.len()).filter(|j| if down { self.cells[*j].2 > y } else { self.cells[*j].2 < y }).min_by_key(|j| far(&self.cells[*j]))
+            }
+        };
+        self.sel = next.or(self.sel);
+        self.follow = true;
+    }
+
+    fn cover(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], s: &System, name: &str) {
+        let [x, y, w, h] = r;
+        let round = (h * 0.09).clamp(5.0, 14.0);
+        let p = covers::path(s, name);
+        if p.exists() {
+            c.rrect(x, y, w, h, round, t.surface_2);
+            let key = cx.images.file_fit(&p, Fit::Contain);
+            c.image(x, y, w, h, round, key);
+            return;
+        }
+        let title = library::title(name);
+        c.rrect(x, y, w, h, round, mix(tint(&title), Rgba(0, 0, 0, 255), 0.25));
+        let first: String = title.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect();
+        centred(c, x + w / 2.0, y + h / 2.0, &first.to_uppercase(), ui(t, (h * 0.34).round(), true), Rgba(0, 0, 0, 150));
+    }
+
+    /// A cover with its name; `r`: place and width.
+    fn cell(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &Col, x: f32, w: f32, e: &Entry) {
+        let (y, h) = (k.y, w * 0.75);
+        let hit = Hit::Go(Page::Game(e.game.path.clone()));
+        self.cells.push((hit.clone(), x, y, y + h + UNDER));
+        if !k.sees(h + UNDER) {
+            return;
+        }
+        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+            c.rrect(x - 8.0, y - 8.0, w + 16.0, h + UNDER + 8.0, 16.0, t.surface_hi);
+        }
+        self.cover(cx, c, t, [x, y, w, h], e.game.system, &e.game.name);
+        let runs = self.now.as_ref().is_some_and(|n| n.path == e.game.path);
+        if runs || e.saved {
+            let f = ui(t, 11.0, true);
+            let s = if runs { "running" } else { "saved" };
+            let sw = c.measure(s, f) + 16.0;
+            c.rrect(x + w - sw - 8.0, y + 8.0, sw, 18.0, 9.0, if runs { t.accent } else { Rgba(0, 0, 0, 200) });
+            c.text(x + w - sw, y + 17.0, s, f, if runs { t.on_accent } else { Rgba(236, 229, 216, 255) });
+        }
+        let f = ui(t, t.fs_body, false);
+        let name = fit(c, &e.title, f, w);
+        c.text(x, y + h + 18.0, &name, f, t.text);
+        c.text(x, y + h + 37.0, e.game.system.name, ui(t, t.fs_small, false), t.muted);
+        self.hits.push([x, y, w, h + UNDER], hit);
+    }
+
+    fn grid(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, list: &[Entry], rows: usize) {
+        let gap = 22.0;
+        let n = (((k.w - 20.0 + gap) / (176.0 + gap)) as usize).max(2);
+        let w = (k.w - 20.0 - gap * (n - 1) as f32) / n as f32;
+        for line in list.chunks(n).take(rows) {
+            for (i, e) in line.iter().enumerate() {
+                self.cell(cx, c, t, k, k.x + 10.0 + i as f32 * (w + gap), w, e);
+            }
+            k.y += w * 0.75 + UNDER + 20.0;
+        }
+    }
+
+    fn list_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>, narrow: bool) {
+        let list: Vec<Entry> = self.list.iter().filter(|e| system.is_none_or(|s| e.game.system.id == s)).cloned().collect();
+        let known: Vec<Entry> = list.iter().filter(|e| e.played.last > 0).cloned().collect();
+        if !known.is_empty() {
+            label(c, t, k, "Continue");
+            self.grid(cx, c, t, k, &known, 1);
+        }
+        if narrow {
+            self.chips(c, t, k, system);
+        }
+        if list.is_empty() {
+            if self.ready {
+                k.y += 40.0;
+                let folder = format!("They belong into {}. Drop files here, or a folder with your collection to search in.", self.conf.folder);
+                lines(c, t, k, "No games yet", &folder);
+            }
+            return;
+        }
+        label(c, t, k, system.and_then(catalogue::by_id).map_or("All games", |s| s.name));
+        let mut all = list;
+        all.sort_by_key(|e| e.title.to_lowercase());
+        self.grid(cx, c, t, k, &all, usize::MAX);
+    }
+
+    fn chips(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>) {
+        let counts = library::counts(&self.list);
+        let (mut x, x0, right) = (k.x + 10.0, k.x + 10.0, k.x + k.w - 10.0);
+        k.y += 14.0;
+        let all = std::iter::once((None, "All games")).chain(SYSTEMS.iter().filter(|s| counts.contains_key(s.id)).map(|s| (Some(s.id), s.name)));
+        for (id, name) in all {
+            let w = c.measure(name, ui(t, 13.0, false)) + 28.0;
+            if x > x0 && x + w > right {
+                (x, k.y) = (x0, k.y + 38.0);
+            }
+            x += self.pill(c, t, x, k.y, name, id == system, Hit::Go(Page::List(id))) + 8.0;
+        }
+        k.y += 38.0;
+    }
+
+    fn pill(&mut self, c: &mut Canvas, t: &Theme, x: f32, y: f32, s: &str, on: bool, hit: Hit) -> f32 {
+        let f = ui(t, 13.0, false);
+        let w = c.measure(s, f) + 28.0;
+        if on {
+            c.rrect(x, y, w, 30.0, 15.0, t.accent);
+        } else {
+            if self.hover.as_ref() == Some(&hit) {
+                c.rrect(x, y, w, 30.0, 15.0, t.surface_hi);
+            }
+            c.border(x, y, w, 30.0, 15.0, 1.0, t.line_strong);
+        }
+        c.text(x + 14.0, y + 15.0, s, f, if on { t.on_accent } else { t.text });
+        self.hits.push([x, y, w, 30.0], hit);
+        w
+    }
+
+    fn game_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, path: &Path, narrow: bool) {
+        let Some(e) = self.entry(path).cloned() else {
+            if self.ready {
+                lines(c, t, k, "This game isn't here any more", &path.display().to_string());
+            }
+            return;
+        };
+        let g = &e.game;
+        let cw = if narrow { k.w - 20.0 } else { 340.0 };
+        let ch = cw * 0.75;
+        self.cover(cx, c, t, [k.x + 10.0, k.y, cw, ch], g.system, &g.name);
+        let (x, w, mut y) = if narrow { (k.x + 10.0, k.w - 20.0, k.y + ch + 26.0) } else { (k.x + cw + 38.0, k.w - cw - 48.0, k.y + ch / 2.0 - 62.0) };
+        let f = ui(t, 24.0, true);
+        let name = fit(c, &e.title, f, w);
+        c.text(x, y, &name, f, t.text);
+        let runs = self.now.clone().filter(|n| n.path == g.path);
+        let starts = self.starting.as_ref().is_some_and(|s| s.0 == g.path);
+        let state = match &runs {
+            Some(n) => format!("running on the TV set for {}", span(library::now().saturating_sub(n.since))),
+            None if starts => "starting on the TV set …".into(),
+            None if e.played.last == 0 => "not played yet".into(),
+            None => format!("played {}, {} in all", ago(e.played.last), span(e.played.secs)),
+        };
+        let bf = ui(t, t.fs_body, false);
+        let line = fit(c, &format!("{} · {} · {state}", g.system.name, norm_name(g.norm)), bf, w);
+        c.text(x, y + 30.0, &line, bf, t.muted);
+        y += 56.0;
+        let first = if runs.is_some() {
+            self.pill(c, t, x, y, "Save and quit", true, Hit::Quit)
+        } else if starts {
+            0.0
+        } else if e.saved {
+            let w = self.pill(c, t, x, y, "Continue", true, Hit::Start(g.path.clone(), true));
+            w + 10.0 + self.pill(c, t, x + w + 10.0, y, "Start again", false, Hit::Start(g.path.clone(), false))
+        } else {
+            self.pill(c, t, x, y, "Start", true, Hit::Start(g.path.clone(), false))
+        };
+        let hint = if runs.is_some() {
+            "The Xbox button opens the menu on the TV."
+        } else if e.saved {
+            "Continue goes on where you quit."
+        } else {
+            ""
+        };
+        if first > 0.0 {
+            let hint = fit(c, hint, ui(t, t.fs_small, false), w);
+            c.text(x, y + 48.0, &hint, ui(t, t.fs_small, false), t.faint);
+        }
+        k.y = (k.y + ch).max(y + 60.0) + 12.0;
+        if g.system.pal.is_some() && g.system.ntsc.is_some() {
+            label(c, t, k, "Settings for this game");
+            let mid = k.y + 28.0;
+            c.text(k.x + 10.0, mid - 10.0, "TV norm", bf, t.text);
+            let why = match (e.played.norm, catalogue::norm_of(&g.name)) {
+                (Some(_), _) => "Chosen by you",
+                (None, Some(_)) => "From the file's name",
+                (None, None) => "Usual for this system",
+            };
+            let why = if runs.is_some() { "Takes effect at the next start" } else { why };
+            c.text(k.x + 10.0, mid + 10.0, why, ui(t, t.fs_small, false), t.muted);
+            let f = ui(t, 13.0, false);
+            let mut right = k.x + k.w - 10.0;
+            for (n, s) in [(Norm::Ntsc, "NTSC 60 Hz"), (Norm::Pal, "PAL 50 Hz")] {
+                let w = c.measure(s, f) + 28.0;
+                self.pill(c, t, right - w, mid - 15.0, s, g.norm == n, Hit::Norm(g.path.clone(), n));
+                right -= w + 8.0;
+            }
+            k.y += 60.0;
+        }
+        label(c, t, k, "File");
+        let shown = path.strip_prefix(crate::home()).map_or(path.display().to_string(), |r| format!("~/{}", r.display()));
+        let shown = fit(c, &shown, ui(t, t.fs_small, false), k.w - 20.0);
+        c.text(k.x + 10.0, k.y + 6.0, &shown, ui(t, t.fs_small, false), t.muted);
+        k.y += 24.0;
+    }
+
+    fn row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, s: &'static System, hit: Hit, right: &str) {
+        self.cells.push((hit.clone(), k.x, k.y, k.y + ROW));
+        let y = k.y;
+        k.y += ROW;
+        if y + ROW < k.top || y > k.bottom {
+            return;
+        }
+        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+            c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
+        }
+        self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], s, name);
+        let f = ui(t, 13.0, false);
+        let rw = c.measure(right, f);
+        c.text(k.x + k.w - rw - 16.0, y + ROW / 2.0, right, f, if right == "Add" { t.accent } else { t.muted });
+        let bf = ui(t, t.fs_body, false);
+        let shown = fit(c, &library::title(name), bf, k.w - rw - 130.0);
+        c.text(k.x + 86.0, y + 22.0, &shown, bf, t.text);
+        let tags = name.find(['(', '[']).map_or("", |i| &name[i..]);
+        let sf = ui(t, t.fs_small, false);
+        let under = fit(c, &format!("{} {tags}", s.name), sf, k.w - rw - 130.0);
+        c.text(k.x + 86.0, y + 42.0, &under, sf, t.muted);
+        self.hits.push([k.x, y, k.w, ROW], hit);
+    }
+
+    fn find_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col) {
+        let q = self.find.text().to_string();
+        let mine: Vec<Entry> = self.list.iter().filter(|e| library::matches(&e.game.name, &q) || library::matches(&e.title, &q)).cloned().collect();
+        if !mine.is_empty() {
+            label(c, t, k, "Your games");
+            for e in &mine {
+                let s = if e.saved { "saved" } else { "" };
+                self.row(cx, c, t, k, &e.game.name, e.game.system, Hit::Go(Page::Game(e.game.path.clone())), s);
+            }
+        }
+        if self.conf.collections.is_empty() {
+            k.y += 20.0;
+            return lines(c, t, k, "Search a collection too?", "Drop its folder on this window. Files dropped here are added at once.");
+        }
+        label(c, t, k, "In your collection");
+        let Some(all) = self.collected.clone() else {
+            return lines(c, t, k, "Reading the collection …", "Only the first time after opening this window.");
+        };
+        let mut n = 0;
+        for p in all.iter().filter(|p| p.file_name().is_some_and(|f| library::matches(&f.to_string_lossy(), &q))) {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            // A zip's system: from its folder's name; the file itself decides when it is added.
+            let Some(s) = catalogue::by_type(&p.to_string_lossy()).or_else(|| by_folder(p)) else { continue };
+            n += 1;
+            if n > MOST {
+                return lines(c, t, k, "", "More found. Type another word.");
+            }
+            let right = if self.adding.contains(p) { "copying …" } else { "Add" };
+            self.row(cx, c, t, k, &name, s, Hit::Add(p.clone()), right);
+        }
+        if n == 0 {
+            lines(c, t, k, "Nothing found there", &self.conf.collections.join(", "));
+        }
+    }
+
+    fn find_field(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, x: f32, w: f32) {
+        let on = self.finding && cx.focused;
+        c.rrect(x + 12.0, 12.0, w - 24.0, 36.0, 10.0, mix(t.surface_2, t.surface_hi, 0.35));
+        if on {
+            c.border(x + 12.0, 12.0, w - 24.0, 36.0, 10.0, 1.0, t.accent);
+        }
+        c.text(x + 24.0, 30.0, "\u{f002}", icon(14.0), t.muted);
+        self.hits.push([x + 12.0, 12.0, w - 24.0, 36.0], Hit::Find);
+        let clear = !self.find.text().is_empty();
+        let f = ui(t, t.fs_body, false);
+        self.find.paint(c, t, f, x + 48.0, 30.0 - f.size * 0.7, w - 92.0, on, "Search or add a game", t.text);
+        if clear {
+            c.text(x + w - 38.0, 30.0, "\u{f0156}", icon(15.0), t.muted);
+            self.hits.push([x + w - 46.0, 14.0, 32.0, 32.0], Hit::ClearFind);
+        }
+    }
+
+    fn side(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, h: f32) {
+        c.rect(0.0, 0.0, SIDE_W, h, mix(t.surface, t.surface_2, 0.6));
+        self.find_field(cx, c, t, 0.0, SIDE_W);
+        let counts: HashMap<_, _> = library::counts(&self.list);
+        let rows = std::iter::once((None, "All games", self.list.len())).chain(SYSTEMS.iter().map(|s| (Some(s.id), s.name, counts.get(s.id).copied().unwrap_or(0))));
+        let mut y = FIND_H;
+        let f = ui(t, t.fs_body, false);
+        for (id, name, n) in rows.filter(|r| r.0.is_none() || r.2 > 0) {
+            let hit = Hit::Go(Page::List(id));
+            let on = self.page == Page::List(id);
+            if on || self.hover.as_ref() == Some(&hit) {
+                c.rrect(8.0, y, SIDE_W - 16.0, 44.0, 10.0, if on { t.surface_hi } else { t.surface_2 });
+            }
+            c.text(20.0, y + 22.0, name, f, t.text);
+            let s = n.to_string();
+            let w = c.measure(&s, ui(t, t.fs_small, false));
+            c.text(SIDE_W - 20.0 - w, y + 22.0, &s, ui(t, t.fs_small, false), t.faint);
+            self.hits.push([8.0, y, SIDE_W - 16.0, 44.0], hit);
+            y += 44.0;
+        }
+        c.rect(SIDE_W - 1.0, 0.0, 1.0, h, t.line);
+    }
+
+    fn bar(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, y: f32, w: f32, now: &Now) {
+        c.rect(0.0, y, w, BAR_H, mix(t.surface, t.surface_2, 0.6));
+        c.rect(0.0, y, w, 1.0, t.line);
+        self.hits.push([0.0, y, w, BAR_H], Hit::Go(Page::Game(now.path.clone())));
+        let mut x = 20.0;
+        let name = now.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        if let Some(e) = self.entry(&now.path).cloned() {
+            self.cover(cx, c, t, [x, y + 15.0, 61.0, 46.0], e.game.system, &e.game.name);
+            x += 77.0;
+        }
+        let pw = c.measure("Save and quit", ui(t, 13.0, false)) + 28.0;
+        self.pill(c, t, w - pw - 20.0, y + 23.0, "Save and quit", false, Hit::Quit);
+        let f = ui(t, t.fs_body, false);
+        let shown = fit(c, &library::title(&name), f, w - x - pw - 40.0);
+        c.text(x, y + 28.0, &shown, f, t.text);
+        let s = format!("on the TV set · {}", span(library::now().saturating_sub(now.since)));
+        c.text(x, y + 48.0, &s, ui(t, t.fs_small, false), t.muted);
+    }
+}
+
+/// The system a folder's name tells ("Super Nintendo", "SNES", "Nintendo - Super Nintendo Entertainment System").
+fn by_folder(p: &Path) -> Option<&'static System> {
+    const NAMES: &[(&str, &[&str])] = &[
+        ("snes", &["snes", "super nintendo", "super nes", "superfamicom", "super famicom"]),
+        ("nes", &["nes", "nintendo entertainment system", "famicom"]),
+        ("c64", &["c64", "commodore 64", "commodore - 64"]),
+        ("megadrive", &["mega drive", "megadrive", "genesis"]),
+        ("mastersystem", &["master system", "mastersystem", "sms"]),
+    ];
+    p.ancestors().skip(1).filter_map(|d| d.file_name()).find_map(|d| {
+        let d = d.to_string_lossy().to_lowercase();
+        let has = |n: &str| if n.len() < 4 || n == "snes" { d.split(|c: char| !c.is_alphanumeric()).any(|w| w == n) } else { d.contains(n) };
+        NAMES.iter().find(|(_, l)| l.iter().any(|n| has(n))).and_then(|(id, _)| catalogue::by_id(id))
+    })
+}
+
+fn label(c: &mut Canvas, t: &Theme, k: &mut Col, s: &str) {
+    if k.sees(LABEL) {
+        c.text(k.x + 10.0, k.y + 26.0, s, ui(t, t.fs_small, false), t.faint);
+    }
+    k.y += LABEL;
+}
+
+/// A sentence with a second, smaller one below, broken into lines.
+fn lines(c: &mut Canvas, t: &Theme, k: &mut Col, head: &str, text: &str) {
+    if !head.is_empty() {
+        c.text(k.x + 10.0, k.y + 14.0, head, ui(t, t.fs_body, false), t.text);
+        k.y += 26.0;
+    }
+    let f = ui(t, t.fs_small, false);
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let more = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+        if c.measure(&more, f) > k.w - 20.0 && !line.is_empty() {
+            c.text(k.x + 10.0, k.y + 10.0, &line, f, t.muted);
+            k.y += 20.0;
+            line = word.to_string();
+        } else {
+            line = more;
+        }
+    }
+    c.text(k.x + 10.0, k.y + 10.0, &line, f, t.muted);
+    k.y += 28.0;
+}
+
+impl luneo_kit::App for Games {
+    fn paint(&mut self, cx: &mut Cx<Self>, c: &mut Canvas, w: f32, h: f32) {
+        let t = cx.theme;
+        self.hits = Hits::default();
+        c.rect(0.0, 0.0, w, h, t.surface);
+        let narrow = w < NARROW;
+        let bar = self.now.clone().filter(|n| self.page != Page::Game(n.path.clone()));
+        let h = if bar.is_some() { h - BAR_H } else { h };
+        let left = if narrow { 0.0 } else { SIDE_W };
+        let game = matches!(self.page, Page::Game(_));
+        let head = if narrow && !game { FIND_H } else { 0.0 };
+        let pad = if narrow { 12.0 } else { 28.0 };
+        let most = if matches!(self.page, Page::List(_)) { 1500.0 } else { 900.0 };
+        let cw = (w - left - 2.0 * pad).min(most);
+        let view = h - head;
+        self.cells.clear();
+        c.clip(left, head, w - left, view);
+        let mut k = Col { x: left + (w - left - cw) / 2.0, w: cw, y: head - self.scroll, top: head, bottom: h };
+        let top = k.y;
+        if game {
+            let r = [k.x, k.y + 14.0, 40.0, 36.0];
+            if self.hover == Some(Hit::Back) {
+                c.rrect(r[0], r[1], r[2], r[3], 10.0, t.surface_hi);
+            }
+            centred(c, r[0] + 20.0, r[1] + 18.0, "\u{f060}", icon(16.0), t.muted);
+            self.hits.push(r, Hit::Back);
+            k.y += 64.0;
+        }
+        match self.page.clone() {
+            Page::List(s) => self.list_page(cx, c, &t, &mut k, s, narrow),
+            Page::Game(p) => self.game_page(cx, c, &t, &mut k, &p, narrow),
+            Page::Find => self.find_page(cx, c, &t, &mut k),
+        }
+        c.unclip();
+        self.hits.clip_since(0, [left, head, w - left, view]);
+        self.max = (k.y - top + 24.0 - view).max(0.0);
+        for e in &mut self.cells {
+            (e.2, e.3) = (e.2 - top, e.3 - top);
+        }
+        self.sel = self.sel.filter(|i| *i < self.cells.len());
+        let mut y = self.scroll;
+        if std::mem::take(&mut self.follow)
+            && let Some(e) = self.sel.map(|i| &self.cells[i])
+        {
+            y = y.min(if e.2 < 120.0 { 0.0 } else { e.2 - 16.0 }).max(e.3 + 16.0 - view);
+        }
+        y = y.clamp(0.0, self.max);
+        if y != self.scroll {
+            self.scroll = y;
+            cx.redraw();
+        }
+        if head > 0.0 {
+            self.find_field(cx, c, &t, 0.0, w);
+        }
+        if !narrow {
+            self.side(cx, c, &t, h);
+        }
+        if let Some(n) = &bar {
+            self.bar(cx, c, &t, h, w, n);
+        }
+        if let Some(n) = self.note.clone() {
+            let f = ui(&t, t.fs_body, false);
+            let s = fit(c, &n, f, w - left - 80.0);
+            let nw = c.measure(&s, f) + 32.0;
+            let r = [left + (w - left - nw) / 2.0, h - 58.0, nw, 40.0];
+            c.rrect(r[0], r[1], r[2], r[3], 12.0, t.surface_hi);
+            c.border(r[0], r[1], r[2], r[3], 12.0, 1.0, t.line_strong);
+            c.text(r[0] + 16.0, r[1] + 20.0, &s, f, t.text);
+            self.hits.push(r, Hit::ClearNote);
+        }
+    }
+
+    fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
+        cx.redraw();
+        let m = cx.mods;
+        match e.keysym {
+            Keysym::f | Keysym::k if m.ctrl => {
+                self.finding = true;
+                self.find.field.select_all();
+                if matches!(self.page, Page::Game(_)) {
+                    self.go(Page::List(None));
+                    self.finding = true;
+                }
+            }
+            Keysym::Up | Keysym::Down => self.step(e.keysym),
+            Keysym::Left | Keysym::Right if !self.finding && !m.alt => self.step(e.keysym),
+            Keysym::Page_Up | Keysym::Page_Down => {
+                let d = cx.size().1 * 0.75;
+                self.scroll = (self.scroll + if e.keysym == Keysym::Page_Down { d } else { -d }).clamp(0.0, self.max);
+                self.sel = None;
+            }
+            Keysym::Escape if self.finding || self.page == Page::Find => self.clear_find(),
+            Keysym::Escape if self.sel.is_some() => self.sel = None,
+            Keysym::Escape => self.back(),
+            Keysym::Return | Keysym::KP_Enter => {
+                let first = (self.page == Page::Find).then_some(0);
+                let game = match &self.page {
+                    Page::Game(p) if self.now.is_none() => self.entry(p).map(|e| Hit::Start(p.clone(), e.saved)),
+                    _ => None,
+                };
+                if let Some(h) = self.sel.or(first).and_then(|i| self.cells.get(i)).map(|c| c.0.clone()).or(game) {
+                    self.click(cx, h);
+                }
+            }
+            _ if self.finding => {
+                let r = self.find.key(e, m);
+                let changed = matches!(r, Edit::Changed | Edit::Cut(_));
+                match r {
+                    Edit::Copy(s) | Edit::Cut(s) => cx.copy_text(s),
+                    Edit::Paste => cx.paste(),
+                    _ => {}
+                }
+                if changed {
+                    self.typed(cx);
+                }
+            }
+            Keysym::Left if m.alt => self.back(),
+            Keysym::BackSpace => self.back(),
+            Keysym::slash => self.finding = true,
+            Keysym::F5 => {
+                (self.ready, self.collected) = (false, None);
+                self.reload(cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn pointer(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Pointer) {
+        let hit = self.hits.at(x, y).map(|h| h.1.clone());
+        match p {
+            Pointer::Move => {
+                if matches!(&self.press, Some((_, _, Hit::Find))) {
+                    self.find.drag(x, y);
+                    return cx.redraw();
+                }
+                if hit != self.hover {
+                    cx.cursor(match hit {
+                        None => Shape::Default,
+                        Some(Hit::Find) => Shape::Text,
+                        Some(_) => Shape::Pointer,
+                    });
+                    self.hover = hit;
+                    cx.redraw();
+                }
+            }
+            Pointer::Leave => {
+                self.hover = None;
+                cx.redraw();
+            }
+            Pointer::Press { button: 0x110, clicks } => {
+                self.finding = hit == Some(Hit::Find) || (self.finding && self.page == Page::Find);
+                if hit == Some(Hit::Find) {
+                    self.find.press(x, y, clicks, cx.mods.shift);
+                }
+                self.press = hit.map(|h| (x, y, h));
+                cx.redraw();
+            }
+            // The mouse's back button.
+            Pointer::Press { button: 0x113, .. } => {
+                self.back();
+                cx.redraw();
+            }
+            Pointer::Release { button: 0x110 } => {
+                cx.redraw();
+                let Some((px, py, h)) = self.press.take() else { return };
+                if (x - px).abs().max((y - py).abs()) <= 6.0 && hit.as_ref() == Some(&h) {
+                    self.click(cx, h);
+                }
+            }
+            Pointer::Scroll { dy, .. } => {
+                self.scroll = (self.scroll + dy).clamp(0.0, self.max);
+                cx.redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn pasted(&mut self, cx: &mut Cx<Self>, p: Paste) {
+        match p {
+            Paste::Text(s) => {
+                self.find.insert(s.trim());
+                self.typed(cx);
+                cx.redraw();
+            }
+            p => self.dropped(cx, 0.0, 0.0, p),
+        }
+    }
+
+    fn drag_over(&mut self, _: &mut Cx<Self>, _: Option<(f32, f32)>) -> bool {
+        true
+    }
+
+    /// Files are added; a folder becomes a collection to search in.
+    fn dropped(&mut self, cx: &mut Cx<Self>, _: f32, _: f32, p: Paste) {
+        let Paste::Files(files) = p else { return };
+        for f in files {
+            if !f.is_dir() {
+                self.add(cx, f);
+                continue;
+            }
+            match library::add_collection(&f) {
+                Ok(()) => {
+                    self.collected = None;
+                    self.reload(cx);
+                    self.say(cx, format!("The search looks into {} now", f.display()));
+                }
+                Err(e) => self.say(cx, e),
+            }
+        }
+    }
+
+    fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
+        if on {
+            cx.spawn(theme, |_: &mut Games, cx, t| {
+                if let Some(t) = t {
+                    cx.theme = t.theme();
+                    cx.redraw();
+                }
+            });
+            // Started or added elsewhere meanwhile.
+            self.reload(cx);
+        }
+        cx.redraw();
+    }
+
+    fn first_size(&self, _: f32) -> (u32, u32) {
+        (1180, 820)
+    }
+}
+
+/// luneod's theme, as the podcasts window gets it; None when it doesn't answer at once.
+fn theme() -> Option<ThemeArgs> {
+    let mut s = UnixStream::connect(luneo_proto::socket_path().ok()?).ok()?;
+    s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
+    writeln!(s, "{}", json!({ "id": 1, "method": "podcasts.hello", "params": null })).ok()?;
+    let mut l = String::new();
+    BufReader::new(s).read_line(&mut l).ok()?;
+    let v: Value = serde_json::from_str(&l).ok()?;
+    let mut t = ThemeArgs::default();
+    let mut it = v["result"]["theme"].as_array()?.iter().filter_map(Value::as_str).map(String::from);
+    while let Some(a) = it.next() {
+        t.take(&a, || it.next()).ok()?;
+    }
+    Some(t)
+}
+
+/// For checks: `--snapshot FILE WxH [list|find:WORDS|game:TITLE]` writes one frame as a picture,
+/// `--clicks MS:X,Y;…` clicks into the open window at these times.
+pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
+    let (mut t, mut given, mut shot, mut clicks) = (ThemeArgs::default(), false, None, Vec::new());
+    while let Some(a) = args.next() {
+        if t.take(&a, || args.next())? {
+            given = true;
+        } else if a == "--snapshot" {
+            shot = args.next().zip(args.next()).map(|(f, s)| (f, s, args.next().unwrap_or_default()));
+        } else if a == "--clicks" {
+            let one = |s: &str| {
+                let (ms, at) = s.split_once(':')?;
+                let (x, y) = at.split_once(',')?;
+                Some((ms.parse::<u64>().ok()?, x.parse::<f32>().ok()?, y.parse::<f32>().ok()?))
+            };
+            clicks = args.next().and_then(|s| s.split(';').map(one).collect::<Option<Vec<_>>>()).ok_or("--clicks MS:X,Y;…")?;
+        } else {
+            return Err(format!("unknown argument {a}"));
+        }
+    }
+    if !given {
+        t = theme().unwrap_or_default();
+    }
+    let o = Options { app_id: "luneo-games", title: "Games".into(), min_size: Some((380, 420)), theme: t.theme(), scale120: 120, image_budget: 96 << 20 };
+    let make = |cx: &mut Cx<Games>| {
+        // The first frame already has its content (at most this wait).
+        cx.hold(Duration::from_millis(250));
+        let mut a = Games::new(Page::List(None));
+        a.reload(cx);
+        for (ms, x, y) in clicks {
+            cx.after(Duration::from_millis(ms), move |a: &mut Games, cx| {
+                use luneo_kit::App;
+                for p in [Pointer::Move, Pointer::Press { button: 0x110, clicks: 1 }, Pointer::Release { button: 0x110 }] {
+                    a.pointer(cx, x, y, p);
+                }
+            });
+        }
+        Ok(a)
+    };
+    let Some((file, size, page)) = shot else { return luneo_kit::run(o, make).map(|_| ()) };
+    let (w, h) = size.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).ok_or("--snapshot FILE WxH")?;
+    let make = |cx: &mut Cx<Games>| {
+        let mut a = make(cx)?;
+        a.conf = Conf::load()?;
+        a.list = library::load(&a.conf);
+        if let Some(q) = page.strip_prefix("find:") {
+            a.find.set(q);
+            a.typed(cx);
+        } else if let Some(e) = page.strip_prefix("game:").and_then(|q| a.list.iter().find(|e| library::matches(&e.title, q))) {
+            a.page = Page::Game(e.game.path.clone());
+        }
+        Ok(a)
+    };
+    let (_, w, h, px) = luneo_kit::snapshot(o, (w, h), make, |a| a.ready && !a.collecting)?;
+    luneo_kit::draw::write_pam(&file, w, h, &px).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systems_from_folders() {
+        for (p, id) in [
+            ("/nas/Roms/SNES/x.zip", Some("snes")),
+            ("/nas/Nintendo - Super Nintendo Entertainment System/U/x.zip", Some("snes")),
+            ("/nas/Nintendo - Nintendo Entertainment System/x.zip", Some("nes")),
+            ("/nas/Sega - Mega Drive - Genesis/x.zip", Some("megadrive")),
+            ("/nas/Commodore - 64/x.zip", Some("c64")),
+            ("/nas/Business/x.zip", None),
+        ] {
+            assert_eq!(by_folder(Path::new(p)).map(|s| s.id), id, "{p}");
+        }
+    }
+
+    #[test]
+    fn times() {
+        assert_eq!((span(30).as_str(), span(3000).as_str(), span(6000).as_str()), ("less than a minute", "50 min", "1 h 40 min"));
+    }
+}

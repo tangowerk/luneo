@@ -159,6 +159,9 @@ done
 
 if [ -n "$core" ]; then
   for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-games; do put 755 "$rel/$b" "$bin/$b"; done
+  # The start menu's PATH lacks ~/.local/bin.
+  sed "s|^Exec=|Exec=$bin/|" "$repo/contrib/games/luneo-games.desktop" > "$work/luneo-games.desktop"
+  put 644 "$work/luneo-games.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/luneo-games.desktop"
   gone "$share/binds.sh"
   for f in "$repo"/assets/sounds/*.oga; do put 644 "$f" "$share/sounds/$(basename "$f")"; done
   for f in "$repo"/assets/emoji/*; do put 644 "$f" "$share/emoji/$(basename "$f")"; done

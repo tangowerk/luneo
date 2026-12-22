@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::catalogue::{self, Norm, System};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Game {
     pub path: PathBuf,
     /// File name without its type.
@@ -25,7 +25,9 @@ impl Game {
                 let names = zip_names(&path).map_err(|e| format!("{file}: {e}"))?;
                 names.iter().find_map(|n| catalogue::by_type(n)).ok_or_else(|| format!("{file}: no game of a known system inside"))?
             }
-            None => catalogue::by_type(&file).ok_or_else(|| format!("{file}: unknown file type"))?,
+            None => catalogue::by_type(&file)
+                .filter(|_| !file.to_ascii_lowercase().ends_with(".bin") || is_megadrive(&path))
+                .ok_or_else(|| format!("{file}: unknown file type"))?,
         };
         let norm = match norm {
             Some(n) if system.way(n).is_none() => return Err(format!("{} doesn't run in this norm yet", system.name)),
@@ -35,6 +37,12 @@ impl Game {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         Ok(Game { path, name, system, norm })
     }
+}
+
+/// Many things are called .bin.
+fn is_megadrive(path: &Path) -> bool {
+    let mut b = [0; 0x110];
+    File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && b[0x100..].windows(4).any(|w| w == b"SEGA")
 }
 
 /// The names in a zip file, from its directory at the end.

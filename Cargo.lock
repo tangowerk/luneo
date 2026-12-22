@@ -1925,9 +1925,15 @@ version = "0.7.1"
 dependencies = [
  "libc",
  "luneo-beam-proto",
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
  "luneo-wmconf",
+ "serde",
  "serde_json",
+ "toml",
  "toml_edit",
+ "ureq",
 ]
 
 [[package]]

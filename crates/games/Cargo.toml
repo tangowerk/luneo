@@ -1,6 +1,6 @@
 [package]
 name = "luneo-games"
-description = "luneo's games: knows the systems and starts their games on the TV set"
+description = "luneo's games: the window with the covers, and the launcher that starts them on the TV set"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,12 @@ repository.workspace = true
 # As in luneo-wm: the modes of the receiver.
 luneo-beam-proto = { path = "../../../luneo-beam/crates/proto" }
 luneo-wmconf = { path = "../wmconf" }
+luneo-render = { path = "../render" }
+luneo-kit = { path = "../kit" }
+luneo-proto = { path = "../proto" }
+serde.workspace = true
 serde_json.workspace = true
 toml_edit.workspace = true
+toml.workspace = true
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
 libc = "0.2"

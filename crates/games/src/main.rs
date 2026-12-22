@@ -1,13 +1,17 @@
-//! luneo-games: starts games of old systems on the TV set, each in the mode of its console. (The window follows.)
+//! luneo-games: games of old systems on the TV set, each in the mode of its console.
 //!
+//! `luneo-games`               the window
 //! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]`
 //! `luneo-games show FILE …`   says what `run` would do
 //! `luneo-games systems`       lists the systems
 
 mod catalogue;
+mod covers;
 mod game;
+mod library;
 mod retroarch;
 mod screen;
+mod window;
 
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -19,7 +23,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -45,7 +49,7 @@ pub fn program(name: &str) -> PathBuf {
     std::env::current_exe().ok().map(|p| p.with_file_name(name)).filter(|p| p.is_file()).unwrap_or_else(|| name.into())
 }
 
-fn state_dir() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
     base.unwrap_or_else(|| home().join(".local/state")).join("luneo/games")
 }
@@ -74,7 +78,8 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 fn start(a: &Args, dry: bool) -> Result<(), String> {
     let file = a.file.as_deref().ok_or(USAGE)?;
-    let game = Game::open(file, a.system.as_deref(), a.norm)?;
+    let known = file.canonicalize().ok().and_then(|p| library::played().remove(&p)).and_then(|p| p.norm);
+    let game = Game::open(file, a.system.as_deref(), a.norm.or(known))?;
     let way = game.system.way(game.norm).ok_or("no such norm")?;
     let core = retroarch::core(game.system.core);
     if dry {
@@ -96,6 +101,7 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
     }
     let config = retroarch::prepare(&state, &game, way, a.resume)?;
     let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
+    let _running = library::Running::begin(&game)?;
     play(&core, &config, &game.path, &screen.name)
 }
 
@@ -147,6 +153,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
+        c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" => window::run(std::env::args().skip(1)),
         _ => Err(USAGE.into()),
     };
     let Err(e) = done else { return ExitCode::SUCCESS };

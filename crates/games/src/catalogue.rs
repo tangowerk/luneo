@@ -1,6 +1,7 @@
 //! The systems and what their games need: core, mode of the TV set, place of the picture, options of the core.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Norm {
     Pal,
     Ntsc,
@@ -25,6 +26,10 @@ pub struct System {
     pub name: &'static str,
     /// File name of the libretro core without "_libretro.so".
     pub core: &'static str,
+    /// Its folder name in RetroArch's saves and states.
+    pub folder: &'static str,
+    /// Repository of libretro-thumbnails on GitHub.
+    pub covers: &'static str,
     /// File types, lower case.
     pub types: &'static [&'static str],
     /// Used when the file's name doesn't tell the norm.
@@ -54,6 +59,8 @@ pub const SYSTEMS: &[System] = &[
         id: "nes",
         name: "NES",
         core: "nestopia",
+        folder: "Nestopia",
+        covers: "Nintendo_-_Nintendo_Entertainment_System",
         types: &["nes", "unf", "unif", "fds"],
         prefers: Norm::Ntsc,
         pal: Some(Way { mode: "288p50-256", picture: [0, 24, 256, 240], audio_ms: 48, fixed: &[("nestopia_favored_system", "pal")] }),
@@ -71,6 +78,8 @@ pub const SYSTEMS: &[System] = &[
         id: "snes",
         name: "Super Nintendo",
         core: "snes9x",
+        folder: "Snes9x",
+        covers: "Nintendo_-_Super_Nintendo_Entertainment_System",
         types: &["sfc", "smc", "swc", "fig"],
         prefers: Norm::Ntsc,
         pal: Some(Way {
@@ -91,6 +100,8 @@ pub const SYSTEMS: &[System] = &[
         id: "c64",
         name: "Commodore 64",
         core: "vice_x64sc",
+        folder: "VICE x64sc",
+        covers: "Commodore_-_64",
         types: &["crt", "d64", "d71", "d81", "g64", "nib", "t64", "tap", "prg", "p00"],
         prefers: Norm::Pal,
         pal: Some(Way {
@@ -123,6 +134,8 @@ pub const SYSTEMS: &[System] = &[
         id: "megadrive",
         name: "Mega Drive",
         core: "genesis_plus_gx",
+        folder: "Genesis Plus GX",
+        covers: "Sega_-_Mega_Drive_-_Genesis",
         types: &["md", "gen", "smd", "bin"],
         prefers: Norm::Ntsc,
         pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL }),
@@ -133,6 +146,8 @@ pub const SYSTEMS: &[System] = &[
         id: "mastersystem",
         name: "Master System",
         core: "genesis_plus_gx",
+        folder: "Genesis Plus GX",
+        covers: "Sega_-_Master_System_-_Mark_III",
         types: &["sms"],
         prefers: Norm::Ntsc,
         pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL }),

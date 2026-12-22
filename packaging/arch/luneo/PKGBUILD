@@ -83,6 +83,7 @@ package() {
   # The luneo session (luneo-wm as the compositor, W5).
   install -Dm755 contrib/session/luneo-session "$pkgdir/usr/bin/luneo-session"
   install -Dm644 contrib/session/luneo.desktop "$pkgdir/usr/share/wayland-sessions/luneo.desktop"
+  install -Dm644 contrib/games/luneo-games.desktop "$pkgdir/usr/share/applications/luneo-games.desktop"
   install -Dm644 contrib/session/luneo-wm.service "$pkgdir/usr/lib/systemd/user/luneo-wm.service"
   install -Dm644 contrib/session/luneo-wm-shutdown.target "$pkgdir/usr/lib/systemd/user/luneo-wm-shutdown.target"
   # luneo's portal backend (luneod on luneo-wm, W7) for XDG_CURRENT_DESKTOP=luneo.
