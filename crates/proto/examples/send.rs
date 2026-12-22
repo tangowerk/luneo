@@ -1,12 +1,13 @@
 //! Sends a test picture to a receiver: a moving pattern, or a binary PPM file.
 //!
 //! cargo run --release --example send -- ADDRESS[:PORT] [--ppm FILE] [--size 720x480] [--fps 60] [--seconds 10]
-//!     [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
+//!     [--mode 720p60] [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
 //!
 //! --mbit spreads the packets of a frame at that rate; 0 sends them at once.
+//! --mode switches the display first and sets the size and the rate: 480p60, 576p50, 720p50 or 720p60.
 //! --lock draws and sends each frame when the receiver reports a vsync, and measures when it gets on the screen.
 
-use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, PORT, Packet, PixelFormat, Vsync, fragments};
+use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, PixelFormat, SetMode, Vsync, fragments};
 use std::net::UdpSocket;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,7 @@ fn main() -> Result<()> {
     let mut mbit = 0.0f64;
     let (mut format, mut raw) = (PixelFormat::Rgb888, false);
     let mut lock = false;
+    let mut mode = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -28,6 +30,12 @@ fn main() -> Result<()> {
                 let size = value()?;
                 let (w, h) = size.split_once('x').ok_or("--size needs WIDTHxHEIGHT")?;
                 (width, height) = (w.parse()?, h.parse()?);
+            }
+            "--mode" => {
+                let name = value()?;
+                let m = Mode::ALL.into_iter().find(|m| m.name() == name).ok_or("unknown mode")?;
+                (width, height, fps) = (m.width(), m.height(), m.timing().hz as f64);
+                mode = Some(m);
             }
             "--fps" => fps = value()?.parse()?,
             "--seconds" => seconds = value()?.parse()?,
@@ -57,6 +65,9 @@ fn main() -> Result<()> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.connect(address)?;
     let session = std::process::id();
+    if let Some(mode) = mode {
+        switch(&socket, session, mode)?;
+    }
     let period = Duration::from_secs_f64(1.0 / fps);
     let count = ((seconds * fps) as u32).max(1);
     let (mut bytes, mut late, mut packets) = (0u64, 0, 0u64);
@@ -131,6 +142,21 @@ fn main() -> Result<()> {
         clock.print();
     }
     Ok(())
+}
+
+fn switch(socket: &UdpSocket, session: u32, mode: Mode) -> Result<()> {
+    let mut packet = [0; MAX_PACKET];
+    let len = SetMode { session, mode }.write(&mut packet).map_err(|e| format!("{e:?}"))?;
+    let start = Instant::now();
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    while start.elapsed() < Duration::from_secs(5) {
+        socket.send(&packet[..len])?;
+        if receive(socket, session).is_some_and(|v| v.mode == mode) {
+            println!("{} after {} ms", mode.name(), start.elapsed().as_millis());
+            return Ok(());
+        }
+    }
+    Err(format!("the receiver did not switch to {}", mode.name()).into())
 }
 
 /// Follows the receiver's vsync reports.

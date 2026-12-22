@@ -86,7 +86,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
         }
         if let Some(vsync) = display.vsync() {
             let page = picture.page(vsync.page);
-            let ready = core::mem::replace(&mut shown_ready, page.ready_us) != page.ready_us;
+            let ready = core::mem::replace(&mut shown_ready, page.ready_us) != page.ready_us && page.ready_us > 0;
             let ready_us = if ready { vsync.time_us.saturating_sub(page.ready_us) as u32 } else { 0 };
             sender = sender.filter(|(_, _, heard)| time::micros() - heard < SENDER_TIMEOUT_US);
             if let Some((endpoint, session, _)) = sender {
@@ -102,6 +102,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                     period_ns: vsync.period_ns,
                     shown_frame: page.frame,
                     missing_lines: page.missing,
+                    mode: display.mode(),
                     ready_us,
                 };
                 let mut packet = [0; VSYNC_LEN];

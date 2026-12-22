@@ -73,8 +73,8 @@ def run(name, kernel, until, after=None, extra=(), network=True):
     return text
 
 
-def screenshot(qmp_path):
-    path = ROOT / "target/qemu.ppm"
+def screenshot(qmp_path, name="qemu"):
+    path = ROOT / f"target/{name}.ppm"
     path.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(TIMEOUT)
@@ -143,6 +143,19 @@ def pictures(qmp_path, wait, port):
     assert "timeouts 0" in out, "no vsync reports"
     time.sleep(1.2)
     screenshot(qmp_path)
+
+
+def switch_modes(qmp_path, wait, port):
+    """Every mode, the first one again at the end: the picture has the new size and arrives whole."""
+    assert wait("address 10.0.2.15/24"), "no address from DHCP"
+    for mode, width, height in (("576p50", 720, 576), ("720p50", 1280, 720), ("720p60", 1280, 720), ("480p60", 720, 480)):
+        sent = ROOT / f"target/sent-{mode}.ppm"
+        pixels = bytes(c for y in range(height) for x in range(width) for c in (x * 255 // width, y * 255 // height, x & 255))
+        sent.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
+        send(port, "--mode", mode, "--ppm", sent, "--seconds", "0.25")
+        time.sleep(0.3)
+        screenshot(qmp_path, "qemu-modes")
+        assert (ROOT / "target/qemu-modes.ppm").read_bytes() == sent.read_bytes(), f"received picture differs in {mode}"
 
 
 def reload_after_fault():
@@ -294,6 +307,12 @@ def test_pictures():
     assert "picture: " in log and "vsync from a timer" in log
 
 
+def test_modes():
+    log = run("modes", "normal", "ready", switch_modes)
+    assert "PANIC" not in log and "EXCEPTION" not in log
+    assert re.findall(r"^mode (\S+) after", log, re.M) == ["576p50", "720p50", "720p60", "480p60"]
+
+
 def test_fault():
     log = run("fault report", "fault", "far ")
     assert "EXCEPTION sync" in log and "far 0x100000000" in log
@@ -301,7 +320,7 @@ def test_fault():
 
 
 with concurrent.futures.ThreadPoolExecutor() as pool:
-    tests = [pool.submit(test) for test in (test_updates, installs, test_pictures, test_fault)]
+    tests = [pool.submit(test) for test in (test_updates, installs, test_pictures, test_modes, test_fault)]
 failed = [test.exception() for test in tests if test.exception()]
 del os.environ["LUNEO_BEAM_UPDATE_PUB"]
 subprocess.run([ROOT / "scripts/build.sh"], check=True, stdout=subprocess.DEVNULL)  # leave the normal kernel

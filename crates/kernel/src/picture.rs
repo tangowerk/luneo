@@ -2,8 +2,8 @@
 
 use crate::display::Display;
 use crate::fb::PAGES;
-use crate::{global::Global, time};
-use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Packet, PixelFormat, lz4};
+use crate::{global::Global, println, time};
+use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Mode, Packet, PixelFormat, lz4};
 
 /// Blocks in flight at the same time.
 const SLOTS: usize = 8;
@@ -35,8 +35,11 @@ struct Frame {
 pub struct Page {
     pub frame: u32,
     pub missing: u16,
+    /// 0: never.
     pub ready_us: u64,
 }
+
+const EMPTY: Page = Page { frame: 0, missing: 0, ready_us: 0 };
 
 const MAX_LINES: usize = 1088;
 
@@ -61,10 +64,9 @@ impl Picture {
     /// # Safety
     /// Once.
     pub unsafe fn new() -> Self {
-        let page = Page { frame: 0, missing: 0, ready_us: 0 };
         // SAFETY: the caller calls once.
         let (assembler, decoded) = unsafe { (ASSEMBLER.get(), DECODED.get()) };
-        Self { assembler, decoded, current: None, pages: [page; PAGES], stats: Stats::default() }
+        Self { assembler, decoded, current: None, pages: [EMPTY; PAGES], stats: Stats::default() }
     }
 
     /// Counts since the last call.
@@ -81,13 +83,37 @@ impl Picture {
         self.pages[page]
     }
 
+    fn set_mode(&mut self, mode: Mode, display: &mut Display) {
+        if mode == display.mode() {
+            return;
+        }
+        let start = time::micros();
+        let done = display.set_mode(mode);
+        println!("mode {}{} after {} ms", mode.name(), if done { "" } else { " failed" }, (time::micros() - start) / 1000);
+        if done {
+            self.current = None;
+            self.pages = [EMPTY; PAGES];
+        }
+    }
+
     /// Returns the sender's session if the packet was used. With `only`, other sessions are ignored.
     pub fn packet(&mut self, data: &[u8], only: Option<u32>, display: &mut Display) -> Option<u32> {
         self.stats.packets += 1;
         self.stats.bytes += data.len() as u64;
-        let Ok(Packet::Lines(fragment)) = Packet::parse(data) else {
-            self.stats.bad += 1;
-            return None;
+        let fragment = match Packet::parse(data) {
+            Ok(Packet::Lines(fragment)) => fragment,
+            Ok(Packet::SetMode(m)) if only.is_none_or(|s| s == m.session) => {
+                self.set_mode(m.mode, display);
+                return Some(m.session);
+            }
+            Ok(Packet::SetMode(_)) => {
+                self.stats.foreign += 1;
+                return None;
+            }
+            _ => {
+                self.stats.bad += 1;
+                return None;
+            }
         };
         if only.is_some_and(|s| s != fragment.info.session) {
             self.stats.foreign += 1;

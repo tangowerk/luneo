@@ -1,4 +1,5 @@
-//! The firmware's framebuffer, 32 bits per pixel, with several pages below each other.
+//! The firmware's framebuffer, 32 bits per pixel, with several pages in a grid: the firmware allows 2560 lines at most, too
+//! few for all pages of 720p below each other.
 
 use crate::mailbox::{self, Error, Message};
 use crate::mmu;
@@ -14,7 +15,9 @@ const BGR: u32 = 0;
 
 const SET_VIRTUAL_OFFSET: u32 = 0x0004_8009;
 /// On the screen, waiting for the vsync, replaced while waiting, being drawn.
-pub const PAGES: usize = 4;
+pub const PAGES: usize = COLUMNS * ROWS;
+const COLUMNS: usize = 2;
+const ROWS: usize = 2;
 
 pub struct Framebuffer {
     pub width: usize,
@@ -25,13 +28,13 @@ pub struct Framebuffer {
 }
 
 impl Framebuffer {
-    /// Allocates the framebuffer. Call once: a second call would invalidate the first one's memory.
+    /// Allocates the framebuffer. That frees the memory of the one before, which must not be used any more.
     pub fn new(width: u32, height: u32) -> Result<Self, Error> {
         // One message, so the firmware sets everything up together.
         let request = [
             0, 0,
             SET_PHYSICAL_SIZE, 8, 0, width, height,
-            SET_VIRTUAL_SIZE, 8, 0, width, height * PAGES as u32,
+            SET_VIRTUAL_SIZE, 8, 0, width * COLUMNS as u32, height * ROWS as u32,
             SET_DEPTH, 4, 0, 32,
             SET_PIXEL_ORDER, 4, 0, BGR,
             ALLOCATE, 8, 0, 4096, 0,
@@ -45,7 +48,7 @@ impl Framebuffer {
 
         let (got_width, got_height, depth) = (m.0[5], m.0[6], m.0[15]);
         let (address, size, pitch) = ((m.0[23] & 0x3FFF_FFFF) as usize, m.0[24] as usize, m.0[28] as usize);
-        let fits = pitch >= width as usize * 4 && pitch.is_multiple_of(4) && size >= pitch * height as usize * PAGES;
+        let fits = pitch >= width as usize * COLUMNS * 4 && pitch.is_multiple_of(4) && size >= pitch * height as usize * ROWS;
         if (got_width, got_height, depth) != (width, height, 32) || address == 0 || !fits {
             return Err(Error::NoAnswer);
         }
@@ -60,26 +63,38 @@ impl Framebuffer {
     }
 
     pub fn page_address(&self, page: usize) -> usize {
-        self.address() + page * self.height * self.pitch
+        self.address() + self.start(page, 0) * 4
+    }
+
+    /// Index of the first pixel of a line.
+    fn start(&self, page: usize, y: usize) -> usize {
+        (page / COLUMNS * self.height + y) * self.pitch / 4 + page % COLUMNS * self.width
     }
 
     pub fn line(&mut self, page: usize, y: usize) -> &mut [u32] {
-        let start = (page * self.height + y) * self.pitch / 4;
+        let start = self.start(page, y);
         &mut self.pixels[start..start + self.width]
     }
 
     /// Lines drawn by the CPU are in its cache first: this makes them visible to the display.
     pub fn show_lines(&mut self, page: usize, first: usize, count: usize) {
-        mmu::clean(self.page_address(page) + first * self.pitch, count * self.pitch);
+        for y in first..first + count {
+            mmu::clean(self.address() + self.start(page, y) * 4, self.width * 4);
+        }
     }
 
     pub fn copy_line(&mut self, from: usize, to: usize, y: usize) {
-        let start = |page| (page * self.height + y) * self.pitch / 4;
-        self.pixels.copy_within(start(from)..start(from) + self.width, start(to));
+        let (from, to) = (self.start(from, y), self.start(to, y));
+        self.pixels.copy_within(from..from + self.width, to);
+    }
+
+    /// Before the memory goes back to the firmware: nothing may be written to it from the cache later.
+    pub fn flush(&self) {
+        mmu::clean_invalidate(self.address(), self.pixels.len() * 4);
     }
 
     /// Lets the firmware show a page.
     pub fn pan(&mut self, page: usize) {
-        let _ = mailbox::property(SET_VIRTUAL_OFFSET, [0, (page * self.height) as u32]);
+        let _ = mailbox::property(SET_VIRTUAL_OFFSET, [(page % COLUMNS * self.width) as u32, (page / COLUMNS * self.height) as u32]);
     }
 }

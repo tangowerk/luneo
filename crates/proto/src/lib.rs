@@ -8,7 +8,9 @@
 
 mod assemble;
 pub mod lz4;
+mod mode;
 mod packet;
 
 pub use assemble::{Assembler, Block};
+pub use mode::{Mode, Timing};
 pub use packet::*;

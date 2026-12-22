@@ -1,6 +1,6 @@
 //! Page flips and the vertical sync.
 //!
-//! The firmware sets the mode up; then the pixel valve of the HDMI port tells the time, and the address of the picture
+//! The firmware sets the mode up, at the start from config.txt and later on request; then the pixel valve of the HDMI port tells the time, and the address of the picture
 //! is changed directly in the display list of the compositor (HVS). It reads the address when the front porch begins,
 //! right after the last visible line, so a page presented before that is on the screen in the next frame. QEMU has
 //! neither: there a timer stands in, and the firmware flips.
@@ -8,6 +8,7 @@
 use crate::fb::{Framebuffer, PAGES};
 use crate::{PERIPHERALS, mailbox, println, time};
 use core::ptr::{read_volatile, write_volatile};
+use luneo_beam_proto::Mode;
 
 const HVS: usize = PERIPHERALS + 0x40_0000;
 const LISTS: usize = HVS + 0x20;
@@ -18,17 +19,19 @@ const POINTER_WORD: usize = 5;
 /// RAM as the GPU sees it, past its caches.
 const BUS: u32 = 0xC000_0000;
 
+/// Registers of a pixel valve: back porch and sync, front porch and visible part; pixels in pairs.
+const HORIZONTAL: usize = 0x0C;
+const VERTICAL: usize = 0x14;
 const INTERRUPT_ENABLE: usize = 0x24;
 const INTERRUPT_STATUS: usize = 0x28;
 const FRONT_PORCH: u32 = 1 << 7;
 
 /// How far the prediction may be off.
 const SLACK_NS: u64 = 200_000;
-/// Frames to measure the period with. The display's clock and the CPU's timer come from the same crystal: once is enough.
-const MEASURED_FRAMES: u64 = 30;
 /// After power on the firmware takes a while to put the picture into the display list.
 const FIND_US: u64 = 3_000_000;
-const NOMINAL_PERIOD_NS: u64 = 16_666_667;
+/// How long the new timing may take to appear in the pixel valve.
+const SWITCH_US: u64 = 500_000;
 
 fn read(address: usize) -> u32 {
     // SAFETY: only called with registers of the pixel valves and the HVS.
@@ -58,6 +61,7 @@ struct Hardware {
 
 pub struct Display {
     pub fb: Framebuffer,
+    mode: Mode,
     hardware: Option<Hardware>,
     seq: u32,
     reported: u32,
@@ -70,7 +74,7 @@ pub struct Display {
 }
 
 impl Display {
-    pub fn new(fb: Framebuffer) -> Self {
+    pub fn new(fb: Framebuffer, mode: Mode) -> Self {
         let start = time::micros();
         let hardware = Hardware::find(&fb);
         println!(
@@ -78,21 +82,45 @@ impl Display {
             if hardware.is_some() { "the pixel valve" } else { "a timer" },
             (time::micros() - start) / 1000
         );
-        let (time_ns, period_ns) = match &hardware {
-            Some(h) => h.measure(),
-            None => (time::micros() * 1000, NOMINAL_PERIOD_NS),
-        };
         Self {
             fb,
+            mode,
             hardware,
             seq: 0,
             reported: 0,
-            time_ns,
-            period_ns,
+            // `find` waited for a vsync just now.
+            time_ns: time::micros() * 1000,
+            // Exact: the display's clock and the CPU's timer come from the same crystal.
+            period_ns: mode.timing().period_ns(),
             shown: 0,
             presented: 0,
             free_from: [0; PAGES],
         }
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Switches the mode, which takes about 0.2 s. All pages are new then, and the screen is black. False: the mode is
+    /// still the old one.
+    pub fn set_mode(&mut self, mode: Mode) -> bool {
+        self.fb.flush();
+        if !set_timing(mode) {
+            return false;
+        }
+        let mut fb = match Framebuffer::new(mode.width() as u32, mode.height() as u32) {
+            Ok(fb) => fb,
+            Err(e) => panic!("no framebuffer for {}: {e:?}", mode.name()),
+        };
+        for y in 0..fb.height {
+            fb.line(0, y).fill(0);
+        }
+        fb.show_lines(0, 0, fb.height);
+        // The count goes on, so that the sender sees no jump back.
+        let seq = self.seq.wrapping_add(1);
+        *self = Self { seq, reported: seq, free_from: [seq; PAGES], ..Self::new(fb, mode) };
+        true
     }
 
     /// Call often: returns the latest vsync if it is a new one.
@@ -157,13 +185,57 @@ impl Display {
     }
 }
 
+/// Firmware id and pixel valve of the active HDMI port; `None` in QEMU.
+fn port() -> Option<(u32, usize)> {
+    match mailbox::property(mailbox::DISPLAY_ID, [0]) {
+        Ok([2]) => Some((2, PERIPHERALS + 0x20_A000)),
+        Ok([7]) => Some((7, PERIPHERALS + 0x21_6000)),
+        _ => None,
+    }
+}
+
+/// Changes the signal; the framebuffer has to follow. False: it didn't change.
+pub fn set_timing(mode: Mode) -> bool {
+    let Some((id, valve)) = port() else { return true };
+    let t = mode.timing();
+    let [h, v] = [t.h, t.v].map(|t| t.map(u32::from));
+    let pair = |high: u32, low: u32, unit: u32| ((high / unit) << 16) | (low / unit);
+    let porches = |t: [u32; 4], unit| [pair(t[3] - t[2], t[2] - t[1], unit), pair(t[1] - t[0], t[0], unit)];
+    let ([h0, h1], [v0, v1]) = (porches(h, 2), porches(v, 1));
+    let want = [(HORIZONTAL, h0), (HORIZONTAL + 4, h1), (VERTICAL, v0), (VERTICAL + 4, v1)];
+    let done = || want.iter().all(|&(register, value)| read(valve + register) == value);
+    if done() {
+        return true;
+    }
+    const WIDE: u32 = 2 << 4;
+    // What displays expect in these modes, and what the firmware does on its own.
+    const LIMITED_RANGE: u32 = 1 << 8;
+    let sync = if t.positive_sync { 0b11 } else { 0 };
+    let request = [
+        id | (t.code as u32) << 16,
+        t.clock_khz,
+        h[0] | h[1] << 16,
+        h[2] | h[3] << 16,
+        v[0] << 16,
+        v[1] | v[2] << 16,
+        v[3],
+        t.hz as u32,
+        sync | WIDE | LIMITED_RANGE,
+    ];
+    // The firmware does it but never says so: only the pixel valve tells.
+    let _ = mailbox::property(mailbox::SET_TIMING, request);
+    let deadline = time::micros() + SWITCH_US;
+    while !done() {
+        if time::micros() > deadline {
+            return false;
+        }
+    }
+    true
+}
+
 impl Hardware {
     fn find(fb: &Framebuffer) -> Option<Self> {
-        let pixel_valve = match mailbox::property(mailbox::DISPLAY_ID, [0]) {
-            Ok([2]) => PERIPHERALS + 0x20_A000,
-            Ok([7]) => PERIPHERALS + 0x21_6000,
-            _ => return None,
-        };
+        let (_, pixel_valve) = port()?;
         let want = fb.page_address(0) as u32 | BUS;
         let deadline = time::micros() + FIND_US;
         while time::micros() < deadline {
@@ -176,15 +248,17 @@ impl Hardware {
     }
 
     fn look(pixel_valve: usize, want: u32) -> Option<Self> {
-        let pointer = (0..3).filter(|c| read(CHANNELS + c * 16) >> 31 == 1).find_map(|c| {
+        let find = || (0..3).filter(|c| read(CHANNELS + c * 16) >> 31 == 1).find_map(|c| {
             let list = read(LISTS + c * 4) as usize & 0xFFF;
             let pointer = LIST_MEMORY + (list + POINTER_WORD) * 4;
             (read(pointer) == want).then_some(pointer)
-        })?;
+        });
+        let pointer = find()?;
         // The status only shows enabled interrupts. None reach the CPU: they are masked there.
         write(pixel_valve + INTERRUPT_ENABLE, FRONT_PORCH);
         let found = Self { pixel_valve, pointer };
-        found.wait().then_some(found)
+        // Still there after a vsync: not the list of the mode before.
+        (found.wait() && find() == Some(pointer)).then_some(found)
     }
 
     /// Waits for the next vsync; false: none came.
@@ -197,17 +271,5 @@ impl Hardware {
             }
         }
         true
-    }
-
-    /// Time of the last vsync and the period, in ns.
-    fn measure(&self) -> (u64, u64) {
-        self.wait();
-        let start = time::micros();
-        for _ in 0..MEASURED_FRAMES {
-            self.wait();
-        }
-        let end = time::micros();
-        write(self.pixel_valve + INTERRUPT_STATUS, FRONT_PORCH);
-        (end * 1000, (end - start) * 1000 / MEASURED_FRAMES)
     }
 }

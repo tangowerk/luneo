@@ -8,6 +8,7 @@ pub const MAC_ADDRESS: u32 = 0x0001_0003;
 pub const ARM_MEMORY: u32 = 0x0001_0005;
 pub const DISPLAY_COUNT: u32 = 0x0004_0013;
 pub const DISPLAY_ID: u32 = 0x0004_0016;
+pub const SET_TIMING: u32 = 0x0004_8017;
 pub const CLOCK_RATE: u32 = 0x0003_0002;
 pub const MAX_CLOCK_RATE: u32 = 0x0003_0004;
 pub const SET_CLOCK_RATE: u32 = 0x0003_8002;

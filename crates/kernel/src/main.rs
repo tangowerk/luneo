@@ -22,15 +22,15 @@ mod uart;
 
 use core::arch::{asm, global_asm};
 use core::panic::PanicInfo;
+use luneo_beam_proto::Mode;
 
 global_asm!(include_str!("boot.s"));
 
 /// Peripherals as the ARM cores see them ("low peripheral" mode, the firmware's default).
 const PERIPHERALS: usize = 0xFE00_0000;
 
-/// 480p60, the first fixed HDMI mode.
-const WIDTH: u32 = 720;
-const HEIGHT: u32 = 480;
+/// What config.txt sets.
+const MODE: Mode = Mode::Hdmi480p60;
 
 #[unsafe(no_mangle)]
 extern "C" fn main(tree: usize) -> ! {
@@ -49,7 +49,11 @@ extern "C" fn main(tree: usize) -> ! {
     board();
     full_speed();
 
-    let mut fb = match fb::Framebuffer::new(WIDTH, HEIGHT) {
+    if start.origin == restart::Origin::Ram && !display::set_timing(MODE) {
+        // The kernel before may have left another mode. Not after power on: the firmware is still busy with the display.
+        println!("no {}", MODE.name());
+    }
+    let mut fb = match fb::Framebuffer::new(MODE.width() as u32, MODE.height() as u32) {
         Ok(fb) => fb,
         Err(e) => panic!("no framebuffer: {e:?}"),
     };
@@ -57,7 +61,7 @@ extern "C" fn main(tree: usize) -> ! {
     let before = time::micros();
     pattern::draw(&mut fb, 0);
     println!("pattern drawn in {} us", time::micros() - before);
-    let display = display::Display::new(fb);
+    let display = display::Display::new(fb, MODE);
     println!("ready");
 
     #[cfg(feature = "fault-test")]

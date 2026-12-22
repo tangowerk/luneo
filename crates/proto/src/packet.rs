@@ -1,5 +1,7 @@
 //! Packet layouts. Every packet starts with magic "LB", version, type and the session id.
 
+use crate::Mode;
+
 pub const MAGIC: [u8; 2] = *b"LB";
 pub const VERSION: u8 = 0;
 /// UDP port of the receiver; updates come to the same port over TCP.
@@ -9,6 +11,7 @@ pub const MAX_PACKET: usize = 1472;
 pub const HEADER: usize = 8;
 pub const LINES_HEADER: usize = HEADER + 20;
 pub const VSYNC_LEN: usize = HEADER + 28;
+pub const SET_MODE_LEN: usize = HEADER + 1;
 /// Largest block a receiver takes, both encoded and decoded.
 pub const MAX_BLOCK: usize = 64 * 1024;
 /// Payload of every fragment of a block except the last, which holds the rest.
@@ -16,6 +19,7 @@ pub const FRAGMENT: usize = MAX_PACKET - LINES_HEADER;
 
 const TYPE_LINES: u8 = 1;
 const TYPE_VSYNC: u8 = 2;
+const TYPE_SET_MODE: u8 = 3;
 
 const FLAG_ODD_FIELD: u8 = 1;
 const FLAG_LAST_BLOCK: u8 = 2;
@@ -97,14 +101,24 @@ pub struct Vsync {
     pub shown_frame: u32,
     /// Lines of that frame which had not arrived in time.
     pub missing_lines: u16,
+    pub mode: Mode,
     /// How long before this vsync that frame was ready, 0 if it was on the screen before already. The sender's reserve.
     pub ready_us: u32,
+}
+
+/// Sender to receiver: switch the display to this mode. Repeat it until the vsync reports name the mode; there are none
+/// while the receiver switches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetMode {
+    pub session: u32,
+    pub mode: Mode,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Packet<'a> {
     Lines(Lines<'a>),
     Vsync(Vsync),
+    SetMode(SetMode),
 }
 
 impl<'a> Packet<'a> {
@@ -132,8 +146,13 @@ impl<'a> Packet<'a> {
                     period_ns: u32_at(p, 20),
                     shown_frame: u32_at(p, 24),
                     missing_lines: u16_at(p, 28),
+                    mode: Mode::from_number(p[30]).ok_or(Error::Field)?,
                     ready_us: u32_at(p, 32),
                 }))
+            }
+            TYPE_SET_MODE => {
+                let mode = Mode::from_number(*p.get(HEADER).ok_or(Error::Size)?).ok_or(Error::Field)?;
+                Ok(Packet::SetMode(SetMode { session, mode }))
             }
             t => Err(Error::Type(t)),
         }
@@ -207,9 +226,18 @@ impl Vsync {
         put(out, 20, &self.period_ns.to_le_bytes());
         put(out, 24, &self.shown_frame.to_le_bytes());
         put(out, 28, &self.missing_lines.to_le_bytes());
-        put(out, 30, &[0, 0]);
+        put(out, 30, &[self.mode as u8, 0]);
         put(out, 32, &self.ready_us.to_le_bytes());
         Ok(VSYNC_LEN)
+    }
+}
+
+impl SetMode {
+    pub fn write(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let out = out.get_mut(..SET_MODE_LEN).ok_or(Error::Size)?;
+        header(out, TYPE_SET_MODE, self.session);
+        out[HEADER] = self.mode as u8;
+        Ok(SET_MODE_LEN)
     }
 }
 
