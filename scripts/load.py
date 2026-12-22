@@ -55,7 +55,7 @@ if not a.no_load:
     answer = read(b"LOAD OK", 3)
     if b"LOAD OK" not in answer:
         sys.exit(f"loading failed: {answer!r}")
-log = open(a.log, "wb") if a.log else None
+log = open(a.log, "wb", buffering=0) if a.log else None
 end = time.monotonic() + a.seconds
 while time.monotonic() < end:
     text = read(None, 0.2)

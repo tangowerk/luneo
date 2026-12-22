@@ -26,6 +26,8 @@ const FRONT_PORCH: u32 = 1 << 7;
 const SLACK_NS: u64 = 200_000;
 /// Frames to measure the period with. The display's clock and the CPU's timer come from the same crystal: once is enough.
 const MEASURED_FRAMES: u64 = 30;
+/// After power on the firmware takes a while to put the picture into the display list.
+const FIND_US: u64 = 3_000_000;
 const NOMINAL_PERIOD_NS: u64 = 16_666_667;
 
 fn read(address: usize) -> u32 {
@@ -69,8 +71,13 @@ pub struct Display {
 
 impl Display {
     pub fn new(fb: Framebuffer) -> Self {
+        let start = time::micros();
         let hardware = Hardware::find(&fb);
-        println!("vsync from {}", if hardware.is_some() { "the pixel valve" } else { "a timer" });
+        println!(
+            "vsync from {}, after {} ms",
+            if hardware.is_some() { "the pixel valve" } else { "a timer" },
+            (time::micros() - start) / 1000
+        );
         let (time_ns, period_ns) = match &hardware {
             Some(h) => h.measure(),
             None => (time::micros() * 1000, NOMINAL_PERIOD_NS),
@@ -158,6 +165,17 @@ impl Hardware {
             _ => return None,
         };
         let want = fb.page_address(0) as u32 | BUS;
+        let deadline = time::micros() + FIND_US;
+        while time::micros() < deadline {
+            if let Some(found) = Self::look(pixel_valve, want) {
+                return Some(found);
+            }
+            time::sleep(1000);
+        }
+        None
+    }
+
+    fn look(pixel_valve: usize, want: u32) -> Option<Self> {
         let pointer = (0..3).filter(|c| read(CHANNELS + c * 16) >> 31 == 1).find_map(|c| {
             let list = read(LISTS + c * 4) as usize & 0xFFF;
             let pointer = LIST_MEMORY + (list + POINTER_WORD) * 4;
