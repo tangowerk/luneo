@@ -83,6 +83,14 @@ pub struct Held {
     pub until: std::time::Instant,
 }
 
+/// wl-copy and wl-paste: only luneod has data control (clipctl.rs), so they open an invisible 1x1 window
+/// and take the keyboard for a moment to reach the clipboard. As an app of its own that window
+/// took the focused half of a dual view and left the other half alone (Claude Code copies its
+/// selection with wl-copy; KC 2026-12-22): it counts as a dialog of the focused window instead.
+fn clipboard_helper(app_id: &str) -> bool {
+    matches!(app_id, "io.github.bugaevc.wl-clipboard" | "wl-clipboard")
+}
+
 /// A window before a relayout: id, place, fullscreen, configured size.
 type Was = (u32, Option<Point<i32, Logical>>, bool, Option<(i32, i32)>);
 
@@ -1357,6 +1365,15 @@ impl Wm {
         }
     }
 
+    /// The window a clipboard helper's belongs to: the focused one, else the active view's front app.
+    fn helper_parent(&mut self) -> Option<u32> {
+        if self.focused.is_some() {
+            return self.focused;
+        }
+        let v = self.active_ws()?;
+        self.stage.view(v)?.front(&self.stage.apps)
+    }
+
     /// A new toplevel's first commit: a dialog (a window with a parent) floats over its parent;
     /// everything else is a new app, shown at once on the active monitor (B-199 Q17; a window
     /// rule's output first makes that monitor the active one), in place of the focused half.
@@ -1365,8 +1382,11 @@ impl Wm {
         let window = w.window.clone();
         let (min, max) = crate::xwm::min_max(&window);
         let fixed = min.w > 0 && min == max;
-        let parent = crate::xwm::parent_id(self, &window).filter(|p| self.win(*p).is_some_and(|w| w.placed));
         let (app_id, title) = crate::xwm::names(&window);
+        let helper = clipboard_helper(&app_id);
+        let parent = crate::xwm::parent_id(self, &window)
+            .or_else(|| if helper { self.helper_parent() } else { None })
+            .filter(|p| self.win(*p).is_some_and(|w| w.placed));
         // The size the window asked for (X: its own geometry).
         let own_size = || match window.x11_surface() {
             Some(x) => x.geometry().size,
@@ -1379,7 +1399,7 @@ impl Wm {
         }
         let dialog = parent.is_some();
         // Fixed-size windows and X dialogs without a parent float as apps of their own.
-        let floating = fx.floating.unwrap_or(dialog || fixed || crate::xwm::x_dialog(&window));
+        let floating = fx.floating.unwrap_or(dialog || helper || fixed || crate::xwm::x_dialog(&window));
         let shown = crate::rules::output_applies(&fx, !dialog)
             && crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default());
         if !shown && !dialog {
