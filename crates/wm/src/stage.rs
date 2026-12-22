@@ -307,7 +307,16 @@ impl Stage {
         if a.key == key {
             return;
         }
-        if !key.is_empty() && !self.places.iter().any(|k| k == key) {
+        let old = a.key.clone();
+        if !key.is_empty() && !old.is_empty() {
+            // A known app changes its identity (a terminal's project folder): it keeps its place in
+            // the list, the new identity right after the old one (os-tester 0.7.0 F6: a `cd` moved
+            // the terminal to the end, and Super+n aimed elsewhere).
+            self.places.retain(|k| k != key);
+            let at = self.places.iter().position(|k| *k == old).map_or(self.places.len(), |p| p + 1);
+            self.places.insert(at, key.to_string());
+            self.places_dirty = true;
+        } else if !key.is_empty() && !self.places.iter().any(|k| k == key) {
             // After every open app's remembered place: a new app takes the end of the list, the
             // others keep theirs (KC 2026-12-20, Take 10 #86).
             let at = self.apps.iter().filter(|a| a.win != win && !a.key.is_empty()).filter_map(|a| self.places.iter().position(|k| *k == a.key)).max().map_or(0, |p| p + 1);
@@ -1086,6 +1095,20 @@ mod tests {
         s.add(5, "", "A");
         s.set_key(5, "x");
         assert_eq!(s.places.last().map(String::as_str), Some("x"));
+    }
+
+    #[test]
+    fn a_changed_identity_keeps_the_place() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        s.add(1, "dir:/p1", "A");
+        s.add(2, "dir:/p2", "A");
+        s.add(3, "dir:/p3", "A");
+        // A `cd` in the first terminal: it stays first.
+        s.set_key(1, "dir:/other");
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![1, 2, 3]);
+        // Into a folder another place remembers: it still stays where it is.
+        s.set_key(3, "dir:/p1");
+        assert_eq!(s.apps.iter().map(|a| a.win).collect::<Vec<_>>(), vec![1, 2, 3]);
     }
 
     #[test]

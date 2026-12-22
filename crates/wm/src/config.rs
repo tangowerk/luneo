@@ -43,6 +43,8 @@ impl Config {
                 eprintln!("luneo-wm: config {}", c.path.display());
                 c.cur = cfg;
             }
+            // No luneo.toml yet (a first login): defaults, nothing to warn about (os-tester S4).
+            Err(_) if !c.path.exists() => eprintln!("luneo-wm: no {} yet: defaults", c.path.display()),
             Err(e) => c.error(e.0),
         }
         c
