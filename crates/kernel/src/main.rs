@@ -2,11 +2,15 @@
 #![no_std]
 #![no_main]
 
+mod eth;
 mod fb;
+mod global;
 mod led;
 mod mailbox;
 mod mmu;
+mod net;
 mod pattern;
+mod picture;
 mod time;
 mod uart;
 
@@ -32,15 +36,14 @@ extern "C" fn main() -> ! {
     println!("luneo-beam {} (Raspberry Pi 4, EL{})", env!("CARGO_PKG_VERSION"), current_el());
     board();
 
-    match fb::Framebuffer::new(WIDTH, HEIGHT) {
-        Ok(mut fb) => {
-            println!("framebuffer {}x{} pitch {} at {:#x}", fb.width, fb.height, fb.pitch, fb.address());
-            let start = time::micros();
-            pattern::draw(&mut fb);
-            println!("pattern drawn in {} us", time::micros() - start);
-        }
-        Err(e) => println!("no framebuffer: {e:?}"),
-    }
+    let mut fb = match fb::Framebuffer::new(WIDTH, HEIGHT) {
+        Ok(fb) => fb,
+        Err(e) => panic!("no framebuffer: {e:?}"),
+    };
+    println!("framebuffer {}x{} pitch {} at {:#x}", fb.width, fb.height, fb.pitch, fb.address());
+    let start = time::micros();
+    pattern::draw(&mut fb);
+    println!("pattern drawn in {} us", time::micros() - start);
     println!("ready");
 
     #[cfg(feature = "fault-test")]
@@ -49,26 +52,30 @@ extern "C" fn main() -> ! {
         core::ptr::read_volatile(0x1_0000_0000 as *const u32);
     }
 
-    let mut seconds = 0u64;
-    loop {
-        led::set(false);
-        time::sleep(500_000);
-        led::set(true);
-        time::sleep(500_000);
-        seconds += 1;
-        if seconds <= 3 || seconds.is_multiple_of(60) {
-            println!("up {seconds} s");
+    let Some(mac) = mac() else { panic!("no MAC address") };
+    // SAFETY: called once.
+    match unsafe { eth::Ethernet::new(mac) } {
+        Ok(eth) => {
+            uart::buffer();
+            // SAFETY: called once.
+            unsafe { net::run(eth, mac, &mut fb) }
         }
+        Err(e) => panic!("no Ethernet: {e:?}"),
     }
+}
+
+fn mac() -> Option<[u8; 6]> {
+    let [low, high] = mailbox::property(mailbox::MAC_ADDRESS, [0, 0]).ok()?;
+    let (a, b) = (low.to_le_bytes(), high.to_le_bytes());
+    Some([a[0], a[1], a[2], a[3], b[0], b[1]])
 }
 
 fn board() {
     if let Ok([revision]) = mailbox::property(mailbox::BOARD_REVISION, [0]) {
         println!("board revision {revision:x}");
     }
-    if let Ok([low, high]) = mailbox::property(mailbox::MAC_ADDRESS, [0, 0]) {
-        let (a, b) = (low.to_le_bytes(), high.to_le_bytes());
-        println!("mac {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", a[0], a[1], a[2], a[3], b[0], b[1]);
+    if let Some([a, b, c, d, e, f]) = mac() {
+        println!("mac {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
     }
     if let Ok([base, size]) = mailbox::property(mailbox::ARM_MEMORY, [0, 0]) {
         println!("arm memory {} MiB at {base:#x}", size >> 20);
@@ -98,6 +105,7 @@ fn halt() -> ! {
 
 #[unsafe(no_mangle)]
 extern "C" fn exception(kind: u64, esr: u64, elr: u64, far: u64) -> ! {
+    uart::flush();
     let name = ["sync", "irq", "fiq", "serror"][kind as usize & 3];
     println!("EXCEPTION {name} (vector {kind}) esr {esr:#x} elr {elr:#x} far {far:#x}");
     halt()
@@ -105,6 +113,7 @@ extern "C" fn exception(kind: u64, esr: u64, elr: u64, far: u64) -> ! {
 
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    uart::flush();
     println!("PANIC {info}");
     halt()
 }

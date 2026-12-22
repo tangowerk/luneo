@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Boots the kernel in QEMU's Raspberry Pi 4 and checks the UART log and the picture.
+"""Boots the kernel in QEMU's Raspberry Pi 4, checks the UART log and the test pattern, then sends pictures to it.
 
 The picture is kept in target/qemu.ppm. QEMU has no HDMI or DPI timing: this proves nothing about the signal.
 """
 import json
 import pathlib
+import random
 import socket
 import subprocess
 import sys
@@ -13,17 +14,26 @@ import threading
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-TIMEOUT = 15
+TIMEOUT = 6
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+PORT = free_port()
 
 
 def run(name, features, until, after=None):
-    """Builds, boots, waits until the log has `until`, calls after(qmp), returns the log."""
+    """Builds, boots, waits until the log has `until`, calls after(qmp, wait), returns the log."""
     subprocess.run([ROOT / "scripts/build.sh", *features], check=True, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory() as tmp:
         qmp_path = f"{tmp}/qmp"
         qemu = subprocess.Popen(
             ["qemu-system-aarch64", "-M", "raspi4b", "-kernel", ROOT / "target/kernel8.img", "-display", "none",
-             "-serial", "stdio", "-qmp", f"unix:{qmp_path},server=on,wait=off"],
+             "-serial", "stdio", "-nic", f"user,hostfwd=udp:127.0.0.1:{PORT}-:24198", "-qmp", f"unix:{qmp_path},server=on,wait=off"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         log = bytearray()
 
@@ -34,17 +44,20 @@ def run(name, features, until, after=None):
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         try:
-            end = time.monotonic() + TIMEOUT
-            while until.encode() not in log and qemu.poll() is None and time.monotonic() < end:
-                time.sleep(0.02)
-            if until.encode() in log and after:
-                after(qmp_path)
+            def wait(text):
+                end = time.monotonic() + TIMEOUT
+                while text.encode() not in log and qemu.poll() is None and time.monotonic() < end:
+                    time.sleep(0.02)
+                return text.encode() in log
+
+            if wait(until) and after:
+                after(qmp_path, wait)
         finally:
             qemu.kill()
             qemu.wait()
             reader.join()
-    text = log.decode(errors="replace").replace("\r", "")
-    print(f"--- {name}\n{text.strip()}")
+            text = log.decode(errors="replace").replace("\r", "")
+            print(f"--- {name}\n{text.strip()}")
     if until not in text:
         sys.exit(f"FAILED {name}: no {until!r} within {TIMEOUT} s")
     return text
@@ -67,7 +80,7 @@ def screenshot(qmp_path):
                     sys.exit(f"FAILED {command['execute']}: {answer['error']}")
 
 
-def check_picture():
+def check_pattern():
     magic, size, depth, data = (ROOT / "target/qemu.ppm").read_bytes().split(b"\n", 3)
     assert (magic, size, depth) == (b"P6", b"720 480", b"255"), (magic, size, depth)
     white, black = (255, 255, 255), (0, 0, 0)
@@ -82,9 +95,44 @@ def check_picture():
         assert got == want, f"pixel {x},{y} is {got}, not {want}"
 
 
-log = run("boot", [], "up 1 s", screenshot)
+def send(*args):
+    # Paced: QEMU's user network drops the bursts of whole frames.
+    subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{PORT}", "--fps", "8", "--seconds", "1", "--mbit", "100", *args],
+                   check=True)
+
+
+def pictures(qmp_path, wait):
+    screenshot(qmp_path)
+    check_pattern()
+    assert wait("address 10.0.2.15/24"), "no address from DHCP"
+    # Noise can't be compressed, the gradient can: both encodings get used.
+    noise = random.Random(1).randbytes(720 * 200 * 3)
+    data = noise + bytes(c for y in range(280) for x in range(720) for c in (x * 255 // 719, y * 255 // 279, 128))
+    sent = ROOT / "target/sent.ppm"
+    sent.write_bytes(b"P6\n720 480\n255\n" + data)
+    send("--ppm", sent)
+    time.sleep(0.3)
+    screenshot(qmp_path)
+    assert (ROOT / "target/qemu.ppm").read_bytes() == sent.read_bytes(), "received picture differs"
+    send("--ppm", sent, "--rgb565", "--raw")
+    time.sleep(0.3)
+    screenshot(qmp_path)
+    got = (ROOT / "target/qemu.ppm").read_bytes()[15:]
+    assert all(abs(a - b) < 8 for a, b in zip(got, data, strict=True)), "received RGB565 picture differs"
+    # Packets that make no sense must not hurt.
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for i in range(200):
+            junk = random.Random(i).randbytes(i * 7)
+            s.sendto(junk if i % 2 else b"LB\0\1" + junk, ("127.0.0.1", PORT))
+    send()
+    time.sleep(1.2)
+    screenshot(qmp_path)
+
+
+subprocess.run(["cargo", "build", "--quiet", "--release", "--example", "send"], cwd=ROOT, check=True)
+log = run("boot", [], "up 1 s", pictures)
 assert "EL1" in log and "EXCEPTION" not in log and "PANIC" not in log
-check_picture()
+assert "picture: " in log
 log = run("fault report", ["--features", "fault-test"], "far ")
 assert "EXCEPTION sync" in log and "far 0x100000000" in log
 subprocess.run([ROOT / "scripts/build.sh"], check=True, stdout=subprocess.DEVNULL)  # leave the normal kernel

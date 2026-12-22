@@ -2,11 +2,15 @@
 
 pub const MAGIC: [u8; 2] = *b"LB";
 pub const VERSION: u8 = 0;
+/// UDP port of the receiver.
+pub const PORT: u16 = 24198;
 /// Largest UDP payload on a 1500 byte MTU (IPv4).
 pub const MAX_PACKET: usize = 1472;
 pub const HEADER: usize = 8;
 pub const LINES_HEADER: usize = HEADER + 20;
 pub const VSYNC_LEN: usize = HEADER + 24;
+/// Largest block a receiver takes, both encoded and decoded.
+pub const MAX_BLOCK: usize = 64 * 1024;
 /// Payload of every fragment of a block except the last, which holds the rest.
 pub const FRAGMENT: usize = MAX_PACKET - LINES_HEADER;
 
