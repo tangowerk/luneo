@@ -317,7 +317,6 @@ fn feed_page(a: &mut Podcasts, cx: &Cx<Podcasts>, c: &mut Canvas, t: &Theme, k: 
 }
 
 fn find_page(a: &mut Podcasts, cx: &Cx<Podcasts>, c: &mut Canvas, t: &Theme, k: &mut Col) {
-    let q = a.find.text().trim().to_lowercase();
     let nf = ui(t, 15.0, false);
     let sf = ui(t, 13.0, false);
     if let Some(u) = model::address(a.find.text()) {
@@ -335,7 +334,7 @@ fn find_page(a: &mut Podcasts, cx: &Cx<Podcasts>, c: &mut Canvas, t: &Theme, k: 
         k.y += ROW;
         return;
     }
-    let mine: Vec<usize> = (0..a.lists.feeds.len()).filter(|i| a.lists.feeds[*i].title.to_lowercase().contains(&q)).take(8).collect();
+    let mine: Vec<usize> = (0..a.lists.feeds.len()).filter(|i| model::has(&a.lists.feeds[*i].title, a.find.text())).take(8).collect();
     if !mine.is_empty() {
         label(c, t, k, "Your podcasts");
         for i in mine {

@@ -223,8 +223,8 @@ impl Store {
 
     /// Episodes of subscribed podcasts by title.
     pub fn find(&self, q: &str) -> Res<Vec<Value>> {
-        let like = format!("%{}%", q.replace(['%', '_'], " "));
-        self.list("WHERE f.sub = 1 AND e.title LIKE ?1 ORDER BY e.ts DESC LIMIT 30", [like])
+        let like = format!("%{}%", q.replace(['%', '_'], " ").replace(['\'', '’'], ""));
+        self.list("WHERE f.sub = 1 AND REPLACE(REPLACE(e.title, '''', ''), '’', '') LIKE ?1 ORDER BY e.ts DESC LIMIT 30", [like])
     }
 
     pub fn ep(&self, id: i64) -> Res<Ep> {

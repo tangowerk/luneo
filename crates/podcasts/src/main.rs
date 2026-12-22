@@ -97,6 +97,8 @@ pub struct Podcasts {
     search: u64,
     pub searching: bool,
     pub busy: Option<String>,
+    /// Enter came before the results of what was typed: the first of them opens.
+    enter: bool,
     pub scroll: f32,
     pub max: f32,
     pub side_scroll: f32,
@@ -131,7 +133,7 @@ impl Podcasts {
         Podcasts {
             pod: link::Pod::default(), lists: Lists::default(), ready: false, page, trail: Vec::new(), feed: Feed::default(), episodes: Vec::new(), more: false,
             details: None, transcript: None, reading: false, playing: Playing::default(), now: None, find: Input::new(1), finding: false, found: Vec::new(),
-            found_eps: Vec::new(), search: 0, searching: false, busy: None, scroll: 0.0, max: 0.0, side_scroll: 0.0, side_max: 0.0, rows: Vec::new(), sel: None,
+            found_eps: Vec::new(), search: 0, searching: false, busy: None, enter: false, scroll: 0.0, max: 0.0, side_scroll: 0.0, side_max: 0.0, rows: Vec::new(), sel: None,
             follow: false, hits: Hits::default(), hover: None, at: (-1.0, -1.0), press: None, dragging: None, note: None, note_at: Instant::now(), shown_note: None,
             help: false, want_now: false,
         }
@@ -304,6 +306,9 @@ impl Podcasts {
         self.search += 1;
         self.sel = None;
         self.scroll = 0.0;
+        self.enter = false;
+        // One that is still opening for the text before doesn't come up any more.
+        self.busy = None;
         let q = self.find.text().trim().to_string();
         if q.is_empty() {
             self.found.clear();
@@ -332,22 +337,47 @@ impl Podcasts {
             }
         });
         self.searching = true;
+        // What the list still shows belongs to the text before.
+        self.found_eps.clear();
         cx.after(Duration::from_millis(350), move |a: &mut Podcasts, cx| {
             if a.search != n {
                 return;
             }
-            a.pod.ask(json!({ "cmd": "search", "q": q }), move |a, _, v| {
+            a.pod.ask(json!({ "cmd": "search", "q": q }), move |a, cx, v| {
                 if a.search != n {
                     return;
                 }
                 a.searching = false;
+                a.sel = None;
                 a.found = serde_json::from_value(v["results"].clone()).unwrap_or_default();
                 if v["ok"] != true {
                     a.note = Some(format!("No search in the directory: {}", v["error"].as_str().unwrap_or("no answer")));
                 }
+                if std::mem::take(&mut a.enter) {
+                    a.first_hit(cx);
+                }
             });
             cx.redraw();
         });
+    }
+
+    /// Enter in the search without a picked row: the best match of what is typed now, once it is there.
+    fn first_hit(&mut self, cx: &mut Cx<Self>) {
+        let h = if model::address(self.find.text()).is_some() {
+            Hit::Address
+        } else if let Some(i) = self.lists.feeds.iter().position(|f| model::has(&f.title, self.find.text())) {
+            Hit::Go(Page::Feed(self.lists.feeds[i].id))
+        } else if self.searching {
+            self.enter = true;
+            return;
+        } else if !self.found.is_empty() {
+            Hit::Found(0)
+        } else if let Some(e) = self.found_eps.first() {
+            Hit::Play(e.id)
+        } else {
+            return;
+        };
+        self.click(cx, h);
     }
 
     fn clear_find(&mut self) {
@@ -679,7 +709,14 @@ impl luneo_kit::App for Podcasts {
                 return;
             }
             Keysym::Return | Keysym::KP_Enter => {
-                let h = self.sel.or((self.page == Page::Find).then_some(0)).and_then(|i| self.rows.get(i)).map(|r| r.0.clone());
+                if self.sel.is_none() && self.page == Page::Find {
+                    return self.first_hit(cx);
+                }
+                if self.sel.is_none() && self.finding && !self.find.text().trim().is_empty() {
+                    // Back to the results of the text that still stands there.
+                    return self.typed(cx);
+                }
+                let h = self.sel.and_then(|i| self.rows.get(i)).map(|r| r.0.clone());
                 match h {
                     // Enter plays; a page opens by the right arrow.
                     Some(Hit::Go(Page::Episode(id))) => self.click(cx, Hit::Play(id)),

@@ -162,6 +162,16 @@ pub fn address(q: &str) -> Option<String> {
     (q.contains('/') && host.contains('.') && !host.starts_with('.') && !host.ends_with('.')).then(|| format!("https://{q}"))
 }
 
+/// Letters as one types them: small, without apostrophes ("c't" is found by "ct").
+fn plain(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '\'' | '’' | '‘' | '`')).flat_map(char::to_lowercase).collect()
+}
+
+/// Whether `title` contains what was typed.
+pub fn has(title: &str, typed: &str) -> bool {
+    plain(title).contains(plain(typed).trim())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +187,12 @@ mod tests {
         let n = now();
         assert_eq!(day(n, n), "today");
         assert!(day(n - 400 * 86400, n).split(' ').count() == 3);
+    }
+
+    #[test]
+    fn typed_names_match_without_apostrophes() {
+        assert!(has("c't 4004 – der c't-3003-Podcast", "ct 4004 "));
+        assert!(has("C’est la vie", "c'est"));
+        assert!(!has("C&Whit Podcast", "ct 4004"));
     }
 }

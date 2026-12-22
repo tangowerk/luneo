@@ -1421,7 +1421,7 @@ fn podcast_entries() -> Vec<Entry> {
             n => format!("Podcast · {n} new episodes"),
         };
         Entry::new(Kind::Podcast, format!("podcast:{}", f.id), f.title.clone(), detail, call("podcasts.open", json!({ "feed": f.id })))
-            .hay(format!("{} podcast", f.title))
+            .hay(format!("{} {} podcast", f.title, f.title.replace(['\'', '’'], "")))
     }));
     v
 }
