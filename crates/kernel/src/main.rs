@@ -11,6 +11,7 @@ mod load;
 mod mailbox;
 mod mmu;
 mod net;
+mod ota;
 mod pattern;
 mod picture;
 mod time;

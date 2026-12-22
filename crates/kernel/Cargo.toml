@@ -10,8 +10,9 @@ publish = false
 
 [dependencies]
 luneo-beam-proto = { path = "../proto" }
+luneo-beam-update = { path = "../update" }
 smoltcp = { version = "0.14", default-features = false, features = [
-    "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-dhcpv4", "auto-icmp-echo-reply",
+    "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-dhcpv4", "auto-icmp-echo-reply",
 ] }
 
 [features]

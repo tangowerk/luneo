@@ -2,12 +2,15 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{display::Display, eth::Ethernet, led, load::Loader, picture::Picture, println, time, uart};
+use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, time, uart};
 use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
-use smoltcp::socket::{dhcpv4, udp};
+use smoltcp::socket::{dhcpv4, tcp, udp};
 use smoltcp::time::{Duration, Instant};
 use smoltcp::wire::{DhcpOption, EthernetAddress, IpCidr};
+
+static TCP_RX: Global<[u8; 65535]> = Global::new([0; 65535]);
+static TCP_TX: Global<[u8; 256]> = Global::new([0; 256]);
 
 const HOST_NAME: DhcpOption = DhcpOption { kind: 12, data: b"luneo-beam" };
 const LINK_CHECK_US: u64 = 250_000;
@@ -40,10 +43,15 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
     let mut retry = dhcp.get_retry_config();
     retry.discover_timeout = Duration::from_secs(2);
     dhcp.set_retry_config(retry);
-    let mut storage = [SocketStorage::EMPTY; 2];
+    // SAFETY: the caller calls once.
+    let (tcp_rx, tcp_tx) = unsafe { (TCP_RX.get(), TCP_TX.get()) };
+    let tcp = tcp::Socket::new(tcp::SocketBuffer::new(&mut tcp_rx[..]), tcp::SocketBuffer::new(&mut tcp_tx[..]));
+    let mut storage = [SocketStorage::EMPTY; 3];
     let mut sockets = SocketSet::new(&mut storage[..]);
     let socket = sockets.add(socket);
     let dhcp = sockets.add(dhcp);
+    let tcp = sockets.add(tcp);
+    let mut ota = Ota::new();
 
     let mut loader = Loader::new();
     let start = time::micros();
@@ -103,6 +111,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
             }
             period_ns = vsync.period_ns;
         }
+        ota.poll(sockets.get_mut::<tcp::Socket>(tcp), PORT);
         interface.poll_maintenance(now());
         interface.poll_egress(now(), &mut eth, &mut sockets);
 

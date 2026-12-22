@@ -4,6 +4,7 @@
 The picture is kept in target/qemu.ppm. QEMU has no HDMI or DPI timing: this proves nothing about the signal.
 """
 import json
+import os
 import pathlib
 import random
 import re
@@ -35,7 +36,7 @@ def run(name, features, until, after=None):
         qmp_path = f"{tmp}/qmp"
         qemu = subprocess.Popen(
             ["qemu-system-aarch64", "-M", "raspi4b", "-kernel", ROOT / "target/kernel8.img", "-display", "none",
-             "-serial", "stdio", "-nic", f"user,hostfwd=udp:127.0.0.1:{PORT}-:24198", "-qmp", f"unix:{qmp_path},server=on,wait=off"],
+             "-serial", "stdio", "-nic", f"user,hostfwd=udp:127.0.0.1:{PORT}-:24198,hostfwd=tcp:127.0.0.1:{PORT}-:24198", "-qmp", f"unix:{qmp_path},server=on,wait=off"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         log = bytearray()
 
@@ -154,7 +155,40 @@ def reload_after_fault():
     assert "address 10.0.2.15/24" in log and "EXCEPTION" not in log, "reload failed"
 
 
-subprocess.run(["cargo", "build", "--quiet", "--release", "--example", "send"], cwd=ROOT, check=True)
+def update(action, key, kernel=ROOT / "target/kernel8.img"):
+    r = subprocess.run([ROOT / "target/release/beam-update", action, "--key", key, "--kernel", kernel, f"127.0.0.1:{PORT}"],
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+    print("update:", r.stdout.strip())
+    return r.stdout
+
+
+def updates(_, wait):
+    assert wait("address 10.0.2.15/24"), "no address from DHCP"
+    assert "wrong signature" in update("run", ROOT / "target/other.key")
+    with socket.create_connection(("127.0.0.1", PORT)) as s:
+        s.sendall(b"\xff" * 5000)
+        assert b"too large" in s.recv(100)
+    with socket.create_connection(("127.0.0.1", PORT)) as s:
+        s.sendall(b"\x00\x10\x00\x00" + b"x" * 100)  # cut off
+    time.sleep(0.2)
+    assert update("run", ROOT / "target/test.key").startswith("OK")
+    assert wait("starting the update"), "update not started"
+    time.sleep(1.5)
+
+
+def test_key(name):
+    for file in (f"{name}.key", f"{name}.pub"):
+        (ROOT / "target" / file).unlink(missing_ok=True)
+    subprocess.run([ROOT / "target/release/beam-update", "keygen", ROOT / f"target/{name}.key", ROOT / f"target/{name}.pub"],
+                   check=True)
+
+
+subprocess.run(["cargo", "build", "--quiet", "--release", "--bins", "--example", "send"], cwd=ROOT, check=True)
+test_key("other")
+test_key("test")
+os.environ["LUNEO_BEAM_UPDATE_PUB"] = str(ROOT / "target/test.pub")
+log = run("update", [], "ready", updates)
+assert log.count("address 10.0.2.15/24") == 2 and "PANIC" not in log and "EXCEPTION" not in log, "no restart"
 log = run("boot", [], "up 1 s", pictures)
 assert "EL1" in log and "EXCEPTION" not in log and "PANIC" not in log
 assert "picture: " in log and "vsync from a timer" in log
@@ -162,5 +196,6 @@ shutil.copy(ROOT / "target/kernel8.img", ROOT / "target/reload.img")
 log = run("fault report", ["--features", "fault-test"], "far ")
 assert "EXCEPTION sync" in log and "far 0x100000000" in log
 reload_after_fault()
+del os.environ["LUNEO_BEAM_UPDATE_PUB"]
 subprocess.run([ROOT / "scripts/build.sh"], check=True, stdout=subprocess.DEVNULL)  # leave the normal kernel
 print("OK")

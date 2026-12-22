@@ -9,7 +9,7 @@ use core::ptr::addr_of;
 
 const MAGIC: &[u8; 8] = b"LB-LOAD\n";
 /// RAM that nothing else uses: far from this program, below the firmware's device tree and the GPU's memory.
-const STAGING: usize = 0x1000_0000;
+pub const STAGING: usize = 0x1000_0000;
 const MAX: usize = 16 << 20;
 const SILENCE_US: u64 = 500_000;
 
@@ -50,6 +50,13 @@ global_asm!(
     "relocate_end:",
 );
 
+/// The first `len` bytes of the free RAM for new kernels. What it holds is only valid until the next load.
+pub fn staging(len: usize) -> &'static mut [u8] {
+    assert!(len <= MAX);
+    // SAFETY: free RAM, see STAGING. The callers never hold two of these slices at a time.
+    unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, len) }
+}
+
 pub struct Loader {
     matched: usize,
 }
@@ -67,8 +74,12 @@ impl Loader {
                 self.matched = 0;
                 uart::flush();
                 println!("LOAD?");
-                match receive() {
-                    Some(len) => start(len),
+                let received = receive();
+                if received.is_some() {
+                    println!("LOAD OK");
+                }
+                match received {
+                    Some(len) => start(STAGING, len),
                     None => println!("LOAD FAILED"),
                 }
             }
@@ -97,10 +108,8 @@ fn receive() -> Option<usize> {
     if len == 0 || len > MAX {
         return None;
     }
-    // SAFETY: free RAM, see STAGING.
-    let staging = unsafe { core::slice::from_raw_parts_mut(STAGING as *mut u8, len) };
     let mut crc = !0u32;
-    for to in staging {
+    for to in staging(len) {
         let b = byte()?;
         *to = b;
         crc ^= b as u32;
@@ -111,11 +120,13 @@ fn receive() -> Option<usize> {
     (!crc == want).then_some(len)
 }
 
-fn start(len: usize) -> ! {
-    println!("LOAD OK");
+/// Starts the kernel at `address`, a multiple of 16 in the staging memory.
+pub fn start(address: usize, len: usize) -> ! {
+    assert!(address.is_multiple_of(16));
+    uart::flush();
     uart::drain();
     eth::stop();
-    let end = (STAGING + len).next_multiple_of(16);
+    let end = (address + len).next_multiple_of(16);
     let code = end.next_multiple_of(64);
     // SAFETY: the copy of the code lies behind the new kernel in free RAM; from the jump on nothing here is used.
     unsafe {
@@ -129,7 +140,7 @@ fn start(len: usize) -> ! {
             "isb",
             "br {code}",
             code = in(reg) code,
-            in("x0") STAGING,
+            in("x0") address,
             in("x1") end,
             in("x2") addr_of!(__image_start),
             in("x3") addr_of!(__image_end),

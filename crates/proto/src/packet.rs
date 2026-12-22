@@ -2,7 +2,7 @@
 
 pub const MAGIC: [u8; 2] = *b"LB";
 pub const VERSION: u8 = 0;
-/// UDP port of the receiver.
+/// UDP port of the receiver; updates come to the same port over TCP.
 pub const PORT: u16 = 24198;
 /// Largest UDP payload on a 1500 byte MTU (IPv4).
 pub const MAX_PACKET: usize = 1472;
