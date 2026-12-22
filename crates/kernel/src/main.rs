@@ -21,6 +21,7 @@ mod picture;
 mod restart;
 mod scart;
 mod sd;
+mod status;
 mod time;
 mod uart;
 

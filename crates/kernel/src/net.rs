@@ -2,7 +2,7 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{audio::Audio, display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::{self, Start}, time, uart};
+use crate::{audio::Audio, display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::{self, Start}, status::{self, Status}, time, uart};
 use luneo_beam_proto::{MAX_PACKET, PORT, Packet, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp, udp};
@@ -12,7 +12,7 @@ use smoltcp::wire::{DhcpOption, EthernetAddress, IpAddress, IpCidr};
 static TCP_RX: Global<[u8; 65535]> = Global::new([0; 65535]);
 static TCP_TX: Global<[u8; 4096]> = Global::new([0; 4096]);
 
-const HOST_NAME: DhcpOption = DhcpOption { kind: 12, data: b"luneo-beam" };
+const HOST_NAME: DhcpOption = DhcpOption { kind: 12, data: status::NAME.as_bytes() };
 const LINK_CHECK_US: u64 = 250_000;
 /// A sender that is silent for this long gets no more vsync reports.
 const SENDER_TIMEOUT_US: u64 = 1_000_000;
@@ -58,6 +58,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
     let mut next_link_check = 0;
     let mut sender = None;
     let (mut shown_ready, mut least_ready, mut repeated, mut period_ns) = (0, u32::MAX, 0, 0);
+    let mut status = Status::new();
     let mut seconds = 0;
     let mut discarded = eth.discarded();
     let mut dropped = 0;
@@ -90,6 +91,8 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                             // Sound may come from another port, but the reports go to the picture's.
                             let endpoint = sender.filter(|_| sound).map_or(from.endpoint, |(endpoint, ..)| endpoint);
                             sender = Some((endpoint, session, time::micros()));
+                            let IpAddress::Ipv4(ip) = from.endpoint.addr;
+                            status.sender(ip);
                         }
                     }
                 }
@@ -125,6 +128,9 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                 }
             }
             period_ns = vsync.period_ns;
+            if sender.is_none() {
+                status.poll(&mut display, &mut picture, eth.link().map(|l| l.mbit), interface.ipv4_addr());
+            }
         }
         ota.poll(sockets.get_mut::<tcp::Socket>(tcp), PORT);
         ota.trial(interface.ipv4_addr().is_some());

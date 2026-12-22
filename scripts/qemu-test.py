@@ -101,8 +101,53 @@ def shows(qmp_path, name, sent):
     return False
 
 
-def check_pattern():
-    magic, size, depth, data = (ROOT / "target/qemu.ppm").read_bytes().split(b"\n", 3)
+FONT = (ROOT / "crates/kernel/src/font8x8.bin").read_bytes()
+
+
+def status_text(name):
+    """Reads the status screen with its own font; it wanders, so its place is searched."""
+    _, size, _, data = (ROOT / f"target/{name}.ppm").read_bytes().split(b"\n", 3)
+    width, height = map(int, size.split())
+    sx, sy = max(width // 320, 1), max(height // 240, 1)
+    glyphs = {FONT[i * 8:i * 8 + 8]: chr(32 + i) for i in range(95)}
+    lit = [[data[(y * width + x) * 3 + 1] > 0 for x in range(0, width)] for y in range(height)]
+    first = next((y for y in range(height) if any(lit[y])), None)
+    if first is None:
+        return ""
+    # The title begins with an l, whose first column is empty.
+    left = min(x for y in range(first, first + 7 * sy) for x in range(width) if lit[y][x])
+
+    def read(x0, y0):
+        rows = []
+        for row in range(13):
+            text = ""
+            for column in range(26):
+                bits = bytes(sum(1 << i for i in range(8) if y0 + (row * 11 + y) * sy < height
+                                 and x0 + (column * 8 + i) * sx < width and lit[y0 + (row * 11 + y) * sy][x0 + (column * 8 + i) * sx])
+                             for y in range(8))
+                text += glyphs.get(bits, "?")
+            rows.append(text.rstrip())
+        return "\n".join(rows)
+
+    return next((t for shift in range(8) if left >= shift * sx and (t := read(left - shift * sx, first)).startswith("luneo-beam")), "")
+
+
+def shows_status(qmp_path, name, *words):
+    """Waits until the status screen has all these words."""
+    end = time.monotonic() + 12
+    text = ""
+    while time.monotonic() < end:
+        time.sleep(0.2)
+        screenshot(qmp_path, name)
+        text = status_text(name)
+        if text and all(w in text for w in words):
+            print(f"--- status screen\n{text}")
+            return
+    raise AssertionError(f"status screen without {words}:\n{text}")
+
+
+def check_pattern(name):
+    magic, size, depth, data = (ROOT / f"target/{name}.ppm").read_bytes().split(b"\n", 3)
     assert (magic, size, depth) == (b"P6", b"720 480", b"255"), (magic, size, depth)
     white, black = (255, 255, 255), (0, 0, 0)
     expected = {(0, 0): white, (719, 479): white, (0, 200): white, (719, 200): white,
@@ -124,9 +169,9 @@ def send(port, *args):
 
 
 def pictures(qmp_path, wait, port):
-    screenshot(qmp_path)
-    check_pattern()
     assert wait("address 10.0.2.15/24"), "no address from DHCP"
+    shows_status(qmp_path, "qemu", "Ready, waiting for luneo", "Address  10.0.2.15", "Port     24198", "Link     1000 Mbit/s", "Mode     480p60",
+                 "Last     nobody yet", "Running  0d 00:00:")
     # Noise can't be compressed, the gradient can: both encodings get used.
     noise = random.Random(1).randbytes(720 * 200 * 3)
     data = noise + bytes(c for y in range(280) for x in range(720) for c in (x * 255 // 719, y * 255 // 279, 128))
@@ -179,6 +224,9 @@ def switch_modes(qmp_path, wait, port):
         want.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
         send(port, "--mode", mode, "--ppm", sent, "--seconds", "0.25")
         assert shows(qmp_path, "qemu-modes", want), f"received picture differs in {mode}"
+        if mode == "240p60-256":
+            # The sender is gone: the status comes back, in the smallest mode too.
+            shows_status(qmp_path, "qemu-modes", "Mode     240p60-256", "Last     10.0.2.2")
 
 
 def reload_after_fault():
@@ -378,7 +426,11 @@ def test_crash_restarts():
 
 
 def test_fault():
-    log = run("fault report", "fault", "far ")
+    def pattern(qmp_path, _wait, _port):
+        screenshot(qmp_path, "qemu-fault")
+        check_pattern("qemu-fault")
+
+    log = run("fault report", "fault", "far ", pattern)
     assert "EXCEPTION sync" in log and "far 0x100000000" in log
     reload_after_fault()
 

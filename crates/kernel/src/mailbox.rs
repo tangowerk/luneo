@@ -10,6 +10,8 @@ pub const DISPLAY_COUNT: u32 = 0x0004_0013;
 pub const DISPLAY_ID: u32 = 0x0004_0016;
 pub const SET_TIMING: u32 = 0x0004_8017;
 pub const CLOCK_RATE: u32 = 0x0003_0002;
+/// Of the chip, in 1/1000 degrees Celsius.
+pub const TEMPERATURE: u32 = 0x0003_0006;
 pub const MAX_CLOCK_RATE: u32 = 0x0003_0004;
 pub const SET_CLOCK_RATE: u32 = 0x0003_8002;
 pub const SET_GPIO: u32 = 0x0003_8041;

@@ -85,6 +85,11 @@ impl Picture {
         self.assembler.dropped
     }
 
+    /// Something else was drawn on the page.
+    pub fn forget(&mut self, page: usize) {
+        self.pages[page] = EMPTY;
+    }
+
     pub fn page(&self, page: usize) -> Page {
         self.pages[page]
     }
