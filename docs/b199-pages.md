@@ -7,27 +7,27 @@ in the app area, Super+W closes them, Super+1–9 and the app list fetch them. A
 list only while it is open.
 
 ## Opening and closing
-- From the start page's search ("setup", "audio" …), the status line's chips (audio, network,
+- From the panel's search ("setup", "audio" …), the status line's chips (audio, network,
   Bluetooth, music), hot corners, `luneo panel show <mode>` / MCP `panel:show`, a toast's Open
   (Chats). An open page is shown again (fetched to the asked monitor), never opened twice.
 - `panel:toggle` with a page mode closes the page when it has the keyboard, else shows it.
 - Esc at the page's top level closes it (a theme or background preview is put back first);
   Esc inside a sub list, a search or F1's key list goes back as before.
-- The system menu (`menu`, Super+Esc) is the start page with its System box.
+- The system menu (`menu`, Super+Esc) is the panel with its System box.
 - Several pages can be open at once (KC 2026-12-19); each keeps its own state (search, selection,
   scroll) while hidden. Visible pages stay live (levels, devices, messages).
 
 ## Mechanics (crates/luneod/src/pages.rs)
 - Each page owns a `Palette`. The palette and card code work on `app.ui.pal.open`; a page's
   events, paints and change hooks run inside `pages::with`, which parks what `pal.open` holds (the
-  start page's palette), puts the page's palette there and makes the page the card's host
+  panel's palette), puts the page's palette there and makes the page the card's host
   (`pages::host`: the surface painted to and hit-tested). Nested calls work (a page opening another).
 - `ui::input` routes pointer events by surface and keys by the keyboard focus to their page.
-- `card::refresh` from outside a page repaints the start page and every shown page; equal frames
+- `card::refresh` from outside a page repaints the panel and every shown page; equal frames
   are dropped by the image pool's fingerprint (idle with Setup open: 1 context switch / 30 s).
 - Hooks (`audio_changed`, `network_changed`, `bluetooth_changed`, `music_changed`,
   `whatsapp_changed`, `setup::monitors_changed`) run for their page too (`pages::also`).
-- `panel:rows` and `ref` clicks use the start page when it shows, else the luneo app with the
+- `panel:rows` and `ref` clicks use the panel when it shows, else the luneo app with the
   keyboard. A page's global position is the app area of the monitor showing it (luneod hears
   stage places relative to the app area's centre).
 - `luneo introspect` `.ui.pages`: open pages, shown, keyboard, size.
@@ -36,11 +36,11 @@ list only while it is open.
 - The old dashboard card (search + status line + workspaces + agents + notifications over the
   windows). The pickers (emoji, clipboard, folder) are a plain card over the focused app: search,
   list, footer (popups since 2c: docs/b199-popups.md).
-- `[desktop] frame` (the frame is always there) and `[panel] window_previews` (the start page's
+- `[desktop] frame` (the frame is always there) and `[panel] window_previews` (the panel's
   tiles always show pictures); both are retired keys.
 - The Claude usage gauges lived in the old card's status line: not shown anywhere now (open: the
   frame's status line?).
 
 ## Not yet
-- The music visualizer runs on the start page only; in the Music app the player line stands still.
+- The music visualizer runs in the Music app, only while that shows and music plays.
 - Pages open at a default size of 1200×800 until luneo-wm's configure (stage: the app area).

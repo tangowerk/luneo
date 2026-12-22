@@ -1,4 +1,4 @@
-//! The start page chat's pickers (B-208 step 3b): History (stored conversations: the first
+//! The AI view's pickers (B-208 step 3b): History (stored conversations: the first
 //! question, when, the model; Enter continues, Del deletes) and Models (every provider's models;
 //! Enter makes one the default and the conversation goes on with it).
 
@@ -6,7 +6,7 @@ use super::{Entry, Kind, Run};
 use crate::app::App;
 
 /// "now", "5 min", "3 h", "2 d", else the date.
-fn when(unix: u64) -> String {
+pub(super) fn when(unix: u64) -> String {
     let s = crate::items::unix_now().saturating_sub(unix);
     match s {
         0..60 => "now".into(),

@@ -228,13 +228,6 @@ pub fn show_app(app: &mut App, id: u32, output: &str, beside: bool) {
     }
 }
 
-/// The start page on (1), off (0) or toggled (2) on `output` (empty: the active monitor; v29).
-pub fn set_start(app: &App, output: &str, state: u32) {
-    if let Some(wm) = &app.core.wm.wm {
-        wm.set_start(output.to_string(), state);
-    }
-}
-
 /// The view `output` shows (B-199: one per monitor).
 pub fn view_on<'a>(st: &'a State, output: &str) -> Option<&'a Workspace> {
     st.workspaces.iter().find(|w| w.shown && w.output == output)
@@ -413,6 +406,14 @@ pub fn active_monitor(st: &State) -> Option<String> {
         .find(|w| w.active && !w.output.is_empty())
         .map(|w| w.output.clone())
         .or_else(|| Some(st.camera.0.clone()).filter(|o| !o.is_empty()))
+}
+
+/// Ends (0) luneo-wm's start view on `output` (v29: it hid the monitor's apps for the start page luneod had until
+/// 2026-12-22).
+pub fn set_start(app: &App, output: &str, state: u32) {
+    if let Some(wm) = &app.core.wm.wm {
+        wm.set_start(output.to_string(), state);
+    }
 }
 
 /// Tells luneo-wm which process is the locker luneod started (0: none): only that one may lock.
@@ -781,10 +782,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
-                // The start page first: an app that ended it shows without waiting for the rest.
                 crate::card::stage_changed(app);
                 if crate::card::is_open(app) {
-                    crate::overview::refresh(app);
                     crate::card::refresh(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));

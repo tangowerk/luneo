@@ -6,7 +6,7 @@
 //! Mode `auto` continues as a loop (≤ `ai.max_rounds`) only when the model called a read tool or
 //! a call failed; mode `plan` always stops after one model call.
 //!
-//! The start page's conversation (B-208 step 3) outlives the palette and luneod: it is stored in
+//! The AI conversation (B-208 step 3) outlives the palette and luneod: it is stored in
 //! [`chatlog`] and continues until "New chat"; a request keeps running when the palette closes
 //! (a toast tells when it is done). The CLI (`luneo ask`) runs headless sessions, not stored;
 //! with `dry_run` nothing changes (calls are dry runs).
@@ -77,7 +77,7 @@ pub struct Ai {
     next_id: u64,
     /// Called once the AI has settled (idle, or waiting for the user's confirmation).
     waiters: Vec<Box<dyn FnOnce(&mut App)>>,
-    /// When the start page last closed with a conversation (the "since you left" card).
+    /// When the panel last closed with a conversation (the "since you left" card).
     pub left: Option<std::time::Instant>,
     /// The chat's context chips for the next question (B-208 step 4).
     pub context: Option<Context>,
@@ -530,7 +530,7 @@ enum Names {
 }
 
 /// [`wm_lines`] of the windows `see` keeps, in luneo-wm's stage terms (B-199: apps in places 1–9,
-/// one view per monitor showing one app or two side by side, or the start page).
+/// one view per monitor showing one app or two side by side).
 fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> bool, names: Names) -> String {
     let st = &app.core.wm;
     let shown_here = |w: &crate::wmc::Window| names != Names::OfSeen || see(w);
@@ -539,10 +539,6 @@ fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> b
     let mut s = monitors_line(app, names == Names::All);
     let mut views = Vec::new();
     for v in st.workspaces.iter().filter(|v| v.shown && !v.output.is_empty() && !crate::capture::testmon::is_test(&v.output)) {
-        if v.layout == "start" {
-            views.push(format!("{} shows the start page", v.output));
-            continue;
-        }
         let mut on: Vec<&crate::wmc::Window> =
             st.windows.iter().filter(|w| w.workspace == v.id && !w.hidden && st.apps.contains(&w.id)).collect();
         on.sort_by_key(|w| w.place.0);
@@ -553,7 +549,7 @@ fn wm_lines_with(app: &App, detail: bool, see: &dyn Fn(&crate::wmc::Window) -> b
             _ => format!("{} shows {}", v.output, what.join(", ")),
         });
     }
-    s.push_str(&format!("Stage (luneo-wm: every app has a place 1–9; each monitor shows one app, two in the dual view, or the start page): {}\n", views.join("; ")));
+    s.push_str(&format!("Stage (luneo-wm: every app has a place 1–9; each monitor shows one app, two in the dual view): {}\n", views.join("; ")));
     match st.windows.iter().find(|w| w.id == st.focus.0) {
         Some(w) if see(w) => s.push_str(&format!("Focused window: {}{} (0x{:x})\n", w.app_id, name(&w.title), w.id)),
         Some(_) => s.push_str("Focused window: one you don't have access to\n"),
@@ -943,7 +939,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
         return Err(format!("no model chosen for {name}: Setup → AI"));
     }
     if headless && app.core.ai.session.as_ref().is_some_and(|s| s.chat.is_some() && (s.busy.is_some() || s.pending.is_some())) {
-        return Err("busy: the start page's conversation is running".into());
+        return Err("busy: the AI conversation is running".into());
     }
     if is_busy(app) {
         cancel(app);
@@ -957,7 +953,7 @@ pub fn ask(app: &mut App, text: &str, dry_run: bool, headless: bool, new: bool) 
             s.headless == headless && s.dry_run == dry_run && s.agent.is_none() && (headless || s.chat.is_some())
         });
     if keep {
-        // The start page's conversation goes on with the model chosen now (B-208 step 3, Q3/Q7):
+        // The AI conversation goes on with the model chosen now (B-208 step 3, Q3/Q7):
         // the same provider resumes its session, another one gets the conversation as text.
         let s = app.core.ai.session.as_mut().expect("kept");
         if s.provider != name || s.model != p.model {
@@ -1583,7 +1579,7 @@ pub fn attach_image(app: &mut App, png: Vec<u8>, ocr: Option<String>, size: (u32
     palette::open_ai(app);
 }
 
-/// The palette closed. An agent's confirmation is declined; the start page's conversation stays
+/// The palette closed. An agent's confirmation is declined; the AI conversation stays
 /// (a running request goes on, a toast tells when it is done or needs the user).
 pub fn end(app: &mut App) {
     app.core.ai.attachment = None;
@@ -1693,7 +1689,7 @@ pub fn restore(app: &mut App) {
     });
 }
 
-/// Whether the start page has a conversation to show.
+/// Whether the panel has a conversation to show.
 pub fn has_chat(app: &App) -> bool {
     app.core.ai.session.as_ref().is_some_and(|s| s.chat.is_some() && !s.turns.is_empty())
 }
@@ -1717,7 +1713,7 @@ fn carry_text(turns: &[Turn]) -> Option<String> {
     (!out.trim().is_empty()).then_some(out)
 }
 
-/// Writes the start page's conversation.
+/// Writes the AI conversation.
 fn save(app: &App) {
     let Some(s) = app.core.ai.session.as_ref() else { return };
     let Some(id) = s.chat.as_deref() else { return };
@@ -1735,7 +1731,7 @@ fn save(app: &App) {
     });
 }
 
-/// A toast while the start page is closed: the answer came, or a step waits for the user's OK.
+/// A toast while the panel is closed: the answer came, or a step waits for the user's OK.
 fn toast_closed(app: &mut App, waits: Option<&str>) {
     if palette::is_open(app) {
         return;

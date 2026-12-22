@@ -81,11 +81,24 @@ pub fn rank(uses: Vec<Use>, now: u64) -> Vec<Use> {
     v
 }
 
+/// Uses of files by other apps (`recently-used.xbel`).
+fn foreign() -> Vec<Use> {
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| crate::wsdir::expand(crate::wsdir::HOME).join(".local/share"));
+    std::fs::read_to_string(xdg.join("recently-used.xbel")).map(|t| parse_xbel(&t)).unwrap_or_default()
+}
+
+/// The `max` files and folders used last that still exist (path, folder or not, last use), newest first. `own`: luneo's uses.
+pub fn latest(own: Vec<(String, u32, u64)>, max: usize) -> Vec<(PathBuf, bool, u64)> {
+    let mut uses = foreign();
+    uses.extend(own.into_iter().filter(|(k, ..)| k.starts_with('/')).map(|(k, n, last)| (PathBuf::from(k), last, n)));
+    let mut v = rank(uses, crate::items::unix_now());
+    v.sort_by_key(|u| std::cmp::Reverse(u.1));
+    v.into_iter().filter_map(|(p, last, _)| std::fs::metadata(&p).ok().map(|m| (p, m.is_dir(), last))).take(max).collect()
+}
+
 /// The Recent listing: existing files and folders, best first.
 pub fn list(fr: Option<&crate::frecency::Frecency>) -> Vec<Entry> {
-    let home = crate::wsdir::expand(crate::wsdir::HOME);
-    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".local/share"));
-    let mut uses = std::fs::read_to_string(xdg.join("recently-used.xbel")).map(|t| parse_xbel(&t)).unwrap_or_default();
+    let mut uses = foreign();
     if let Some(f) = fr {
         uses.extend(f.uses("file:").into_iter().filter(|(k, ..)| k.starts_with('/')).map(|(k, n, last)| (PathBuf::from(k), last, n)));
     }

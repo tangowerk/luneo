@@ -30,6 +30,7 @@ use crate::{actions, apps, calc, spawn, ui};
 pub mod chatctx;
 pub mod music;
 mod chatpick;
+pub mod idle;
 mod dirs;
 pub use dirs::{DirFor, open_folders};
 
@@ -225,9 +226,9 @@ pub enum Mode {
     Folder,
     /// The Agents app (B-189): every agent session, today's ended ones, a new one.
     Agents,
-    /// The start page chat's stored conversations (B-208 step 3b).
+    /// The AI view's stored conversations (B-208 step 3b).
     History,
-    /// The start page chat's model switcher: every provider's models (B-208 step 3b).
+    /// The AI view's model switcher: every provider's models (B-208 step 3b).
     Models,
 }
 
@@ -369,8 +370,6 @@ pub enum Area {
     /// The main list (results, modes, the dashboard's recent list).
     #[default]
     Main,
-    /// The dashboard's workspace row.
-    Ws,
     /// Quick settings.
     Left,
     /// The feed: needs and notifications.
@@ -390,8 +389,6 @@ pub struct Palette {
     /// Cursor in the query (byte offset on a char boundary).
     pub cursor: usize,
     pub area: Area,
-    /// A still start page's copy (crate::card::shadow): no caret, nothing selected.
-    pub still: bool,
     /// Selected quick setting tile.
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
@@ -447,17 +444,16 @@ pub struct Palette {
     pub nav: Option<u32>,
     /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
-    /// The start page's keyboard is in the chat (right) instead of the launcher (left): Tab
+    /// The panel's keyboard is in the chat (right) instead of the launcher (left): Tab
     /// switches, the typed text moves along (B-208, KC 2026-12-20).
     pub chat: bool,
-    /// Opened after ≥ 15 min away from the conversation: when the start page last closed (the
+    /// Opened after ≥ 15 min away from the conversation: when the panel last closed (the
     /// "since you left" card under it, gone once something is typed; B-208 step 3).
     pub brief: Option<std::time::Instant>,
     /// The chat's context chips (B-208 step 4).
     pub ctx: chatctx::Ctx,
-    /// Super+I over a focused app: only the chat, as a popup over it ("Big" makes it the start
-    /// page; B-208 step 4).
-    pub popup: bool,
+    /// What shows before anything is typed.
+    pub idle: idle::Idle,
 }
 
 impl Palette {
@@ -471,7 +467,6 @@ impl Palette {
             query: String::new(),
             cursor: 0,
             area: Area::Main,
-            still: false,
             left_sel: 0,
             rows: Cell::new(ROWS),
             live_pic: Default::default(),
@@ -502,7 +497,7 @@ impl Palette {
             chat: false,
             brief: None,
             ctx: chatctx::Ctx::default(),
-            popup: false,
+            idle: idle::Idle::default(),
             all: false,
             nav: None,
             dir_hint: String::new(),
@@ -557,8 +552,8 @@ pub struct State {
     pub(crate) frecency: Option<Frecency>,
     /// What the folder mode places (B-159): set before it opens.
     dir_for: Option<DirFor>,
-    /// The next opening is the chat popup over the focused app (B-208 step 4).
-    popup_next: bool,
+    /// The files used last, as read for the last opening.
+    recent: Vec<idle::Used>,
 }
 
 impl ui::Ui {
@@ -587,6 +582,7 @@ pub fn app_list(app: &App) -> Vec<apps::Entry> {
 /// Open windows: the focused one first, then by age. A hidden app comes onto the active monitor.
 fn windows(app: &App) -> Vec<Entry> {
     let st = &app.core.wm;
+    let kids = st.windows.iter().any(|w| crate::launch::is_terminal(&w.app_id)).then(crate::launch::children);
     st.windows
         .iter()
         .filter(|w| !w.app_id.is_empty() || !w.title.is_empty())
@@ -598,7 +594,8 @@ fn windows(app: &App) -> Vec<Entry> {
             };
             let title = if w.title.is_empty() { w.app_id.clone() } else { w.title.clone() };
             let addr = format!("0x{:x}", w.id);
-            let ident = app.ui.ov.ident(&addr).map(str::to_string);
+            // What runs in a terminal ("vim", "ssh host").
+            let ident = kids.as_ref().filter(|_| w.pid > 0 && crate::launch::is_terminal(&w.app_id)).and_then(|k| crate::launch::identity(k, w.pid as i64));
             // A browser app by its site, not by Chrome's app id for luneo's extension.
             let class = crate::browser::site(app, w).unwrap_or_else(|| w.app_id.clone());
             let detail = match &ident {
@@ -2365,40 +2362,18 @@ fn search(app: &mut App) {
     skip_idle(p);
 }
 
-/// Opens the start page with the keyboard in the chat (Super+I, `panel.ask`).
+/// Opens the panel in its AI view (Super+I, `panel.ask`). Over a focused app that app's chip is on.
 pub fn open_ask(app: &mut App, output: Option<String>) {
-    // Over a focused app the chat opens as a popup over it, its app chip on; on an empty
-    // desktop (or with the start page already up) it is the start page's chat (B-208 step 4).
-    let start_up = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::All && !p.popup);
-    let focused = app.core.wm.focus.0;
-    let over = (!start_up && focused != 0)
-        .then(|| app.core.wm.windows.iter().find(|w| w.id == focused))
-        .flatten()
-        .map(|w| (crate::wmc::addr(w.id), if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() }));
-    app.ui.pal.popup_next = over.is_some();
+    let fresh = !is_open(app);
+    let focused = fresh && app.core.wm.focus.0 != 0;
     open_mode(app, output, Mode::All);
-    app.ui.pal.popup_next = false;
     if let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.mode == Mode::All) {
         p.chat = true;
         p.area = Area::Main;
-        if p.popup
-            && let Some(o) = over
-        {
-            p.ctx.app = Some(o);
+        if focused && p.ctx.app.is_some() {
             p.ctx.on[chatctx::APP] = true;
         }
     }
-    search(app);
-    draw(app);
-}
-
-/// The chat popup becomes the start page ("Big", Ctrl+B): the conversation, the field's text and
-/// the chips go along.
-pub fn go_big(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.popup) else { return };
-    p.popup = false;
-    let output = app.ui.card.output.clone();
-    crate::card::open(app, output);
     search(app);
     draw(app);
 }
@@ -2713,12 +2688,12 @@ fn select_current(app: &mut App) {
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     crate::capture::portal::palette_closed(app);
     let output = output.or_else(|| app.output.clone());
-    // B-199 2b: pages are luneo apps of their own; the System menu is a popup (B-208).
+    // B-199 2b: pages are luneo apps of their own; the System menu is a picker (B-208).
     if crate::pages::is_page(mode) {
         return crate::pages::open(app, mode, output);
     }
     if crate::pages::hosting(app).is_some() {
-        // Asked from inside a luneo app (its palette is in `pal.open`): the start page opens
+        // Asked from inside a luneo app (its palette is in `pal.open`): the panel opens
         // once the page's event is done.
         let _ = app.handle().insert_idle(move |app| open_mode(app, output, mode));
         return;
@@ -2728,7 +2703,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
             if p.mode != mode {
                 switch_mode(app, mode, false);
             }
-            crate::card::wake_if_quiet(app);
             return;
         }
         // Another output: close here, open there.
@@ -2742,13 +2716,9 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     app.refresh_icon_theme();
     crate::card::load_lookup(app);
     app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
-    let popup = std::mem::take(&mut app.ui.pal.popup_next) && mode == Mode::All;
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.popup = popup;
-    }
     if mode == Mode::All {
         crate::ai::restore(app);
-        // The toast about the conversation has done its job once the start page shows it.
+        // The toast about the conversation has done its job once the panel shows it.
         if app.core.items.remove("luneo-chat").is_some() {
             app.items_changed(None);
         }
@@ -2760,16 +2730,17 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         }
     }
     init_page(app, mode);
+    idle::load(app);
     crate::card::open(app, output);
     if std::env::var_os("LUNEO_DEBUG").is_some() {
         eprintln!("luneod: card open in {:?}", t0.elapsed());
     }
 }
 
-/// Away this long, the start page's conversation gets a "since you left" card.
+/// Away this long, the AI conversation gets a "since you left" card.
 const BRIEF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
-/// Fills the fresh palette in `pal.open` for `mode` (the start page, a picker or a luneo app).
+/// Fills the fresh palette in `pal.open` for `mode` (the panel, a picker or a luneo app).
 pub fn init_page(app: &mut App, mode: Mode) {
     if app.ui.pal.frecency.is_none() {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
@@ -2865,6 +2836,7 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     }
     search(app);
     select_current(app);
+    idle::load(app);
     sync_preview(app);
     draw(app);
 }
@@ -2971,7 +2943,7 @@ pub fn open_ai(app: &mut App) {
     } else if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != Mode::All) {
         switch_mode(app, Mode::All, false);
     }
-    // The start page's chat takes it (B-208); the field stays as typed.
+    // The panel's AI view takes it (B-208); the field stays as typed.
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.chat = true;
         if p.query.starts_with('<') {
@@ -2991,7 +2963,7 @@ pub fn toggle(app: &mut App, output: Option<String>) {
     if crate::card::wants_keyboard(app) {
         // Shared mode, a window has the keyboard: the hotkey brings the panel back into focus.
         crate::card::take_keyboard(app);
-    } else if is_open(app) && !crate::card::quiet(app) {
+    } else if is_open(app) {
         close(app)
     } else {
         open(app, output)
@@ -3152,7 +3124,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             if let Err(e) = crate::ai::ask(app, &text, false, false, false) {
                 set_note(app, e, true);
             } else if let Some(p) = app.ui.pal.open.as_mut() {
-                // The start page shows the conversation under an empty field (B-208 step 3).
+                // The panel shows the conversation under an empty field (B-208 step 3).
                 let all = p.mode == Mode::All;
                 p.query = if all { String::new() } else { "<".into() };
                 p.chat |= all;
@@ -3444,7 +3416,7 @@ pub fn secret_open(app: &App) -> bool {
 
 /// Dictated text into the open panel, by where the panel is:
 /// - a notification's inline reply is open: appended to the reply;
-/// - an empty search field on the start page: an AI request (`< ` in front);
+/// - an empty search field on the panel: an AI request (`< ` in front);
 /// - a search (a mode such as Music or Emoji, or a plain search term): at the cursor without
 ///   the closing full stop Whisper adds;
 /// - otherwise (an AI request or an `@session` reply being written): at the cursor as spoken.
@@ -3574,23 +3546,17 @@ enum AiRow {
     Undo,
 }
 
-/// The AI conversation takes the keys (and, outside the start page's chat, the list area): the
-/// query starts with `<` and there is one, or the keyboard is in the start page's chat.
+/// The AI conversation takes the keys (and, outside the panel's AI view, the list area): the
+/// query starts with `<` and there is one, or the keyboard is in the panel's AI view.
 fn ai_view(app: &App) -> bool {
     let Some(p) = app.ui.pal.open.as_ref() else { return false };
     let session = app.core.ai.session.as_ref().is_some_and(|s| !s.headless && !s.turns.is_empty());
     p.secret.is_none() && session && (p.query.trim_start().starts_with('<') || chat_focus(p))
 }
 
-/// The keyboard is in the start page's chat.
+/// The keyboard is in the panel's AI view.
 pub fn chat_focus(p: &Palette) -> bool {
     p.chat && p.mode == Mode::All && p.sub.is_none() && p.secret.is_none()
-}
-
-/// The keyboard is in the start page's chat with an empty field.
-pub fn chat_page(app: &App, p: &Palette) -> bool {
-    let _ = app;
-    chat_focus(p) && p.query.is_empty() && !p.popup
 }
 
 /// The AI view has a row to confirm or undo (↑↓ move between them).
@@ -3690,7 +3656,7 @@ fn ai_key(app: &mut App, k: &KeyIn) -> bool {
     }
 }
 
-/// The start page's two fields (B-208): Tab switches between the launcher and the chat (the text
+/// The panel's two fields (B-208): Tab switches between the launcher and the chat (the text
 /// moves along), Enter in the chat asks. True: handled.
 fn focus_key(app: &mut App, k: &KeyIn) -> bool {
     let pending = app.core.ai.session.as_ref().is_some_and(|s| s.pending.is_some());
@@ -3699,12 +3665,6 @@ fn focus_key(app: &mut App, k: &KeyIn) -> bool {
         return false;
     }
     match k.sym {
-        // The popup has only the chat: Ctrl+B makes it the start page, Tab stays in it.
-        Keysym::b | Keysym::B if k.ctrl && p.popup => {
-            go_big(app);
-            true
-        }
-        Keysym::Tab | Keysym::ISO_Left_Tab if p.popup && !(p.query.is_empty() && pending) => true,
         Keysym::Tab | Keysym::ISO_Left_Tab if !k.ctrl && !k.alt => {
             // An agent's grant question in the chat: Tab picks a narrower access (B-187).
             if p.chat && p.query.is_empty() && pending {
@@ -3742,7 +3702,7 @@ fn focus_key(app: &mut App, k: &KeyIn) -> bool {
     }
 }
 
-/// From History or Models back to the start page, the keyboard in the chat.
+/// From History or Models back to the panel, the keyboard in the chat.
 fn back_to_chat(app: &mut App) {
     switch_mode(app, Mode::All, false);
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -3755,7 +3715,7 @@ fn back_to_chat(app: &mut App) {
     search(app);
 }
 
-/// Opens History or Models from the start page (Esc comes back to it).
+/// Opens History or Models from the panel (Esc comes back to it).
 pub fn open_chat_picker(app: &mut App, mode: Mode) {
     if !is_open(app) {
         open_mode(app, None, mode);
@@ -3776,7 +3736,7 @@ pub fn models_arrived(app: &mut App) {
     }
 }
 
-/// A click on one of the start page's fields: the keyboard goes there (the text moves along).
+/// A click on one of the panel's fields: the keyboard goes there (the text moves along).
 pub fn focus_field(app: &mut App, chat: bool) {
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let changed = p.area != Area::Main || (p.mode == Mode::All && p.chat != chat);
@@ -3790,7 +3750,7 @@ pub fn focus_field(app: &mut App, chat: bool) {
     }
 }
 
-/// Ctrl+N on the start page: a new conversation (the current one stays stored). True: handled.
+/// Ctrl+N on the panel: a new conversation (the current one stays stored). True: handled.
 fn new_chat_key(app: &mut App, k: &KeyIn) -> bool {
     let on = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::All && p.sub.is_none() && p.secret.is_none());
     let pick = app.ui.pal.open.as_ref().is_some_and(|p| matches!(p.mode, Mode::All | Mode::History | Mode::Models) && p.secret.is_none());
@@ -3806,7 +3766,7 @@ fn new_chat_key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-/// A new conversation on the start page ("New chat", Ctrl+N).
+/// A new conversation on the panel ("New chat", Ctrl+N).
 pub fn new_chat(app: &mut App) {
     crate::ai::new_chat(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -4431,6 +4391,29 @@ pub fn row_info(app: &App, p: &Palette, i: usize) -> Option<(String, String, Str
     p.results.get(i).map(|e| (e.key.clone(), e.title.clone(), e.group.clone(), p.sel == i))
 }
 
+/// Runs action `i` of the selected row (the panel lists them beside the hits).
+pub fn run_action(app: &mut App, i: usize) {
+    let Some(e) = app.ui.pal.open.as_ref().and_then(|p| p.results.get(p.sel)).cloned() else { return };
+    let items = sub_actions(&e, app);
+    if i >= items.len() {
+        return;
+    }
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.area = Area::Main;
+        p.sub = Some(Sub { title: e.title, items, sel: i, scroll: 0 });
+        p.confirm = None;
+        p.note = None;
+    }
+    key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });
+}
+
+/// The selected hit and its actions' names, for the column beside the hits.
+pub fn hit_actions(app: &App, p: &Palette) -> Option<(String, Vec<String>)> {
+    let e = p.results.get(p.sel).filter(|_| p.sub.is_none())?;
+    let v: Vec<String> = sub_actions(e, app).into_iter().map(|a| a.title).collect();
+    (!v.is_empty()).then(|| (e.title.clone(), v))
+}
+
 pub fn click_row(app: &mut App, i: usize) {
     let ai = ai_view(app);
     let Some(p) = app.ui.pal.open.as_mut() else { return };
@@ -4477,7 +4460,7 @@ fn ai_view_model(app: &App) -> Option<AiView> {
     chat_model(app)
 }
 
-/// The conversation's view model whether or not the list area shows it (the start page keeps
+/// The conversation's view model whether or not the list area shows it (the panel keeps
 /// it visible above a slim row of hits while a follow-up is typed).
 pub fn chat_model(app: &App) -> Option<AiView> {
     let s = app.core.ai.session.as_ref()?;
@@ -5082,17 +5065,6 @@ pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f3
     paint_input_caret(c, t, p, x, y, w, h, mic, true)
 }
 
-/// The start page's other field while the keyboard is in this one: its placeholder, dimmed.
-pub fn paint_idle_field(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32, text: &str, key: &str) {
-    let qf = ui_font(t, t.fs_large, false);
-    let kf = ui_font(t, t.fs_small, false);
-    let cy = y + h / 2.0;
-    let shown = fit(c, text, qf, w - 80.0);
-    c.text(x + 8.0, cy, &shown, qf, t.faint);
-    let kw = c.measure(key, kf);
-    c.text(x + w - kw - 8.0, cy, key, kf, t.faint);
-}
-
 /// `caret`: the field takes typed text (false while another input of the card has it, e.g. a chat's).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>, caret: bool) {
@@ -5354,16 +5326,11 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
         String::new()
     };
     let hint = match area {
-        Area::Ws => "arrows move · enter switch · tab menu · del close · 0–9 move to workspace · drag onto a workspace".to_string(),
         Area::Left => "enter switch / open · space quick action (mute, Wi-Fi, Bluetooth) · arrows move · esc close".to_string(),
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
-        // The chat popup over an app (B-208 step 4): no launcher, no apps above.
-        Area::Main if p.popup && p.ai_find.is_none() && ai.is_none_or(|v| !v.busy && v.rows.is_empty()) => {
-            let h = "enter asks · alt+1 2 3 context · ctrl+b big · ctrl+n new chat · esc close";
-            match ai {
-                Some(v) => format!("{h}   {}", v.provider),
-                None => h.to_string(),
-            }
+        Area::Main if p.mode == Mode::All && p.chat && ai.is_none() => "enter asks · tab search · alt+1 2 3 context · ctrl+h history · esc close".to_string(),
+        Area::Main if p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && ai.is_none() => {
+            "enter open · ↑↓←→ choose · tab AI · F1 keys · esc close".to_string()
         }
         Area::Main => match ai {
             Some(v) => {
@@ -5372,7 +5339,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                 } else if p.ai_find.is_some() {
                     "type to find · enter/↓ next · ↑ previous · esc ends"
                 } else if v.rows.is_empty() && p.query.is_empty() {
-                    "follow-up + enter · tab launcher · ↑ apps · shift+↑↓ pick lines · ctrl+c copy · ctrl+n new chat · esc close"
+                    "follow-up + enter · tab search · shift+↑↓ pick lines · ctrl+c copy · ctrl+n new chat · esc close"
                 } else if v.rows.is_empty() {
                     "follow-up + enter · shift+↑↓ or click pick lines · ctrl+c copy · ctrl+f find · esc back"
                 } else {

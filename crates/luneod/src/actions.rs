@@ -315,7 +315,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "app.show",
         class: Class::Reversible,
-        summary: "Show an app (address or place) on a monitor (default: your last action's, else the active one) in place of the focused one or beside it (dual view, side left|right); start true|false: the start page there or its apps again. Answers once shown",
+        summary: "Show an app (address or place) on a monitor (default: your last action's, else the active one) in place of the focused one or beside it (dual view, side left|right). Answers once shown",
         schema: schema::<stage::ShowParams>,
         run: stage::app_show,
     },
@@ -427,7 +427,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "luneo's clickable spots now, for mouse tools' ref: the start page or the luneo app with the keyboard (Music, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), media buttons (panel:media:…), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; each named with its monitor, panel:frame:clock/eDP-1; without /OUTPUT the active monitor's). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
+        summary: "luneo's clickable spots now, for mouse tools' ref: the panel or the luneo app with the keyboard (Music, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), media buttons (panel:media:…), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; each named with its monitor, panel:frame:clock/eDP-1; without /OUTPUT the active monitor's). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
     },
@@ -441,7 +441,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "panel.ask",
         class: Class::ReadOnly,
-        summary: "Open the start page to ask luneo (Super+I): \"Ask luneo\" is preselected for whatever is typed",
+        summary: "Open the panel in its AI view (Super+I): what is typed goes to luneo's AI",
         schema: schema::<PanelAskParams>,
         run: panel_ask,
     },
@@ -1414,7 +1414,7 @@ struct EditParams {
 struct PanelParams {
     /// Output name; default: the focused monitor.
     output: Option<String>,
-    /// What opens: all (default: the start page with search, running apps and the day cockpit),
+    /// What opens: all (default: the panel with search, often used apps, recent files and notifications),
     /// menu (the System menu: power, switches, audio, displays), the pickers clipboard (history), emoji or folder (a
     /// window's folder: window) as a small card over the focused app, or a luneo app (its own
     /// window in the app list): themes, keys (key binds), setup, bluetooth, audio (outputs,
@@ -3089,9 +3089,7 @@ fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         let effect = format!("{} {}", crate::pages::title(mode), if close { "closed" } else { "opened" });
         return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "open": !close }) });
     }
-    // A quiet start page (another monitor is active) counts as closed: the toggle opens the
-    // start page where it is asked for, it never closes another monitor's.
-    let open = !palette::is_open(app) || crate::card::quiet(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
+    let open = !palette::is_open(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
     // Shared mode with a window holding the keyboard: the toggle focuses the panel instead.
     if !open && crate::card::wants_keyboard(app) {
         if !dry {
@@ -3109,7 +3107,7 @@ fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
     let rows = crate::card::rows(app);
     if rows.is_empty() {
-        return Err(Error::new(code::INVALID_PARAMS, "nothing of luneo's is clickable now: the panel is closed, no luneo app has the keyboard and no frame shows (panel:show opens the start page)"));
+        return Err(Error::new(code::INVALID_PARAMS, "nothing of luneo's is clickable now: the panel is closed, no luneo app has the keyboard and no frame shows (panel:show opens the panel)"));
     }
     Ok(Outcome { effect: format!("{} rows", rows.len()), inverse: None, key: None, state: json!(rows) })
 }
@@ -3319,7 +3317,7 @@ fn panel_ask(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         crate::corners::explicit_open(app);
         palette::open_ask(app, p.output);
     }
-    Ok(Outcome { effect: "start page opened to ask".into(), inverse: None, key: None, state: Json::Null })
+    Ok(Outcome { effect: "panel opened to ask".into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

@@ -30,7 +30,7 @@ use crate::panel::Hits;
 
 /// Layer namespace of the small previews.
 pub const APP_ID: &str = "luneo-preview";
-/// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the start page hides
+/// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the panel hides
 /// floating apps).
 pub const MIRROR_ID: &str = "luneo-mirror";
 /// A lane's mirror opens larger.

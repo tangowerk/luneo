@@ -343,12 +343,10 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
     }
     match_windows(app);
     crate::frame::touch(app);
-    // The start page names browser apps by their site: again once a tab is known or changed.
+    // The panel names browser apps by their site: again once a tab is known or changed.
     if crate::card::is_open(app) {
-        crate::overview::refresh(app);
         crate::card::refresh(app);
     }
-    crate::card::shadow::touch(app);
 }
 
 /// Whether a luneo-wm window is one of the extension's (`chrome-<id>-<profile>`).

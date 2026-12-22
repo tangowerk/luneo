@@ -479,7 +479,7 @@ fn place(app: &mut App, src: &Src, out: &str, corner: Corner, stack: i32, zone: 
         Corner::BottomRight => [0, MARGIN, MARGIN + stack, 0],
     };
     let spec = Spec {
-        // Overlay: over the start page and the apps; newer overlays (toasts, menus) lie above it.
+        // Overlay: over the panel and the apps; newer overlays (toasts, menus) lie above it.
         layer: Layer::Overlay,
         anchor: corner.anchor(),
         size: (at.2, at.3),

@@ -127,12 +127,12 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
     ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
     ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes (B-199)"),
-    ("panel.window_previews", "the start page's running tiles always show the apps' pictures (B-199 2b)"),
+    ("panel.window_previews", "the panel shows no pictures of open apps any more"),
     ("background.path", "no wallpaper any more: luneo's surface is the desktop (B-199)"),
     ("background.enabled", "luneo's surface is always there, no other wallpaper program (B-199)"),
     ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app (B-199 2c)"),
     ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it (B-199 2c)"),
-    ("desktop.frame", "luneo's frame is always there: the start page and the app list are luneo's desktop (B-199 2b)"),
+    ("desktop.frame", "luneo's frame is always there: the panel and the app list are luneo's desktop (B-199 2b)"),
     ("agents.tasks_root", "no agent lanes any more: luneo accompanies sessions, it doesn't run tasks (B-189)"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
@@ -862,9 +862,12 @@ pub struct PanelCfg {
     pub toast_ms: u32,
     /// Toasts shown at once.
     pub toast_max: u8,
-    /// The player line becomes a synthwave horizon that moves with the music (only while the
-    /// panel is open and music plays).
+    /// A synthwave horizon in the Music app that moves with the music (only while the app shows and
+    /// music plays).
     pub visualizer: bool,
+    /// The panel shows the files used last before anything is typed (their names are visible to
+    /// everybody who sees the screen, recordings included).
+    pub recent_files: bool,
 }
 
 impl Default for PanelCfg {
@@ -876,6 +879,7 @@ impl Default for PanelCfg {
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
             visualizer: true,
+            recent_files: true,
             toast_ms: 4000,
             toast_max: 3,
         }

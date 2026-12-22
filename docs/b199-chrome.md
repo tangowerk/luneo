@@ -98,7 +98,7 @@ extension is installed by policy (see "Installed by policy").
 - **Site icons** (permission `favicon`): once a tab has a favicon of its own, the extension
   reads it from Chrome's cache (`_favicon/?pageUrl=…&size=64`) and sends it as a PNG. luneod
   stores it as `~/.cache/luneo/site-icons/<host>@<hash>.png` and uses it as the app's icon in the
-  list and on the start page.
+  list and on the panel.
 - **Message size:** luneod reads a request as one line of at most 64 KiB and drops a client that
   sends a longer one. The extension sends long lists in parts under 48 KB (`reset` on the first,
   `done` on the last), skips larger icons, and `luneo` drops a single message that is still too

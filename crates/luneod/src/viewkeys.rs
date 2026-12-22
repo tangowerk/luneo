@@ -11,9 +11,9 @@ const SEARCH: &[(&str, &str)] = &[
     ("type", "search apps, windows, actions, settings"),
     ("enter", "open / run the selected row"),
     ("ctrl+enter", "the row's alternative (run a > command in the background, copy instead of paste)"),
-    ("tab", "actions of the selected row"),
-    ("↑ at the top", "the apps of every monitor (overview)"),
-    ("← →", "quick settings / notifications and agents"),
+    ("arrows (empty field)", "often used apps, recent files, agents and notifications"),
+    ("→", "actions of the selected row"),
+    ("tab", "to the AI and back (the text moves along)"),
     ("ctrl+a, ctrl+c", "select and copy the search text"),
     ("ctrl+v, shift+insert", "paste into the search"),
     ("< text", "ask the AI"),
@@ -21,16 +21,6 @@ const SEARCH: &[(&str, &str)] = &[
     ("= 2+2", "calculator"),
     ("F1", "this list"),
     ("esc", "clear the search, then close"),
-];
-
-const OVERVIEW: &[(&str, &str)] = &[
-    ("arrows", "move between the apps"),
-    ("enter", "show the app"),
-    ("tab", "app menu"),
-    ("0–9", "give the app that place in the list"),
-    ("del, del", "close the app (asks once)"),
-    ("drag", "move an app onto another monitor"),
-    ("↓", "back to the list"),
 ];
 
 const RIGHT: &[(&str, &str)] = &[
@@ -61,7 +51,7 @@ const AI: &[(&str, &str)] = &[
     ("alt+1 2 3", "attach the last app's picture, the clipboard, the marked text (context chips)"),
     ("ctrl+h", "history: continue or delete a conversation"),
     ("ctrl+m", "the model luneo answers with"),
-    ("↑ (empty field)", "the apps' pictures"),
+    ("tab", "back to the search"),
 ];
 
 const CLIPBOARD: &[(&str, &str)] = &[
@@ -169,7 +159,6 @@ const CHAT: &[(&str, &str)] = &[
 /// The keys of the view the panel shows right now.
 pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
     Some(match (mode, area) {
-        (_, Area::Ws) => ("Overview", OVERVIEW),
         (_, Area::Right) => ("Notifications and agents", RIGHT),
         (_, Area::Left) => ("Quick settings", LEFT),
         (Mode::All, _) if ai => ("AI answer", AI),

@@ -92,8 +92,6 @@ pub struct Ui {
     reply: Option<(String, String)>,
     /// Countdown before a dictated reply is sent: (seconds left, timer).
     reply_send: Option<(u8, RegistrationToken)>,
-    /// Workspaces + windows overview (M11b).
-    pub ov: crate::overview::State,
     /// Keyboard selection in the agents block (inside Area::Right, above the feed).
     pub agent_sel: Option<usize>,
     /// Focused button on the selected agent card (Tab cycles).
@@ -101,8 +99,7 @@ pub struct Ui {
     /// First session shown in the agents column (it scrolls) and the column's last rectangle.
     pub agent_first: std::cell::Cell<usize>,
     pub agent_rect: std::cell::Cell<[f32; 4]>,
-    /// The start page's lead (the question shown large): it stays while it waits.
-    pub front_lead: std::cell::Cell<Option<crate::card::LeadKey>>,
+
     /// The notifications' place in the card (wheel) and their first shown row.
     pub feed_rect: std::cell::Cell<[f32; 4]>,
     pub feed: crate::panel::FeedScroll,
@@ -151,7 +148,12 @@ pub fn row_ui(app: &App) -> RowUi {
 
 /// The feed's items (sorted) and the quiet notifications folded out of it (B-060).
 fn feed_split(app: &App) -> (Vec<&crate::items::Item>, Vec<&crate::items::Item>) {
-    let all = app.core.items.sorted();
+    // A waiting agent has its own row above the notifications (card/front.rs).
+    let waits = |i: &crate::items::Item| {
+        app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou && i.id == crate::agents::item_id(s.pid))
+    };
+    let mut all = app.core.items.sorted();
+    all.retain(|i| !waits(i));
     if app.ui.quiet_open || !app.core.config.notify.triage {
         return (all, Vec::new());
     }
@@ -191,7 +193,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
         Role::AppPip(_) => crate::pip::redraw(app, role),
         Role::PipDrop(_) => crate::pip::redraw_drop(app, role),
-        Role::StartShadow(_) => crate::card::shadow::redraw(app, role),
+        Role::Empty(_) => crate::card::empty::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -223,7 +225,6 @@ pub fn redraw(app: &mut App, role: &Role) {
 /// Items changed; `new` is an item to toast (new or escalated).
 pub fn items_changed(app: &mut App, new: Option<&str>) {
     crate::frame::touch(app);
-    card::shadow::touch(app);
     crate::notify::sync(app);
     app.gc_raw_images();
     let items = &app.core.items;
@@ -498,7 +499,6 @@ pub fn media_progress(app: &mut App) {
 
 pub fn status_changed(app: &mut App) {
     crate::frame::touch(app);
-    card::shadow::touch(app);
     card::refresh(app);
 }
 
@@ -508,7 +508,6 @@ pub fn hypr_changed(app: &mut App, structural: bool) {
         crate::corners::sync(app);
     }
     if card::is_open(app) {
-        crate::overview::refresh(app);
         card::refresh(app);
     }
 }
@@ -667,7 +666,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Frame(_) | Hit::Workspace(_) | Hit::OvWin(_) | Hit::OvMin(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::ChatBig | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) | Hit::MediaBar(..) => {}
+        Hit::Frame(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) | Hit::MediaBar(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
         Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
@@ -903,7 +902,7 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::frame::input(app, &ev) {
         return;
     }
-    if crate::card::shadow::input(app, &ev) {
+    if crate::card::empty::input(app, &ev) {
         return;
     }
     // A luneo app's events run the card's handlers with the page as their host.
@@ -947,16 +946,6 @@ pub fn input(app: &mut App, ev: Input) {
         Input::Release(_, x, y) if crate::setup::dragging(app) => {
             crate::setup::drag_end(app, x, y);
             card::refresh(app);
-        }
-        Input::Motion(Role::Card, x, y) if crate::overview::dragging(app) => {
-            crate::overview::drag_motion(app, x, y);
-            card::refresh_soon(app);
-        }
-        Input::Release(_, x, y) if crate::overview::dragging(app) => {
-            crate::overview::drag_end(app, x, y);
-            if card::is_open(app) {
-                card::refresh(app);
-            }
         }
         Input::Motion(Role::Card, x, _) if crate::palette::level_dragging(app) => {
             crate::palette::level_drag_motion(app, x);
@@ -1083,7 +1072,6 @@ pub fn state(app: &App) -> serde_json::Value {
         "clipedit": crate::clipedit::state(app),
         "browser": crate::browser::state(app),
         "search": palette::state(app),
-        "overview": crate::overview::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
         "approve": crate::approve::state(app),
     })

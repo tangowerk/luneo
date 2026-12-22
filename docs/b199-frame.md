@@ -7,8 +7,8 @@ frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 ## What it shows
 Since 2026-12-20 the frame is one column on the left (the status line on top was dropped: apps get
 the full height; mockup `mockups/frame-no-top`). Top to bottom:
-- **Clock and date** (click: start page), then a line of **agent session dots** with a count
-  (waiting ones first; click: Agents app), then the **search** field (opens the start page's search).
+- **Clock and date** (click: panel), then a line of **agent session dots** with a count
+  (waiting ones first; click: Agents app), then the **search** field (opens the panel's search).
 - **Browser block**, only while a browser app is in front on that monitor: back, forward, reload
   (accent while loading) and the bookmark star in a row, the address field below (click: edit).
 - **App list** (244 px, 170 px on narrow monitors): every open app in its place (luneo-wm's order).

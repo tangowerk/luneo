@@ -99,7 +99,7 @@ fn clock(secs: f64) -> String {
 }
 
 /// "Now playing" in (x, y, w): returns the height used.
-pub fn paint_now(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
+pub fn paint_now(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, tall: bool, hits: &mut Hits) -> f32 {
     let Some(v) = crate::media::view(app) else { return 0.0 };
     let pr = crate::media::progress(app).unwrap_or_default();
     let pad = t.pad + 10.0;
@@ -193,8 +193,15 @@ pub fn paint_now(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h
     } else if pr.position > 0.0 {
         c.text(ix, ty, &format!("{} · live", clock(pr.position)), nf, t.muted);
     }
-    c.rect(x, y + NOW_H - 1.0, w, t.border.max(1.0), t.line);
-    NOW_H
+    let mut h = NOW_H;
+    // The visualizer: a band under it (drawn last, crate::card), where the list keeps enough room.
+    if tall && crate::viz::enabled(app) {
+        let g = panel::viz_geo(t, &v, x + pad, y + h - 12.0, w - 2.0 * pad, panel::VIZ_H);
+        app.ui.card.viz_geo.set(Some(g));
+        h += panel::VIZ_H + 8.0;
+    }
+    c.rect(x, y + h - 1.0, w, t.border.max(1.0), t.line);
+    h
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

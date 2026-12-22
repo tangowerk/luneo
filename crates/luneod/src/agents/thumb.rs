@@ -1,10 +1,10 @@
 //! Live pictures of the agent sessions' test monitors (B-196 step 2, kept by B-189).
 //!
-//! While the start page or the Agents app is open, each session with a test monitor streams it (`wl::stream`: a frame
+//! While the Agents app is open, each session with a test monitor streams it (`wl::stream`: a frame
 //! only when the monitor changed). The card takes at most one picture every [`GAP`] (the
 //! newest one, a late one after a burst included) and shows it scaled down. Nothing runs while the
-//! start page is closed or the monitors are still. The renderer keys images by their drawn size:
-//! the start page draws [`PX`], the Agents app larger; every size asked for is served from the
+//! app is closed or the monitors are still. The renderer keys images by their drawn size:
+//! the panel draws [`PX`], the Agents app larger; every size asked for is served from the
 //! newest frame ([`serve`], Take 10 #78: the Agents app's picture stayed grey).
 //!
 //! On luneo-wm (PiP step 3) nothing streams: the Agents app's preview asks for a live view of the
@@ -109,9 +109,9 @@ fn key_of(mon: &str) -> u64 {
     h.finish() >> 2
 }
 
-/// The monitors that should stream now: every session's, while the start page or the Agents app is open.
+/// The monitors that should stream now: every session's, while the Agents app is open.
 fn wanted(app: &App) -> Vec<String> {
-    if live_ok(app) || (!crate::card::is_open(app) && !crate::pages::is_open(app, crate::palette::Mode::Agents)) {
+    if live_ok(app) || !crate::pages::is_open(app, crate::palette::Mode::Agents) {
         return Vec::new();
     }
     let mut v: Vec<String> = app.core.agents.list.iter().filter_map(|s| super::monitor(app, s)).collect();
@@ -120,7 +120,7 @@ fn wanted(app: &App) -> Vec<String> {
     v
 }
 
-/// Starts and stops streams after the start page or the Agents app opened or closed, or sessions and their monitors
+/// Starts and stops streams after the Agents app opened or closed, or sessions and their monitors
 /// changed.
 pub fn sync(app: &mut App) {
     if !crate::pages::is_open(app, crate::palette::Mode::Agents) {

@@ -61,10 +61,6 @@ fn item_icon(it: &Item) -> &'static str {
 pub enum Hit {
     /// The frame's column (B-199).
     Frame(crate::frame::FHit),
-    Workspace(i64),
-    /// Overview: a window rectangle / a minimized window (address).
-    OvWin(String),
-    OvMin(String),
     /// Agents block: a Claude Code session (pid).
     Agent(i64),
     /// A button on an agent's card.
@@ -78,17 +74,19 @@ pub enum Hit {
     Summarize,
     /// Inside the card where nothing reacts (a click there doesn't close it).
     Open,
-    /// The start page's System box: a power button (its action, B-199 step 2).
+    /// The panel's System box: a power button (its action, B-199 step 2).
     Power(&'static str),
-    /// The start page's "New chat" (B-208 step 3).
+    /// The panel's "New chat" (B-208 step 3).
     NewChat,
-    /// The start page's chat field (a click puts the keyboard there).
+    /// The panel's AI view field (a click puts the keyboard there).
     AskField,
     /// The chat's head row: the model (opens the model switcher) and History.
     ChatModels,
     ChatHistory,
-    /// The chat popup's "Big": the start page instead (B-208 step 4).
-    ChatBig,
+/// The panel's idle view: an often used app or a recent file.
+    Idle(usize),
+    /// An action of the selected hit, beside the hits.
+    RowAction(usize),
     /// A context chip of the chat (palette::chatctx: 0 last app, 1 clipboard, 2 marked text).
     ChatChip(usize),
     /// The Esc cap of the AI's confirmation: declines it.
@@ -805,30 +803,6 @@ pub fn viz_scene(c: &mut Canvas, t: &Theme, g: &VizGeo, v: &crate::viz::View) {
         let gl = "\u{f075a}";
         let gw = c.measure(gl, icon(16.0));
         c.text(cx - gw / 2.0, cy, gl, icon(16.0), t.muted);
-    }
-}
-
-/// Title, artist and buttons over the scene (kept between visualizer frames).
-pub fn viz_line(c: &mut Canvas, t: &Theme, v: &crate::media::View, g: &VizGeo, hits: &mut Hits) {
-    // One line high in the sky (KC 2026-12-12: the info must leave the mountains free): title,
-    // then the artist, buttons at the right; a dark offset copy keeps it readable over the glow.
-    let [x, y, w, _] = g.box_;
-    let mid = y + 16.0;
-    let bx = media_buttons(c, t, v, x, w, mid, hits);
-    let tx = g.sun.0 + SUN_R + 14.0;
-    let tw = bx - 8.0 - tx;
-    let tf = ui(t, t.fs_body, true);
-    let af = ui(t, t.fs_small, false);
-    let title = if v.title.is_empty() { v.player.clone() } else { v.title.clone() };
-    let sub = if v.artist.is_empty() || v.title.is_empty() { String::new() } else { format!("  {}", v.artist) };
-    let shade = luneo_render::Rgba(0, 0, 0, 170);
-    let tl = fit(c, &title, tf, tw);
-    c.text(tx + 1.0, mid + 1.0, &tl, tf, shade);
-    let used = c.text(tx, mid, &tl, tf, t.text);
-    if !sub.is_empty() && tw - used > 40.0 {
-        let sl = fit(c, &sub, af, tw - used);
-        c.text(tx + used + 1.0, mid + 1.0, &sl, af, shade);
-        c.text(tx + used, mid, &sl, af, t.muted);
     }
 }
 

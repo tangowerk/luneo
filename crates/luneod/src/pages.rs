@@ -3,10 +3,10 @@
 //! the app list, shown in the app area, Super+W closes it); it is in the list only while open.
 //!
 //! Each page keeps its own [`Palette`]. The palette and card code works on `app.ui.pal.open`, so a
-//! page's events and paints run inside [`with`]: it parks what `pal.open` holds (the start page's
+//! page's events and paints run inside [`with`]: it parks what `pal.open` holds (the panel's
 //! palette, or an outer page's), puts the page's palette there and makes the page the card's host
 //! ([`host`]: the surface the card code paints to and reads hits from), then swaps everything
-//! back. Outside [`with`] `pal.open` is the start page's (or a picker's) as before.
+//! back. Outside [`with`] `pal.open` is the panel's (or a picker's) as before.
 
 use crate::app::{App, Role};
 use crate::palette::{Mode, Palette};
@@ -31,7 +31,7 @@ pub struct State {
     stale: Vec<Mode>,
 }
 
-/// Modes that are luneo apps; the rest (search, pickers, system menu) stay on the start page or
+/// Modes that are luneo apps; the rest (search, pickers, system menu) stay on the panel or
 /// the picker card.
 pub fn is_page(mode: Mode) -> bool {
     matches!(
@@ -93,7 +93,7 @@ pub fn role(mode: Mode) -> Role {
     Role::Page(name(mode).to_string())
 }
 
-/// The surface the card code works on: the hosting page, else the start page / picker card.
+/// The surface the card code works on: the hosting page, else the panel / picker card.
 pub fn host(app: &App) -> Role {
     app.ui.pages.host.map_or(Role::Card, role)
 }
@@ -125,7 +125,7 @@ pub fn is_open(app: &App, mode: Mode) -> bool {
 }
 
 /// A luneo app was opened and luneo-wm doesn't list its window yet: a monitor that looks empty
-/// is about to show it (Take 10 #79: the start page opened there and hid it).
+/// is about to show it (Take 10 #79: the panel opened there and hid it).
 pub fn pending(app: &App) -> bool {
     let own = std::process::id() as i32;
     app.ui.pages.list.iter().any(|p| !app.core.wm.windows.iter().any(|w| w.pid == own && w.app_id == app_id(p.mode)))
@@ -188,7 +188,7 @@ pub fn open(app: &mut App, mode: Mode, output: Option<String>) {
     app.place(role(mode), spec);
     app.set_title(&role(mode), title(mode));
     // The Agents app shows the sessions' test monitors live: their streams start with it, not only
-    // with the start page (Take 9 #58: opened from the frame's dots, its picture stayed grey).
+    // with the panel (Take 9 #58: opened from the frame's dots, its picture stayed grey).
     if mode == Mode::Agents {
         crate::agents::thumb::sync(app);
     }
@@ -222,8 +222,10 @@ pub fn closed(app: &mut App, mode: Mode) {
     }
     app.ui.pages.list.retain(|p| p.mode != mode);
     app.destroy(&role(mode));
-    if mode == Mode::Agents {
-        crate::agents::thumb::sync(app);
+    match mode {
+        Mode::Agents => crate::agents::thumb::sync(app),
+        Mode::Music => crate::viz::sync(app),
+        _ => {}
     }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "closed": name(mode) }));
 }
@@ -279,6 +281,11 @@ pub fn refresh_all(app: &mut App) {
     }
 }
 
+/// Whether page `mode` is open and shows.
+pub fn visible(app: &App, mode: Mode) -> bool {
+    is_open(app, mode) && on_screen(app, mode)
+}
+
 /// Whether page `mode`'s window shows: on a shown view and not hidden, or as a picture-in-picture.
 fn on_screen(app: &App, mode: Mode) -> bool {
     let own = std::process::id() as i32;
@@ -288,8 +295,18 @@ fn on_screen(app: &App, mode: Mode) -> bool {
     shown || crate::pip::has(app, w.id)
 }
 
+/// The monitor that shows page `mode`.
+pub fn output(app: &App, mode: Mode) -> Option<String> {
+    let own = std::process::id() as i32;
+    let st = &app.core.wm;
+    let w = st.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == own)?;
+    st.workspaces.iter().find(|v| v.id == w.workspace && v.shown).map(|v| v.output.clone())
+}
+
 /// luneo-wm's views changed: pages that missed a repaint while hidden and show now paint.
 pub fn wm_changed(app: &mut App) {
+    // The visualizer runs only while the Music page shows.
+    crate::viz::sync(app);
     if app.ui.pages.stale.is_empty() {
         return;
     }
@@ -345,7 +362,7 @@ pub fn as_card(ev: crate::app::Input) -> crate::app::Input {
     }
 }
 
-/// The palette whose hits `role` shows (the start page's, a hosting or a parked page's).
+/// The palette whose hits `role` shows (the panel's, a hosting or a parked page's).
 pub fn palette_on<'a>(app: &'a App, role: &Role) -> Option<&'a Palette> {
     match page_of(role) {
         Some(m) if app.ui.pages.host != Some(m) => app.ui.pages.list.iter().find(|p| p.mode == m)?.pal.as_deref(),

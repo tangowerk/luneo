@@ -130,8 +130,8 @@ pub enum Role {
     DualTag(String),
     /// The drop zone of an app dragged from the frame's list, over an output's app area.
     DualDrop(String),
-    /// A still start page on an output without apps that the card isn't on (crate::card::shadow).
-    StartShadow(String),
+    /// The calm surface of a monitor without apps (crate::card::empty).
+    Empty(String),
 }
 
 /// The shell role object of a surface.
@@ -1363,9 +1363,8 @@ impl App {
 
     /// Frees raw notification images whose notification is gone.
     pub fn gc_raw_images(&mut self) {
-        let mut keep: std::collections::HashSet<u64> =
+        let keep: std::collections::HashSet<u64> =
             self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
-        keep.extend(self.ui.ov.snap_keys());
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {
@@ -1934,7 +1933,7 @@ impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for Frame
         if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
             match &self.0 {
                 Role::Saver(name) => crate::saver::frame_done(app, name),
-                Role::Card => crate::viz::frame_done(app),
+                Role::Page(_) => crate::viz::frame_done(app),
                 _ => {}
             }
         }

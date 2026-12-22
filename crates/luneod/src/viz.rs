@@ -24,7 +24,7 @@ use pipewire as pw;
 use pw::properties::properties;
 use pw::spa;
 
-use crate::app::{App, Role};
+use crate::app::App;
 
 const RATE: u32 = 48000;
 const FFT: usize = 1024;
@@ -142,7 +142,7 @@ impl Drop for Cap {
     }
 }
 
-/// Whether the player line shows the visualizer.
+/// Whether the Music page shows the visualizer.
 pub fn enabled(app: &App) -> bool {
     app.core.config.panel.visualizer && app.core.audio.is_some()
 }
@@ -153,9 +153,9 @@ pub fn view(app: &App) -> View<'_> {
     View { spec: &v.spec, level: v.level, phase: v.phase, kick: (-since / 0.1).exp(), vhs: (1.0 - since / 0.25).max(0.0) }
 }
 
-/// Panel opened or closed, playback or config changed: start or drop capture and animation.
+/// The Music page shown or hidden, playback or config changed: start or drop capture and animation.
 pub fn sync(app: &mut App) {
-    let open = crate::card::is_open(app);
+    let open = crate::pages::visible(app, crate::palette::Mode::Music);
     let want = open && enabled(app) && crate::media::playing_pid(app).is_some();
     if want && app.core.viz.cap.is_none() {
         connect(app);
@@ -325,15 +325,15 @@ fn frame(app: &mut App) {
     if !app.core.viz.running {
         return;
     }
-    if !crate::card::is_open(app) {
+    if !crate::pages::visible(app, crate::palette::Mode::Music) {
         stop(app);
         return;
     }
     let settled = advance(app);
-    app.request_frame(&Role::Card);
+    app.request_frame(&crate::pages::role(crate::palette::Mode::Music));
     app.core.viz.waiting = true;
     app.core.viz.frames += 1;
-    crate::card::refresh_viz(app);
+    crate::pages::with(app, crate::palette::Mode::Music, crate::card::refresh_viz);
     if settled {
         // Paused and at rest: this frame shows the still scene; nothing moves any more.
         stop(app);
@@ -354,7 +354,7 @@ fn frame(app: &mut App) {
         .ok();
 }
 
-/// The compositor showed the card's last frame: draw the next one so that frames land on a
+/// The compositor showed the Music page's last frame: draw the next one so that frames land on a
 /// whole fraction of the monitor's refresh, at most ~60 a second.
 pub fn frame_done(app: &mut App) {
     let v = &mut app.core.viz;
@@ -362,9 +362,9 @@ pub fn frame_done(app: &mut App) {
         return;
     }
     v.waiting = false;
-    // The card's output, else the focused one, else the first user output (a bind opens the card
-    // without naming one).
-    let named = app.ui.card.output.as_deref().or(app.output.as_deref());
+    // The monitor that shows the page, else the focused one, else the first user output.
+    let on = crate::pages::output(app, crate::palette::Mode::Music);
+    let named = on.as_deref().or(app.output.as_deref());
     let first = if named.is_none() { app.user_output_names().into_iter().next() } else { None };
     let out = named.or(first.as_deref());
     // The output's current wl_output mode; 60 when it isn't usable.

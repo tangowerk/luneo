@@ -140,8 +140,6 @@ pub(super) struct ShowParams {
     beside: bool,
     /// With beside: the side the app takes, left or right (default).
     side: Option<String>,
-    /// Instead of an app: the monitor shows the start page (true) or its apps again (false).
-    start: Option<bool>,
 }
 
 pub(super) fn app_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -153,19 +151,6 @@ pub(super) fn app_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
         Some(m) => return Err(failed(format!("no monitor {m:?}"))),
         None => active_output(app)?,
     };
-    if let Some(on) = p.start {
-        if p.address.is_some() || p.place.is_some() {
-            return Err(Error::new(code::INVALID_PARAMS, "start takes no address or place"));
-        }
-        let effect = format!("{output}: {}", if on { "start page" } else { "its apps again (start page off)" });
-        let state = json!({ "monitor": output, "start": on });
-        if dry {
-            return Ok(Outcome { effect: format!("would show {effect}"), inverse: None, key: None, state });
-        }
-        crate::wmc::set_start(app, &output, on as u32);
-        let inverse = Some(call("app.show", json!({ "start": !on, "monitor": output })));
-        return Ok(Outcome { effect, inverse, key: Some(format!("app.show:{output}")), state });
-    }
     let left = match p.side.as_deref().map(str::trim) {
         None | Some("" | "right") => false,
         Some("left") if p.beside => true,
@@ -279,10 +264,6 @@ pub fn stands(app: &App, name: &str, state: &Json) -> bool {
                     state["widths"].as_array().is_none_or(|w| w.len() == 2 && [a, b].iter().zip(w).all(|(x, y)| y.as_i64().is_some_and(|y| (*x as i64 - y).abs() <= 2)))
                 })
         }),
-        "app.show" if state["start"].is_boolean() => {
-            let on = crate::wmc::view_on(st, out).is_some_and(|v| v.layout == "start");
-            on == state["start"].as_bool().unwrap_or(false)
-        }
         "app.show" => {
             let id = state["address"].as_str().and_then(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok());
             id.is_none_or(|id| tiles(st, out).contains(&id))

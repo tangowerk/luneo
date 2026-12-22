@@ -45,7 +45,7 @@ The app list follows luneo-wm's order; a click shows the app on the monitor whos
 (fetched from another monitor or brought back when hidden).
 
 ## Step 1c: keys, actions, notes
-- **Super alone** (tapped within 0.6 s, no other key, click or wheel in between) opens the panel (since step 2a the start page, docs/b199-start.md)
+- **Super alone** (tapped within 0.6 s, no other key, click or wheel in between) opens the panel (docs/panel.md)
   inside the frame's card area; the status line and the app list stay visible. **Super+wheel**
   switches to the next/previous app. luneo-wm runs a bind on the bare Super keysym on release
   (`tap_bind`); `assets/binds.toml` lost the workspace, layout, map and minimize binds (107 → 62).

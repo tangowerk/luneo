@@ -163,8 +163,8 @@ once (backup `luneo.toml.pre-w9`).
 
 ## Themes
 There is no wallpaper (B-199): luneod draws one calm luneo surface per output from the theme
-colours (background layer, crossfade on a theme switch, no commits otherwise). The start page
-and empty app areas show it. `luneo panel themes` (Super+Ctrl+T) opens the Themes app: ↑↓
+colours (background layer, crossfade on a theme switch, no commits otherwise). Empty app
+areas show it. `luneo panel themes` (Super+Ctrl+T) opens the Themes app: ↑↓
 previews live, Enter applies, Esc reverts.
 ```toml
 [background]

@@ -46,7 +46,7 @@ enum Row {
     Use(usize),
     /// Keep Claude Code started for the next panel question (`ai.warm`).
     Warm,
-    /// The start page chat's stored conversations: how many, delete all (B-208 step 3b).
+    /// The AI view's stored conversations: how many, delete all (B-208 step 3b).
     Chats,
 }
 
@@ -124,7 +124,7 @@ fn texts(app: &App, r: &Row) -> (String, String) {
         Row::Add => ("Add a provider".into(), "local models or a cloud API".into()),
         Row::Use(f) => (FUNCS[*f].1.into(), FUNCS[*f].2.into()),
         Row::Warm => ("Keep Claude Code ready".into(), "panel questions with the Claude Code provider".into()),
-        Row::Chats => ("Stored conversations".into(), "the start page's chat, the newest 200".into()),
+        Row::Chats => ("Stored conversations".into(), "the panel's AI view, the newest 200".into()),
     }
 }
 
@@ -258,7 +258,7 @@ fn fetch_models(name: &str, p: &ProviderCfg) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-/// The model list of a provider if fetched (start page's model switcher, B-208 step 3b).
+/// The model list of a provider if fetched (AI view's model switcher, B-208 step 3b).
 pub(crate) fn known_models(app: &App, name: &str) -> Option<Result<Vec<String>, String>> {
     app.ui.setup.ai.models.get(name).cloned()
 }
@@ -268,7 +268,7 @@ pub(crate) fn fetch_models_for(app: &mut App, name: &str) {
     want_models(app, name);
 }
 
-/// Makes `model` of `provider` the default (the start page's model switcher): luneo.toml's
+/// Makes `model` of `provider` the default (the AI view's model switcher): luneo.toml's
 /// `ai.provider` and the provider's model.
 pub(crate) fn choose_model(app: &mut App, provider: &str, model: &str) -> Result<(), String> {
     let mut set = |key: String, value: Json| {
@@ -538,7 +538,7 @@ pub fn hint(app: &App) -> &'static str {
         Some(Row::Use(_)) => "← → provider · tab sections",
         Some(Row::Warm) => "enter switches · tab sections",
         Some(Row::Chats) if app.ui.setup.ai.chats_armed => "delete again: delete them all · esc cancel",
-        Some(Row::Chats) => "del deletes them all · ctrl+h on the start page lists them · tab sections",
+        Some(Row::Chats) => "del deletes them all · ctrl+h in the panel's AI view lists them · tab sections",
         None => "tab sections · esc back",
     }
 }
@@ -722,7 +722,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Chats => {
                 c.text(lx + 36.0, ly, "Stored conversations", label_f, t.text);
-                what(c, "the start page's chat, the newest 200");
+                what(c, "the panel's AI view, the newest 200");
                 let n = crate::ai::chatlog::list().len();
                 c.text(vx, ly, &format!("{n} stored"), ui(t, t.fs_body, is_sel), t.text);
                 let (m, col) = if p.chats_armed {

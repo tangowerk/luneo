@@ -12,7 +12,7 @@
 
 pub mod model;
 mod preview;
-mod recent;
+pub(crate) mod recent;
 mod view;
 
 use std::collections::{BTreeSet, VecDeque};

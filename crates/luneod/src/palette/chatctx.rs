@@ -16,7 +16,7 @@ const MAX_CHARS: usize = 8_000;
 /// What the chips can attach on this opening.
 #[derive(Clone, Debug, Default)]
 pub struct Ctx {
-    /// The app that had the focus before the start page: (address, label).
+    /// The app that had the focus before the panel: (address, label).
     pub app: Option<(String, String)>,
     /// Which chips are on.
     pub on: [bool; 3],

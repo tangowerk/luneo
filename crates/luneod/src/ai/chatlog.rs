@@ -1,4 +1,4 @@
-//! The start page's conversations on disk (B-208 step 3): one JSON file per conversation in
+//! The AI conversations on disk (B-208 step 3): one JSON file per conversation in
 //! `$XDG_STATE_HOME/luneo/chats/` (0600), the current one named in `current`. The newest
 //! [`KEEP`] stay; older ones go. Claude Code conversations resume by their session id; API
 //! providers get the earlier questions and answers back as plain messages (no tool steps).

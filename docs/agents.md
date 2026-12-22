@@ -177,8 +177,8 @@ service, whose address is in `$XDG_STATE_HOME/opencode/service.json`: working, w
 permission or a question, done); Codex follows. A terminal running an agent wears the icon
 the agent installed (e.g. `antigravity`), else luneo's own mark.
 
-- Start page: the oldest waiting session is the lead ("CLAUDE CODE · WAITING FOR YOU"), with what
-  it asks (the pending tool call), the terminal's picture (click: jump in) and Jump.
+- Panel: the waiting sessions stand under "Needs you", above the notifications (Enter or a click
+  jumps in).
 - Frame: a pill with one dot per session (the theme's warning colour: waits, ok colour: works,
   text colour: done), waiting ones first; its border takes the warning colour while one waits.
   A click opens the Agents app.

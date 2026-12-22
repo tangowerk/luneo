@@ -921,7 +921,7 @@ pub fn mirror(app: &mut App, pid: i64) {
     crate::capture::preview::open_mirror(app, &mon);
 }
 
-fn item_id(pid: i64) -> String {
+pub(crate) fn item_id(pid: i64) -> String {
     format!("agent:{pid}")
 }
 

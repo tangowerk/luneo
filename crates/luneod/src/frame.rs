@@ -641,7 +641,7 @@ fn top_view(app: &App, output: &str) -> TopView {
         chips.push(chip("notify", I_BELL, n.to_string(), false, false));
     }
     // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
-    // the System menu (B-208: the start page has no System box any more).
+    // the System menu (B-208: the panel has no System box any more).
     chips.push(chip("menu", "\u{f011}", "Power".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover, prog });

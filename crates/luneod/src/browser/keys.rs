@@ -40,7 +40,7 @@ pub struct State {
 
 /// The browser app with the keyboard (None: another app, or luneo's search has it).
 fn focused(app: &App) -> Option<u32> {
-    if (crate::palette::is_open(app) && !crate::card::quiet(app)) || crate::browser::addr::is_open(app) {
+    if crate::palette::is_open(app) || crate::browser::addr::is_open(app) {
         return None;
     }
     let id = app.core.wm.focus.0;

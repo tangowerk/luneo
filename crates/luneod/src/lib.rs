@@ -24,7 +24,6 @@ pub mod sessenv;
 pub mod wmmigrate;
 pub mod wmout;
 pub mod lid;
-pub mod overview;
 pub mod agents;
 pub mod power;
 pub mod crash;
