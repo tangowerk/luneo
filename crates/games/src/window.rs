@@ -19,7 +19,8 @@ use serde_json::{Value, json};
 
 use crate::catalogue::{self, Norm, SYSTEMS, System};
 use crate::library::{self, Conf, Entry, Now};
-use crate::{covers, program};
+use crate::pad::{self, BUTTONS, NOTHING};
+use crate::{covers, program, screen};
 
 const NARROW: f32 = 700.0;
 const SIDE_W: f32 = 320.0;
@@ -36,6 +37,8 @@ const MOST: usize = 60;
 enum Page {
     List(Option<&'static str>),
     Game(PathBuf),
+    /// What the controller's buttons do in a game.
+    Pad(PathBuf),
     Find,
 }
 
@@ -48,6 +51,15 @@ enum Hit {
     Start(PathBuf, bool),
     Quit,
     Norm(PathBuf, Norm),
+    /// On the monitor?
+    Screen(PathBuf, bool),
+    /// Moves the picture of a mode; by nothing: back to the middle.
+    Move(&'static str, [i16; 2]),
+    /// Change the buttons for all games of the system?
+    PadAll(bool),
+    PadOpen(usize),
+    PadSet(PathBuf, usize, &'static str),
+    PadReset(PathBuf),
     Add(PathBuf),
     ClearNote,
 }
@@ -57,6 +69,10 @@ struct Games {
     list: Vec<Entry>,
     ready: bool,
     now: Option<Now>,
+    /// Whether a TV set is there, once known.
+    tv: Option<bool>,
+    pad_all: bool,
+    pad_open: Option<usize>,
     /// Asked to start, the launcher hasn't said it runs yet.
     starting: Option<(PathBuf, Instant)>,
     page: Page,
@@ -125,7 +141,7 @@ fn norm_name(n: Norm) -> &'static str {
 impl Games {
     fn new(page: Page) -> Games {
         Games {
-            conf: Conf::default(), list: Vec::new(), ready: false, now: None, starting: None, page, trail: Vec::new(), find: Input::new(1), finding: false,
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, page, trail: Vec::new(), find: Input::new(1), finding: false,
             collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
@@ -148,14 +164,14 @@ impl Games {
         let read = || {
             let conf = Conf::load();
             let list = library::load(conf.as_ref().unwrap_or(&Conf::default()));
-            (conf, list, library::running())
+            (conf, list, library::running(), screen::tv())
         };
-        cx.spawn(read, |a: &mut Games, cx, (conf, list, now)| {
+        cx.spawn(read, |a: &mut Games, cx, (conf, list, now, tv)| {
             match conf {
                 Ok(c) => a.conf = c,
                 Err(e) => a.say(cx, e),
             }
-            a.list = list;
+            (a.list, a.tv) = (list, Some(tv));
             a.set_now(now);
             if !std::mem::replace(&mut a.ready, true) {
                 a.covers(cx);
@@ -233,6 +249,7 @@ impl Games {
         if p == self.page {
             return;
         }
+        (self.pad_all, self.pad_open) = (false, None);
         let old = std::mem::replace(&mut self.page, p);
         if matches!(self.page, Page::List(_)) {
             self.trail.clear();
@@ -358,6 +375,37 @@ impl Games {
                 }
                 if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
                     e.game.norm = norm;
+                }
+            }
+            Hit::Screen(p, monitor) => {
+                if let Err(e) = library::change(&p, |x| x.monitor = monitor) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.played.monitor = monitor;
+                }
+            }
+            Hit::Move(mode, by) => {
+                let [x, y] = screen::place(mode);
+                match screen::set_place(mode, if by == [0, 0] { by } else { [x + by[0], y + by[1]] }) {
+                    Ok(true) => {}
+                    Ok(false) => self.say(cx, "The TV signal has no more room on that side.".into()),
+                    Err(e) => self.say(cx, e),
+                }
+            }
+            Hit::PadAll(all) => self.pad_all = all,
+            Hit::PadOpen(i) => self.pad_open = (self.pad_open != Some(i)).then_some(i),
+            Hit::PadSet(p, i, does) => {
+                let Some(s) = self.entry(&p).map(|e| e.game.system) else { return };
+                if let Err(e) = pad::set(s, (!self.pad_all).then_some(p.as_path()), i, does) {
+                    self.say(cx, e);
+                }
+                self.pad_open = None;
+            }
+            Hit::PadReset(p) => {
+                let Some(s) = self.entry(&p).map(|e| e.game.system) else { return };
+                if let Err(e) = pad::reset(s, (!self.pad_all).then_some(p.as_path())) {
+                    self.say(cx, e);
                 }
             }
             Hit::Add(p) => self.add(cx, p),
@@ -514,8 +562,8 @@ impl Games {
         let runs = self.now.clone().filter(|n| n.path == g.path);
         let starts = self.starting.as_ref().is_some_and(|s| s.0 == g.path);
         let state = match &runs {
-            Some(n) => format!("running on the TV set for {}", span(library::now().saturating_sub(n.since))),
-            None if starts => "starting on the TV set …".into(),
+            Some(n) => format!("running on the {} for {}", if n.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(n.since))),
+            None if starts => "starting …".into(),
             None if e.played.last == 0 => "not played yet".into(),
             None => format!("played {}, {} in all", ago(e.played.last), span(e.played.secs)),
         };
@@ -534,7 +582,7 @@ impl Games {
             self.pill(c, t, x, y, "Start", true, Hit::Start(g.path.clone(), false))
         };
         let hint = if runs.is_some() {
-            "The Xbox button opens the menu on the TV."
+            "The Xbox button opens the menu."
         } else if e.saved {
             "Continue goes on where you quit."
         } else {
@@ -545,31 +593,115 @@ impl Games {
             c.text(x, y + 48.0, &hint, ui(t, t.fs_small, false), t.faint);
         }
         k.y = (k.y + ch).max(y + 60.0) + 12.0;
+        label(c, t, k, "Settings for this game");
+        let later = |s: &str| if runs.is_some() { "Takes effect at the next start".to_string() } else { s.to_string() };
+        let monitor = e.played.monitor;
+        let why = match (monitor, self.tv) {
+            (false, Some(false)) => "The TV set isn't on",
+            (false, _) => "With the console's own pixels",
+            (true, _) => "As large as fits",
+        };
+        let screens = [(false, "TV set"), (true, "Monitor")].map(|(m, s)| (s.to_string(), monitor == m, Hit::Screen(g.path.clone(), m)));
+        self.setting(c, t, k, "Screen", &later(why), &screens);
         if g.system.pal.is_some() && g.system.ntsc.is_some() {
-            label(c, t, k, "Settings for this game");
-            let mid = k.y + 28.0;
-            c.text(k.x + 10.0, mid - 10.0, "TV norm", bf, t.text);
             let why = match (e.played.norm, catalogue::norm_of(&g.name)) {
                 (Some(_), _) => "Chosen by you",
                 (None, Some(_)) => "From the file's name",
                 (None, None) => "Usual for this system",
             };
-            let why = if runs.is_some() { "Takes effect at the next start" } else { why };
-            c.text(k.x + 10.0, mid + 10.0, why, ui(t, t.fs_small, false), t.muted);
-            let f = ui(t, 13.0, false);
-            let mut right = k.x + k.w - 10.0;
-            for (n, s) in [(Norm::Ntsc, "NTSC 60 Hz"), (Norm::Pal, "PAL 50 Hz")] {
-                let w = c.measure(s, f) + 28.0;
-                self.pill(c, t, right - w, mid - 15.0, s, g.norm == n, Hit::Norm(g.path.clone(), n));
-                right -= w + 8.0;
-            }
-            k.y += 60.0;
+            let norms = [(Norm::Pal, "PAL 50 Hz"), (Norm::Ntsc, "NTSC 60 Hz")].map(|(n, s)| (s.to_string(), g.norm == n, Hit::Norm(g.path.clone(), n)));
+            self.setting(c, t, k, "TV norm", &later(why), &norms);
         }
+        let way = match g.norm {
+            Norm::Pal => g.system.pal.as_ref(),
+            Norm::Ntsc => g.system.ntsc.as_ref(),
+        };
+        if let Some(mode) = way.map(|w| w.mode).filter(|_| !monitor) {
+            let [x, y] = screen::place(mode);
+            // Sideways in 1/720 of the width: 3 is a pixel of the widest ones.
+            let mut moves: Vec<_> =
+                [("←", [-3, 0]), ("→", [3, 0]), ("↑", [0, -1]), ("↓", [0, 1])].map(|(s, by)| (s.to_string(), false, Hit::Move(mode, by))).into();
+            if [x, y] != [0, 0] {
+                moves.insert(0, ("Reset".into(), false, Hit::Move(mode, [0, 0])));
+            }
+            self.setting(c, t, k, "Picture position", &format!("{x}, {y} · for all games of this size"), &moves);
+        }
+        self.setting(c, t, k, "Controller", &later("What the buttons do"), &[("Change".into(), false, Hit::Go(Page::Pad(g.path.clone())))]);
         label(c, t, k, "File");
         let shown = path.strip_prefix(crate::home()).map_or(path.display().to_string(), |r| format!("~/{}", r.display()));
         let shown = fit(c, &shown, ui(t, t.fs_small, false), k.w - 20.0);
         c.text(k.x + 10.0, k.y + 6.0, &shown, ui(t, t.fs_small, false), t.muted);
         k.y += 24.0;
+    }
+
+    /// `find:WORDS`, `game:TITLE` or `pad:TITLE`, for checks.
+    fn open_at(&mut self, cx: &mut Cx<Self>, page: &str) {
+        if let Some(q) = page.strip_prefix("find:") {
+            self.find.set(q);
+            self.typed(cx);
+        } else if let Some(e) = page.strip_prefix("game:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
+            self.page = Page::Game(e.game.path.clone());
+        } else if let Some(e) = page.strip_prefix("pad:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
+            (self.page, self.pad_open) = (Page::Pad(e.game.path.clone()), Some(0));
+        }
+    }
+
+    /// A line with what can be chosen at its right end.
+    fn setting(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, why: &str, choices: &[(String, bool, Hit)]) {
+        let (mid, f) = (k.y + 28.0, ui(t, 13.0, false));
+        let mut right = k.x + k.w - 10.0;
+        for (s, on, hit) in choices.iter().rev() {
+            right -= c.measure(s, f) + 28.0;
+            self.pill(c, t, right, mid - 15.0, s, *on, hit.clone());
+            right -= 8.0;
+        }
+        let (bf, sf, w) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), right - k.x - 14.0);
+        let (name, why) = (fit(c, name, bf, w), fit(c, why, sf, w));
+        c.text(k.x + 10.0, mid - 10.0, &name, bf, t.text);
+        c.text(k.x + 10.0, mid + 10.0, &why, sf, t.muted);
+        k.y += 60.0;
+    }
+
+    fn pad_page(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, path: &Path) {
+        let Some(e) = self.entry(path).cloned() else { return };
+        let s = e.game.system;
+        let f = ui(t, 24.0, true);
+        let head = fit(c, &format!("Controller · {}", e.title), f, k.w - 20.0);
+        c.text(k.x + 10.0, k.y + 14.0, &head, f, t.text);
+        k.y += 44.0;
+        let game = (!self.pad_all).then_some(path);
+        let why = if self.now.as_ref().is_some_and(|n| n.path == path) { "Takes effect at the next start" } else { "A game's own buttons go first" };
+        let scopes = [(false, "This game".to_string()), (true, format!("All {} games", s.name))].map(|(a, n)| (n, self.pad_all == a, Hit::PadAll(a)));
+        self.setting(c, t, k, "Change for", why, &scopes);
+        for (i, (now, (button, ..))) in pad::layout(s, game).into_iter().zip(BUTTONS).enumerate() {
+            let (y, hit) = (k.y, Hit::PadOpen(i));
+            self.cells.push((hit.clone(), k.x, y, y + 44.0));
+            if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+                c.rrect(k.x, y, k.w, 44.0, 12.0, t.surface_hi);
+            }
+            let bf = ui(t, t.fs_body, false);
+            c.text(k.x + 10.0, y + 22.0, button, bf, t.text);
+            let w = c.measure(now, bf);
+            c.text(k.x + k.w - w - 16.0, y + 22.0, now, bf, if now == NOTHING { t.faint } else { t.accent });
+            self.hits.push([k.x, y, k.w, 44.0], hit);
+            k.y += 44.0;
+            if self.pad_open != Some(i) {
+                continue;
+            }
+            k.y += 6.0;
+            let mut x = k.x + 10.0;
+            for does in s.does.iter().map(|d| d.0).chain([NOTHING]) {
+                let w = c.measure(does, ui(t, 13.0, false)) + 28.0;
+                if x > k.x + 10.0 && x + w > k.x + k.w - 10.0 {
+                    (x, k.y) = (k.x + 10.0, k.y + 38.0);
+                }
+                x += self.pill(c, t, x, k.y, does, does == now, Hit::PadSet(path.to_path_buf(), i, does)) + 8.0;
+            }
+            k.y += 44.0;
+        }
+        k.y += 16.0;
+        self.pill(c, t, k.x + 10.0, k.y, "Reset", false, Hit::PadReset(path.to_path_buf()));
+        k.y += 40.0;
     }
 
     fn row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, s: &'static System, hit: Hit, right: &str) {
@@ -693,7 +825,7 @@ impl Games {
         let f = ui(t, t.fs_body, false);
         let shown = fit(c, &library::title(&name), f, w - x - pw - 40.0);
         c.text(x, y + 28.0, &shown, f, t.text);
-        let s = format!("on the TV set · {}", span(library::now().saturating_sub(now.since)));
+        let s = format!("on the {} · {}", if now.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(now.since)));
         c.text(x, y + 48.0, &s, ui(t, t.fs_small, false), t.muted);
     }
 }
@@ -752,7 +884,7 @@ impl luneo_kit::App for Games {
         let bar = self.now.clone().filter(|n| self.page != Page::Game(n.path.clone()));
         let h = if bar.is_some() { h - BAR_H } else { h };
         let left = if narrow { 0.0 } else { SIDE_W };
-        let game = matches!(self.page, Page::Game(_));
+        let game = matches!(self.page, Page::Game(_) | Page::Pad(_));
         let head = if narrow && !game { FIND_H } else { 0.0 };
         let pad = if narrow { 12.0 } else { 28.0 };
         let most = if matches!(self.page, Page::List(_)) { 1500.0 } else { 900.0 };
@@ -774,6 +906,7 @@ impl luneo_kit::App for Games {
         match self.page.clone() {
             Page::List(s) => self.list_page(cx, c, &t, &mut k, s, narrow),
             Page::Game(p) => self.game_page(cx, c, &t, &mut k, &p, narrow),
+            Page::Pad(p) => self.pad_page(c, &t, &mut k, &p),
             Page::Find => self.find_page(cx, c, &t, &mut k),
         }
         c.unclip();
@@ -822,7 +955,7 @@ impl luneo_kit::App for Games {
             Keysym::f | Keysym::k if m.ctrl => {
                 self.finding = true;
                 self.find.field.select_all();
-                if matches!(self.page, Page::Game(_)) {
+                if matches!(self.page, Page::Game(_) | Page::Pad(_)) {
                     self.go(Page::List(None));
                     self.finding = true;
                 }
@@ -989,8 +1122,8 @@ fn theme() -> Option<ThemeArgs> {
     Some(t)
 }
 
-/// For checks: `--snapshot FILE WxH [list|find:WORDS|game:TITLE]` writes one frame as a picture,
-/// `--find WORDS` types into the search and `--clicks MS:X,Y;…` clicks into the open window at these times.
+/// For checks: `--snapshot FILE WxH [list|find:WORDS|game:TITLE|pad:TITLE]` writes one frame as a picture,
+/// `--find WORDS` types into the search, `--page game:TITLE` opens a page and `--clicks MS:X,Y;…` clicks into the open window at these times.
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let (mut t, mut given, mut shot, mut clicks, mut words) = (ThemeArgs::default(), false, None, Vec::new(), None);
     while let Some(a) = args.next() {
@@ -999,7 +1132,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         } else if a == "--snapshot" {
             shot = args.next().zip(args.next()).map(|(f, s)| (f, s, args.next().unwrap_or_default()));
         } else if a == "--find" {
-            words = Some(args.next().ok_or("--find needs words")?);
+            words = Some(format!("find:{}", args.next().ok_or("--find needs words")?));
+        } else if a == "--page" {
+            words = Some(args.next().ok_or("--page needs game:TITLE")?);
         } else if a == "--clicks" {
             let one = |s: &str| {
                 let (ms, at) = s.split_once(':')?;
@@ -1022,8 +1157,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         a.reload(cx);
         if let Some(q) = words {
             cx.after(Duration::from_millis(1500), move |a: &mut Games, cx| {
-                a.find.set(&q);
-                a.typed(cx);
+                a.open_at(cx, &q);
                 cx.redraw();
             });
         }
@@ -1043,12 +1177,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         let mut a = make(cx)?;
         a.conf = Conf::load()?;
         a.list = library::load(&a.conf);
-        if let Some(q) = page.strip_prefix("find:") {
-            a.find.set(q);
-            a.typed(cx);
-        } else if let Some(e) = page.strip_prefix("game:").and_then(|q| a.list.iter().find(|e| library::matches(&e.title, q))) {
-            a.page = Page::Game(e.game.path.clone());
-        }
+        a.open_at(cx, &page);
         Ok(a)
     };
     let (_, w, h, px) = luneo_kit::snapshot(o, (w, h), make, |a| a.ready && !a.collecting)?;

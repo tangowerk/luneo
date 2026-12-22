@@ -1,7 +1,7 @@
 //! luneo-games: games of old systems on the TV set, each in the mode of its console.
 //!
 //! `luneo-games`               the window
-//! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]`
+//! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]`
 //! `luneo-games show FILE …`   says what `run` would do
 //! `luneo-games systems`       lists the systems
 
@@ -9,6 +9,7 @@ mod catalogue;
 mod covers;
 mod game;
 mod library;
+mod pad;
 mod retroarch;
 mod screen;
 mod window;
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -38,6 +39,7 @@ struct Args {
     system: Option<String>,
     norm: Option<Norm>,
     screen: Option<String>,
+    monitor: bool,
 }
 
 pub fn home() -> PathBuf {
@@ -60,6 +62,7 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
         let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--resume" => a.resume = true,
+            "--monitor" => a.monitor = true,
             "--system" => a.system = Some(value()?),
             "--screen" => a.screen = Some(value()?),
             "--norm" => {
@@ -78,8 +81,9 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
 
 fn start(a: &Args, dry: bool) -> Result<(), String> {
     let file = a.file.as_deref().ok_or(USAGE)?;
-    let known = file.canonicalize().ok().and_then(|p| library::played().remove(&p)).and_then(|p| p.norm);
-    let game = Game::open(file, a.system.as_deref(), a.norm.or(known))?;
+    let known = file.canonicalize().ok().and_then(|p| library::played().remove(&p)).unwrap_or_default();
+    let monitor = a.monitor || (known.monitor && a.screen.is_none());
+    let game = Game::open(file, a.system.as_deref(), a.norm.or(known.norm))?;
     let way = game.system.way(game.norm).ok_or("no such norm")?;
     let core = retroarch::core(game.system.core);
     if dry {
@@ -99,19 +103,30 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         // SAFETY: the handler only sets a flag.
         unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
     }
-    let config = retroarch::prepare(&state, &game, way, a.resume)?;
+    let config = |rate| retroarch::prepare(&state, &game, way, a.resume, rate);
+    if monitor {
+        let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
+        let config = config(Some(rate))?;
+        let _running = library::Running::begin(&game, true)?;
+        screen::to_monitor(output);
+        return play(&core, &config, &game.path, None);
+    }
+    let config = config(None)?;
     let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
-    let _running = library::Running::begin(&game)?;
-    play(&core, &config, &game.path, &screen.name)
+    let _running = library::Running::begin(&game, false)?;
+    play(&core, &config, &game.path, Some(&screen.name))
 }
 
 /// Runs RetroArch until it ends or we are asked to stop.
-fn play(core: &Path, config: &Path, game: &Path, screen: &str) -> Result<(), String> {
+fn play(core: &Path, config: &Path, game: &Path, screen: Option<&str>) -> Result<(), String> {
     let mut cmd = Command::new("retroarch");
     cmd.arg("-c").arg(config).arg("-L").arg(core).arg(game);
     // The sound output of the TV set (luneo-wm).
     let sound = config.with_file_name("sound.cfg");
-    std::fs::write(&sound, format!("audio_device = \"luneo-beam-{screen}\"\n")).map_err(|e| e.to_string())?;
+    // LUNEO_GAMES_EXTRA: more lines for RetroArch, for checks.
+    let extra = std::env::var("LUNEO_GAMES_EXTRA").unwrap_or_default();
+    let device = screen.map_or(String::new(), |s| format!("audio_device = \"luneo-beam-{s}\"\n"));
+    std::fs::write(&sound, format!("{device}{extra}\n")).map_err(|e| e.to_string())?;
     cmd.arg("--appendconfig").arg(&sound);
     // SAFETY: prctl is async-signal-safe. RetroArch must not outlive us, nobody would put the mode back.
     unsafe {
@@ -153,7 +168,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
-        c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" || c == "--find" => window::run(std::env::args().skip(1)),
+        c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" || c == "--find" || c == "--page" => window::run(std::env::args().skip(1)),
         _ => Err(USAGE.into()),
     };
     let Err(e) = done else { return ExitCode::SUCCESS };

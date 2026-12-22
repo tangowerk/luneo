@@ -8,6 +8,7 @@ use luneo_beam_proto::Mode;
 
 use crate::catalogue::Way;
 use crate::game::Game;
+use crate::pad;
 
 /// Where RetroArch's own files are (saves, states, controller profiles): shared with a RetroArch started by hand.
 pub fn home() -> PathBuf {
@@ -21,16 +22,22 @@ pub fn core(name: &str) -> Option<PathBuf> {
 }
 
 /// Writes the configuration into `dir` and returns its path.
-pub fn prepare(dir: &Path, game: &Game, way: &Way, resume: bool) -> Result<PathBuf, String> {
+pub fn prepare(dir: &Path, game: &Game, way: &Way, resume: bool, monitor: Option<u32>) -> Result<PathBuf, String> {
     let fail = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let options = dir.join("options").join(game.system.id);
     std::fs::create_dir_all(&options).map_err(|e| fail(&options, e))?;
     // RetroArch writes all options of the core back into this file.
     let options = options.join(format!("{}.opt", game.name));
+    let (remap, keys) = pad::files(game.system, &pad::layout(game.system, Some(&game.path)));
+    let remaps = dir.join("remaps").join(game.system.folder);
+    let file = remaps.join(format!("{}.rmp", game.system.folder));
+    std::fs::create_dir_all(&remaps).and_then(|()| std::fs::write(&file, remap)).map_err(|e| fail(&file, e))?;
+    let mut fixed = way.fixed.to_vec();
+    fixed.extend(keys.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let old = std::fs::read_to_string(&options).unwrap_or_default();
-    std::fs::write(&options, merged(&old, game.system.first, way.fixed)).map_err(|e| fail(&options, e))?;
+    std::fs::write(&options, merged(&old, game.system.first, &fixed)).map_err(|e| fail(&options, e))?;
     let path = dir.join("retroarch.cfg");
-    std::fs::write(&path, config(&home(), &options, way, resume)?).map_err(|e| fail(&path, e))?;
+    std::fs::write(&path, config(&home(), &options, way, resume, monitor)? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display())).map_err(|e| fail(&path, e))?;
     Ok(path)
 }
 
@@ -48,7 +55,7 @@ fn merged(old: &str, first: &[(&str, &str)], fixed: &[(&str, &str)]) -> String {
     })
 }
 
-fn config(home: &Path, options: &Path, way: &Way, resume: bool) -> Result<String, String> {
+fn config(home: &Path, options: &Path, way: &Way, resume: bool, monitor: Option<u32>) -> Result<String, String> {
     let mode = Mode::from_name(way.mode).ok_or_else(|| format!("unknown mode {}", way.mode))?;
     let [x, y, w, h] = way.picture;
     let dir = |d: &str| home.join(d).display().to_string();
@@ -66,8 +73,9 @@ fn config(home: &Path, options: &Path, way: &Way, resume: bool) -> Result<String
         ("video_smooth", "false"),
         ("video_scale_integer", "false"),
         ("video_font_enable", "false"),
-        // 23: the viewport below.
-        ("aspect_ratio_index", "23"),
+        // 23: the viewport below; 0: 4:3, as large as the monitor allows.
+        ("aspect_ratio_index", if monitor.is_some() { "0" } else { "23" }),
+        ("auto_remaps_enable", "true"),
         // The default 0.5 adds half of the free space to the viewport's place.
         ("video_viewport_bias_x", "0.000000"),
         ("video_viewport_bias_y", "0.000000"),
@@ -91,8 +99,8 @@ fn config(home: &Path, options: &Path, way: &Way, resume: bool) -> Result<String
         set(k, v);
     }
     set("savestate_auto_load", if resume { "true" } else { "false" });
-    set("audio_latency", &way.audio_ms.to_string());
-    set("video_refresh_rate", &format!("{:.6}", 1e9 / mode.period_ns() as f64));
+    set("audio_latency", &monitor.map_or(way.audio_ms, |_| 64).to_string());
+    set("video_refresh_rate", &format!("{:.6}", monitor.map_or(1e9 / mode.period_ns() as f64, |mhz| f64::from(mhz) / 1000.0)));
     for (k, v) in [("x", x), ("y", y), ("width", w), ("height", h)] {
         set(&format!("custom_viewport_{k}"), &v.to_string());
     }
@@ -118,7 +126,7 @@ mod tests {
     #[test]
     fn configuration() {
         let way = by_id("c64").unwrap().way(Norm::Pal).unwrap();
-        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, true).unwrap();
+        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, true, None).unwrap();
         for line in [
             "video_refresh_rate = \"50.080",
             "custom_viewport_width = \"320\"",

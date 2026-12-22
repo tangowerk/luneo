@@ -65,7 +65,7 @@ pub fn add_collection(dir: &Path) -> Result<(), String> {
 }
 
 /// Readers never see half a file.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let dir = path.parent().unwrap_or(Path::new("/"));
     std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&tmp, text)).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
@@ -84,6 +84,9 @@ pub struct Played {
     /// Chosen by hand.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub norm: Option<Norm>,
+    /// On the monitor instead of the TV set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub monitor: bool,
 }
 
 pub fn played() -> BTreeMap<PathBuf, Played> {
@@ -102,13 +105,15 @@ pub struct Now {
     pub path: PathBuf,
     pub since: u64,
     pub pid: i32,
+    #[serde(default)]
+    pub monitor: bool,
 }
 
 pub struct Running(Now);
 
 impl Running {
-    pub fn begin(game: &Game) -> Result<Running, String> {
-        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32 };
+    pub fn begin(game: &Game, monitor: bool) -> Result<Running, String> {
+        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor };
         write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
         change(&now.path, |p| p.last = now.since)?;
         Ok(Running(now))

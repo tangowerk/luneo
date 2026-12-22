@@ -1,5 +1,7 @@
 //! The systems and what their games need: core, mode of the TV set, place of the picture, options of the core.
 
+use crate::pad::{Does, NOTHING};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Norm {
@@ -38,6 +40,9 @@ pub struct System {
     pub ntsc: Option<Way>,
     /// Options for the first start of a game; changes made in RetroArch's menu stay.
     pub first: &'static [(&'static str, &'static str)],
+    /// What a button can do, and what the buttons of `pad::BUTTONS` do by default.
+    pub does: &'static [(&'static str, Does)],
+    pub pad: [&'static str; 10],
 }
 
 impl System {
@@ -73,6 +78,8 @@ pub const SYSTEMS: &[System] = &[
             ("nestopia_overscan_v_top", "0"),
             ("nestopia_palette", "royaltea"),
         ],
+        does: &[("A", Does::Pad(8)), ("B", Does::Pad(0)), ("Turbo A", Does::Pad(9)), ("Turbo B", Does::Pad(1)), ("Select", Does::Pad(2)), ("Start", Does::Pad(3))],
+        pad: ["B", "A", "Turbo B", "Turbo A", NOTHING, NOTHING, NOTHING, NOTHING, "Select", "Start"],
     },
     System {
         id: "snes",
@@ -95,6 +102,17 @@ pub const SYSTEMS: &[System] = &[
             fixed: &[("snes9x_overscan", "enabled"), ("snes9x_region", "ntsc")],
         }),
         first: &[("snes9x_blargg", "disabled"), ("snes9x_hires_blend", "disabled")],
+        does: &[
+            ("A", Does::Pad(8)),
+            ("B", Does::Pad(0)),
+            ("X", Does::Pad(9)),
+            ("Y", Does::Pad(1)),
+            ("L", Does::Pad(10)),
+            ("R", Does::Pad(11)),
+            ("Select", Does::Pad(2)),
+            ("Start", Does::Pad(3)),
+        ],
+        pad: ["B", "A", "Y", "X", "L", "R", NOTHING, NOTHING, "Select", "Start"],
     },
     System {
         id: "c64",
@@ -123,12 +141,25 @@ pub const SYSTEMS: &[System] = &[
         ntsc: None,
         first: &[
             ("vice_joyport", "2"),
-            ("vice_mapper_start", "RETROK_1"),
-            ("vice_mapper_x", "RETROK_SPACE"),
-            ("vice_mapper_select", "TOGGLE_VKBD"),
             ("vice_sound_sample_rate", "48000"),
             ("vice_statusbar_startup", "disabled"),
         ],
+        does: &[
+            ("Fire", Does::Pad(0)),
+            ("Space", Does::Key("RETROK_SPACE")),
+            ("Return", Does::Key("RETROK_RETURN")),
+            ("Run/Stop", Does::Key("RETROK_ESCAPE")),
+            ("Key 1", Does::Key("RETROK_1")),
+            ("Key 2", Does::Key("RETROK_2")),
+            ("F1", Does::Key("RETROK_F1")),
+            ("F3", Does::Key("RETROK_F3")),
+            ("F5", Does::Key("RETROK_F5")),
+            ("F7", Does::Key("RETROK_F7")),
+            ("Key Y", Does::Key("RETROK_y")),
+            ("Key N", Does::Key("RETROK_n")),
+            ("Keyboard", Does::Key("TOGGLE_VKBD")),
+        ],
+        pad: ["Fire", NOTHING, NOTHING, "Space", NOTHING, NOTHING, "Run/Stop", "Return", "Keyboard", "Key 1"],
     },
     System {
         id: "megadrive",
@@ -141,6 +172,17 @@ pub const SYSTEMS: &[System] = &[
         pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL }),
         ntsc: Some(Way { mode: "240p60-320", picture: [0, 0, 320, 240], audio_ms: 32, fixed: SEGA_NTSC }),
         first: SEGA_FIRST,
+        does: &[
+            ("A", Does::Pad(1)),
+            ("B", Does::Pad(0)),
+            ("C", Does::Pad(8)),
+            ("X", Does::Pad(10)),
+            ("Y", Does::Pad(9)),
+            ("Z", Does::Pad(11)),
+            ("Mode", Does::Pad(2)),
+            ("Start", Does::Pad(3)),
+        ],
+        pad: ["B", "C", "A", "Y", "X", "Z", NOTHING, NOTHING, "Mode", "Start"],
     },
     System {
         id: "mastersystem",
@@ -153,6 +195,8 @@ pub const SYSTEMS: &[System] = &[
         pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL }),
         ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: SEGA_NTSC }),
         first: SEGA_FIRST,
+        does: &[("Button 1", Does::Pad(0)), ("Button 2", Does::Pad(8)), ("Pause", Does::Pad(3))],
+        pad: ["Button 1", "Button 2", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "Pause"],
     },
 ];
 
