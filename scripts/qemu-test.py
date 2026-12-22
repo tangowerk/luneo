@@ -101,35 +101,27 @@ def shows(qmp_path, name, sent):
     return False
 
 
-FONT = (ROOT / "crates/kernel/src/font8x8.bin").read_bytes()
+FONT = (ROOT / "crates/intro/src/font8x8.bin").read_bytes()
 
 
 def status_text(name):
-    """Reads the status screen with its own font; it wanders, so its place is searched."""
+    """Reads the values on the start screen with its own font: the only white there. They wander, so their place is searched."""
     _, size, _, data = (ROOT / f"target/{name}.ppm").read_bytes().split(b"\n", 3)
     width, height = map(int, size.split())
     sx, sy = max(width // 320, 1), max(height // 240, 1)
     glyphs = {FONT[i * 8:i * 8 + 8]: chr(32 + i) for i in range(95)}
-    lit = [[data[(y * width + x) * 3 + 1] > 0 for x in range(0, width)] for y in range(height)]
-    first = next((y for y in range(height) if any(lit[y])), None)
+    white = [[data[(y * width + x) * 3:(y * width + x) * 3 + 3] == b"\xff\xff\xff" for x in range(0, width, sx)] for y in range(0, height, sy)]
+    first = next((y for y, line in enumerate(white) if any(line)), None)
     if first is None:
         return ""
-    # The title begins with an l, whose first column is empty.
-    left = min(x for y in range(first, first + 7 * sy) for x in range(width) if lit[y][x])
 
-    def read(x0, y0):
-        rows = []
-        for row in range(13):
-            text = ""
-            for column in range(26):
-                bits = bytes(sum(1 << i for i in range(8) if y0 + (row * 11 + y) * sy < height
-                                 and x0 + (column * 8 + i) * sx < width and lit[y0 + (row * 11 + y) * sy][x0 + (column * 8 + i) * sx])
-                             for y in range(8))
-                text += glyphs.get(bits, "?")
-            rows.append(text.rstrip())
-        return "\n".join(rows)
+    def character(x0, y0):
+        return glyphs.get(bytes(sum(1 << i for i, lit in enumerate(line[x0:x0 + 8]) if lit) for line in white[y0:y0 + 8]), "?")
 
-    return next((t for shift in range(8) if left >= shift * sx and (t := read(left - shift * sx, first)).startswith("luneo-beam")), "")
+    # The first row is the name; its first letter may begin with empty columns.
+    left = max(min(x for line in white[first:first + 8] for x, lit in enumerate(line) if lit) - 7, 0)
+    texts = ("\n".join("".join(character(x + i * 8, first + row * 10) for i in range(17)).rstrip() for row in range(9)) for x in range(left, left + 8))
+    return next((t for t in texts if t.startswith("luneo-beam")), "")
 
 
 def shows_status(qmp_path, name, *words):
@@ -170,8 +162,7 @@ def send(port, *args):
 
 def pictures(qmp_path, wait, port):
     assert wait("address 10.0.2.15/24"), "no address from DHCP"
-    shows_status(qmp_path, "qemu", "Ready, waiting for luneo", "Address  10.0.2.15", "Port     24198", "Link     1000 Mbit/s", "Mode     480p60",
-                 "Last     nobody yet", "Running  0d 00:00:")
+    shows_status(qmp_path, "qemu", "0.1.0", "10.0.2.15", "24198", "1000 Mbit/s", "480p60", "nobody yet", "0d 00:00:")
     # Noise can't be compressed, the gradient can: both encodings get used.
     noise = random.Random(1).randbytes(720 * 200 * 3)
     data = noise + bytes(c for y in range(280) for x in range(720) for c in (x * 255 // 719, y * 255 // 279, 128))
@@ -226,7 +217,7 @@ def switch_modes(qmp_path, wait, port):
         assert shows(qmp_path, "qemu-modes", want), f"received picture differs in {mode}"
         if mode == "240p60-256":
             # The sender is gone: the status comes back, in the smallest mode too.
-            shows_status(qmp_path, "qemu-modes", "Mode     240p60-256", "Last     10.0.2.2")
+            shows_status(qmp_path, "qemu-modes", "240p60-256", "10.0.2.2")
 
 
 def reload_after_fault():
@@ -408,7 +399,7 @@ def test_updates():
 
 
 def test_pictures():
-    log = run("boot", "normal", "up 1 s", pictures)
+    log = run("boot", "normal", "up 1 s,", pictures)
     assert "EL1" in log and "EXCEPTION" not in log and "PANIC" not in log
     assert "picture: " in log and "vsync from a timer" in log
 

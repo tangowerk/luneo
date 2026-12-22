@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 embedded-sdmmc = { version = "0.10.0", default-features = false }
+luneo-beam-intro = { path = "../intro" }
 luneo-beam-proto = { path = "../proto" }
 luneo-beam-update = { path = "../update" }
 smoltcp = { version = "0.14", default-features = false, features = [

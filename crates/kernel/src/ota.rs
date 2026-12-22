@@ -2,7 +2,7 @@
 //! card (scripts/ota.sh sends one).
 
 use crate::restart::{self, Origin, Start};
-use crate::{card, load, log, println, time};
+use crate::{audio::Audio, card, load, log, println, time};
 use core::fmt::Write;
 use luneo_beam_update::{Action, HEADER, LOG_REQUEST, MAX_PACKAGE, Update, VerifyingKey};
 use smoltcp::socket::tcp;
@@ -44,11 +44,12 @@ impl Ota {
     }
 
     /// Makes a kernel on trial permanent once it is `reachable`: then the next update can replace it.
-    pub fn trial(&mut self, reachable: bool) {
+    pub fn trial(&mut self, reachable: bool, audio: &mut Audio) {
         if !self.on_trial() {
             return;
         }
         if reachable {
+            audio.silence();
             match card::confirm() {
                 Ok(build) => {
                     println!("trial passed, build {build} is permanent");
@@ -66,7 +67,7 @@ impl Ota {
     }
 
     /// `port`: where to listen.
-    pub fn poll(&mut self, socket: &mut tcp::Socket, port: u16) {
+    pub fn poll(&mut self, socket: &mut tcp::Socket, port: u16, audio: &mut Audio) {
         if let State::Starting { kernel, at } = self.state {
             if time::micros() > at {
                 println!("starting the update");
@@ -156,6 +157,8 @@ impl Ota {
             socket.close();
             return;
         }
+        // Writing the card takes seconds.
+        audio.silence();
         let answer = if len > MAX_PACKAGE { Err("too large") } else { self.check(len) };
         let _ = match answer {
             Ok(text) => socket.send_slice(text.as_bytes()),

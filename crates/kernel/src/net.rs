@@ -92,7 +92,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                             let endpoint = sender.filter(|_| sound).map_or(from.endpoint, |(endpoint, ..)| endpoint);
                             sender = Some((endpoint, session, time::micros()));
                             let IpAddress::Ipv4(ip) = from.endpoint.addr;
-                            status.sender(ip);
+                            status.sender(ip, &mut audio);
                         }
                     }
                 }
@@ -129,11 +129,12 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
             }
             period_ns = vsync.period_ns;
             if sender.is_none() {
-                status.poll(&mut display, &mut picture, eth.link().map(|l| l.mbit), interface.ipv4_addr());
+                status.vsync(vsync.seq, &display, &mut audio, eth.link().map(|l| l.mbit), interface.ipv4_addr());
             }
         }
-        ota.poll(sockets.get_mut::<tcp::Socket>(tcp), PORT);
-        ota.trial(interface.ipv4_addr().is_some());
+        status.poll(&mut display, &mut picture, &audio);
+        ota.poll(sockets.get_mut::<tcp::Socket>(tcp), PORT, &mut audio);
+        ota.trial(interface.ipv4_addr().is_some(), &mut audio);
         interface.poll_maintenance(now());
         interface.poll_egress(now(), &mut eth, &mut sockets);
 
@@ -172,8 +173,9 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
         led::set(up / 500_000 % 2 == 1);
         if up / 1_000_000 > seconds {
             seconds = up / 1_000_000;
+            let frames = status.take_frames();
             if seconds <= 3 || seconds.is_multiple_of(60) {
-                println!("up {seconds} s");
+                println!("up {seconds} s, start screen {frames} frames/s, longest turn {longest} us");
             }
             if interface.ipv4_addr().is_none() && seconds.is_multiple_of(10) {
                 eth.log_counters();
@@ -192,8 +194,9 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                     s.frames, s.torn, s.skipped, if least_ready == u32::MAX { 0 } else { least_ready },
                     s.packets, s.bytes / 125, s.foreign, s.bad
                 );
-                (least_ready, repeated, longest) = (u32::MAX, 0, 0);
+                (least_ready, repeated) = (u32::MAX, 0);
             }
+            longest = 0;
         }
         uart::poll();
         loader.poll();

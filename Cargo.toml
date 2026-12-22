@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/proto", "crates/update", "crates/tool", "crates/kernel"]
+members = ["crates/intro", "crates/proto", "crates/update", "crates/tool", "crates/kernel"]
 # The kernel only builds for aarch64-unknown-none (scripts/build.sh).
-default-members = ["crates/proto", "crates/update", "crates/tool"]
+default-members = ["crates/intro", "crates/proto", "crates/update", "crates/tool"]
 
 [workspace.package]
 version = "0.1.0"

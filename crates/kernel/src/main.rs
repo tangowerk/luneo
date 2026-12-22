@@ -145,6 +145,8 @@ fn current_el() -> u64 {
 /// this start can be read over the network.
 fn halt() -> ! {
     const WAIT_US: u64 = 10_000_000;
+    // The ring would repeat its last sound.
+    audio::stop();
     restart::watchdog();
     let mut loader = load::Loader::new(0);
     let end = time::micros() + WAIT_US;

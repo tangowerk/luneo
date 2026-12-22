@@ -216,10 +216,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
+name = "luneo-beam-intro"
+version = "0.1.0"
+
+[[package]]
 name = "luneo-beam-kernel"
 version = "0.1.0"
 dependencies = [
  "embedded-sdmmc",
+ "luneo-beam-intro",
  "luneo-beam-proto",
  "luneo-beam-update",
  "smoltcp",

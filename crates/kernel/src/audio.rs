@@ -5,7 +5,8 @@
 
 use crate::{PERIPHERALS, clock, display, global::Global, mmu, println, time};
 use core::ptr::{read_volatile, write_volatile};
-use luneo_beam_proto::{self as proto, AudioBuffer, AudioReport, Modulator, OVERSAMPLING, PWM_RANGE};
+use luneo_beam_intro::{Tune, VOICES};
+use luneo_beam_proto::{self as proto, AudioBuffer, AudioReport, Modulator, Sample, OVERSAMPLING, PWM_RANGE};
 
 const GPIO_FUNCTION_4: usize = PERIPHERALS + 0x20_0010;
 /// Pins 40 and 41, alternate function 0.
@@ -60,11 +61,21 @@ struct Block([u32; 8]);
 // Large, and all zero so that they take no space in the kernel file.
 static SHARED: Global<Shared> = Global::new(Shared { ring: [[[0; 2]; OVERSAMPLING]; RING], block: Block([0; 8]) });
 static BUFFER: Global<AudioBuffer<16384>> = Global::new(AudioBuffer::new());
+static TUNE: Global<Tune> = Global::new(Tune::new());
+
+/// The music comes slowly (2 s) and goes fast (20 ms), of 1 << 16 per sample.
+const FADE_IN: i32 = 1;
+const FADE_OUT: i32 = 68;
+const FULL: i32 = 1 << 16;
 
 pub struct Audio {
     buffer: &'static mut AudioBuffer<16384>,
     ring: &'static mut [Pulses; RING],
     modulator: Modulator,
+    tune: &'static mut Tune,
+    music: bool,
+    /// Of the music, up to FULL.
+    volume: i32,
     /// False in QEMU, which has no PWM: time passes, nothing is heard.
     hardware: bool,
     /// Samples since the start: played, and written to the ring.
@@ -78,7 +89,7 @@ impl Audio {
     /// Once.
     pub unsafe fn new() -> Self {
         // SAFETY: the caller calls once.
-        let (shared, buffer) = unsafe { (SHARED.get(), BUFFER.get()) };
+        let (shared, buffer, tune) = unsafe { (SHARED.get(), BUFFER.get(), TUNE.get()) };
         let hardware = display::port().is_some();
         // Slowly from zero to the middle, as a step would crack.
         for (i, pulses) in shared.ring.iter_mut().enumerate() {
@@ -88,11 +99,45 @@ impl Audio {
             start(shared);
         }
         let last_poll = time::micros();
-        Self { buffer, ring: &mut shared.ring, modulator: Modulator::default(), hardware, played: 0, written: RING as u64, last_poll }
+        Self {
+            buffer,
+            ring: &mut shared.ring,
+            modulator: Modulator::default(),
+            tune,
+            music: false,
+            volume: 0,
+            hardware,
+            played: 0,
+            written: RING as u64,
+            last_poll,
+        }
     }
 
     pub fn push(&mut self, packet: &proto::Audio) {
         self.buffer.push(packet.position, packet.lead, packet.data);
+    }
+
+    /// The own music, from the beginning each time.
+    pub fn music(&mut self, on: bool) {
+        if on && !self.music && self.volume == 0 {
+            self.tune.restart();
+        }
+        self.music = on;
+    }
+
+    /// Of the music's voices.
+    pub fn levels(&self) -> [u8; VOICES] {
+        if self.volume > 0 { self.tune.levels() } else { [0; VOICES] }
+    }
+
+    fn sample(&mut self) -> Sample {
+        let received = self.buffer.pop();
+        self.volume = if self.music { (self.volume + FADE_IN).min(FULL) } else { (self.volume - FADE_OUT).max(0) };
+        if self.volume == 0 {
+            return received;
+        }
+        let music = self.tune.sample();
+        core::array::from_fn(|i| received[i].saturating_add(((music[i] as i32 * (self.volume >> 1)) >> 15) as i16))
     }
 
     /// Follows the output and fills the ring. Call often.
@@ -107,7 +152,10 @@ impl Audio {
         }
         while self.written < self.played + AHEAD {
             let at = self.written as usize % RING;
-            self.ring[at] = self.modulator.push(self.buffer.pop()).map(|[left, right]| [right, left]);
+            self.ring[at] = {
+                let sample = self.sample();
+                self.modulator.push(sample)
+            }.map(|[left, right]| [right, left]);
             mmu::clean(self.ring[at].as_ptr() as usize, size_of::<Pulses>());
             self.written += 1;
         }
@@ -147,6 +195,7 @@ impl Audio {
     /// Before the main loop is away for long: otherwise the ring would repeat what it holds.
     pub fn silence(&mut self) {
         self.buffer.stop();
+        self.volume = 0;
         self.modulator = Modulator::default();
         self.ring.fill(core::array::from_fn(|i| [PWM_RANGE / 2 + i as u32 % 2; 2]));
         mmu::clean(self.ring.as_ptr() as usize, size_of_val(self.ring));
