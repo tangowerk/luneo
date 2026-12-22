@@ -521,6 +521,12 @@ fn remember(key: &str, value: &str) {
     let _ = write_if_changed(&applied_path(), &serde_json::to_string_pretty(&m).unwrap_or_default());
 }
 
+fn forget(key: &str) {
+    let mut m = applied();
+    m.remove(key);
+    let _ = write_if_changed(&applied_path(), &serde_json::to_string_pretty(&m).unwrap_or_default());
+}
+
 fn gtk(app: &mut App, p: &Palette) {
     if !crate::spawn::has("gsettings") {
         return;
@@ -623,12 +629,25 @@ pub fn browser_on(app: &App) -> bool {
     browser_enabled(app.core.config.theme.browser, &applied())
 }
 
+/// The accent of the running theme as `#rrggbb` (the theme's own `[palette]` wins).
+pub fn accent(app: &App) -> Option<String> {
+    let cfg = &app.core.config;
+    let (ui, def) = (cfg.theme().ok()?, crate::themes::load(&cfg.theme.name).ok()?);
+    palette_for(def.base, &ui, &def.palette).get("accent").map(|c| c.chars().take(7).collect())
+}
+
+/// The colour Chrome makes its new tab page and window frame of: the background. (The accent as the seed
+/// gives a glaring light page even in dark mode.) Turned off: the policy goes again.
 fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
-    let Some(bg) = p.get("browser").or_else(|| p.get("background")) else { return };
-    let color: String = bg.chars().skip(1).take(6).collect::<String>().to_lowercase();
+    let Some(seed) = p.get("browser").or_else(|| p.get("background")) else { return };
+    let color: String = seed.chars().skip(1).take(6).collect::<String>().to_lowercase();
     app.core.apptheme.browser = Some(color.clone());
     let done = applied();
-    if !browser_enabled(app.core.config.theme.browser, &done) || !browser_helper().is_file() || done.get("browser") == Some(&color) {
+    if !browser_helper().is_file() {
+        return;
+    }
+    let arg = if browser_enabled(app.core.config.theme.browser, &done) { color } else { "off".into() };
+    if done.get("browser").map_or("off", |c| c.as_str()) == arg {
         return;
     }
     let chrome_running = ps.iter().any(|p| p.comm == "chrome");
@@ -636,8 +655,8 @@ fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
     // through a sudoers rule.
     let h = browser_helper().to_string_lossy().into_owned();
     let pre: &[&str] = if luneo_proto::polkit_action("org.luneo.browser-color").is_some() { &["pkexec"] } else { &["sudo", "-n"] };
-    let argv: Vec<String> = pre.iter().copied().chain([h.as_str(), color.as_str()]).map(|s| s.to_string()).collect();
-    let c2 = color.clone();
+    let argv: Vec<String> = pre.iter().copied().chain([h.as_str(), arg.as_str()]).map(|s| s.to_string()).collect();
+    let set = arg.clone();
     let res = crate::spawn::spawn(
         app,
         &argv,
@@ -646,7 +665,7 @@ fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
                 app.core.apptheme.errors.push(format!("browser colour: helper exited with {code:?}"));
                 return;
             }
-            remember("browser", &c2);
+            if set == "off" { forget("browser") } else { remember("browser", &set) }
             if chrome_running && crate::spawn::has("google-chrome-stable") {
                 let r: Vec<String> = ["google-chrome-stable", "--refresh-platform-policy", "--no-startup-window"]
                     .iter()
@@ -657,7 +676,7 @@ fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
         })),
     );
     match res {
-        Ok(_) => app.core.apptheme.hooks.push(format!("browser #{color}")),
+        Ok(_) => app.core.apptheme.hooks.push(format!("browser {arg}")),
         Err(e) => app.core.apptheme.errors.push(format!("browser colour: {e}")),
     }
 }

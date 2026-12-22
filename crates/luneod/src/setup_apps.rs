@@ -105,6 +105,8 @@ enum Row {
     Links,
     /// Browser tabs as apps: the extension at work, or idle.
     Ext,
+    /// Websites and Chrome's new tab page in the theme's colours.
+    Colors,
 }
 
 fn rows() -> Vec<Row> {
@@ -112,6 +114,7 @@ fn rows() -> Vec<Row> {
     v.push(Row::Terminal);
     if crate::browser::warm::available() {
         v.push(Row::Ext);
+        v.push(Row::Colors);
         v.push(Row::Warm);
         v.push(Row::Links);
     }
@@ -342,6 +345,7 @@ fn texts(r: Row) -> (String, String) {
         Row::Terminal => ("Terminal".into(), "what luneo opens for shells and terminal apps".into()),
         Row::Warm => ("Keep Chrome warm".into(), "extensions stay reachable, new windows open at once".into()),
         Row::Links => ("Open links through luneo".into(), "links from other apps open as a Chrome app at once".into()),
+        Row::Colors => ("Browser in theme colours".into(), "scroll bars, selection and controls on websites, Chrome's new tab page".into()),
         Row::Ext => ("Browser tabs as apps".into(), "every Chrome tab an app of its own, tabs and address in the frame".into()),
     }
 }
@@ -421,6 +425,14 @@ fn change(app: &mut App, r: Row, d: i64) {
                 Err(e) => note(app, &e.message, true),
             }
         }
+        Row::Colors => {
+            let next = !crate::apptheme::browser_on(app);
+            let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "theme.browser", "value": next }) };
+            match crate::actions::run(app, call, false, false, true) {
+                Ok(_) => note(app, if next { "the browser follows the theme" } else { "the browser keeps its own colours" }, false),
+                Err(e) => note(app, &e.message, true),
+            }
+        }
         Row::Links => {
             let next = !app.core.config.desktop.fast_links;
             let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "desktop.fast_links", "value": next }) };
@@ -485,6 +497,7 @@ pub fn state(app: &App) -> Json {
         "selected": rows().get(app.ui.setup.apps.sel).map(|r| format!("{r:?}")),
         "defaults": cats,
         "terminal": { "config": app.core.config.desktop.terminal, "used": crate::spawn::terminal_name() },
+        "browser_colors": crate::apptheme::browser_on(app),
         "browser_apps": app.core.config.desktop.browser_apps,
         "warm_browser": app.core.config.desktop.warm_browser,
         "fast_links": app.core.config.desktop.fast_links,
@@ -556,6 +569,15 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     "connects when the browser runs"
                 } else {
                     "luneo's extension is not installed: see luneo doctor"
+                };
+                ((if on { "on" } else { "off" }).into(), detail.into(), on)
+            }
+            Row::Colors => {
+                let on = crate::apptheme::browser_on(app);
+                let detail = match (on, luneo_proto::helper("browser-color").is_file()) {
+                    (true, true) => "follows every theme change",
+                    (true, false) => "websites only: the new tab page needs the root helper, see luneo doctor",
+                    (false, _) => "Chrome and websites keep their own colours",
                 };
                 ((if on { "on" } else { "off" }).into(), detail.into(), on)
             }

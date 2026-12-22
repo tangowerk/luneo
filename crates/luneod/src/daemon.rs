@@ -168,6 +168,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     crate::frame::sync(app);
     if app.core.ipc.is_some() {
         crate::apptheme::sync(app);
+        crate::browser::theme::sync(app);
     }
     let hypr_changed = old.hypr != app.core.config.hypr || old.bind != app.core.config.bind;
     if old.panel.visualizer != app.core.config.panel.visualizer {

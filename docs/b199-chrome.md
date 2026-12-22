@@ -159,6 +159,10 @@ extension is installed by policy (see "Installed by policy").
 - **Older copies loaded by hand** have ids of their own: luneod gives their folder a last version that uninstalls
   itself. A copy with the *same* id (the developer's) must be removed in chrome://extensions first: a policy that
   arrives while it runs leaves the extension broken until Chrome restarts.
+- **Theme colours** (`[theme] browser`, `browser/theme.rs`): luneod sends `theme` with a style sheet; the extension
+  puts it into every frame (`scripting.insertCSS`, origin USER, so the page's own rules win) and swaps it on a theme
+  change. `BrowserThemeColor` changes the new tab page and the frame only, not Chrome's settings pages; the accent
+  as its seed gives a glaring light page in dark mode, hence the background.
 - Chrome refuses to debug a policy-installed extension (CDP: HTTP 403).
 
 ## Links through luneo

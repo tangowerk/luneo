@@ -22,6 +22,7 @@ pub mod launch;
 pub mod links;
 pub mod pages;
 pub mod tabs;
+pub mod theme;
 pub mod warm;
 
 pub use tabs::{close_tab, cycle, open_tab, tabs_of, window_of_tab};
@@ -60,6 +61,8 @@ pub struct State {
     pub pages: pages::State,
     pub warm: warm::State,
     pub launch: launch::State,
+    /// The style sheet for websites the extension was told last (theme.rs; inner None: none).
+    theme: Option<Option<String>>,
 }
 
 /// A website app's tabs (B-217, SPEC "B-217 tabs"): luneo-wm shows one, luneo draws the rest as
@@ -263,6 +266,8 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
                 st.ext = Some(id.to_string());
             }
             tell_active(app);
+            app.ui.browser.theme = None;
+            theme::sync(app);
             // Chrome looks for updates every few hours only: an older one is told to look now.
             let old = msg["version"].as_str().unwrap_or("") != built();
             if old && !std::mem::replace(&mut app.ui.browser.update_asked, true) {

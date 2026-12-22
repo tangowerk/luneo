@@ -516,11 +516,11 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let detail = if !browser {
             "comes with the package (or sudo scripts/install-browser-helper.sh)".into()
         } else if off {
-            "installed, off: luneo set theme.browser true (runs the root helper on each theme change)".into()
+            "installed, off: Setup → Default apps → Browser in theme colours (runs the root helper on each theme change)".into()
         } else {
             String::new()
         };
-        push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser && !off), detail, None);
+        push("browser-color", "Root helpers", "Browser colour", "Chrome's new tab page follows luneo's theme colour", opt(browser && !off), detail, None);
     }
     if chromium {
         let (level, detail) = browser_ext(daemon);

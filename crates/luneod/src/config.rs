@@ -796,7 +796,8 @@ pub struct ThemeCfg {
     pub icon_theme: String,
     /// Theme apps too (templates into ~/.local/state/luneo/theme, GTK, browser colour).
     pub apps: bool,
-    /// Chrome-family theme colour through the root helper `browser-color` (pkexec): never run
+    /// Websites (accent, scroll bars, selection; luneo's extension) and Chrome's new tab page in the
+    /// theme's colours. The latter through the root helper `browser-color` (pkexec): never run
     /// unasked (B-132 N5). Unset: only when an earlier luneo already applied it.
     pub browser: Option<bool>,
     /// Hyprland's blur behind luneo's surfaces (until 0.3): read and ignored, so an older

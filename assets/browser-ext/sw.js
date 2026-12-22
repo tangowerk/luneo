@@ -314,9 +314,40 @@ chrome.windows.onCreated.addListener(async (w) => {
   for (const t of await chrome.tabs.query({ windowId: w.id })) popOut(t, true, true);
 });
 
+// luneo's colours for websites: a small style sheet from luneod, below the page's own (origin USER).
+// Nothing is read from a page. Pages Chrome keeps to itself (chrome://, the Web Store) refuse it.
+let themeCss = null;
+
+async function paint(target) {
+  if (!themeCss) return;
+  try {
+    await chrome.scripting.insertCSS({ target, css: themeCss, origin: "USER" });
+  } catch (_) {}
+}
+
+async function setTheme(css) {
+  const old = themeCss;
+  if (css === old) return;
+  themeCss = css;
+  await Promise.all(
+    (await chrome.tabs.query({})).map(async (t) => {
+      const target = { tabId: t.id, allFrames: true };
+      await paint(target);
+      try {
+        if (old) await chrome.scripting.removeCSS({ target, css: old, origin: "USER" });
+      } catch (_) {}
+    }),
+  );
+}
+
+chrome.webNavigation.onCommitted.addListener((d) => paint({ tabId: d.tabId, frameIds: [d.frameId] }));
+
 async function onCmd(m) {
   try {
     switch (m.cmd) {
+      case "theme":
+        await setTheme(m.css || null);
+        break;
       case "active":
         await setActive(!!m.on);
         break;

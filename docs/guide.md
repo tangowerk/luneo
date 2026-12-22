@@ -311,10 +311,15 @@ src = "waybar.css"          # in ~/.config/luneo/templates (or an absolute path)
 dest = "~/.config/waybar/colors.css"
 reload = "pkill -SIGUSR2 waybar"
 ```
-`[theme] apps = false` turns all of it off. The browser colour (Chrome-family managed policy)
-runs a root helper, so it is off until you turn it on: `luneo set theme.browser true` (the
-package ships the helper; from source `sudo scripts/install-browser-helper.sh`, `--remove` undoes
-it).
+`[theme] apps = false` turns all of it off.
+
+The browser follows too once you turn it on: Setup → Default apps → **Browser in theme colours**
+(`luneo set theme.browser true`). Websites get the accent on check boxes, sliders, focus rings, text
+selection and scroll bars, at once in every open tab; a site that styles these itself keeps its look.
+Chrome's new tab page takes the theme's background colour through a root helper, so nothing of this
+runs unasked (the package ships the helper; from source `sudo scripts/install-browser-helper.sh`,
+`--remove` undoes it). luneo's extension may access every website for this; it only adds that style
+sheet and reads nothing from the pages.
 
 ## Capture, annotation, recording
 Capture: `luneo capture` (Print) opens a live selection overlay on every monitor: click a window,
