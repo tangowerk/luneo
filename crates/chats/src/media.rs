@@ -92,7 +92,7 @@ impl Media {
     }
 }
 
-fn signal(c: &Child, s: i32) {
+pub fn signal(c: &Child, s: i32) {
     // SAFETY: a signal to our own child, which isn't reaped yet.
     unsafe { libc::kill(c.id() as libc::pid_t, s) };
 }
@@ -126,6 +126,9 @@ fn readable(p: PathBuf) -> Result<PathBuf, String> {
 impl Chats {
     /// Fetches a message's file unless it is there or on its way.
     pub fn fetch(&mut self, m: &Msg, now: bool) {
+        if now && matches!(self.media.files.get(&m.id), Some(File::Failed(_))) {
+            self.media.files.remove(&m.id);
+        }
         let busy = self.media.files.values().filter(|f| matches!(f, File::Loading)).count();
         if self.media.files.contains_key(&m.id) || !m.media || (busy >= FETCH && !now) {
             return;
@@ -156,6 +159,7 @@ impl Chats {
                 self.play(cx, &id);
             }
         }
+        self.view_loaded(cx, &id);
         cx.redraw();
     }
 
@@ -197,6 +201,7 @@ impl Chats {
     fn start(&mut self, cx: &mut Cx<Self>, id: &str, from: f64) {
         let Some(m) = self.msgs.iter().find(|m| m.id == id).cloned() else { return };
         self.media.stop(cx);
+        self.note = None;
         let path = match self.media.files.get(id) {
             Some(File::Ready(p)) => p.clone(),
             _ => {

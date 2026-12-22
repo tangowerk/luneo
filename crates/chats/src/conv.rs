@@ -8,7 +8,7 @@ use std::hash::{Hash, Hasher};
 
 use luneo_kit::images::Fit;
 use luneo_kit::textedit::wrap_by;
-use luneo_kit::Cx;
+use luneo_kit::{Cx, inside};
 use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba};
 
@@ -49,6 +49,13 @@ pub struct Conv {
     sel: Option<((String, usize), (String, usize))>,
     /// Pointer places to turn into text places on the next frame (that needs the canvas).
     want: Option<Want>,
+    /// Bubbles on screen, and the index of the last message that is.
+    boxes: Vec<(String, [f32; 4])>,
+    pub last_seen: Option<usize>,
+    /// The centred column: x and width.
+    pub column: (f32, f32),
+    /// Bring the marked message into view.
+    show: bool,
 }
 
 enum Want {
@@ -90,6 +97,21 @@ impl Conv {
     pub fn aim(&mut self, id: &str) {
         self.aim = Some(id.to_string());
         self.mark = Some(id.to_string());
+    }
+
+    /// The bubble at a point.
+    pub fn at(&self, x: f32, y: f32) -> Option<String> {
+        self.boxes.iter().find(|b| inside(b.1, x, y)).map(|b| b.0.clone())
+    }
+
+    pub fn place(&self, id: &str) -> Option<[f32; 4]> {
+        self.boxes.iter().find(|b| b.0 == id).map(|b| b.1)
+    }
+
+    /// Marks a message and scrolls no more than needed to show it.
+    pub fn reveal(&mut self, id: &str) {
+        self.mark = Some(id.to_string());
+        self.show = true;
     }
 
     pub fn unselect(&mut self) {
@@ -188,19 +210,35 @@ fn lay(a: &mut Chats, c: &mut Canvas, t: &Theme, col: f32) {
     a.conv.stale = false;
 }
 
-pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f32; 4], back: bool) {
+/// Returns the input box's top.
+pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f32; 4], back: bool) -> f32 {
     let [x, _, w, h] = r;
     c.rect(x, 0.0, w, h, mix(t.surface, t.surface_2, 0.25));
     let Some(chat) = a.chat().cloned() else {
-        let s = if a.state == "unlinked" { "Link WhatsApp in Setup → WhatsApp" } else { "Pick a chat" };
-        centred(c, x + w / 2.0, h / 2.0, s, ui(t, t.fs_body, false), t.faint);
-        return;
+        let (s, setup) = match a.state.as_str() {
+            "unlinked" => ("WhatsApp isn't linked with your phone yet", true),
+            "" if !a.wa.up() => ("WhatsApp isn't running", true),
+            _ => ("Pick a chat", false),
+        };
+        let f = ui(t, t.fs_body, false);
+        centred(c, x + w / 2.0, h / 2.0, s, f, t.muted);
+        if setup && a.desk.up() {
+            let s = "Open Setup → WhatsApp";
+            let bw = c.measure(s, f) + 32.0;
+            let (bx, by) = (x + (w - bw) / 2.0, h / 2.0 + 22.0);
+            c.rrect(bx, by, bw, 36.0, 10.0, t.accent);
+            c.text(bx + 16.0, by + 18.0, s, f, t.on_accent);
+            a.hits.push([bx, by, bw, 36.0], Hit::Setup);
+        }
+        return h;
     };
     let col = COL.min(w - 2.0 * PAD);
     let cx0 = x + (w - col) / 2.0;
 
+    a.conv.column = (cx0, col);
+
     // The input first: its height decides where the messages end.
-    let input = input_box(a, cx, c, t, [cx0, col, h]);
+    let (input, box_top) = input_box(a, cx, c, t, [cx0, col, h]);
     let top = HEAD_H;
     let bot = input;
     lay(a, c, t, col);
@@ -215,6 +253,14 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
         a.conv.up = total - (row.y + row.h / 2.0) - view / 2.0;
         a.conv.aim = None;
     }
+    if std::mem::take(&mut a.conv.show)
+        && let Some(i) = a.conv.mark.as_ref().and_then(|id| a.msgs.iter().position(|m| m.id == *id))
+    {
+        // `up` that puts its bottom at the view's end, and the one that puts its top at the view's start.
+        let row = &a.conv.rows[i];
+        let (end, start) = (total - row.y - row.h - 14.0, total - row.y - view + 30.0);
+        a.conv.up = if a.conv.up > end { end } else { a.conv.up.max(start.min(end)) };
+    }
     a.conv.up = a.conv.up.clamp(0.0, a.conv.max);
     let y0 = bot - total + a.conv.up;
     // Near the top: the next older page.
@@ -223,6 +269,8 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
     }
 
     a.conv.lines.clear();
+    a.conv.boxes.clear();
+    a.conv.last_seen = None;
     c.clip(x, top, w, view);
     let n0 = a.hits.len();
     let msgs = std::mem::take(&mut a.msgs);
@@ -231,10 +279,13 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
         centred(c, x + w / 2.0, y0 - 4.0, "loading older messages …", ui(t, t.fs_small, false), t.faint);
     }
     let from = rows.partition_point(|r| y0 + r.y + r.h < top - 60.0);
-    for (m, row) in msgs.iter().zip(&rows).skip(from) {
+    for (i, (m, row)) in msgs.iter().zip(&rows).enumerate().skip(from) {
         let y = y0 + row.y;
         if y > bot + 60.0 {
             break;
+        }
+        if y + row.h * 0.5 < bot {
+            a.conv.last_seen = Some(i);
         }
         message(a, cx, c, t, m, row, [cx0, y, col, 0.0], &msgs);
     }
@@ -263,7 +314,11 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
     }
     avatar(c, t, hx, 13.0, 34.0, &chat);
     let nf = ui(t, t.fs_body, true);
-    let name = fit(c, chat.title(), nf, x + w - hx - 66.0);
+    let name = fit(c, chat.title(), nf, x + w - hx - 106.0);
+    if a.msgs.iter().any(|m| crate::view::showable(m) && m.kind != "document") {
+        centred(c, x + w - 34.0, HEAD_H / 2.0, "\u{f02e9}", icon(20.0), t.muted);
+        a.hits.push([x + w - 54.0, 10.0, 40.0, 40.0], Hit::Newest1);
+    }
     c.text(hx + 46.0, 21.0, &name, nf, t.text);
     let sub = match a.state.as_str() {
         _ if !a.wa.up() => "WhatsApp isn't running",
@@ -272,6 +327,12 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
         _ => "you appear offline",
     };
     c.text(hx + 46.0, 39.0, sub, ui(t, t.fs_small, false), t.faint);
+    if a.dropping {
+        c.rect(x, 0.0, w, h, Rgba(0, 0, 0, 150));
+        c.border(x + 14.0, 14.0, w - 28.0, h - 28.0, 16.0, 2.0, t.accent);
+        centred(c, x + w / 2.0, h / 2.0, &format!("Drop to send to {}", chat.title()), ui(t, 18.0, true), t.text);
+    }
+    box_top
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -296,14 +357,18 @@ fn message(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, m: &Msg
         c.border(bx - 1.0, y - 1.0, b.w + 2.0, b.h + 2.0, R + 1.0, 1.5, t.accent);
     }
     a.hits.push([bx, y, b.w, b.h], Hit::Bubble(m.id.clone()));
+    a.conv.boxes.push((m.id.clone(), [bx, y, b.w, b.h]));
     let ink = if m.deleted { t.muted } else { t.text };
     if m.picture() {
         picture(a, cx, c, t, m, [bx + 4.0, y + 4.0, b.w - 8.0, b.pic.1]);
+        a.hits.push([bx, y, b.w, b.pic.1 + 8.0], Hit::Media(m.id.clone()));
         text(a, c, t, m, &b, [bx + 13.0, y + b.pic.1 + 11.0], FS, LH, ink, msgs);
     } else if m.sound() {
+        a.want_text(m);
         voice(a, c, t, m, [bx + 13.0, y + 8.0, b.w - 26.0, 34.0]);
         text(a, c, t, m, &b, [bx + 13.0, y + 48.0], 13.0, 19.0, t.muted, msgs);
     } else if m.kind == "document" && !m.deleted {
+        a.hits.push([bx, y, b.w, b.h], Hit::Media(m.id.clone()));
         c.text(bx + 13.0, y + 28.0, doc_icon(&m.text), icon(26.0), t.accent);
         let w = b.w - 26.0 - 38.0;
         let f = ui(t, t.fs_body, false);
@@ -483,33 +548,71 @@ fn doc_facts(m: &Msg) -> String {
     if v.is_empty() { "File".into() } else { v.join(" · ") }
 }
 
-/// Draws the input at the bottom; returns where the messages end.
-fn input_box(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, at: [f32; 3]) -> f32 {
+/// Draws the input at the bottom; returns where the messages end and the box's top.
+fn input_box(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, at: [f32; 3]) -> (f32, f32) {
     let [x, w, h] = at;
     let f = ui(t, FS, false);
-    let tw = w - 28.0 - 44.0;
+    let sf = small(t);
+    let empty = a.write.text().trim().is_empty() && !a.has_files();
+    // From the right: microphone or send, emoji, suggestion.
+    let asking = a.desk.asking.is_some();
+    let pill = a.desk.ai.is_some().then_some(if asking { "✦ writing …" } else if w < 520.0 { "✦" } else { "✦ suggest" });
+    let pw = pill.map_or(0.0, |s| c.measure(s, sf) + 20.0);
+    let left = 44.0;
+    let right = 84.0 + if pw > 0.0 { pw + 8.0 } else { 0.0 };
+    let tw = w - left - right;
     let th = a.write.height(c, f, tw);
-    let bh = (th + 24.0).max(46.0);
+    let chips = if a.has_files() { crate::attach::CHIP + 10.0 } else { 0.0 };
+    let bh = (th + 24.0).max(46.0) + chips;
     let y = h - 16.0 - bh;
     c.rrect(x, y, w, bh, R, mix(t.surface, t.surface_2, 0.6));
-    let on = a.focus == Focus::Write && cx.focused;
+    let on = a.focus == Focus::Write && cx.focused && a.pop.is_none();
     c.border(x, y, w, bh, R, 1.0, if on { t.accent } else { t.line_strong });
-    a.hits.push([x, y, w, bh], Hit::Input);
-    a.write.paint(c, t, f, x + 16.0, y + (bh - th) / 2.0, tw, on, "Message", t.text);
-    if !a.write.text().trim().is_empty() {
-        let (sx, sy) = (x + w - 40.0, y + bh - 38.0);
-        c.rrect(sx, sy, 32.0, 30.0, 10.0, t.accent);
-        centred(c, sx + 16.0, sy + 15.0, "\u{f048a}", icon(17.0), t.on_accent);
-        a.hits.push([sx, sy, 32.0, 30.0], Hit::Send);
+    if a.rec.is_some() {
+        crate::voice::paint(a, c, t, [x, y, w, bh]);
+    } else {
+        a.hits.push([x, y, w, bh], Hit::Input);
+        crate::attach::paint(a, cx, c, t, x + 10.0, y + 10.0, w - 20.0);
+        let ty = y + chips + (bh - chips - th) / 2.0;
+        a.write.paint(c, t, f, x + left, ty, tw, on, "Message", t.text);
+        let cy = y + bh - 23.0;
+        let mut button = |a: &mut Chats, bx: f32, g: &str, hit: Hit| {
+            let col = if a.hover.as_ref() == Some(&hit) { t.text } else { t.muted };
+            centred(c, bx, cy, g, icon(20.0), col);
+            a.hits.push([bx - 18.0, cy - 18.0, 36.0, 36.0], hit);
+        };
+        button(a, x + 23.0, "\u{f03e2}", Hit::Clip);
+        button(a, x + w - 60.0, "\u{f01f5}", Hit::Emoji);
+        if empty {
+            button(a, x + w - 24.0, "\u{f036c}", Hit::Mic);
+        } else {
+            c.rrect(x + w - 40.0, cy - 15.0, 32.0, 30.0, 10.0, t.accent);
+            centred(c, x + w - 24.0, cy, "\u{f048a}", icon(17.0), t.on_accent);
+            a.hits.push([x + w - 40.0, cy - 15.0, 32.0, 30.0], Hit::Send);
+        }
+        if let Some(s) = pill {
+            let px = x + w - 84.0 - pw;
+            c.rrect(px, cy - 13.0, pw, 26.0, 13.0, mix(t.surface_2, t.accent, 0.16));
+            c.text(px + 10.0, cy, s, sf, t.accent);
+            a.hits.push([px, cy - 15.0, pw, 30.0], Hit::Suggest);
+        }
     }
     let mut top = y - 6.0;
-    if let Some(n) = &a.note {
-        let nf = small(t);
-        let s = fit(c, n, nf, w - 12.0);
-        c.text(x + 6.0, top - 9.0, &s, nf, t.warn);
+    let line = match &a.note {
+        Some(n) => Some((n.clone(), t.warn)),
+        None if a.is_ai(a.write.text()) => {
+            let who = a.desk.ai.clone().unwrap_or_else(|| "the AI".into());
+            let mark = if a.desk.mark_ai { ", unchanged with 🤖" } else { "" };
+            Some((format!("✦ Suggestion by {who} · only Enter sends it{mark}"), t.muted))
+        }
+        None => None,
+    };
+    if let Some((s, col)) = line {
+        let s = fit(c, &s, sf, w - 12.0);
+        c.text(x + 6.0, top - 9.0, &s, sf, col);
         top -= 22.0;
     }
-    top
+    (top, y)
 }
 
 // ---- selecting text

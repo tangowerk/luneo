@@ -929,20 +929,7 @@ fn fullscreen(app: &App) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Sound
 
-pub fn data_dirs() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    match std::env::var_os("XDG_DATA_HOME") {
-        Some(d) => v.push(PathBuf::from(d)),
-        None => {
-            if let Some(h) = std::env::var_os("HOME") {
-                v.push(PathBuf::from(h).join(".local/share"));
-            }
-        }
-    }
-    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
-    v.extend(dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
-    v
-}
+pub use luneo_proto::data_dirs;
 
 /// A sound by XDG sound theme name (freedesktop theme, stereo).
 fn sound_by_name(name: &str) -> Option<PathBuf> {

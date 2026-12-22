@@ -4,6 +4,7 @@
 //! An app is one struct that implements [`App`]; [`run`] owns the window and the event loop and
 //! calls it. Nothing runs while nothing changes: a frame is drawn only after [`Cx::redraw`].
 
+pub mod emoji;
 pub mod images;
 pub mod input;
 pub mod textedit;

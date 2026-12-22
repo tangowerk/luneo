@@ -4,11 +4,16 @@
 //! `luneo-chats [--theme T] [--override K=V]… [--scale120 N]` · `--snapshot FILE WxH [CHAT-NAME]` writes one
 //! frame as PAM, for checks without a screen.
 
+mod attach;
 mod conv;
+mod desk;
 mod link;
 mod list;
 mod media;
 mod model;
+mod pop;
+mod view;
+mod voice;
 
 use std::collections::HashMap;
 
@@ -21,11 +26,14 @@ use luneo_render::{Canvas, Font, Rgba};
 use serde_json::{Value, json};
 
 use crate::model::{Chat, Found, Msg};
+use crate::pop::{Pop, PopHit};
 
 pub const APP_ID: &str = "luneo-chats";
 /// Below this window width the list and the chat take turns.
 const NARROW: f32 = 700.0;
 pub const LIST_W: f32 = 320.0;
+/// Ids of messages still on their way out start with this.
+pub const PENDING: &str = "sending:";
 /// Messages per page.
 const PAGE: u32 = 60;
 
@@ -50,6 +58,17 @@ pub enum Hit {
     Input,
     Send,
     Newest,
+    /// A picture, video or document: opens in the viewer.
+    Media(String),
+    Newest1,
+    Clip,
+    Detach(usize),
+    Emoji,
+    Mic,
+    DropVoice,
+    Suggest,
+    Setup,
+    Pop(PopHit),
 }
 
 #[derive(Default, Clone, Debug)]
@@ -83,6 +102,19 @@ pub struct Chats {
     pub hits: Hits<Hit>,
     pub hover: Option<Hit>,
     pub press: Option<(f32, f32, Hit)>,
+    pub pop: Option<Pop>,
+    pub desk: desk::Desk,
+    pub rec: Option<voice::Rec>,
+    /// Files on the chips, by chat, and the chats that send them once their videos are small enough.
+    pub files: HashMap<String, Vec<attach::File>>,
+    pub send_after: std::collections::HashSet<String>,
+    /// The AI's last words for a chat: unchanged ones are marked.
+    pub ai_text: HashMap<String, String>,
+    /// On their way out, shown until luneo-wa answers.
+    out: Vec<Msg>,
+    out_n: u64,
+    /// Files are being dragged over the window.
+    pub dropping: bool,
     /// A line above the input: what went wrong.
     pub note: Option<String>,
     /// `--snapshot`: the chat to open by name.
@@ -113,6 +145,15 @@ impl Chats {
             hits: Hits::default(),
             hover: None,
             press: None,
+            pop: None,
+            desk: desk::Desk::default(),
+            rec: None,
+            files: HashMap::new(),
+            send_after: Default::default(),
+            ai_text: HashMap::new(),
+            out: Vec::new(),
+            out_n: 0,
+            dropping: false,
             note: None,
             want,
             save: false,
@@ -139,7 +180,7 @@ impl Chats {
         self.wa.ask(json!({ "cmd": "drafts" }), |a, _, v| {
             for d in v["drafts"].as_array().into_iter().flatten() {
                 let draft = Draft { text: d["text"].as_str().unwrap_or("").into(), ai: d["ai"] == true };
-                a.drafts.insert(d["chat"].as_str().unwrap_or("").into(), draft);
+                a.got_draft(d["chat"].as_str().unwrap_or("").into(), draft);
             }
             // Typed before the drafts were there: kept.
             if a.write.text().is_empty() {
@@ -273,13 +314,20 @@ impl Chats {
                 if chat == self.open && (!d.ai || !self.write.text().is_empty()) {
                     return;
                 }
-                self.drafts.insert(chat.clone(), d);
+                self.got_draft(chat.clone(), d);
                 if chat == self.open {
                     self.show_draft();
                 }
             }
             _ => {}
         }
+    }
+
+    fn got_draft(&mut self, chat: String, d: Draft) {
+        if d.ai {
+            self.ai_text.insert(chat.clone(), d.text.clone());
+        }
+        self.drafts.insert(chat, d);
     }
 
     fn put(&mut self, m: Msg) {
@@ -295,6 +343,7 @@ impl Chats {
     pub fn go(&mut self, cx: &mut Cx<Self>, id: &str) {
         self.open_chat(cx, id);
         self.listing = false;
+        self.close_pop(cx);
         self.focus = Focus::Write;
         self.read();
         self.tell_viewing(cx);
@@ -311,6 +360,8 @@ impl Chats {
         self.older = false;
         self.note = None;
         self.conv = conv::Conv::default();
+        self.rec = None;
+        self.close_pop(cx);
         self.media.stop(cx);
         self.show_draft();
         self.load(cx, id);
@@ -328,7 +379,7 @@ impl Chats {
             {
                 a.all = (m.len() as u32) < limit && a.all;
                 a.msgs = m;
-                a.conv.changed();
+                a.show_out();
             }
         });
     }
@@ -388,19 +439,27 @@ impl Chats {
     }
 
     /// Hands what is typed to luneo-wa, where it outlives the window.
-    fn keep_draft(&mut self) {
+    pub fn keep_draft(&mut self) {
         let text = self.write.text().to_string();
         let old = self.drafts.get(&self.open).map_or("", |d| d.text.as_str());
         if self.open.is_empty() || text == old {
             return;
         }
-        self.wa.tell(json!({ "cmd": "draft", "chat": self.open, "text": text }));
-        self.drafts.insert(self.open.clone(), Draft { text, ai: false });
+        let ai = self.is_ai(&text);
+        self.wa.tell(json!({ "cmd": "draft", "chat": self.open, "text": text, "ai": ai }));
+        self.drafts.insert(self.open.clone(), Draft { text, ai });
+    }
+
+    /// The input holds the AI's words, unchanged.
+    pub fn is_ai(&self, text: &str) -> bool {
+        !text.trim().is_empty() && self.ai_text.get(&self.open).is_some_and(|s| s.trim() == text.trim())
     }
 
     /// Saved a moment after the last key, not on every one.
-    fn typed(&mut self, cx: &mut Cx<Self>) {
+    pub fn typed(&mut self, cx: &mut Cx<Self>) {
         self.note = None;
+        // The user's own words win over a suggestion being written.
+        self.desk.asking = None;
         if !std::mem::replace(&mut self.save, true) {
             cx.after(std::time::Duration::from_millis(800), |a: &mut Chats, _| {
                 a.save = false;
@@ -409,31 +468,70 @@ impl Chats {
         }
     }
 
-    pub fn send(&mut self, _: &mut Cx<Self>) {
+    /// Shows a message on its way out; returns its id for [`Self::sent`].
+    pub fn pending(&mut self, chat: &str, text: String) -> String {
+        self.out_n += 1;
+        let id = format!("{PENDING}{}", self.out_n);
+        self.out.push(Msg { chat: chat.into(), id: id.clone(), ts: model::now(), mine: true, kind: "text".into(), text, ..Default::default() });
+        self.show_out();
+        id
+    }
+
+    pub fn sent(&mut self, id: &str) {
+        self.out.retain(|m| m.id != id);
+        self.msgs.retain(|m| m.id != id);
+        self.conv.changed();
+    }
+
+    /// Puts the open chat's outgoing messages at the end.
+    fn show_out(&mut self) {
+        self.msgs.retain(|m| !m.id.starts_with(PENDING));
+        self.msgs.extend(self.out.iter().filter(|m| m.chat == self.open).cloned());
+        self.conv.changed();
+    }
+
+    /// Not lost: back into the input when that is free, else into the chat's draft.
+    pub fn not_sent(&mut self, chat: &str, text: &str, v: &Value) {
+        self.note = Some(format!("Not sent: {}", v["error"].as_str().unwrap_or("unknown error")));
+        if text.is_empty() {
+            return;
+        }
+        if self.open == chat && self.write.text().is_empty() {
+            self.write.set(text);
+            self.keep_draft();
+        } else {
+            self.wa.tell(json!({ "cmd": "draft", "chat": chat, "text": text, "if_empty": true }));
+        }
+    }
+
+    pub fn send(&mut self, cx: &mut Cx<Self>) {
+        if self.rec.is_some() {
+            return self.send_voice(cx);
+        }
+        if self.has_files() {
+            let chat = self.open.clone();
+            return self.send_files(cx, &chat);
+        }
         let text = self.write.text().trim().to_string();
         if text.is_empty() || self.open.is_empty() {
             return;
         }
-        let chat = self.open.clone();
-        let back = text.clone();
-        let c2 = chat.clone();
-        let sent = self.wa.ask(json!({ "cmd": "send", "chat": chat, "text": text }), move |a, _, v| {
-            if v["ok"] == true {
-                return;
-            }
-            // Not lost: back into the input when that is free, else into the chat's draft.
-            let e = v["error"].as_str().unwrap_or("unknown error");
-            a.note = Some(format!("Not sent: {e}"));
-            if a.open == c2 && a.write.text().is_empty() {
-                a.write.set(&back);
-            } else {
-                a.wa.tell(json!({ "cmd": "draft", "chat": c2, "text": back, "if_empty": true }));
-            }
-        });
-        if !sent {
+        if !self.wa.up() {
             self.note = Some("Not sent: WhatsApp isn't running".into());
             return;
         }
+        let chat = self.open.clone();
+        let mark = self.is_ai(&text) && self.desk.mark_ai && !text.starts_with('🤖');
+        let words = if mark { format!("🤖 {text}") } else { text.clone() };
+        let id = self.pending(&chat, words.clone());
+        let c2 = chat.clone();
+        self.wa.ask(json!({ "cmd": "send", "chat": chat, "text": words }), move |a, _, v| {
+            a.sent(&id);
+            if v["ok"] != true {
+                a.not_sent(&c2, &text, &v);
+            }
+        });
+        self.ai_text.remove(&chat);
         self.write.set("");
         self.keep_draft();
         self.note = None;
@@ -483,7 +581,7 @@ impl Chats {
             {
                 a.all = false;
                 a.msgs = m;
-                a.conv.changed();
+                a.show_out();
                 a.conv.aim(&id);
             }
         });
@@ -509,23 +607,67 @@ impl Chats {
             Hit::Play(id) => self.play(cx, &id),
             Hit::Wave(id) => self.seek(cx, &id, x),
             Hit::Link(url) => {
-                if let Some(u) = model::web_url(&url)
-                    && let Err(e) = luneo_proto::spawn::command("xdg-open").arg(u).spawn()
-                {
-                    self.note = Some(format!("Can't open the link: {e}"));
+                if let Some(u) = model::web_url(&url) {
+                    self.xdg_open(cx, u.into());
                 }
             }
             Hit::Bubble(_) | Hit::Input => {}
             Hit::Send => self.send(cx),
             Hit::Newest => self.conv.to_newest(),
+            Hit::Media(id) => self.view(cx, &id),
+            Hit::Newest1 => self.newest_picture(cx),
+            Hit::Clip => self.pick_files(cx),
+            Hit::Detach(i) => self.detach(i),
+            Hit::Emoji => self.emoji(None),
+            Hit::Mic => self.record(cx),
+            Hit::DropVoice => self.rec = None,
+            Hit::Suggest => self.suggest(cx),
+            Hit::Setup => self.setup(),
+            Hit::Pop(h) => self.pop_click(cx, h, x),
         }
     }
 
-    fn field(&mut self) -> &mut Input {
+    fn newest_picture(&mut self, cx: &mut Cx<Self>) {
+        if let Some(id) = self.msgs.iter().rev().find(|m| view::showable(m) && m.kind != "document").map(|m| m.id.clone()) {
+            self.view(cx, &id);
+        }
+    }
+
+    /// Opens a link or a file in its app. Test hook: `LUNEO_OPEN_CMD` gets it instead.
+    pub fn xdg_open(&mut self, cx: &mut Cx<Self>, what: std::ffi::OsString) {
+        let cmd = std::env::var_os("LUNEO_OPEN_CMD").unwrap_or_else(|| "xdg-open".into());
+        cx.spawn(
+            move || luneo_proto::spawn::command(cmd).arg(what).stdin(std::process::Stdio::null()).status(),
+            |a: &mut Chats, cx, r| {
+                if !r.is_ok_and(|s| s.success()) {
+                    a.note = Some("No app opened it".into());
+                    cx.redraw();
+                }
+            },
+        );
+    }
+
+    /// ↑/↓ from the empty input: picks a message.
+    fn pick(&mut self, down: bool) {
+        let i = self.conv.mark.as_ref().and_then(|id| self.msgs.iter().position(|m| m.id == *id));
+        let next = match (i, down) {
+            (None, false) => self.conv.last_seen.or(self.msgs.len().checked_sub(1)),
+            (None, true) => return,
+            (Some(i), false) => Some(i.saturating_sub(1)),
+            (Some(i), true) if i + 1 < self.msgs.len() => Some(i + 1),
+            (Some(_), true) => None,
+        };
+        match next.and_then(|i| self.msgs.get(i)).map(|m| m.id.clone()) {
+            Some(id) => self.conv.reveal(&id),
+            None => self.conv.mark = None,
+        }
+    }
+
+    pub fn field(&mut self) -> &mut Input {
         if self.focus == Focus::Find { &mut self.find } else { &mut self.write }
     }
 
-    fn edited(&mut self, cx: &mut Cx<Self>, e: Edit) {
+    pub fn edited(&mut self, cx: &mut Cx<Self>, e: Edit) {
         let changed = matches!(e, Edit::Changed | Edit::Cut(_));
         match e {
             Edit::Copy(s) | Edit::Cut(s) => cx.copy_text(s),
@@ -541,6 +683,7 @@ impl Chats {
 impl luneo_kit::App for Chats {
     fn prepare(&mut self, cx: &mut Cx<Self>) {
         self.media.upload(cx);
+        self.view_prepare(cx);
     }
 
     fn paint(&mut self, cx: &mut Cx<Self>, c: &mut Canvas, w: f32, h: f32) {
@@ -551,17 +694,58 @@ impl luneo_kit::App for Chats {
         if !narrow || self.listing {
             list::paint(self, cx, c, &t, if narrow { w } else { LIST_W }, h);
         }
-        if !narrow {
-            conv::paint(self, cx, c, &t, [LIST_W, 0.0, w - LIST_W, h], false);
-        } else if !self.listing {
-            conv::paint(self, cx, c, &t, [0.0, 0.0, w, h], true);
+        let area = if narrow { [0.0, 0.0, w, h] } else { [LIST_W, 0.0, w - LIST_W, h] };
+        let mut input = h;
+        if !narrow || !self.listing {
+            input = conv::paint(self, cx, c, &t, area, narrow);
         }
+        pop::paint(self, cx, c, &t, area, input);
     }
 
     fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
         cx.redraw();
+        if self.pop.is_some() {
+            return self.pop_key(cx, e);
+        }
         let m = cx.mods;
+        let writing = self.focus == Focus::Write && self.seen(cx);
+        if self.rec.is_some() {
+            match e.keysym {
+                Keysym::Escape => self.rec = None,
+                Keysym::Return | Keysym::KP_Enter => self.send_voice(cx),
+                Keysym::r if m.ctrl => self.send_voice(cx),
+                _ => {}
+            }
+            return;
+        }
+        let empty = writing && self.write.text().is_empty();
+        if let Some(id) = self.conv.mark.clone().filter(|_| empty) {
+            let msg = self.msg(&id).cloned().unwrap_or_default();
+            match e.keysym {
+                Keysym::Return | Keysym::KP_Enter => return self.menu(&id, None, false),
+                Keysym::Delete => return self.menu(&id, None, true),
+                Keysym::space if msg.sound() => return self.play(cx, &id),
+                Keysym::space if view::showable(&msg) => return self.view(cx, &id),
+                Keysym::c if m.ctrl => return self.copy_msg(cx, &id),
+                Keysym::Escape => return self.conv.unselect(),
+                _ => {}
+            }
+        }
         match e.keysym {
+            Keysym::F1 => {
+                self.pop = Some(Pop::Help);
+                return;
+            }
+            Keysym::Up | Keysym::Down if empty && !m.alt => return self.pick(e.keysym == Keysym::Down),
+            Keysym::Tab if writing => return self.suggest(cx),
+            Keysym::e if m.ctrl && writing => return self.emoji(None),
+            Keysym::u if m.ctrl && writing => return self.pick_files(cx),
+            Keysym::r if m.ctrl && writing => return self.record(cx),
+            Keysym::o if m.ctrl => return self.newest_picture(cx),
+            Keysym::Escape if self.desk.asking.is_some() => {
+                self.desk.asking = None;
+                return;
+            }
             Keysym::f | Keysym::k if m.ctrl => {
                 self.focus = Focus::Find;
                 self.find.field.select_all();
@@ -617,17 +801,30 @@ impl luneo_kit::App for Chats {
             _ => {}
         }
         let mods = cx.mods;
+        self.conv.mark = None;
         let r = self.field().key(e, mods);
         self.edited(cx, r);
     }
 
     fn pointer(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Pointer) {
+        if self.pop.is_some() && matches!(p, Pointer::Scroll { .. }) {
+            self.pop_pointer(&p);
+            return cx.redraw();
+        }
         match p {
             Pointer::Move => {
                 if let Some((px, py, h)) = self.press.clone() {
                     match h {
                         Hit::Input => self.write.drag(x, y),
                         Hit::Find => self.find.drag(x, y),
+                        Hit::Media(id) if (x - px).abs().max((y - py).abs()) > 8.0 => {
+                            // Dragged out of the window as a file.
+                            if let Some(media::File::Ready(p)) = self.media.file(&id) {
+                                self.press = None;
+                                cx.drag_out(vec![p.clone()], None);
+                            }
+                            return;
+                        }
                         Hit::Bubble(_) | Hit::Link(_) if conv::drag(self, (px, py), (x, y)) => {}
                         _ => return,
                     }
@@ -637,7 +834,7 @@ impl luneo_kit::App for Chats {
                 let h = self.hits.at(x, y).map(|h| h.1.clone());
                 if h != self.hover {
                     cx.cursor(match h {
-                        None => Shape::Default,
+                        None | Some(Hit::Pop(PopHit::Panel | PopHit::Outside)) => Shape::Default,
                         Some(Hit::Input | Hit::Find | Hit::Bubble(_)) => Shape::Text,
                         Some(_) => Shape::Pointer,
                     });
@@ -650,9 +847,22 @@ impl luneo_kit::App for Chats {
                     cx.redraw();
                 }
             }
+            Pointer::Press { button: 0x111, .. } if self.pop.is_none() => {
+                if let Some(id) = self.conv.at(x, y) {
+                    self.menu(&id, Some((x, y)), false);
+                    cx.redraw();
+                }
+            }
+            Pointer::Press { button: 0x111, .. } => {
+                self.conv.mark = None;
+                self.close_pop(cx);
+                cx.redraw();
+            }
             Pointer::Press { button: 0x110, clicks } => {
                 let h = self.hits.at(x, y).map(|h| h.1.clone());
-                self.conv.unselect();
+                if !matches!(h, Some(Hit::Pop(_))) {
+                    self.conv.unselect();
+                }
                 match &h {
                     Some(Hit::Input) => {
                         self.focus = Focus::Write;
@@ -693,16 +903,33 @@ impl luneo_kit::App for Chats {
     }
 
     fn pasted(&mut self, cx: &mut Cx<Self>, p: Paste) {
-        if let Paste::Text(s) = p {
-            self.field().insert(&s);
-            self.edited(cx, Edit::Changed);
-        }
+        self.take(cx, p);
+    }
+
+    fn drag_over(&mut self, cx: &mut Cx<Self>, at: Option<(f32, f32)>) -> bool {
+        let to = at.and_then(|(x, y)| self.hits.at(x, y)).map(|h| h.1.clone()).filter(|h| matches!(h, Hit::Chat(_)));
+        self.dropping = at.is_some() && to.is_none() && !self.open.is_empty();
+        self.hover = to;
         cx.redraw();
+        self.pop.is_none() && (self.dropping || self.hover.is_some())
+    }
+
+    /// Onto the open chat, or onto one in the list.
+    fn dropped(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Paste) {
+        self.dropping = false;
+        if let Some(Hit::Chat(id)) = self.hits.at(x, y).map(|h| h.1.clone()) {
+            self.go(cx, &id);
+        }
+        self.focus = Focus::Write;
+        self.take(cx, p);
     }
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
-        if on && self.seen(cx) {
-            self.read();
+        if on {
+            self.desk_hello(cx);
+            if self.seen(cx) {
+                self.read();
+            }
         }
         self.tell_viewing(cx);
         cx.redraw();
@@ -711,6 +938,9 @@ impl luneo_kit::App for Chats {
     fn close(&mut self, cx: &mut Cx<Self>) -> bool {
         self.keep_draft();
         self.media.stop(cx);
+        self.close_pop(cx);
+        self.rec = None;
+        self.drop_jobs();
         true
     }
 
@@ -777,11 +1007,13 @@ fn write_pam(path: &str, w: u32, h: u32, px: &[u8]) -> std::io::Result<()> {
 
 fn run() -> Result<(), String> {
     let mut theme = ThemeArgs::default();
+    let mut given = false;
     let mut scale120 = 120;
     let mut shot: Option<(String, (u32, u32), Option<String>, Option<String>)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if theme.take(&a, || args.next())? {
+            given = true;
             continue;
         }
         match a.as_str() {
@@ -799,6 +1031,9 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unknown argument {a}")),
         }
     }
+    if !given {
+        theme = desk::theme();
+    }
     let o = Options {
         app_id: APP_ID,
         title: "Chats".into(),
@@ -808,8 +1043,10 @@ fn run() -> Result<(), String> {
         image_budget: 48 << 20,
     };
     let Some((file, size, chat, find)) = shot else {
+        std::thread::spawn(attach::sweep);
         return luneo_kit::run(o, |cx| {
             link::start(cx);
+            desk::start(cx);
             Ok(Chats::new(None))
         })
         .map(|_| ());

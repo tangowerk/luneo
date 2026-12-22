@@ -85,7 +85,7 @@ pub mod diag;
 pub mod dictate;
 pub mod viewkeys;
 pub mod voicenote;
-pub mod emoji;
+pub use luneo_kit::emoji;
 pub mod fetch;
 
 /// A guest instance (`LUNEO_GUEST=1`): a test luneod next to the user's own one, e.g. on a nested

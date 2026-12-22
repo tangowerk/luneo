@@ -174,6 +174,22 @@ pub fn socket_path() -> Result<PathBuf, String> {
     Ok(PathBuf::from(dir).join(format!("luneo-{display}.sock")))
 }
 
+/// The XDG data dirs, the user's own first.
+pub fn data_dirs() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    match std::env::var_os("XDG_DATA_HOME") {
+        Some(d) => v.push(PathBuf::from(d)),
+        None => {
+            if let Some(h) = std::env::var_os("HOME") {
+                v.push(PathBuf::from(h).join(".local/share"));
+            }
+        }
+    }
+    let dirs = std::env::var("XDG_DATA_DIRS").unwrap_or_else(|_| "/usr/local/share:/usr/share".into());
+    v.extend(dirs.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
+    v
+}
+
 /// luneo-wa's socket (luneod and the Chats window connect to it). A guest has one of its own, for its demo chats.
 pub fn wa_socket() -> Result<PathBuf, String> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);

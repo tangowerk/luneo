@@ -123,6 +123,11 @@ pub fn hm(ts: i64) -> String {
     format!("{:02}:{:02}", t.tm_hour, t.tm_min)
 }
 
+pub fn date(ts: i64) -> String {
+    let t = local(ts);
+    format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
+}
+
 /// Days since the epoch in local time.
 pub fn day(ts: i64) -> i64 {
     (ts + local(ts).tm_gmtoff).div_euclid(86_400)
