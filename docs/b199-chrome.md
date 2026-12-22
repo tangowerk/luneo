@@ -40,8 +40,8 @@ force-install policy is planned, not built (see the end).
   - The app keeps its first tab's site, icon and place key.
   - Ctrl+Tab and Ctrl+Shift+Tab show the next and the previous tab. Ctrl+W closes the tab shown; its
     neighbour shows. The last tab closes the app.
-  - Ctrl+T's popup: Enter opens a new tab at the end, Ctrl+Enter a new app. Ctrl+N (Chrome's own)
-    stays a new app.
+  - Ctrl+T's popup: Enter opens a new tab at the end, Ctrl+Enter a new app. Ctrl+N opens a new
+    app with Chrome's new tab page.
   - Link tabs go right after the tab they came from. Chrome reports a middle click like any link in a
     new tab, so every link tab shows at once for now.
   - Nothing is saved: groups come back after a luneod restart (the extension still knows each tab's
@@ -87,7 +87,7 @@ force-install policy is planned, not built (see the end).
     its bookmarks away.
 - **Keys** (`browser/keys.rs`), bound in luneo-wm only while a browser app has the keyboard and
   luneo's search doesn't: Ctrl+L edits the address, Ctrl+T opens the address popup for a new tab, Ctrl+W
-  closes the tab, Ctrl+Tab and Ctrl+Shift+Tab go to the app's next and previous tab. Pages don't get
+  closes the tab, Ctrl+Tab and Ctrl+Shift+Tab go to the app's next and previous tab, Ctrl+N opens a new app. Pages don't get
   these keys.
 - **Bookmarks and history** (`browser/pages.rs`, permissions `bookmarks`, `history`): the
   extension sends all bookmarks and the last 90 days of history (at most 3000 pages) when it
@@ -143,7 +143,8 @@ force-install policy is planned, not built (see the end).
   hello; links do the same. No hello within 2.5 s: the browser starts the ordinary way.
 - Measured in the guest (2026-12-22, new tab page, request to the plain window drawn): ~575 ms before,
   ~65 ms now; ~350 ms when Chrome was not running.
-- A window Chrome opens itself (its own Ctrl+N, `google-chrome` in a terminal) still shows its tab
+- Ctrl+N in a browser app takes the same way (`browser/keys.rs`); Ctrl+Shift+N (incognito) stays Chrome's.
+- A window Chrome opens itself (`google-chrome` in a terminal, its menu's "New window") still shows its tab
   strip until the extension has moved the tab.
 
 ## Not built: force-install by policy (KC 2026-12-19: developer mode stays)

@@ -1,6 +1,7 @@
 //! A browser app's keys (B-199 step 4b, SPEC C5; B-217): Ctrl+L edits its address, Ctrl+T opens
 //! the address popup for a new tab, Ctrl+W closes the tab shown, Ctrl+Tab / Ctrl+Shift+Tab show the
-//! app's next / previous tab. Pages don't get them. luneod binds them in luneo-wm only while a
+//! app's next / previous tab, Ctrl+N opens a new browser app (Chrome's own Ctrl+N flashes its
+//! tabbed window up first, launch.rs). Pages don't get them. luneod binds them in luneo-wm only while a
 //! browser app has the keyboard (and luneo's search doesn't), so every other app keeps its own.
 
 use crate::app::App;
@@ -18,15 +19,17 @@ enum Key {
     Close,
     Next,
     Prev,
+    Window,
 }
 
 /// The keys: what they do, modifiers, keysym.
-const KEYS: [(Key, u32, u32); 5] = [
+const KEYS: [(Key, u32, u32); 6] = [
     (Key::Address, CTRL, 0x6c),
     (Key::New, CTRL, 0x74),
     (Key::Close, CTRL, 0x77),
     (Key::Next, CTRL, TAB),
     (Key::Prev, CTRL | SHIFT, TAB),
+    (Key::Window, CTRL, 0x6e),
 ];
 
 #[derive(Default)]
@@ -75,6 +78,7 @@ pub fn pressed(app: &mut App, id: u32) -> bool {
         Key::Close => crate::browser::close_tab(app, win),
         Key::Next => crate::browser::cycle(app, win, 1),
         Key::Prev => crate::browser::cycle(app, win, -1),
+        Key::Window => crate::browser::launch::window(app),
     }
     true
 }

@@ -45,6 +45,15 @@ pub fn blank(app: &mut App) -> bool {
     wait(app, BLANK)
 }
 
+/// Ctrl+N in a browser app: a new browser window, the ordinary way when there is no other.
+pub fn window(app: &mut App) {
+    if !blank(app)
+        && let Err(e) = super::start(app, BLANK)
+    {
+        eprintln!("luneod: browser: {e}");
+    }
+}
+
 /// The extension isn't connected: `url` waits for it when a warm Chrome is starting (or starts
 /// now) and the extension is loaded in it.
 pub fn wait(app: &mut App, url: &str) -> bool {
