@@ -453,7 +453,7 @@ fn run(o: Opts) -> Result<(), String> {
     w.set_app_id(APP_ID);
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     w.set_title(format!("Annotate – {name}"));
-    w.set_min_size(Some((720, 420)));
+    w.set_min_size(Some(((toolbar(f32::MAX / 4.0).1[2] + 16.0) as u32, 420)));
     w.commit();
     app.window = Some(w);
 
@@ -1440,7 +1440,9 @@ impl WindowHandler for App {
             _ => {
                 // Unconstrained: the image at most 1:1, within 1600×1000.
                 let s = self.scale();
-                let w = (self.img.w as f32 / s + 24.0).clamp(760.0, 1600.0);
+                // At least as wide as the toolbar (os-tester 0.7.0 C2: 760 cut off Redo and the rest).
+                let min = toolbar(f32::MAX / 4.0).1[2] + 16.0;
+                let w = (self.img.w as f32 / s + 24.0).clamp(min.max(760.0), 1600.0_f32.max(min));
                 let h = (self.img.h as f32 / s + BAR_Y + BAR_H + 10.0 + FOOT_H + 6.0).clamp(460.0, 1000.0);
                 (w as u32, h as u32)
             }

@@ -211,6 +211,21 @@ pub struct RowUi {
 pub struct Hits(Vec<([f32; 4], Hit)>);
 
 impl Hits {
+    /// The regions pushed since `start` cut to the band top..bottom (painted partly out of view);
+    /// those left empty go.
+    pub fn clip_since(&mut self, start: usize, top: f32, bottom: f32) {
+        let mut i = start;
+        while i < self.0.len() {
+            let r = &mut self.0[i].0;
+            let (y0, y1) = (r[1].max(top), (r[1] + r[3]).min(bottom));
+            if y1 <= y0 {
+                self.0.remove(i);
+                continue;
+            }
+            (r[1], r[3]) = (y0, y1 - y0);
+            i += 1;
+        }
+    }
     pub fn push(&mut self, x: f32, y: f32, w: f32, h: f32, hit: Hit) {
         self.0.push(([x, y, w, h], hit));
     }

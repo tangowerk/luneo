@@ -1058,6 +1058,10 @@ xkb_symbols \"luneo\" { key <LFSH> { [ Shift_L ] }; key <LCTL> { [ Control_L ] }
 pub fn key_in_focused(app: &mut App, paste: bool) -> Result<(), String> {
     let focus = app.core.wm.focus.0;
     let w = crate::wmc::window(&app.core.wm, focus).ok_or("no window has the keyboard")?;
+    // Never a window the stage doesn't show: its keys would go somewhere unseen (os-tester C1).
+    if w.hidden || w.minimized {
+        return Err("the window with the keyboard isn't shown".into());
+    }
     // By class, or by the program behind the window (a terminal started with its own class).
     let comm = (w.pid > 0).then(|| std::fs::read_to_string(format!("/proc/{}/comm", w.pid)).unwrap_or_default());
     let term = crate::launch::is_terminal(&w.app_id) || comm.is_some_and(|c| crate::launch::is_terminal(c.trim()));

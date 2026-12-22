@@ -360,6 +360,16 @@ fn paint_foot(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits: &mut Hits
 pub fn key(app: &mut App, paste: bool) {
     if let Err(e) = crate::clipboard::key_in_focused(app, paste) {
         eprintln!("luneod: clipboard card: {e}");
+        let req = crate::notify::Request {
+            app: "Clipboard".into(),
+            summary: if paste { "Nothing to paste into".into() } else { "Nothing to copy from".into() },
+            body: crate::notify::markup::escape(&format!("{e}: click the window first.")),
+            icon: "edit-paste".into(),
+            tag: Some("luneo-clipcard-key".into()),
+            timeout: 3000,
+            ..Default::default()
+        };
+        crate::notify::notify(app, req);
     }
 }
 

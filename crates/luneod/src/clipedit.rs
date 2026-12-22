@@ -53,6 +53,8 @@ pub struct Edit {
     lay: Layout,
     /// Top-left on the output.
     at: (f32, f32),
+    /// The window that had the keyboard before (it gets it back on close).
+    prev: u32,
 }
 
 fn role(e: &Edit) -> Role {
@@ -77,7 +79,8 @@ pub fn open(app: &mut App, out: &str, id: u64, rect: [f32; 4]) {
     let y = (rect[1] + rect[3] - h).clamp(8.0, (oh - h - 8.0).max(8.0));
     let mut f = Field::new(&text);
     f.text_end(false);
-    let e = Edit { out: out.to_string(), f, mono, top: 0, lay: Layout::default(), at: (rect[0], y) };
+    let prev = app.core.wm.focus.0;
+    let e = Edit { out: out.to_string(), f, mono, top: 0, lay: Layout::default(), at: (rect[0], y), prev };
     app.place(
         role(&e),
         Spec {
@@ -99,6 +102,12 @@ pub fn open(app: &mut App, out: &str, id: u64, rect: [f32; 4]) {
 pub fn close(app: &mut App) {
     if let Some(e) = app.ui.clipedit.take() {
         app.destroy(&role(&e));
+        // The keyboard back to the window it came from, while that one still shows (os-tester C1:
+        // after the editor the list showed no focus and a paste went astray).
+        let back = crate::wmc::window(&app.core.wm, e.prev).is_some_and(|w| !w.hidden && !w.minimized);
+        if back {
+            crate::wmc::focus_window(app, e.prev);
+        }
     }
 }
 

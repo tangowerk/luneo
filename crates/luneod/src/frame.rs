@@ -422,10 +422,11 @@ fn draw(app: &mut App, role: &Role) {
     let t = app.theme;
     let mut top = top_view(app, &o);
     top.clip = crate::clipcard::view(app, &o);
-    let v = list_view(app, &o);
+    let mut v = list_view(app, &o);
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
     let pills = pills_h(app, &o);
     let lay = app.measure(1.0, |_, c| layout(c, &t, &top, w, h, pills));
+    fit_tabs(&mut v, lay.list_bottom - lay.list_top);
     let extra: f32 = v.iter().map(|a| a.height() - ROW_H).sum();
     app.ui.frame.extra.insert(o.clone(), extra);
     app.ui.frame.lists.insert(o.clone(), (lay.list_top, lay.list_bottom));
@@ -558,6 +559,19 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     let bottom_top = b - 8.0;
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
     Layout { dots_y, sec_y, list_top, list_bottom, bottom_top, music_y, clip_y, question_y, chips }
+}
+
+/// Fewer tab rows while the list is taller than its room: the rows farthest from the shown tab
+/// go first into "+ N more", the shown one stays (os-tester B1, 1280×800 with nine apps).
+fn fit_tabs(v: &mut [AppView], avail: f32) {
+    let total = |v: &[AppView]| v.iter().map(|a| a.height() + ROW_GAP).sum::<f32>() - ROW_GAP;
+    while total(v) > avail {
+        let Some(wv) = v.iter_mut().filter_map(|a| a.web.as_mut()).find(|w| w.tabs.len() > 1) else { return };
+        let on = wv.tabs.iter().position(|r| r.on).unwrap_or(0);
+        let far = (0..wv.tabs.len()).max_by_key(|i| i.abs_diff(on)).unwrap_or(0);
+        wv.tabs.remove(far);
+        wv.more += 1;
+    }
 }
 
 fn web_h(v: &WebView) -> f32 {
@@ -725,7 +739,12 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
         return id;
     }
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
-    let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
+    // luneo's own tools have no desktop entry: an icon every theme has (os-tester 0.7.0 F7).
+    let own = match w.app_id.as_str() {
+        "luneo-edit" => Some("image-x-generic".to_string()),
+        _ => None,
+    };
+    let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or(own).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
     let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
     // A coding agent's terminal wears the agent's mark (B-189; drawn by luneo, see agent_mark).
     let addr = crate::wmc::addr(w.id);
@@ -1242,9 +1261,13 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             }
             let mut below = y + ROW_H;
             // The front browser app's controls (back, forward, reload, star, address) hang under it.
+            // Partly out of view it is painted clipped, its regions cut to what shows (os-tester B1:
+            // skipping it left an empty box).
             if let Some(wv) = &a.web {
-                if below >= top && below + web_h(wv) <= h {
+                if below < h && below + web_h(wv) > top {
+                    let start = hits.len();
                     menu = paint_web(app, c, t, wv, x0 + 4.0, below, rw - 8.0, hits).or(menu);
+                    hits.clip_since(start, top, h);
                 }
                 below += web_h(wv) + 4.0;
             }
@@ -1523,10 +1546,15 @@ fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f3
 fn paint_tab_menu(c: &mut Canvas, t: &Theme, x0: f32, y0: f32, w: f32, win: u32, hits: &mut Hits) {
     let items = [("\u{f2d2}", "Open as own app", FHit::TabOwn(win)), ("\u{f00d}", "Close", FHit::TabMenuClose(win))];
     let h = items.len() as f32 * TAB_H + 8.0;
+    // As wide as its longest entry, reaching further left when the row is narrower (os-tester
+    // 0.7.0 F8: "Open as ow…").
+    let tf = panel::ui(t, 12.0, false);
+    let need = items.iter().map(|i| c.measure(i.1, tf)).fold(0.0, f32::max) + 37.0 + 8.0;
+    let x0 = if w < need { (x0 - (need - w)).max(4.0) } else { x0 };
+    let w = w.max(need);
     c.rrect(x0 + 1.0, y0 + 2.0, w, h, 8.0, Rgba(0, 0, 0, 60));
     c.rrect(x0, y0, w, h, 8.0, t.surface);
     c.border(x0, y0, w, h, 8.0, 1.0, t.line_strong);
-    let tf = panel::ui(t, 12.0, false);
     let gf = panel::icon(10.0);
     let mut y = y0 + 4.0;
     for (g, label, hit) in items {
