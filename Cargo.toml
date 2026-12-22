@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/kernel"]
+# The kernel only builds for aarch64-unknown-none (scripts/build.sh).
+default-members = ["crates/proto"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["tangowerk"]
+repository = "https://github.com/tangowerk/luneo-beam"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

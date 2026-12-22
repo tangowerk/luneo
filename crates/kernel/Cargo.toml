@@ -1,0 +1,19 @@
+[package]
+name = "luneo-beam-kernel"
+description = "Bare metal luneo-beam receiver for the Raspberry Pi 4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# Reads an unmapped address after boot, to test the exception report.
+fault-test = []
+
+[[bin]]
+name = "luneo-beam-kernel"
+path = "src/main.rs"
+test = false
+bench = false

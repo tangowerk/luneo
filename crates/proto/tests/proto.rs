@@ -1,0 +1,197 @@
+use luneo_beam_proto::*;
+
+/// xorshift, so failures repeat.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 8) as usize
+    }
+    fn below(&mut self, n: usize) -> usize {
+        self.next() % n
+    }
+    /// Bytes with runs and repeats, like desktop content; `noise` of 0 gives long runs.
+    fn bytes(&mut self, len: usize, noise: usize) -> Vec<u8> {
+        let mut v = Vec::with_capacity(len);
+        while v.len() < len {
+            let run = 1 + self.below(40usize.checked_div(noise).map_or(2000, |n| n + 1));
+            let period = 1 + self.below(6);
+            let unit: Vec<u8> = (0..period).map(|_| self.next() as u8).collect();
+            v.extend(unit.iter().cycle().take(run));
+        }
+        v.truncate(len);
+        v
+    }
+}
+
+fn info(frame: u32, first_line: u16) -> BlockInfo {
+    BlockInfo {
+        session: 0x1234_5678,
+        frame,
+        first_line,
+        lines: 16,
+        format: PixelFormat::Rgb888,
+        encoding: Encoding::Raw,
+        odd_field: true,
+        last_block: false,
+        len: 0,
+    }
+}
+
+fn packets(info: BlockInfo, data: &[u8]) -> Vec<Vec<u8>> {
+    fragments(info, data)
+        .map(|f| {
+            let mut p = vec![0; MAX_PACKET];
+            let n = f.write(&mut p).unwrap();
+            p.truncate(n);
+            p
+        })
+        .collect()
+}
+
+fn lines(p: &[u8]) -> Lines<'_> {
+    match Packet::parse(p).unwrap() {
+        Packet::Lines(l) => l,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn vsync_layout_and_round_trip() {
+    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3 };
+    let mut p = [0xff; VSYNC_LEN];
+    assert_eq!(v.write(&mut p), Ok(32));
+    assert_eq!(p[..12], [b'L', b'B', 0, 2, 7, 0, 0, 0, 9, 0, 0, 0]);
+    assert_eq!(p[12..20], [8, 7, 6, 5, 4, 3, 2, 1]);
+    assert_eq!(Packet::parse(&p), Ok(Packet::Vsync(v)));
+    assert_eq!(v.write(&mut [0; VSYNC_LEN - 1]), Err(Error::Size));
+}
+
+#[test]
+fn blocks_survive_shuffling_and_duplicates() {
+    let mut rng = Rng(1);
+    let mut a = Assembler::<4, 40_000>::new();
+    for round in 0..200u32 {
+        let blocks: Vec<_> = (0..4u16)
+            .map(|b| {
+                let len = 1 + rng.below(40_000);
+                (info(round, b * 16), rng.bytes(len, 3))
+            })
+            .collect();
+        let mut all: Vec<_> = blocks.iter().flat_map(|(i, d)| packets(*i, d)).collect();
+        for i in (1..all.len()).rev() {
+            all.swap(i, rng.below(i + 1));
+        }
+        let mut done = 0;
+        for p in &all {
+            assert!(p.len() <= MAX_PACKET);
+            if let Some(b) = a.push(&lines(p)) {
+                let (i, d) = &blocks[b.info.first_line as usize / 16];
+                assert_eq!(b.info, BlockInfo { len: d.len() as u32, ..*i });
+                assert_eq!(b.data, d);
+                done += 1;
+            } else if done < 4 && rng.below(4) == 0 {
+                assert_eq!(a.push(&lines(p)), None, "a duplicate completes nothing");
+            }
+        }
+        assert_eq!(done, 4);
+    }
+    assert_eq!(a.dropped, 0);
+}
+
+#[test]
+fn a_lost_packet_costs_only_its_block() {
+    let mut a = Assembler::<2, 40_000>::new();
+    let data = vec![5; 720 * 3 * 16];
+    let mut done = vec![];
+    for b in 0..10u16 {
+        for (n, p) in packets(info(1, b * 16), &data).iter().enumerate() {
+            if (b, n) != (3, 7) {
+                done.extend(a.push(&lines(p)).map(|b| b.info.first_line / 16));
+            }
+        }
+    }
+    assert_eq!(done, [0, 1, 2, 4, 5, 6, 7, 8, 9]);
+    // The incomplete block goes when both slots are needed.
+    for l in [200, 216] {
+        a.push(&lines(&packets(info(1, l), &data)[0]));
+    }
+    assert_eq!(a.dropped, 1);
+}
+
+#[test]
+fn oversized_blocks_are_ignored() {
+    let mut a = Assembler::<1, 1000>::new();
+    assert_eq!(a.push(&lines(&packets(info(1, 0), &[0; 1001])[0])), None);
+    assert!(a.push(&lines(&packets(info(1, 0), &[0; 1000])[0])).is_some());
+}
+
+#[test]
+fn bad_packets_are_refused() {
+    let good = packets(info(1, 0), &[1; 3000]);
+    let with = |at: usize, v: u8| {
+        let mut p = good[1].clone();
+        p[at] = v;
+        Packet::parse(&p).map(|_| ())
+    };
+    assert_eq!(Packet::parse(&[]), Err(Error::Size));
+    assert_eq!(with(0, 0), Err(Error::Magic));
+    assert_eq!(with(2, 9), Err(Error::Version(9)));
+    assert_eq!(with(3, 77), Err(Error::Type(77)));
+    assert_eq!(with(16, 2), Err(Error::Field));
+    assert_eq!(with(17, 2), Err(Error::Field));
+    assert_eq!(with(24, 1), Err(Error::Field), "offset between fragments");
+    assert_eq!(with(27, 255), Err(Error::Field), "offset behind the block");
+    assert_eq!(Packet::parse(&good[1][..100]), Err(Error::Size));
+}
+
+#[test]
+fn random_input_never_panics() {
+    let mut rng = Rng(2);
+    let mut a = Assembler::<2, 5000>::new();
+    let good = packets(info(1, 0), &rng.bytes(4000, 2));
+    let mut out = vec![0; 3000];
+    for _ in 0..200_000 {
+        let mut p = good[rng.below(good.len())].clone();
+        for _ in 0..1 + rng.below(3) {
+            // Mostly the header, which decides everything.
+            let range = if rng.below(4) == 0 { p.len() } else { LINES_HEADER };
+            let at = rng.below(range);
+            p[at] = rng.next() as u8;
+        }
+        p.truncate(rng.below(2 * p.len()).max(1));
+        if let Ok(Packet::Lines(l)) = Packet::parse(&p) {
+            a.push(&l);
+        }
+        let len = rng.below(60);
+        let _ = lz4::decode(&rng.bytes(len, 9), &mut out);
+    }
+}
+
+#[test]
+fn lz4_decodes_what_the_sender_encodes() {
+    let mut rng = Rng(3);
+    for i in 0..3000 {
+        let len = rng.below(1 << (4 + i % 13));
+        let data = rng.bytes(len, i % 5);
+        let packed = lz4_flex::block::compress(&data);
+        let mut out = vec![0; len];
+        assert_eq!(lz4::decode(&packed, &mut out), Ok(len));
+        assert_eq!(out, data);
+        if len > 0 {
+            assert_eq!(lz4::decode(&packed, &mut out[..len - 1]), Err(lz4::Error::Overflow));
+            let cut = rng.below(packed.len());
+            assert_ne!(lz4::decode(&packed[..cut], &mut out), Ok(len));
+        }
+    }
+}
+
+#[test]
+fn lz4_refuses_bad_offsets() {
+    let mut out = [0; 64];
+    assert_eq!(lz4::decode(&[], &mut out), Err(lz4::Error::Truncated));
+    assert_eq!(lz4::decode(&[0x10, b'a', 0, 0, 0], &mut out), Err(lz4::Error::Offset));
+    assert_eq!(lz4::decode(&[0x10, b'a', 2, 0, 0], &mut out), Err(lz4::Error::Offset));
+}
