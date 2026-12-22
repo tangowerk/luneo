@@ -510,7 +510,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     }
     let chromium = ["google-chrome-stable", "chromium", "brave", "microsoft-edge-stable"].iter().any(|b| has(b));
     if chromium {
-        let browser = crate::helper("browser-color").is_file() && (crate::polkit_action("org.luneo.browser-color").is_some() || Path::new("/etc/sudoers.d/luneo-browser-color").exists());
+        // The manual install's sudoers rule can't be seen (/etc/sudoers.d is root's); its script puts the
+        // helper into /usr/local together with the rule.
+        let helper = crate::helper("browser-color");
+        let browser = helper.is_file() && (helper.starts_with("/usr/local") || crate::polkit_action("org.luneo.browser-color").is_some());
         // Installed but off (B-132 N5: the root helper never runs unasked): say how to turn it on.
         let off = browser_off(daemon);
         let detail = if !browser {
