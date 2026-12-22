@@ -32,14 +32,14 @@ and with a kill switch.
 |---|---|
 | ![Theme picker](docs/screenshots/themes.png) | ![Setup → Desktop](docs/screenshots/setup.png) |
 
-**Status: early (0.5).** luneo runs daily on one AMD laptop with external monitors; other
+**Status: early (0.7).** luneo runs daily on one AMD laptop with external monitors; other
 hardware is untested (NVIDIA: [see the guide](docs/guide.md#nvidia)). Please report what breaks
 in an issue, with the output of `luneo doctor`.
 
 ## Install
 
 Requirements: Arch Linux (or a distribution based on it), a login manager that lists Wayland
-sessions, and a Vulkan driver (without one luneo falls back to drawing on the CPU).
+sessions, and a Vulkan driver (the package pulls one in: vulkan-radeon, vulkan-intel, nvidia-utils …).
 
 ```sh
 v=$(curl -fsSL https://api.github.com/repos/tangowerk/luneo/releases/latest | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
@@ -65,6 +65,7 @@ Before removing it, run `luneo uninstall`.
 | Super (alone) | Panel, beside the app list |
 | Super+1…9 / Super+Shift+1…9 | The app in place n / beside the focused app (dual view) |
 | Super+D / Super+Tab | Dual view on/off / the app used before |
+| Super+W | Close the focused app |
 | Print / Alt+Print | Screenshot / screen recording |
 | Super+Ctrl+Z | Undo luneo's last change |
 | Super+Ctrl+Esc | Stop every agent at once |

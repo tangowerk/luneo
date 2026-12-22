@@ -5,9 +5,7 @@ manager; the session starts luneod. luneod is the session's notification daemon,
 `luneo doctor` lists what is missing (also: register luneo's MCP tools in Claude Code);
 `luneo uninstall` undoes luneo's changes in your home. If luneod doesn't start, Ctrl+Alt+Return still
 opens a terminal and Super+Shift+Escape ends the session.
-Dictation (Super+<) needs a speech service: with fastflowlm on an NPU,
-  flm pull whisper-v3:turbo && systemctl --user enable --now luneo-stt
-(`luneo doctor` checks the locked-memory limit the NPU needs).
+Optional features (dictation, printing, network displays …): `luneo doctor` says what each needs.
 MSG
 }
 

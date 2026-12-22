@@ -31,15 +31,39 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   Super+1…9 brings the app in place n to this monitor, Super+Shift+1…9 beside the focused one,
   Super+Tab the app used before, Alt+Tab goes through the apps by use, Super+wheel through the
   list. Super+←/→ moves between the halves of a dual view (else to the next monitor's app),
-  Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app. A terminal's
-  app is its project folder: its notes and checklist show under the entry when it has the focus;
-  a click on a note edits it, "+ note" adds one ([b199-stage.md](b199-stage.md)).
+  Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app, Super+W
+  closes it. A terminal's app is its project folder: its notes and checklist show under the
+  entry when it has the focus; a click on a note edits it, "+ note" adds one
+  ([b199-stage.md](b199-stage.md)).
 - **Super alone** opens the panel; the app list and the status line stay visible.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes have an app of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;
   `luneo doctor` shows it any time, Setup → System check installs it.
 - Shift+Enter always means a new line (chat, AI follow-ups).
+
+## Browser: tabs as apps
+luneo shows every Chrome or Chromium tab as an app of its own, with back, forward, reload and
+the address in the frame. This needs luneo's browser extension, which you load once by hand:
+
+1. Open `chrome://extensions` and turn on **Developer mode** (top right).
+2. **Load unpacked** and pick `~/.local/share/luneo/browser-ext` (Setup → Default apps →
+   Browser extension: Enter copies this folder, paste it into the file dialog).
+3. The browser's window turns into an app in the frame at once. `luneo doctor` and Setup →
+   Default apps say whether it is connected.
+
+Then:
+- Links a page opens in a new tab, and Ctrl+T, join the website app as **tabs**: one place in the
+  list, one tab shown, the others as rows under the frame's browser controls (fewer rows when the
+  list runs out of room, the rest under "N more"). Ctrl+Tab and Ctrl+W work on tabs.
+- Drag a row to reorder it, onto another website app to move it there, or onto the upper or lower
+  edge of any entry (or into the app area) to make it an app of its own at that place. Drag a
+  website app onto another to merge them. Right-click a row: Open as own app, Close.
+- Ctrl+L, Ctrl+T and a click on the address open a small address popup over the frame (Enter
+  here, Ctrl+Enter as a new app).
+- Bookmarks, history and downloads are in the panel's search. Setup → Default apps: keep Chrome
+  running without a window (Keep Chrome warm) and open links from other apps through luneo.
+- To remove it: Remove in `chrome://extensions` (`luneo uninstall` deletes its folder).
 
 ## Command line
 ```
@@ -63,7 +87,7 @@ luneo agent stop                                kill switch: end all agent scree
 luneo app list | show N|ADDR [MONITOR] [--beside] | dual [on|off] | ratio R | swap
 luneo app place [ADDR] N | monitor [ADDR] MONITOR | note TEXT   the stage: apps, views, notes
 luneo launch [--focus REGEX] [--here] -- CMD    launch-or-focus; --here: focused terminal's directory
-luneo close-all [--yes]                         close every window (menu: second Enter)
+luneo close-all [--yes]                         close every window (menu: asks first)
 luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_backlight*)
 luneo output next|<sink>                        next audio output (OSD)
 ```
@@ -181,6 +205,16 @@ password managers do) are skipped. `luneo panel clipboard` (Super+Ctrl+V) lists 
 preview: Enter pastes (clipboard and primary selection, then Shift+Insert through a virtual
 keyboard, so terminals paste it too), Ctrl+C only copies, Del deletes an entry.
 `[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
+
+The **clipboard card** in the frame, above the music row, shows what the clipboard holds: kind and
+size, three lines of text, an image's thumbnail, copied files, a colour's swatch (password
+manager entries masked, only kind and length while a recording or screen share runs). A click
+edits it: text in a small editor with one-click changes (Trim, One line, lower, UPPER, Sort lines;
+Ctrl+S or Copy puts it back, Ctrl+Enter also pastes, Esc discards), an image in the screenshot
+editor, which puts the result back on the clipboard when you save or close it with changes. On
+hover one button by kind: open a link, show a path's folder, read an image's text. **Copy** and
+**Paste** at its foot press the copy or paste key in the window you were working in
+(Ctrl+Shift+C/V in terminals, Ctrl+C/V elsewhere).
 Emoji: `luneo panel emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
 same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
@@ -373,6 +407,7 @@ gone too.
 
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
 question) stops and disables luneod and undoes what luneo changed in your home (theme includes,
-GTK, the Claude Code hook; a `hyprland.lua` an older luneo replaced comes back too, and users who
-came from Omarchy get its notification, polkit and lock plugins, idle timers and hypridle back).
+GTK, the Claude Code hook, the browser extension's folder and host files, the clipboard history;
+for users of older versions also a `hyprland.lua` luneo replaced with Hyprland, and the
+notification, polkit and lock plugins of the Omarchy setup).
 Binaries, luneo.toml and backups stay; `systemctl --user enable --now luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).
