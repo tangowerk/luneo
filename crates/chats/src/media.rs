@@ -203,7 +203,8 @@ impl Chats {
         self.media.stop(cx);
         self.note = None;
         let path = match self.media.files.get(id) {
-            Some(File::Ready(p)) => p.clone(),
+            // luneod removes a voice message it has written down.
+            Some(File::Ready(p)) if p.exists() => p.clone(),
             _ => {
                 self.media.files.remove(id);
                 self.media.left.insert(id.into(), from);

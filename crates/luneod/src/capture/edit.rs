@@ -38,7 +38,7 @@ pub fn binary() -> PathBuf {
     PathBuf::from("luneo-edit")
 }
 
-fn theme_args(app: &App) -> Vec<String> {
+pub(crate) fn theme_args(app: &App) -> Vec<String> {
     let (base, tokens) = app.core.config.theme_tokens();
     let mut v = vec!["--theme".into(), base.as_str().into()];
     for (k, t) in tokens {

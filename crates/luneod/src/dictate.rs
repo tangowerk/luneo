@@ -376,9 +376,6 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
     if !cfg.enabled {
         return Err("dictation is off ([dictation] enabled)".into());
     }
-    if app.core.voicenote.rec.is_some() {
-        return Err("a voice message is being recorded".into());
-    }
     if let Some(r) = &app.core.dictate.rec {
         if r.mode == Mode::UntilSilence {
             stop(app);

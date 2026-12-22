@@ -383,7 +383,6 @@ pub struct App {
     trim_timer: Option<RegistrationToken>,
     pub bg: crate::background::Bg,
     pub clip: crate::clipboard::Clip,
-    pub dnd: crate::dnd::Dnd,
     /// Serial of the last left-button press (starts drags).
     pub press_serial: u32,
     pub cap: crate::capture::Cap,
@@ -453,7 +452,6 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         images_dirty: false,
         trim_timer: None,
         bg: Default::default(),
-        dnd: crate::dnd::Dnd::new(globals.bind(&qh, 3..=3, GlobalData).ok()),
         press_serial: 0,
         clip: crate::clipboard::Clip::new(globals.bind(&qh, 1..=1, GlobalData).ok(), globals.bind(&qh, 1..=1, GlobalData).ok()),
         cap: crate::capture::Cap::new(
@@ -1852,12 +1850,6 @@ impl App {
     pub(crate) fn role_of(&self, surface: &wl_surface::WlSurface) -> Option<Role> {
         self.surfs.iter().find(|s| s.shell.wl_surface() == surface).map(|s| s.role.clone())
     }
-
-    /// The card's surface (drags start from it).
-    pub(crate) fn card_surface(&self) -> Option<wl_surface::WlSurface> {
-        let host = crate::pages::host(self);
-        self.surfs.iter().find(|s| s.role == host).map(|s| s.shell.wl_surface().clone())
-    }
 }
 
 /// User data for the extra protocol objects.
@@ -2145,7 +2137,6 @@ impl SeatHandler for App {
             self.seat = Some(seat);
             crate::idle::seat_ready(self);
             crate::clipboard::seat_ready(self);
-            crate::dnd::seat_ready(self);
         }
     }
     fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat, cap: Capability) {
@@ -2159,7 +2150,6 @@ impl SeatHandler for App {
             self.seat = Some(seat.clone());
             crate::idle::seat_ready(self);
             crate::clipboard::seat_ready(self);
-            crate::dnd::seat_ready(self);
         }
         if cap == Capability::Pointer && self.pointer.is_none()
             && let Ok(p) = self.seat_state.get_pointer(qh, &seat) {

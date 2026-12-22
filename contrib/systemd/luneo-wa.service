@@ -1,0 +1,20 @@
+[Unit]
+Description=luneo's WhatsApp link
+Documentation=https://github.com/tangowerk/luneo
+# Started and stopped by luneod with Setup → WhatsApp (nothing to enable); it stays connected while luneod restarts.
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/luneo-wa --socket %t/luneo-wa.sock
+Restart=on-failure
+RestartSec=2
+# 75: the keyring was unlocked, start again with the store's key.
+RestartForceExitStatus=75
+UMask=0077
+# Chats and keys never go into a core dump.
+LimitCORE=0
+Slice=session-graphical.slice

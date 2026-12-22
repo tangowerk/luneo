@@ -45,7 +45,6 @@ pub struct Ui {
     /// Music search and player (B-100).
     pub music: crate::music::State,
     /// Chats mode (B-116).
-    pub chats: crate::chats::Ui,
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
     /// Folders, git, notes of apps (B-199).
@@ -668,8 +667,6 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         }
         Hit::Frame(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) | Hit::MediaBar(..) => {}
         Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
-        Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_) => crate::chats::click(app, &h),
-        Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek => crate::chatview::click(app, &h),
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
         Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}
     }
@@ -952,8 +949,6 @@ pub fn input(app: &mut App, ev: Input) {
             card::refresh_soon(app);
         }
         Input::Release(..) if crate::palette::level_dragging(app) => crate::palette::level_drag_end(app),
-        Input::Motion(Role::Card, x, y) if crate::chats::pressing(app) => crate::chats::press_motion(app, x, y),
-        Input::Release(_, x, y) if crate::chats::pressing(app) => crate::chats::press_release(app, x, y),
         Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
         Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),

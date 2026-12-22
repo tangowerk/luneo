@@ -62,7 +62,7 @@ fn texts(app: &App, r: Row) -> (String, String) {
             (if qr { "Scan the code" } else { "Link this desktop" }, "as a linked device, like WhatsApp Web")
         }
         Row::Notify => ("Notifications", "a toast per new message, with Reply"),
-        Row::Receipts => ("Read receipts", "when you open a chat in the panel"),
+        Row::Receipts => ("Read receipts", "when you open a chat"),
         Row::Suggest => ("Reply suggestions", "tab in a chat: the AI drafts your answer"),
         Row::Drafts => ("Drafts in notifications", "a new message gets a reply draft: 🤖 Send"),
         Row::MarkAi => ("Mark AI replies", "messages the AI wrote and you sent unchanged"),
@@ -255,7 +255,7 @@ fn status_text(app: &App) -> (String, bool) {
         "paired" => "linked · loading the chats".into(),
         "connecting" => "connecting …".into(),
         "disconnected" => "offline · reconnecting".into(),
-        "failed" => return ("luneo-wa keeps ending (journal)".into(), true),
+        "failed" => return ("luneo-wa doesn't run (journal)".into(), true),
         "store_locked" if w.store["key_lost"] == true => return ("key lost · unlink to start over".into(), true),
         "store_locked" => return ("waiting for your keyring".into(), true),
         "pair_failed" | "qr_expired" => return ("linking failed · try again".into(), true),
@@ -404,7 +404,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Receipts => {
                 label(c, "Read receipts");
-                what(c, "when you open a chat in the panel");
+                what(c, "when you open a chat");
                 toggle(c, wc.read_receipts);
                 meaning(c, if wc.read_receipts { "senders see blue ticks" } else { "messages stay unread on the phone too" });
             }

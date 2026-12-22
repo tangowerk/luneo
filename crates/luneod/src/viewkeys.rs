@@ -133,31 +133,8 @@ const SETUP: &[(&str, &str)] = &[
     ("esc", "back"),
 ];
 
-const CHAT_LIST: &[(&str, &str)] = &[
-    ("↑↓", "choose a chat"),
-    ("enter, →", "open it and write"),
-    ("type", "filter chats"),
-    ("drop a file", "on a chat: attach it"),
-    ("esc", "back"),
-];
-
-const CHAT: &[(&str, &str)] = &[
-    ("enter", "send"),
-    ("shift+enter", "new line"),
-    ("tab", "AI suggestion for a reply (another one: tab again)"),
-    ("ctrl+r", "record a voice message (enter sends, esc drops)"),
-    ("ctrl+o", "attach media"),
-    ("alt+↑↓", "pick messages · ctrl+c copies them"),
-    ("drag in messages", "select text (double click a word, triple click a message, ctrl+a all after a click there)"),
-    ("shift+arrows, ctrl+a", "select text in the input"),
-    ("ctrl+c, ctrl+x, ctrl+v", "copy, cut, paste"),
-    ("pgup, pgdn", "scroll · pgup at the top loads older ones"),
-    ("click on media", "open the viewer (← → previous/next, space play/pause, shift+← → seek)"),
-    ("esc, ←", "back to the list"),
-];
-
 /// The keys of the view the panel shows right now.
-pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
+pub fn current(mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
     Some(match (mode, area) {
         (_, Area::Right) => ("Notifications and agents", RIGHT),
         (_, Area::Left) => ("Quick settings", LEFT),
@@ -174,8 +151,6 @@ pub fn current(app: &crate::app::App, mode: Mode, area: Area, ai: bool) -> Optio
         (Mode::Folder, _) => ("Folder", FOLDER),
         (Mode::Agents, _) => ("Agents", AGENTS),
         (Mode::Setup, _) => ("Setup", SETUP),
-        (Mode::Chats, _) if app.ui.chats.focus == crate::chats::Focus::Chat => ("Chat", CHAT),
-        (Mode::Chats, _) => ("Chats", CHAT_LIST),
         (Mode::History, _) => ("History", HISTORY),
         (Mode::Models, _) => ("Models", MODELS),
         (Mode::Keys, _) => return None,

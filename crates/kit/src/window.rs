@@ -224,6 +224,8 @@ pub struct Cx<A: App> {
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     frame_pending: bool,
     dirty: bool,
+    /// No new frame until then ([`Cx::hold`]).
+    held: Option<Instant>,
     image_budget: usize,
     data_mgr: Option<DataDeviceManagerState>,
     data_dev: Option<DataDevice>,
@@ -347,6 +349,18 @@ fn to_paste(mime: &str, d: Vec<u8>) -> Paste {
 impl<A: App> Cx<A> {
     /// Draws a new frame as soon as the screen takes one (also from inside `paint`: an animation).
     pub fn redraw(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Keeps the frame on screen until [`Cx::show`], at most for `max`: what comes next is on its way, and a
+    /// frame without it would only flicker.
+    pub fn hold(&mut self, max: Duration) {
+        self.held = Some(Instant::now() + max);
+        self.after(max, |_, cx| cx.redraw());
+    }
+
+    pub fn show(&mut self) {
+        self.held = None;
         self.dirty = true;
     }
 
@@ -699,6 +713,10 @@ impl<A: App> Win<A> {
         if !self.cx.dirty || self.cx.frame_pending || !self.cx.configured || self.cx.renderer.is_none() || self.cx.exit {
             return;
         }
+        if self.cx.held.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.cx.held = None;
         self.paint();
         self.cx.present();
         self.cx.load_missing();
@@ -761,6 +779,7 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         buffers: HashMap::new(),
         frame_pending: false,
         dirty: true,
+        held: None,
         image_budget: o.image_budget,
         data_mgr: DataDeviceManagerState::bind(&globals, &qh).ok(),
         data_dev: None,

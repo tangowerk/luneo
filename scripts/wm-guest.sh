@@ -14,7 +14,7 @@
 #
 # Uses target/release (build first). Files live in $XDG_RUNTIME_DIR/luneo-wm-guest; a test config
 # in its cfg/luneo.toml before `start` replaces the default written here. GUEST_ENV="A=1 B=2"
-# passes extra variables to the guest luneod, WM_ENV="A=1" to luneo-wm (at `start`), e.g.
+# passes extra variables to the guest luneod (kept over `restart` and `luneod`), WM_ENV="A=1" to luneo-wm (at `start`), e.g.
 # WM_ENV="LUNEO_WM_SPLIT=2" for two outputs side by side in the window (W5 test bed) or
 # LUNEO_WM_VKBD_ANY=1 to let wtype type and `luneo-wm msg pointer|click|drag|scroll` move
 # (virtual keyboard and pointer are luneod's only), LUNEO_WM_TEST_LOCK_INPUT=1 to let them reach
@@ -170,6 +170,8 @@ stop_wm() {
 guest_windows() { host_wm_windows; }
 
 start_luneod() {
+    # `restart` and `luneod` keep the variables of `start` (a lost PULSE_SINK played a test on the real speakers).
+    if [ -n "${GUEST_ENV:-}" ]; then echo "$GUEST_ENV" > "$G/guest-env"; else GUEST_ENV=$(cat "$G/guest-env" 2>/dev/null || true); fi
     # luneod's test switches (LUNEO_TEST_*) exist only in a debug luneod (`cargo build -p luneod`).
     case "${GUEST_ENV:-}" in
     *LUNEO_TEST_*) luneod_bin=${LUNEOD_BIN:-$REPO/target/debug/luneod} ;;
@@ -242,6 +244,7 @@ start)
     for d in sounds emoji templates themes; do ln -sfn "$REPO/assets/$d" "$G/share/luneo/$d"; done
     home_share=${XDG_DATA_HOME:-$HOME/.local/share}
     for d in applications icons; do [ -d "$home_share/$d" ] && ln -sfn "$home_share/$d" "$G/share/$d"; done
+    rm -f "$G/guest-env"
     if [ ! -f "$G/cfg/luneo.toml" ] || grep -q '^# wm-guest.sh default' "$G/cfg/luneo.toml"; then
         printf '# wm-guest.sh default\n[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
     fi

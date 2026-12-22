@@ -79,7 +79,6 @@ pub struct Core {
     /// Curated state and its events (state/1, luneodeck H001).
     pub state: crate::state::Sync,
     /// A voice message being recorded in a chat.
-    pub voicenote: crate::voicenote::State,
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
     /// Moonlight host (B-183).
@@ -463,7 +462,6 @@ pub fn run() -> Result<(), String> {
     crate::stream::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();
-    crate::chatshrink::sweep();
     private_cache();
     crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);

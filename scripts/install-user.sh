@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-wa}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
-#   ~/.config/systemd/user/luneod.service (enabled, restarted).
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-chats,luneo-wa}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
+#   ~/.config/systemd/user/luneod.service (enabled, restarted), luneo-wa.service (luneod starts it for WhatsApp).
 # The luneo session (luneo-wm, luneo's compositor) unless --no-wm:
 #   ~/.local/bin/{luneo-wm,luneo-session}, ~/.config/systemd/user/{luneo-wm.service,luneo-wm-shutdown.target}
 #   (pointing at ~/.local/bin; nothing is enabled: luneo-session starts luneo-wm), and the root-owned session files
@@ -151,14 +151,14 @@ fi
 
 # Every binary before anything is installed: a missing one must not leave half an install behind.
 need=()
-[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-wa)
+[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa)
 [ -z "$wm" ] || need+=(luneo-wm)
 for b in "${need[@]}"; do
   [ -x "$rel/$b" ] || { echo "install-user.sh: $rel/$b is missing: build it first${wm:+ (or pass --no-wm for luneo-wm)}" >&2; exit 1; }
 done
 
 if [ -n "$core" ]; then
-  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-wa; do put 755 "$rel/$b" "$bin/$b"; done
+  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa; do put 755 "$rel/$b" "$bin/$b"; done
   gone "$share/binds.sh"
   for f in "$repo"/assets/sounds/*.oga; do put 644 "$f" "$share/sounds/$(basename "$f")"; done
   for f in "$repo"/assets/emoji/*; do put 644 "$f" "$share/emoji/$(basename "$f")"; done
@@ -183,6 +183,10 @@ if [ -n "$core" ]; then
       -e "/^ExecStart=/a Environment=${q}LUNEO=$bin/luneo$q" \
       "$repo/contrib/systemd/luneod.service" > "$work/luneod.service"
   put 644 "$work/luneod.service" "$unitdir/luneod.service"
+
+  # WhatsApp's link: luneod starts it while WhatsApp is on (and restarts one whose program was replaced).
+  sed "s|^ExecStart=/usr/bin/luneo-wa|ExecStart=$q$bin/luneo-wa$q|" "$repo/contrib/systemd/luneo-wa.service" > "$work/luneo-wa.service"
+  put 644 "$work/luneo-wa.service" "$unitdir/luneo-wa.service"
 
   # Speech to text for dictation (B-061): only where FastFlowLM is installed; enabled once the NPU
   # can lock memory (luneo doctor says what is missing).

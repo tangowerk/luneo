@@ -98,7 +98,7 @@ pub fn sync(app: &mut App) {
     let fullscreen = fullscreen_outputs(app);
     for m in all.iter().filter(|m| users.contains(&m.name) && !fullscreen.contains(&m.name)) {
         for i in 0..4 {
-            if mode(cfg.get(i)).is_some() && free(m, i, &all) {
+            if (mode(cfg.get(i)).is_some() || cfg.get(i) == "chats") && free(m, i, &all) {
                 want.push(Role::Corner(m.name.clone(), i as u8));
             }
         }
@@ -175,13 +175,19 @@ fn fullscreen_on(app: &App, output: &str) -> bool {
 
 fn fire(app: &mut App, role: &Role) {
     let Role::Corner(output, i) = role else { return };
-    let Some(mode) = mode(app.core.config.corners.get(*i as usize)) else { return };
+    let action = app.core.config.corners.get(*i as usize).to_string();
+    let chats = action == "chats";
+    let mode = mode(&action);
+    if mode.is_none() && !chats {
+        return;
+    }
     if app.ui.corners.quiet_until.is_some_and(|t| std::time::Instant::now() < t) {
         return;
     }
     if !app.core.config.corners.fullscreen && fullscreen_on(app, output) {
         return;
     }
+    let Some(mode) = mode else { return crate::chats::open(app, None) };
     // Already showing that mode: leave it (a second hit would only flicker).
     if (palette::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == mode)) || crate::pages::focused(app) == Some(mode) {
         return;

@@ -33,6 +33,9 @@ use whatsapp_rust::prelude::*;
 use body::Effect;
 use store::Store;
 
+/// This file in the store's directory: the user turned read receipts off.
+const NO_RECEIPTS: &str = "no-read-receipts";
+
 type Out = mpsc::UnboundedSender<serve::Line>;
 
 struct Shared {
@@ -897,7 +900,7 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
             let pending = if n > 0 { sh.store.lock().unwrap().unread_incoming(&chat, n) } else { Vec::new() };
             let group = chat.ends_with("@g.us");
             let mut ok = true;
-            if v["receipts"].as_bool() != Some(false)
+            if v["receipts"].as_bool().unwrap_or_else(|| !sh.dir.join(NO_RECEIPTS).exists())
                 && let Ok(cj) = chat.parse::<Jid>()
             {
                 if group {
@@ -1124,7 +1127,9 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let text = v["text"].as_str().unwrap_or("");
             let ai = v["ai"].as_bool() == Some(true);
             let st = sh.store.lock().unwrap();
-            let ok = v["if_empty"].as_bool() != Some(true) || st.draft(&chat).is_none_or(|d| d.text.trim().is_empty());
+            // `if_empty`: only without a text of the user's; `if_text`: only while it is still that text.
+            let now = st.draft(&chat).map(|d| d.text.trim().to_string()).unwrap_or_default();
+            let ok = (v["if_empty"].as_bool() != Some(true) || now.is_empty()) && v["if_text"].as_str().is_none_or(|t| t.trim() == now);
             if ok {
                 st.set_draft(&chat, text, ai);
             }
@@ -1134,6 +1139,16 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 let from = serve::origin(&req).0;
                 sh.emit(json!({ "ev": "draft", "chat": chat, "text": text, "ai": ai, "from": from }));
             }
+        }
+        // What the user set in Setup → WhatsApp; kept for starts without luneod.
+        "options" => {
+            let f = sh.dir.join(NO_RECEIPTS);
+            let r = match v["receipts"].as_bool() {
+                Some(false) => std::fs::create_dir_all(&sh.dir).and_then(|_| std::fs::write(&f, "")),
+                Some(true) if f.exists() => std::fs::remove_file(&f),
+                _ => Ok(()),
+            };
+            reply(r.is_ok(), json!({}));
         }
         "drafts" => {
             let d = sh.store.lock().unwrap().drafts();
@@ -1173,11 +1188,11 @@ async fn demo_session(sh: &Arc<Shared>) {
     }
 }
 
-/// Exit code that asks luneod to start luneo-wa again at once (not counted as a crash).
+/// Exit code that asks systemd (luneo-wa.service) to start luneo-wa again at once (not counted as a crash).
 const EXIT_RESTART: i32 = 75;
 
 /// A locked store: asks the keyring every 30 s (never making a key); once it has the key that opens the
-/// stores luneo-wa ends with EXIT_RESTART and luneod starts it again, which opens them. A key that doesn't
+/// stores luneo-wa ends with EXIT_RESTART and systemd starts it again, which opens them. A key that doesn't
 /// open them (keyring reset) keeps it waiting: only unlink or the old keyring helps then.
 fn wait_for_key(sh: &Arc<Shared>) {
     if !sh.crypt.lock().unwrap().use_keyring {

@@ -36,7 +36,7 @@ pub struct State {
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Chats | Mode::Themes | Mode::Keys | Mode::Agents
+        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Themes | Mode::Keys | Mode::Agents
     )
 }
 
@@ -47,7 +47,6 @@ pub fn name(mode: Mode) -> &'static str {
         Mode::Audio => "audio",
         Mode::Network => "network",
         Mode::Music => "music",
-        Mode::Chats => "chats",
         Mode::Themes => "themes",
         Mode::Keys => "keys",
         Mode::Agents => "agents",
@@ -66,7 +65,6 @@ pub fn title(mode: Mode) -> &'static str {
         Mode::Audio => "Audio",
         Mode::Network => "Network",
         Mode::Music => "Music",
-        Mode::Chats => "Chats",
         Mode::Themes => "Themes",
         Mode::Keys => "Keys",
         Mode::Agents => "Agents",
@@ -82,7 +80,6 @@ fn icon(mode: Mode) -> &'static str {
         Mode::Audio => "audio-volume-high",
         Mode::Network => "network-wireless",
         Mode::Music => "multimedia-player",
-        Mode::Chats => "internet-chat",
         Mode::Themes => "preferences-desktop-theme",
         Mode::Agents => "utilities-terminal",
         _ => "preferences-desktop-keyboard-shortcuts",
@@ -202,7 +199,6 @@ fn app_id(mode: Mode) -> &'static str {
         Mode::Audio => "luneo-page-audio",
         Mode::Network => "luneo-page-network",
         Mode::Music => "luneo-page-music",
-        Mode::Chats => "luneo-page-chats",
         Mode::Themes => "luneo-page-themes",
         Mode::Agents => "luneo-page-agents",
         _ => "luneo-page-keys",
@@ -217,7 +213,6 @@ pub fn closed(app: &mut App, mode: Mode) {
             crate::setup_keys::closed(app);
             crate::setup_wm::closed(app);
         }
-        Mode::Chats => crate::chatview::close(app),
         _ => {}
     }
     app.ui.pages.list.retain(|p| p.mode != mode);

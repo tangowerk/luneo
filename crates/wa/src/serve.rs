@@ -166,7 +166,7 @@ impl Client {
 fn allowed(kind: Kind, cmd: &str) -> bool {
     match cmd {
         "quit" => false,
-        "link" | "unlink" => kind == Kind::Luneod,
+        "link" | "unlink" | "options" => kind == Kind::Luneod,
         _ => true,
     }
 }

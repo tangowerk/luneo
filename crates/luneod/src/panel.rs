@@ -99,37 +99,6 @@ pub enum Hit {
     Mic,
     /// Row of the card's main list (index into the shown list).
     Row(usize),
-    /// Chats mode (B-116): a chat in the list, the message input, a media message (id).
-    /// A row of the chat list: its index at paint time and the chat's id (the list re-sorts with every
-    /// message, so clicks and drops go by the id).
-    ChatRow(usize, String),
-    ChatInput,
-    /// The 🎤 chip: record a voice message, or send the one being recorded.
-    ChatVoice,
-    ChatSuggest,
-    ChatMedia(String),
-    /// A message bubble (picked for copying).
-    ChatMsg(String),
-    /// An attachment chip above the input: remove it.
-    ChatAttach(usize),
-    /// "shrink" on a too big video's chip.
-    ChatShrink(usize),
-    /// The send button next to the attachments.
-    ChatSendFiles,
-    /// The ☺ and 📎 buttons left of the input: the emoji picker, attaching files.
-    ChatEmoji,
-    ChatFile,
-    /// A cell of the emoji picker (index into its shown emoji), and the picker's own area.
-    ChatEmojiCell(usize),
-    ChatEmojiPanel,
-    /// C1: the message menu and the forward list.
-    ChatPop(crate::chatmenu::PopHit),
-    /// The chats' media viewer: backdrop (closes), arrows, play/pause, the progress track.
-    ViewerClose,
-    ViewerPrev,
-    ViewerNext,
-    ViewerPlay,
-    ViewerSeek,
     /// A line of the AI conversation (index into all its lines).
     AiLine(usize),
     /// A spot of the capture overlay's mode bar.

@@ -1853,7 +1853,7 @@ fn whatsapp_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         return Err(failed("no such chat".to_string()));
     }
     if !dry {
-        crate::palette::open_chat(app, &p.chat);
+        crate::chats::open(app, Some(&p.chat));
     }
     Ok(Outcome { effect: "chat opened".into(), inverse: None, key: None, state: Json::Null })
 }
@@ -3070,6 +3070,11 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     Ok(Outcome { effect: format!("launch {what}"), inverse: None, key: None, state })
 }
 
+/// Chats is an app of its own (luneo-chats); the panel's old names for it still open it.
+fn chats_mode(p: &PanelParams) -> bool {
+    matches!(p.mode.as_deref(), Some("chats" | "chat" | "whatsapp" | "wa"))
+}
+
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
@@ -3079,6 +3084,21 @@ fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
 
 fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
+    if chats_mode(&p) {
+        let front = crate::chats::focused(app);
+        if !dry {
+            match front {
+                Some(id) => {
+                    if let Some(wm) = &app.core.wm.wm {
+                        wm.close_window(id);
+                    }
+                }
+                None => crate::chats::open(app, None),
+            }
+        }
+        let effect = if front.is_some() { "Chats closed" } else { "Chats opened" };
+        return Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: json!({ "open": front.is_none() }) });
+    }
     let mode = panel_mode(&p)?;
     if crate::pages::is_page(mode) {
         // A luneo app: the toggle closes it when it has the keyboard, else shows it.
@@ -3114,6 +3134,12 @@ fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
 
 fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
+    if chats_mode(&p) {
+        if !dry {
+            crate::chats::open(app, None);
+        }
+        return Ok(Outcome { effect: "Chats opened".into(), inverse: None, key: None, state: json!({ "open": true }) });
+    }
     let mode = panel_mode(&p)?;
     let submit = p.submit.unwrap_or(false);
     let query = p.query.clone().unwrap_or_default();

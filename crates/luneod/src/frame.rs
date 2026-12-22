@@ -742,10 +742,11 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     // luneo's own tools have no desktop entry: an icon every theme has (os-tester 0.7.0 F7).
     let own = match w.app_id.as_str() {
         "luneo-edit" => Some("image-x-generic".to_string()),
+        crate::chats::APP_ID => Some("\u{f0369}".to_string()),
         _ => None,
     };
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or(own).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
-    let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
+    let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).or_else(|| (w.app_id == crate::chats::APP_ID).then(|| "Chats".into())).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
     // A coding agent's terminal wears the agent's mark (B-189; drawn by luneo, see agent_mark).
     let addr = crate::wmc::addr(w.id);
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())).map(|s| s.agent).or_else(|| {
@@ -952,6 +953,14 @@ pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f
         if !a.icon_names().iter().any(|n| c.image(x, y, size, size, r, app.images.glyph(n))) {
             agent_mark(c, t, x, y, size, r, a);
         }
+        return;
+    }
+    // luneo's own things name a character of the icon font.
+    if let Some(g) = icon.filter(|i| i.chars().next().is_some_and(|c| c as u32 >= 0xf0000)) {
+        c.rrect(x, y, size, size, r, mix(t.accent, 0.16));
+        let f = panel::icon((size * 0.6).round());
+        let w = c.measure(g, f);
+        c.text(x + (size - w) / 2.0, y + size / 2.0, g, f, t.accent);
         return;
     }
     if let Some(i) = icon

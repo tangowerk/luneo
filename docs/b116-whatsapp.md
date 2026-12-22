@@ -25,6 +25,24 @@ own chat only, SIGTERM stops.
   (set before the first connect) and only send `available` while the user reads a chat.
 - Don't retry a failed link in quick succession: WhatsApp rate-limits linking.
 
+# Since 2026-12-22: service + Chats window
+
+This replaces what the sections below say about the panel mode `chats`, voicenote.rs, luneod running luneo-wa as its
+child and media in the panel; the WhatsApp facts below stay valid.
+
+- `luneo-wa --socket $XDG_RUNTIME_DIR/luneo-wa.sock` runs as the user unit `luneo-wa.service`. luneod starts it while
+  `[whatsapp] enabled`, stops it when that is turned off; it stays connected while luneod restarts. A luneo-wa whose
+  program was replaced (update) is restarted when luneod connects. A guest luneod runs the demo as its child instead.
+- Clients: luneod and `luneo-chats`, told apart and checked by `/proc/PID/exe` (same directory as luneo-wa, no `LD_*`
+  injection). Same JSON lines as on stdin; `link`, `unlink`, `options` are luneod's only. `viewing` (chat on screen: no
+  toast), `show` (open a chat, kept until a window connects), `draft`, `search`, `around`. `options {receipts}` keeps the
+  read receipt setting in the store's directory (`no-read-receipts`).
+- `crates/chats` (`luneo-chats`, on `crates/kit`): the window; it ends when closed. Opened by the palette row "Chats", a
+  chat name in Super+Space, a toast, `luneo panel show chats`; it runs in its own scope, so it outlives a luneod restart.
+- luneod keeps toasts, quick replies, chat names, reply suggestions, transcripts and phone commands. The window asks it
+  over the IPC socket (`crates/luneod/src/chats.rs`): `chats.hello`, `chats.suggest`, `chats.transcribe`, `chats.pick`,
+  `chats.setup`. Without luneod those parts are hidden, the rest works.
+
 # M17a – chats in the panel (2026-12-11)
 
 ## Pieces

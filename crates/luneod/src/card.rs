@@ -370,7 +370,6 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
     stop_ticks(app);
     crate::setup_keys::closed(app);
     crate::setup_wm::closed(app);
-    crate::chatview::close(app);
     app.ui.menu_clear();
     app.ui.sel = None;
     app.core.items.mark_read();
@@ -721,25 +720,6 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         };
         let s = panel::fit(c, &s, ff, g.w - 4.0 * gap);
         c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, col);
-        hover_overlay(c, t, app, &hits);
-        card_box(c, t, g, start, &mut hits);
-        panel::leave(c);
-        return hits;
-    }
-
-    // Chats (B-116): the search filters the chat list; list and chat fill the body.
-    if p.mode == palette::Mode::Chats {
-        let caret = app.ui.chats.focus != crate::chats::Focus::Chat;
-        palette::paint_input_caret(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app), caret);
-        search_hits(app, g, gap, &mut hits);
-        c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
-        let by = g.y + SEARCH_H + t.border;
-        crate::chats::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
-        let fy = g.y + g.h - FOOT_H;
-        c.rect(g.x, fy, g.w, t.border, t.line);
-        let ff = panel::ui(t, t.fs_small, false);
-        let s = panel::fit(c, &crate::chats::hint(app), ff, g.w - 4.0 * gap);
-        c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, t.muted);
         hover_overlay(c, t, app, &hits);
         card_box(c, t, g, start, &mut hits);
         panel::leave(c);
@@ -1167,11 +1147,6 @@ pub fn right_click(app: &mut App, x: f32, y: f32) {
             }
             run_quick(app, i, true);
         }
-        // C1: a message's actions.
-        Some(Hit::ChatMsg(id) | Hit::ChatMedia(id)) => {
-            crate::chats::menu_on(app, &id);
-            refresh(app);
-        }
         // A notification (`[notify] right_click`): remove it, or its menu.
         Some(Hit::Item(id)) => match app.core.config.notify.right_click.as_str() {
             "dismiss" => crate::ui::dismiss(app, &id),
@@ -1240,14 +1215,6 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             crate::setup::click(app, &h, x, y);
             refresh(app);
         }
-        Some(h @ (Hit::ViewerClose | Hit::ViewerPrev | Hit::ViewerNext | Hit::ViewerPlay | Hit::ViewerSeek)) => {
-            let h = h.clone();
-            crate::chatview::click(app, &h);
-        }
-        Some(h @ (Hit::ChatRow(..) | Hit::ChatInput | Hit::ChatVoice | Hit::ChatSuggest | Hit::ChatMedia(_) | Hit::ChatMsg(_) | Hit::ChatAttach(_) | Hit::ChatShrink(_) | Hit::ChatSendFiles | Hit::ChatEmoji | Hit::ChatFile | Hit::ChatEmojiCell(_) | Hit::ChatEmojiPanel | Hit::ChatPop(_))) => {
-            crate::chats::press(app, &h, x, y);
-            refresh(app);
-        }
         Some(h) => ui::feed_hit(app, h),
         // Shadow room around the card: outside.
         None => close(app),
@@ -1279,19 +1246,6 @@ pub fn key(app: &mut App, k: KeyIn) {
     if k.sym == Keysym::F1 && !k.ctrl && !k.alt && !k.shift && p.mode != palette::Mode::Keys && !crate::setup_keys::recording(app) {
         palette::show_keys(app);
         refresh(app);
-        return;
-    }
-    if p.mode == palette::Mode::Chats {
-        if crate::chats::key(app, &k) {
-            refresh(app);
-        } else {
-            let before = palette::query_of(app);
-            palette::key(app, k);
-            if palette::query_of(app) != before {
-                crate::chats::query_changed(app);
-                refresh(app);
-            }
-        }
         return;
     }
     if p.mode == palette::Mode::Setup {
@@ -1584,13 +1538,6 @@ pub fn scroll(app: &mut App, dy: f32) {
         }
         return;
     }
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Chats) {
-        let (px, py) = app.pointer_at.as_ref().filter(|p| p.role == host).map_or((0.0, 0.0), |p| (p.x as f32, p.y as f32));
-        let right = app.ui.chats.list_right.get();
-        crate::chats::scroll(app, px, py, dy, right);
-        refresh(app);
-        return;
-    }
     if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == palette::Mode::Setup) {
         // One row per wheel notch (dy in px, ~15 per notch).
         let rows = (dy / 15.0).round() as i64;
@@ -1673,7 +1620,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
         ("audio".into(), palette::Mode::Audio, String::new(), (ow, oh)),
         ("music".into(), palette::Mode::Music, String::new(), (ow, oh)),
-        ("chats".into(), palette::Mode::Chats, String::new(), (ow, oh)),
         ("network".into(), palette::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),
@@ -1701,7 +1647,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-dictation-replace".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-whatsapp".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-whatsapp-armed".into(), palette::Mode::Setup, String::new(), (ow, oh)),
-        ("chats".into(), palette::Mode::Chats, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-updates".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
@@ -1719,10 +1664,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         crate::setup::query_changed(app);
         if let Some(v) = tag.strip_prefix("setup-") {
             crate::setup::snapshot_state(app, v);
-        }
-        if mode == palette::Mode::Chats {
-            // Messages arrive from luneo-wa: the second snapshot shows them.
-            crate::chats::enter(app);
         }
         let g = if picker(mode) || crate::pages::is_page(mode) { geo(&t, w, h) } else { big_geo(&t, w, h, q.starts_with('<')) };
         let (sw, sh) = surface_size(&g);

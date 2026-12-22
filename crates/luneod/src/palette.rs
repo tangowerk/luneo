@@ -219,8 +219,6 @@ pub enum Mode {
     Network,
     /// YouTube music search and player (B-100, crate::music).
     Music,
-    /// WhatsApp chats (B-116, crate::chats): list left, the chat right.
-    Chats,
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
@@ -251,7 +249,6 @@ impl Mode {
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
-            "chats" | "chat" | "whatsapp" | "wa" => Some(Mode::Chats),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
             "agents" | "agent" | "agenten" | "sessions" => Some(Mode::Agents),
             "history" | "chathistory" | "verlauf" => Some(Mode::History),
@@ -974,8 +971,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Audio => return audio_entries(app),
         Mode::Network => return net_entries(app, true),
         Mode::Music => return music_entries(app),
-        // Painted by crate::chats.
-        Mode::Chats => return Vec::new(),
         Mode::Folder => return dirs::entries(app),
         Mode::Agents => {
             crate::agents::refresh_details(app);
@@ -1395,29 +1390,6 @@ fn chat_entries(app: &App) -> Vec<Entry> {
                 .hay(format!("{name} whatsapp chat"))
         })
         .collect()
-}
-
-/// WhatsApp's chat list changed: the Chats mode keeps its selection.
-pub fn whatsapp_changed(app: &mut App) {
-    crate::pages::also(app, Mode::Chats, whatsapp_changed_here);
-    whatsapp_changed_here(app);
-}
-
-fn whatsapp_changed_here(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Chats) {
-        crate::chats::list_changed(app);
-        crate::card::refresh_soon(app);
-    }
-}
-
-/// Opens the Chats mode on a chat, focused (a toast's Open).
-pub fn open_chat(app: &mut App, chat: &str) {
-    open_mode(app, None, Mode::Chats);
-    let chat = chat.to_string();
-    crate::pages::with(app, Mode::Chats, |app| {
-        crate::chats::focus_chat(app, &chat);
-        crate::card::refresh(app);
-    });
 }
 
 pub fn music_changed(app: &mut App) {
@@ -2756,9 +2728,6 @@ pub fn init_page(app: &mut App, mode: Mode) {
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
-    if mode == Mode::Chats {
-        crate::chats::enter(app);
-    }
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
     }
@@ -2781,7 +2750,7 @@ pub fn show_keys(app: &mut App) {
         return;
     }
     let (mode, area) = (p.mode, p.area);
-    let from = crate::viewkeys::current(app, mode, area, ai_view(app)).map(|v| (mode, v));
+    let from = crate::viewkeys::current(mode, area, ai_view(app)).map(|v| (mode, v));
     switch_mode(app, Mode::Keys, true);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.help_from = from;
@@ -2822,9 +2791,6 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     }
     if mode == Mode::Setup {
         crate::setup::enter(app);
-    }
-    if mode == Mode::Chats {
-        crate::chats::enter(app);
     }
     if mode == Mode::Bluetooth {
         crate::bluetooth::discover(app, true, true);
@@ -3421,7 +3387,7 @@ pub fn secret_open(app: &App) -> bool {
 ///   the closing full stop Whisper adds;
 /// - otherwise (an AI request or an `@session` reply being written): at the cursor as spoken.
 pub fn dictate_into(app: &mut App, text: &str) {
-    if crate::ui::dictate_reply(app, text) || crate::chats::dictate(app, text) {
+    if crate::ui::dictate_reply(app, text) {
         return;
     }
     let Some(p) = app.ui.pal.open.as_ref() else { return };
@@ -4100,18 +4066,13 @@ pub fn key(app: &mut App, k: KeyIn) {
                 p.sub = None;
             } else if !p.query.is_empty() && !(p.mode == Mode::Keys && p.help_from.is_some()) {
                 edit(app, String::clear);
-            } else if let Some((from, (name, _))) = p.help_from.filter(|_| p.mode == Mode::Keys) {
+            } else if let Some((from, _)) = p.help_from.filter(|_| p.mode == Mode::Keys) {
                 // F1's list goes back to the view it was opened from, its filter with it (os-tester
                 // 0.7.0 F9: three Esc to close).
                 if !p.query.is_empty() {
                     edit(app, String::clear);
                 }
-                let chat = app.ui.chats.sel.clone();
                 switch_mode(app, from, from != Mode::All);
-                if from == Mode::Chats && name == "Chat" && !chat.is_empty() {
-                    app.ui.chats.focus = crate::chats::Focus::Chat;
-                    crate::whatsapp::open(app, &chat, true);
-                }
                 return;
             } else if (p.back || p.mode == Mode::Setup) && !in_page {
                 switch_mode(app, Mode::All, false);
@@ -5029,7 +4990,6 @@ fn mode_label(m: Mode) -> &'static str {
         Mode::All => "",
         Mode::Themes => "Themes",
         Mode::Clipboard => "Clipboard",
-        Mode::Chats => "Chats",
         Mode::Emoji => "Emoji",
         Mode::Menu => "System",
         Mode::History => "History",
@@ -5096,7 +5056,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Audio => "\u{f04c3}",
         Mode::Network => "\u{f05a9}",
         Mode::Music => "\u{f075a}",
-        Mode::Chats => "\u{f05a3}",
         Mode::Folder => "\u{f024b}",
         Mode::Agents => "\u{f06a9}",
         Mode::All => "\u{f002}",
@@ -5146,7 +5105,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Audio => "Outputs, inputs, apps",
                 Mode::Network => "Wi-Fi, wired, VPN",
                 Mode::Music => "Search YouTube",
-                Mode::Chats => "Search chats",
                 Mode::Folder => p.dir_hint.as_str(),
                 Mode::Agents => "Filter sessions · claude <project> opens a new one",
             };
@@ -5367,7 +5325,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Agents => format!("enter jumps in · tab: test monitor, folder, new session · type to filter · {back}"),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
-                    Mode::Setup | Mode::Chats => String::new(),
+                    Mode::Setup => String::new(),
                     Mode::Bluetooth if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),

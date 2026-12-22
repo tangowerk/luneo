@@ -91,6 +91,9 @@ pub struct Chats {
     pub drafts: HashMap<String, Draft>,
     pub find: Input,
     pub hits_q: String,
+    /// The text `found` belongs to, and Enter pressed before it was there.
+    found_q: String,
+    enter: bool,
     pub found: Vec<Found>,
     pub write: Input,
     pub focus: Focus,
@@ -135,6 +138,8 @@ impl Chats {
             drafts: HashMap::new(),
             find: Input::new(1),
             hits_q: String::new(),
+            found_q: String::new(),
+            enter: false,
             found: Vec::new(),
             write: Input::new(8),
             focus: Focus::Write,
@@ -214,6 +219,8 @@ impl Chats {
                 // Shown, not entered: it stays unread until the user is in it.
                 a.open_chat(cx, &id);
             }
+            // Asked for a chat at the start: its name comes with the list.
+            a.title(cx);
         });
     }
 
@@ -253,7 +260,12 @@ impl Chats {
                 self.chats.retain(|x| x.id != c.id);
                 let key = |c: &Chat| (!c.pinned, -c.last_ts);
                 let at = self.chats.partition_point(|x| key(x) <= key(&c));
+                let here = c.id == self.open;
                 self.chats.insert(at, c);
+                // Its messages are in front of the user.
+                if here && cx.focused && self.seen(cx) {
+                    self.read();
+                }
             }
             "msg" => {
                 let Some(m) = msg() else { return };
@@ -264,8 +276,6 @@ impl Chats {
                 self.put(m);
                 if mine {
                     self.conv.to_newest();
-                } else if cx.focused && self.seen(cx) {
-                    self.read();
                 }
             }
             "msg_changed" => {
@@ -310,8 +320,10 @@ impl Chats {
             "draft" => {
                 let chat = v["chat"].as_str().unwrap_or("").to_string();
                 let d = Draft { text: v["text"].as_str().unwrap_or("").into(), ai: v["ai"] == true };
-                // The own ones come back too; what is on screen is newer.
-                if chat == self.open && (!d.ai || !self.write.text().is_empty()) {
+                // The own ones come back too; what is on screen is newer. Two changes from outside count: a
+                // suggestion for an empty input, and one that was sent from its notification.
+                let gone = d.text.is_empty() && self.is_ai(self.write.text());
+                if chat == self.open && !gone && (!d.ai || !self.write.text().is_empty()) {
                     return;
                 }
                 self.got_draft(chat.clone(), d);
@@ -365,15 +377,23 @@ impl Chats {
         self.media.stop(cx);
         self.show_draft();
         self.load(cx, id);
+        self.title(cx);
+    }
+
+    fn title(&self, cx: &mut Cx<Self>) {
         let t = self.chat().map(|c| format!("{} – Chats", c.title())).unwrap_or_else(|| "Chats".into());
         cx.set_title(&t);
     }
 
     /// The newest messages (as many as are shown already).
-    fn load(&mut self, _: &mut Cx<Self>, id: &str) {
+    fn load(&mut self, cx: &mut Cx<Self>, id: &str) {
         let id = id.to_string();
         let limit = (self.msgs.len() as u32).max(PAGE);
-        self.wa.ask(json!({ "cmd": "open", "chat": id, "limit": limit }), move |a, _, v| {
+        if self.msgs.is_empty() {
+            cx.hold(std::time::Duration::from_millis(150));
+        }
+        self.wa.ask(json!({ "cmd": "open", "chat": id, "limit": limit }), move |a, cx, v| {
+            cx.show();
             if a.open == id
                 && let Ok(m) = serde_json::from_value::<Vec<Msg>>(v["messages"].clone())
             {
@@ -547,17 +567,32 @@ impl Chats {
             return;
         }
         self.hits_q = q.clone();
+        self.enter = false;
         self.list.top();
         if q.chars().count() < 2 {
             self.found.clear();
+            self.found_q = q;
             return;
         }
-        self.wa.ask(json!({ "cmd": "search", "q": q, "limit": 60 }), move |a, _, v| {
+        self.wa.ask(json!({ "cmd": "search", "q": q, "limit": 60 }), move |a, cx, v| {
             if a.hits_q == q {
                 a.found = serde_json::from_value(v["hits"].clone()).unwrap_or_default();
+                a.found_q = q;
                 a.list.clamp(list::rows(a).len());
+                if std::mem::take(&mut a.enter) {
+                    a.open_found(cx);
+                }
             }
         });
+    }
+
+    /// The chosen row of the list; results still on their way open when they come.
+    fn open_found(&mut self, cx: &mut Cx<Self>) {
+        if self.found_q != self.hits_q {
+            self.enter = true;
+        } else if let Some(h) = list::rows(self).get(self.list.sel).cloned() {
+            self.click(cx, h, 0.0);
+        }
     }
 
     pub fn clear_find(&mut self) {
@@ -781,9 +816,7 @@ impl luneo_kit::App for Chats {
             }
             Keysym::Return | Keysym::KP_Enter if !m.shift => {
                 if self.focus == Focus::Find {
-                    if let Some(h) = list::rows(self).get(self.list.sel).cloned() {
-                        self.click(cx, h, 0.0);
-                    }
+                    self.open_found(cx);
                 } else {
                     self.send(cx);
                 }
