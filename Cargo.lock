@@ -1890,6 +1890,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-chats"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-edit"
 version = "0.7.1"
 dependencies = [
