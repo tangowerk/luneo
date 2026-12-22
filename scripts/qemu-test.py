@@ -98,6 +98,7 @@ def check_pattern():
 
 
 def send(*args):
+    time.sleep(1.2)  # until then the display belongs to the sender before
     # Paced: QEMU's user network drops the bursts of whole frames.
     subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{PORT}", "--fps", "8", "--seconds", "1", "--mbit", "100", *args],
                    check=True)
@@ -120,12 +121,14 @@ def pictures(qmp_path, wait):
     time.sleep(0.3)
     screenshot(qmp_path)
     got = (ROOT / "target/qemu.ppm").read_bytes()[15:]
+    assert got != data, "still the picture before"
     assert all(abs(a - b) < 8 for a, b in zip(got, data, strict=True)), "received RGB565 picture differs"
     # Packets that make no sense must not hurt.
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         for i in range(200):
             junk = random.Random(i).randbytes(i * 7)
             s.sendto(junk if i % 2 else b"LB\0\1" + junk, ("127.0.0.1", PORT))
+    time.sleep(1.2)  # until then the display belongs to the sender before
     out = subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{PORT}", "--lock", "--seconds", "1"],
                          check=True, stdout=subprocess.PIPE, text=True).stdout
     print(out)
