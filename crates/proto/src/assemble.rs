@@ -1,12 +1,26 @@
 //! Puts the fragments of blocks back together, in any order, without allocation.
 
-use crate::{BlockInfo, FRAGMENT, Lines};
+use crate::{BlockInfo, Encoding, FRAGMENT, Lines, PixelFormat};
 
 const WORDS: usize = 4;
 const MAX_FRAGMENTS: usize = WORDS * 64;
 
+/// All zero, as the whole assembler at the start: a static one then takes no space in the program file.
+const NO_INFO: BlockInfo = BlockInfo {
+    session: 0,
+    frame: 0,
+    first_line: 0,
+    lines: 0,
+    format: PixelFormat::Rgb888,
+    encoding: Encoding::Raw,
+    odd_field: false,
+    last_block: false,
+    len: 0,
+};
+
 struct Slot<const N: usize> {
-    info: Option<BlockInfo>,
+    used: bool,
+    info: BlockInfo,
     /// When the block began, to replace the oldest one.
     began: u64,
     seen: [u64; WORDS],
@@ -40,7 +54,7 @@ impl<const SLOTS: usize, const N: usize> Assembler<SLOTS, N> {
     pub const fn new() -> Self {
         assert!(SLOTS > 0 && N <= MAX_FRAGMENTS * FRAGMENT);
         Self {
-            slots: [const { Slot { info: None, began: 0, seen: [0; WORDS], missing: 0, data: [0; N] } }; SLOTS],
+            slots: [const { Slot { used: false, info: NO_INFO, began: 0, seen: [0; WORDS], missing: 0, data: [0; N] } }; SLOTS],
             clock: 0,
             dropped: 0,
         }
@@ -54,7 +68,7 @@ impl<const SLOTS: usize, const N: usize> Assembler<SLOTS, N> {
         if len > N || offset + f.data.len() > len {
             return None;
         }
-        let i = match self.slots.iter().position(|s| s.info == Some(f.info)) {
+        let i = match self.slots.iter().position(|s| s.used && s.info == f.info) {
             Some(i) => i,
             None => self.begin(f.info),
         };
@@ -69,14 +83,14 @@ impl<const SLOTS: usize, const N: usize> Assembler<SLOTS, N> {
         if slot.missing > 0 {
             return None;
         }
-        slot.info = None;
+        slot.used = false;
         Some(Block { info: f.info, data: &slot.data[..len] })
     }
 
     fn begin(&mut self, info: BlockInfo) -> usize {
         let mut at = 0;
         for (i, s) in self.slots.iter().enumerate() {
-            if s.info.is_none() {
+            if !s.used {
                 at = i;
                 break;
             }
@@ -86,8 +100,9 @@ impl<const SLOTS: usize, const N: usize> Assembler<SLOTS, N> {
         }
         self.clock += 1;
         let slot = &mut self.slots[at];
-        self.dropped += slot.info.is_some() as u64;
-        slot.info = Some(info);
+        self.dropped += slot.used as u64;
+        slot.used = true;
+        slot.info = info;
         slot.began = self.clock;
         slot.seen = [0; WORDS];
         slot.missing = (info.len as usize).div_ceil(FRAGMENT);

@@ -6,6 +6,7 @@ mod eth;
 mod fb;
 mod global;
 mod led;
+mod load;
 mod mailbox;
 mod mmu;
 mod net;
@@ -96,10 +97,11 @@ fn current_el() -> u64 {
     el >> 2 & 3
 }
 
+/// The end, except that a new kernel can still come over the UART.
 fn halt() -> ! {
+    let mut loader = load::Loader::new();
     loop {
-        // SAFETY: waits for an event, nothing else.
-        unsafe { asm!("wfe", options(nomem, nostack)) };
+        loader.poll();
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! Register layout and order of steps follow the drivers in Linux, U-Boot and Circle.
 
-use crate::{global::Global, mmu, time};
+use crate::{global::Global, mmu, println, time};
 use core::ptr::{read_volatile, write_volatile};
 use smoltcp::phy::{self, DeviceCapabilities, Medium};
 use smoltcp::time::Instant;
@@ -47,6 +47,9 @@ const MAC_HIGH: usize = 0x80C;
 const MAC_LOW: usize = 0x810;
 const MAX_FRAME: usize = 0x814;
 const TX_FLUSH: usize = 0xB34;
+const COUNTERS_RX: usize = 0xC00;
+const COUNTERS_TX: usize = 0xC80;
+const RUNTS: usize = 0xD00;
 const COUNTERS: usize = 0xD80;
 const MDIO: usize = 0xE14;
 const MDIO_BUSY: u32 = 1 << 29;
@@ -132,6 +135,7 @@ struct Receiver {
     buffers: &'static mut Buffers<RX_COUNT>,
     consumed: u16,
     produced: u16,
+    logged: u32,
 }
 
 struct Transmitter {
@@ -190,7 +194,7 @@ impl Ethernet {
         let _ = phy_read(1); // the first transaction may fail
         phy_read(1).ok_or(Error::Phy)?;
         Ok(Self {
-            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received },
+            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received, logged: 0 },
             tx: Transmitter { buffers: tx_buffers, produced: sent },
             link: None,
         })
@@ -223,10 +227,29 @@ impl Ethernet {
         true
     }
 
+    /// What the hardware counted, to find out why nothing arrives.
+    pub fn log_counters(&self) {
+        println!(
+            "eth: MAC sent {} received {} (crc errors {}, runts {}), rings tx {}/{} rx {}/{:#x}, command {:#x}, rgmii {:#x}",
+            read(COUNTERS_TX + 0x28), read(COUNTERS_RX + 0x28), read(COUNTERS_RX + 0x38), read(RUNTS),
+            read(TX_CONSUMED), read(TX_PRODUCED), self.rx.consumed, read(RX_PRODUCED), read(COMMAND), read(RGMII),
+        );
+    }
+
     /// Frames the hardware threw away because the ring was full; wraps.
     pub fn discarded(&self) -> u16 {
         (read(RX_PRODUCED) >> 16) as u16
     }
+}
+
+/// Stops all access to memory, before another program takes it over.
+pub fn stop() {
+    change(COMMAND, COMMAND_RX | COMMAND_TX, 0);
+    time::sleep(2000); // a frame may be under way
+    for side in [TX, RX] {
+        change(side + DMA_CONTROL, DMA_ON, 0);
+    }
+    time::sleep(1000);
 }
 
 fn reset(mac: [u8; 6]) {
@@ -360,6 +383,11 @@ impl phy::RxToken for RxToken<'_> {
         } else {
             &[] // too short for a header: the stack ignores it
         };
+        if rx.logged < 3 {
+            rx.logged += 1;
+            let descriptor = read(RX + rx.consumed as usize % RX_COUNT * 12);
+            println!("eth: frame status {status:#x} descriptor {descriptor:#x} bytes {:02x?}", &buffer[60..84]);
+        }
         let result = f(frame);
         rx.consumed = rx.consumed.wrapping_add(1);
         write(RX_CONSUMED, rx.consumed as u32);

@@ -2,7 +2,7 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{eth::Ethernet, fb::Framebuffer, global::Global, led, picture::Picture, println, time, uart};
+use crate::{eth::Ethernet, fb::Framebuffer, global::Global, led, load::Loader, picture::Picture, println, time, uart};
 use luneo_beam_proto::{MAX_PACKET, PORT};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, udp};
@@ -41,6 +41,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
     let socket = sockets.add(socket);
     let dhcp = sockets.add(dhcp);
 
+    let mut loader = Loader::new();
     let start = time::micros();
     let mut next_link_check = 0;
     let mut seconds = 0;
@@ -100,6 +101,9 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
             if seconds <= 3 || seconds.is_multiple_of(60) {
                 println!("up {seconds} s");
             }
+            if interface.ipv4_addr().is_none() && (seconds <= 5 || seconds.is_multiple_of(10)) {
+                eth.log_counters();
+            }
             let s = picture.take_stats();
             let (lost, given_up) = (eth.discarded().wrapping_sub(discarded), picture.dropped() - dropped);
             (discarded, dropped) = (eth.discarded(), picture.dropped());
@@ -111,5 +115,6 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], fb: &mut Framebuffer) -> ! {
             }
         }
         uart::poll();
+        loader.poll();
     }
 }

@@ -16,6 +16,8 @@ const BAUD_FRACTION: *mut u32 = (UART + 0x28) as _;
 const LINE_CONTROL: *mut u32 = (UART + 0x2C) as _;
 const CONTROL: *mut u32 = (UART + 0x30) as _;
 const TX_FULL: u32 = 1 << 5;
+const RX_EMPTY: u32 = 1 << 4;
+const BUSY: u32 = 1 << 3;
 
 const UART_CLOCK: u32 = 2;
 const CLOCK_HZ: u32 = 48_000_000;
@@ -85,6 +87,17 @@ pub fn poll() {
         let Some(b) = queue(Queue::pop) else { return };
         put(b);
     }
+}
+
+pub fn read() -> Option<u8> {
+    // SAFETY: UART registers.
+    unsafe { (read_volatile(FLAGS) & RX_EMPTY == 0).then(|| read_volatile(DATA) as u8) }
+}
+
+/// Waits until the last byte is on the wire.
+pub fn drain() {
+    // SAFETY: a UART register.
+    while unsafe { read_volatile(FLAGS) } & BUSY != 0 {}
 }
 
 /// Sends everything queued and prints directly again, for the last words.

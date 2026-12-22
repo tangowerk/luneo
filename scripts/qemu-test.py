@@ -6,6 +6,8 @@ The picture is kept in target/qemu.ppm. QEMU has no HDMI or DPI timing: this pro
 import json
 import pathlib
 import random
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -129,11 +131,30 @@ def pictures(qmp_path, wait):
     screenshot(qmp_path)
 
 
+def reload_after_fault():
+    """The crashed kernel takes the normal one over the UART, and that one gets an address."""
+    qemu = subprocess.Popen(["qemu-system-aarch64", "-M", "raspi4b", "-kernel", ROOT / "target/kernel8.img",
+                             "-display", "none", "-serial", "pty", "-nic", "user"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    try:
+        device = re.search(r"/dev/pts/\d+", qemu.stdout.readline())[0]
+        time.sleep(1)
+        log = subprocess.run([ROOT / "scripts/load.py", "--device", device, "--seconds", "3", ROOT / "target/reload.img"],
+                             stdout=subprocess.PIPE, text=True, timeout=30).stdout
+    finally:
+        qemu.kill()
+        qemu.wait()
+    print(f"--- reload\n{log.strip()}")
+    assert "address 10.0.2.15/24" in log and "EXCEPTION" not in log, "reload failed"
+
+
 subprocess.run(["cargo", "build", "--quiet", "--release", "--example", "send"], cwd=ROOT, check=True)
 log = run("boot", [], "up 1 s", pictures)
 assert "EL1" in log and "EXCEPTION" not in log and "PANIC" not in log
 assert "picture: " in log
+shutil.copy(ROOT / "target/kernel8.img", ROOT / "target/reload.img")
 log = run("fault report", ["--features", "fault-test"], "far ")
 assert "EXCEPTION sync" in log and "far 0x100000000" in log
+reload_after_fault()
 subprocess.run([ROOT / "scripts/build.sh"], check=True, stdout=subprocess.DEVNULL)  # leave the normal kernel
 print("OK")
