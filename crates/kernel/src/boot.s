@@ -3,6 +3,7 @@
 .section .text.boot, "ax"
 .global _start
 _start:
+    mov     x19, x0                     // device tree
     mrs     x0, mpidr_el1
     tst     x0, #3
     b.ne    park
@@ -42,7 +43,8 @@ el1:
     b.hs    2f
     stp     xzr, xzr, [x0], #16
     b       1b
-2:  bl      main
+2:  mov     x0, x19
+    bl      main
 
 park:
     wfe

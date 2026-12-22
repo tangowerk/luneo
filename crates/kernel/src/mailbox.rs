@@ -11,6 +11,9 @@ pub const DISPLAY_ID: u32 = 0x0004_0016;
 pub const CLOCK_RATE: u32 = 0x0003_0002;
 pub const MAX_CLOCK_RATE: u32 = 0x0003_0004;
 pub const SET_CLOCK_RATE: u32 = 0x0003_8002;
+pub const SET_GPIO: u32 = 0x0003_8041;
+pub const SET_REBOOT_FLAGS: u32 = 0x0003_8064;
+pub const NOTIFY_REBOOT: u32 = 0x0003_0048;
 
 const BASE: usize = PERIPHERALS + 0xB880;
 const READ: *const u32 = BASE as _;

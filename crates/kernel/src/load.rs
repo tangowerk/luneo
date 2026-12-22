@@ -3,6 +3,7 @@
 //! Host: MAGIC. Kernel: "LOAD?". Host: length and CRC-32 (u32, little endian), then the kernel. Anyone with a cable on
 //! the UART has the device in hand anyway, so there is no further check.
 
+use crate::restart::FROM_RAM;
 use crate::{eth, mmu, println, time, uart};
 use core::arch::{asm, global_asm};
 use core::ptr::addr_of;
@@ -20,7 +21,8 @@ unsafe extern "C" {
     static relocate_end: u8;
 }
 
-// Runs from a copy outside the old program, without a stack: x0 new kernel, x1 its end, x2 and x3 the old program.
+// Runs from a copy outside the old program, without a stack: x0 new kernel, x1 its end, x2 and x3 the old program, x7 for the
+// new one in x0.
 // Dirty cache lines of the old program must reach RAM first, or they would overwrite the new one later.
 global_asm!(
     ".global relocate_start, relocate_end",
@@ -46,6 +48,7 @@ global_asm!(
     "    tlbi vmalle1",
     "    dsb sy",
     "    isb",
+    "    mov x0, x7",
     "    br x2",
     "relocate_end:",
 );
@@ -59,11 +62,12 @@ pub fn staging(len: usize) -> &'static mut [u8] {
 
 pub struct Loader {
     matched: usize,
+    tree: usize,
 }
 
 impl Loader {
-    pub fn new() -> Self {
-        Self { matched: 0 }
+    pub fn new(tree: usize) -> Self {
+        Self { matched: 0, tree }
     }
 
     /// Looks at what has come in; doesn't return if it was a new kernel.
@@ -79,7 +83,7 @@ impl Loader {
                     println!("LOAD OK");
                 }
                 match received {
-                    Some(len) => start(STAGING, len),
+                    Some(len) => start(STAGING, len, self.tree),
                     None => println!("LOAD FAILED"),
                 }
             }
@@ -120,8 +124,8 @@ fn receive() -> Option<usize> {
     (!crc == want).then_some(len)
 }
 
-/// Starts the kernel at `address`, a multiple of 16 in the staging memory.
-pub fn start(address: usize, len: usize) -> ! {
+/// Starts the kernel at `address`, a multiple of 16 in the staging memory. `tree`: the device tree's address or 0.
+pub fn start(address: usize, len: usize, tree: usize) -> ! {
     assert!(address.is_multiple_of(16));
     uart::flush();
     uart::drain();
@@ -141,6 +145,7 @@ pub fn start(address: usize, len: usize) -> ! {
             "br {code}",
             code = in(reg) code,
             in("x0") address,
+            in("x7") tree | FROM_RAM,
             in("x1") end,
             in("x2") addr_of!(__image_start),
             in("x3") addr_of!(__image_end),

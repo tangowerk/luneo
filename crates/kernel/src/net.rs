@@ -2,7 +2,7 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, time, uart};
+use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::Start, time, uart};
 use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp, udp};
@@ -19,7 +19,7 @@ const SENDER_TIMEOUT_US: u64 = 1_000_000;
 
 /// # Safety
 /// Once.
-pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
+pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: Start) -> ! {
     // SAFETY: the caller calls once.
     let mut picture = unsafe { Picture::new() };
     let now = || Instant::from_micros(time::micros() as i64);
@@ -51,9 +51,9 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
     let socket = sockets.add(socket);
     let dhcp = sockets.add(dhcp);
     let tcp = sockets.add(tcp);
-    let mut ota = Ota::new();
+    let mut ota = Ota::new(boot);
 
-    let mut loader = Loader::new();
+    let mut loader = Loader::new(boot.tree);
     let start = time::micros();
     let mut next_link_check = 0;
     let mut sender = None;
@@ -112,6 +112,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display) -> ! {
             period_ns = vsync.period_ns;
         }
         ota.poll(sockets.get_mut::<tcp::Socket>(tcp), PORT);
+        ota.trial(interface.ipv4_addr().is_some());
         interface.poll_maintenance(now());
         interface.poll_egress(now(), &mut eth, &mut sockets);
 

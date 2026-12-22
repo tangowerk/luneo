@@ -2,6 +2,7 @@
 #![no_std]
 #![no_main]
 
+mod card;
 mod display;
 mod eth;
 mod fb;
@@ -14,6 +15,8 @@ mod net;
 mod ota;
 mod pattern;
 mod picture;
+mod restart;
+mod sd;
 mod time;
 mod uart;
 
@@ -30,13 +33,19 @@ const WIDTH: u32 = 720;
 const HEIGHT: u32 = 480;
 
 #[unsafe(no_mangle)]
-extern "C" fn main() -> ! {
+extern "C" fn main(tree: usize) -> ! {
     // SAFETY: called once, on the only running core, before anything depends on the caches.
     unsafe { mmu::init() };
     led::init();
     uart::init();
     println!();
     println!("luneo-beam {} (Raspberry Pi 4, EL{})", env!("CARGO_PKG_VERSION"), current_el());
+    let start = restart::Start::new(tree);
+    println!("started from {:?}, bootloader {}", start.origin, start.bootloader.unwrap_or(0));
+    if start.origin == restart::Origin::Trial {
+        // From here on every way to hang or crash ends with the old kernel.
+        restart::watchdog();
+    }
     board();
     full_speed();
 
@@ -45,9 +54,9 @@ extern "C" fn main() -> ! {
         Err(e) => panic!("no framebuffer: {e:?}"),
     };
     println!("framebuffer {}x{} pitch {} at {:#x}", fb.width, fb.height, fb.pitch, fb.address());
-    let start = time::micros();
+    let before = time::micros();
     pattern::draw(&mut fb, 0);
-    println!("pattern drawn in {} us", time::micros() - start);
+    println!("pattern drawn in {} us", time::micros() - before);
     let display = display::Display::new(fb);
     println!("ready");
 
@@ -63,7 +72,7 @@ extern "C" fn main() -> ! {
         Ok(eth) => {
             uart::buffer();
             // SAFETY: called once.
-            unsafe { net::run(eth, mac, display) }
+            unsafe { net::run(eth, mac, display, start) }
         }
         Err(e) => panic!("no Ethernet: {e:?}"),
     }
@@ -115,7 +124,7 @@ fn current_el() -> u64 {
 
 /// The end, except that a new kernel can still come over the UART.
 fn halt() -> ! {
-    let mut loader = load::Loader::new();
+    let mut loader = load::Loader::new(0);
     loop {
         loader.poll();
     }

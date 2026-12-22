@@ -1,6 +1,9 @@
-//! Updates over the network: takes a signed package over TCP and starts the kernel in it (scripts/ota.sh sends one).
+//! Updates over the network: takes a signed package over TCP and starts the kernel in it, from RAM or by way of the SD
+//! card (scripts/ota.sh sends one).
 
-use crate::{load, println, time};
+use crate::restart::{self, Origin, Start};
+use crate::{card, load, println, time};
+use core::fmt::Write;
 use luneo_beam_update::{Action, HEADER, MAX_PACKAGE, Update, VerifyingKey};
 use smoltcp::socket::tcp;
 
@@ -8,25 +11,58 @@ const KEY: &[u8; 32] = include_bytes!(concat!(env!("OUT_DIR"), "/update.key"));
 const SILENCE_US: u64 = 5_000_000;
 /// Time for the answer to reach the sender before the network goes down.
 const GOODBYE_US: u64 = 200_000;
+/// A kernel on trial that has no address by then gives up.
+const TRIAL_US: u64 = if cfg!(feature = "short-trial") { 3_000_000 } else { 60_000_000 };
 
 enum State {
     /// Collecting: the length first, then the package.
     Receiving { length: [u8; 4], got: usize },
     Answered,
-    /// Starts the kernel in the package, of this length, at this time.
-    Starting { kernel: usize, at: u64 },
+    /// At this time: starts the kernel in the package, of this length, or without one restarts the device.
+    Starting { kernel: Option<usize>, at: u64 },
 }
 
 pub struct Ota {
     state: State,
     heard: u64,
+    boot: Start,
+    confirmed: bool,
+    began: u64,
 }
 
 const START: State = State::Receiving { length: [0; 4], got: 0 };
 
 impl Ota {
-    pub fn new() -> Self {
-        Self { state: START, heard: 0 }
+    pub fn new(boot: Start) -> Self {
+        Self { state: START, heard: 0, boot, confirmed: false, began: time::micros() }
+    }
+
+    fn on_trial(&self) -> bool {
+        self.boot.origin == Origin::Trial && !self.confirmed
+    }
+
+    /// Makes a kernel on trial permanent once it is `reachable`: then the next update can replace it.
+    pub fn trial(&mut self, reachable: bool) {
+        if !self.on_trial() {
+            return;
+        }
+        if reachable {
+            match card::confirm() {
+                Ok(build) => {
+                    println!("trial passed, build {build} is permanent");
+                    self.confirmed = true;
+                    restart::watchdog_off();
+                    return;
+                }
+                Err(e) => println!("trial: {e:?}"),
+            }
+        } else if time::micros() - self.began < TRIAL_US {
+            restart::watchdog();
+            return;
+        }
+        println!("trial failed, going back");
+        crate::uart::flush();
+        restart::restart();
     }
 
     /// `port`: where to listen.
@@ -34,7 +70,13 @@ impl Ota {
         if let State::Starting { kernel, at } = self.state {
             if time::micros() > at {
                 println!("starting the update");
-                load::start(load::STAGING + HEADER, kernel);
+                match kernel {
+                    Some(len) => load::start(load::STAGING + HEADER, len, self.boot.tree),
+                    None => {
+                        crate::uart::flush();
+                        restart::restart();
+                    }
+                }
             }
             return;
         }
@@ -81,6 +123,22 @@ impl Ota {
             return;
         }
         self.state = State::Answered;
+        if len == 0 {
+            let mut text = Text { data: [0; 64], len: 0 };
+            let state = match self.boot.origin {
+                Origin::Ram => "ram",
+                Origin::Card => "card",
+                Origin::Trial if self.confirmed => "confirmed",
+                Origin::Trial => "trial",
+            };
+            let _ = match card::build() {
+                Ok(build) => writeln!(text, "OK {state} build {build}"),
+                Err(_) => writeln!(text, "ERROR no usable card"),
+            };
+            let _ = socket.send_slice(&text.data[..text.len]);
+            socket.close();
+            return;
+        }
         let answer = if len > MAX_PACKAGE { Err("too large") } else { self.check(len) };
         let _ = match answer {
             Ok(text) => socket.send_slice(text.as_bytes()),
@@ -103,10 +161,37 @@ impl Ota {
         println!("update: build {}, {} bytes, {:?}", update.build, update.kernel.len(), update.action);
         match update.action {
             Action::Run => {
-                self.state = State::Starting { kernel: update.kernel.len(), at: time::micros() + GOODBYE_US };
+                self.state = State::Starting { kernel: Some(update.kernel.len()), at: time::micros() + GOODBYE_US };
                 Ok("OK starting")
             }
-            Action::Install => Err("installing is not possible yet"),
+            Action::Install if self.on_trial() => Err("still on trial"),
+            Action::Install if self.boot.no_trials() => {
+                Err("the bootloader in the EEPROM is too old for safe installs, it needs one from 2020-12 or later")
+            }
+            Action::Install => {
+                let start = time::micros();
+                card::install(&update).map_err(|e| {
+                    println!("card: {e:?}");
+                    "could not write to the card"
+                })?;
+                println!("written to the card in {} ms", (time::micros() - start) / 1000);
+                restart::request_trial().map_err(|_| "written, but the firmware can't start it on trial")?;
+                self.state = State::Starting { kernel: None, at: time::micros() + GOODBYE_US };
+                Ok("OK installed, starting it on trial")
+            }
         }
+    }
+}
+
+struct Text {
+    data: [u8; 64],
+    len: usize,
+}
+
+impl Write for Text {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        self.data.get_mut(self.len..self.len + s.len()).ok_or(core::fmt::Error)?.copy_from_slice(s.as_bytes());
+        self.len += s.len();
+        Ok(())
     }
 }

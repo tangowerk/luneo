@@ -2,15 +2,19 @@
 //!
 //! beam-update keygen KEYFILE [PUBFILE]              new key pair; without PUBFILE the public key is printed
 //! beam-update run|install --key KEYFILE ADDRESS[:PORT] [--kernel target/kernel8.img] [--config FILE]
+//!             [--no-wait]
 //!
-//! `run` starts the kernel until the next boot, `install` also writes it to the card.
+//! beam-update status ADDRESS[:PORT]                 how the receiver was started, and the build on its card
+//!
+//! `run` starts the kernel until the next boot. `install` writes it to the card, restarts the receiver and waits until
+//! the new kernel has made itself permanent; if that one doesn't work, the old one comes back.
 
 use luneo_beam_proto::PORT;
 use luneo_beam_update::{Action, SigningKey, Update};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -28,8 +32,12 @@ fn run() -> Result<()> {
         ["keygen", key, public] => keygen(key, Some(public)),
         ["run", ..] => send(Action::Run, &args[1..]),
         ["install", ..] => send(Action::Install, &args[1..]),
-        _ => Err("usage: beam-update keygen KEYFILE [PUBFILE] | run|install --key KEYFILE ADDRESS [--kernel FILE] \
-                  [--config FILE]"
+        ["status", address] => {
+            println!("{}", exchange(&with_port(address), &[])?);
+            Ok(())
+        }
+        _ => Err("usage: beam-update keygen KEYFILE [PUBFILE] | status ADDRESS | run|install --key KEYFILE ADDRESS [--kernel FILE] \
+                  [--config FILE] [--no-wait]"
             .into()),
     }
 }
@@ -50,6 +58,7 @@ fn keygen(path: &str, public: Option<&str>) -> Result<()> {
 
 fn send(action: Action, args: &[String]) -> Result<()> {
     let (mut address, mut key, mut config) = (None, None, None);
+    let mut wait = true;
     let mut kernel = "target/kernel8.img".to_string();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -58,12 +67,13 @@ fn send(action: Action, args: &[String]) -> Result<()> {
             "--key" => key = Some(value()?),
             "--kernel" => kernel = value()?,
             "--config" => config = Some(value()?),
+            "--no-wait" => wait = false,
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg.clone()),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
     }
     let address = address.ok_or("needs the receiver's address")?;
-    let address = if address.contains(':') { address } else { format!("{address}:{PORT}") };
+    let address = with_port(&address);
     let key = read_key(&key.ok_or("needs --key")?)?;
     let kernel = std::fs::read(&kernel).map_err(|e| format!("{kernel}: {e}"))?;
     let config = config.map(std::fs::read).transpose()?.unwrap_or_default();
@@ -73,19 +83,49 @@ fn send(action: Action, args: &[String]) -> Result<()> {
     update.write(&key, &mut package);
     Update::open(&package, &key.verifying_key()).map_err(|e| format!("the receiver would refuse this: {e:?}"))?;
 
+    println!("{}", exchange(&address, &package)?);
+    if action == Action::Install && wait { wait_for(&address, build) } else { Ok(()) }
+}
+
+/// Until the receiver runs this build for good, or an old one again.
+fn wait_for(address: &str, build: u64) -> Result<()> {
+    let end = Instant::now() + Duration::from_secs(120);
+    let mut last = String::new();
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(500));
+        // No answer while it restarts.
+        let Ok(state) = exchange(address, &[]) else { continue };
+        if state == format!("OK confirmed build {build}") {
+            println!("build {build} works and is permanent now");
+            return Ok(());
+        }
+        // Before the restart the answer is the same as when the old kernel is back, so only `card` counts.
+        if state.starts_with("OK card ") && !last.is_empty() {
+            return Err(format!("the new kernel did not work, the old one is back ({state})").into());
+        }
+        last = state;
+    }
+    Err(format!("no kernel became permanent, last answer: {last:?}").into())
+}
+
+fn with_port(address: &str) -> String {
+    if address.contains(':') { address.into() } else { format!("{address}:{PORT}") }
+}
+
+/// Sends a package, or nothing to ask for the state, and returns the answer.
+fn exchange(address: &str, package: &[u8]) -> Result<String> {
     let to = address.to_socket_addrs()?.next().ok_or("unknown address")?;
-    let mut stream = TcpStream::connect_timeout(&to, Duration::from_secs(5))?;
+    let mut stream = TcpStream::connect_timeout(&to, Duration::from_secs(3))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(if package.is_empty() { 3 } else { 30 })))?;
     stream.write_all(&(package.len() as u32).to_le_bytes())?;
-    stream.write_all(&package)?;
+    stream.write_all(package)?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer)?;
     if !answer.starts_with("OK") {
         return Err(format!("receiver: {}", answer.trim()).into());
     }
-    println!("{}", answer.trim());
-    Ok(())
+    Ok(answer.trim().into())
 }
 
 fn read_key(path: &str) -> Result<SigningKey> {

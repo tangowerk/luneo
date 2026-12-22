@@ -2,9 +2,12 @@
 //!
 //! Little endian: "LBUP", format 0, action, two zero bytes, build (u64, seconds since 1970), length of the kernel and
 //! of the config (u32 each), eight zero bytes, kernel, config, signature over all bytes before it. Over TCP the length
-//! of the package (u32) comes first; the receiver answers with one line of text, "OK ..." or "ERROR ...".
+//! of the package (u32) comes first; the receiver answers with one line of text, "OK ..." or "ERROR ...". Length 0 asks for the state instead:
+//! "OK STATE build N", with the state ram, card, trial or confirmed (a trial that has just become permanent).
 #![cfg_attr(not(test), no_std)]
 #![forbid(unsafe_code)]
+
+pub mod config;
 
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
 use ed25519_dalek::{Signature, Signer};
@@ -24,7 +27,7 @@ pub const MAX_PACKAGE: usize = HEADER + MAX_KERNEL + MAX_CONFIG + SIGNATURE;
 pub enum Action {
     /// Start the kernel; the next boot has the old one again.
     Run = 0,
-    /// Write to the card and boot from there.
+    /// Write to the card and restart from there; permanent once the new kernel has a network address.
     Install = 1,
 }
 
