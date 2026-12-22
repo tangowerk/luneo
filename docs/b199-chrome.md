@@ -133,6 +133,19 @@ force-install policy is planned, not built (see the end).
 - A guest desktop never starts the user's Chrome: only with `LUNEO_WARM_BROWSER_DIR` (a test
   profile).
 
+## Starting Chrome from luneo
+- Chrome's own new window comes with its tab strip and toolbar. The extension takes the tab out only
+  after its settle time (400 ms, for other extensions' tab groups), so that window flashed up first.
+- The launcher entry (and its "New Window") therefore goes through the extension
+  (`browser/launch.rs`): a plain window with Chrome's new tab page. Entries with switches of their own
+  (incognito, another profile) start as they are.
+- Chrome not running: luneod starts the warm Chrome at once and opens the page when the extension says
+  hello; links do the same. No hello within 2.5 s: the browser starts the ordinary way.
+- Measured in the guest (2026-12-22, new tab page, request to the plain window drawn): ~575 ms before,
+  ~65 ms now; ~350 ms when Chrome was not running.
+- A window Chrome opens itself (its own Ctrl+N, `google-chrome` in a terminal) still shows its tab
+  strip until the extension has moved the tab.
+
 ## Not built: force-install by policy (KC 2026-12-19: developer mode stays)
 - Goal: Google Chrome installs luneo's extension without developer mode. Chrome then shows
   "managed by your organization".

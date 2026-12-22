@@ -119,6 +119,18 @@ pub fn apps_changed(app: &mut App) {
     }
 }
 
+/// Starts the warm Chrome now instead of at its next check (a page waits for it). True: a warm one
+/// is on its way up or came up a moment ago (`fresh`).
+pub fn now(app: &mut App, fresh: Duration) -> bool {
+    if !app.core.config.desktop.warm_browser {
+        return false;
+    }
+    app.ui.browser.warm.pending = false;
+    sync(app);
+    let s = &app.ui.browser.warm;
+    s.starting || (s.watched.is_some_and(|w| w.1) && s.started.is_some_and(|t| t.elapsed() < fresh))
+}
+
 /// Watches the running Chrome, or starts a warm one.
 pub fn sync(app: &mut App) {
     let on = app.core.config.desktop.warm_browser;

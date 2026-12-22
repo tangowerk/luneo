@@ -135,6 +135,17 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
     daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false)
 }
 
+/// luneo's browser extension is loaded in a browser profile (its id is in the profile's preferences).
+pub fn browser_ext_loaded(id: &str) -> bool {
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    ["google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge"].iter().any(|b| {
+        let dir = config.join(b);
+        std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|p| {
+            ["Secure Preferences", "Preferences"].iter().any(|f| std::fs::read_to_string(p.path().join(f)).is_ok_and(|t| t.contains(id)))
+        })
+    })
+}
+
 /// luneo's browser extension: connected (luneod says so), loaded in a Chrome profile (its id in
 /// the profile's preferences), or not yet: how to load it (os-tester 0.7.0 D8).
 fn browser_ext(daemon: Option<&serde_json::Value>) -> (Level, String) {
@@ -145,14 +156,7 @@ fn browser_ext(daemon: Option<&serde_json::Value>) -> (Level, String) {
     let Some(id) = daemon.and_then(|d| d.pointer("/ui/browser/extension")).and_then(|i| i.as_str()) else {
         return (Level::Optional, HOW.into());
     };
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config"));
-    let loaded = ["google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge"].iter().any(|b| {
-        let dir = config.join(b);
-        std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|p| {
-            ["Secure Preferences", "Preferences"].iter().any(|f| std::fs::read_to_string(p.path().join(f)).is_ok_and(|t| t.contains(id)))
-        })
-    });
-    if loaded { (Level::Ok, "loaded; it connects when the browser runs".into()) } else { (Level::Optional, HOW.into()) }
+    if browser_ext_loaded(id) { (Level::Ok, "loaded; it connects when the browser runs".into()) } else { (Level::Optional, HOW.into()) }
 }
 
 /// A config error of a luneod that doesn't know luneo-wm's sections (older than W8): how to go back.

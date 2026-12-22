@@ -3049,6 +3049,11 @@ fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "focused": true, "id": p.id }) });
         }
     }
+    // Chrome's own window comes with its tab strip, half a second before the extension takes the tab out.
+    if crate::browser::launch::handles(&exec, p.action.as_deref()) && (dry || crate::browser::launch::blank(app)) {
+        let state = json!({ "pid": null, "wm_class": wm_class, "id": p.id, "wait_window": p.wait_window.unwrap_or(true) });
+        return Ok(Outcome { effect: format!("launch {name}"), inverse: None, key: None, state });
+    }
     if !dry {
         if spawn::uwsm() {
             let id = match &p.action {

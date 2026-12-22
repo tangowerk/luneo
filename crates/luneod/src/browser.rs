@@ -18,6 +18,7 @@ use crate::app::App;
 
 pub mod addr;
 pub mod keys;
+pub mod launch;
 pub mod links;
 pub mod pages;
 pub mod tabs;
@@ -57,6 +58,7 @@ pub struct State {
     pub addr: addr::State,
     pub pages: pages::State,
     pub warm: warm::State,
+    pub launch: launch::State,
 }
 
 /// A website app's tabs (B-217, SPEC "B-217 tabs"): luneo-wm shows one, luneo draws the rest as
@@ -307,6 +309,8 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
             {
                 st.reload_asked = Some(built);
                 crate::ipc::broadcast(app, "browser.cmd", json!({ "cmd": "reload-extension" }));
+            } else {
+                launch::connected(app);
             }
         }
         "tabs" => {
@@ -575,6 +579,14 @@ pub fn open(app: &mut App, url: &str) -> Result<(), String> {
         cmd(app, json!({ "cmd": "open", "url": url }));
         return Ok(());
     }
+    if launch::wait(app, url) {
+        return Ok(());
+    }
+    start(app, url)
+}
+
+/// Starts the browser itself with `url` (a tabbed window first; the extension takes its tab out).
+fn start(app: &mut App, url: &str) -> Result<(), String> {
     // LUNEO_BROWSER: the browser's command line (tests: a throwaway profile). A guest desktop
     // never starts the user's own browser.
     let mut argv: Vec<String> = match std::env::var("LUNEO_BROWSER").ok().filter(|s| !s.trim().is_empty()) {
