@@ -1,0 +1,14 @@
+# luneo-beam on a Raspberry Pi 4
+arm_64bit=1
+kernel=kernel8.img
+
+# Log on GPIO 14/15, 115200 8N1; the firmware's own boot messages too.
+enable_uart=1
+uart_2ndstage=1
+
+# HDMI 480p60 (CEA mode 3, 720x480 16:9), also when the display is switched on later.
+hdmi_force_hotplug=1
+hdmi_drive=2
+hdmi_group=1
+hdmi_mode=3
+disable_overscan=1

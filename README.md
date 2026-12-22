@@ -14,4 +14,7 @@ scripts/build.sh         # target/kernel8.img (needs the aarch64-unknown-none ta
 scripts/qemu-test.py     # boots the kernel in QEMU (raspi4b), checks log and picture
 ```
 
+`scripts/sdcard.sh` builds `target/luneo-beam.img` for the SD card (downloads the Raspberry Pi firmware). Log: GPIO
+14/15, 115200 8N1, 3.3 V. The green LED blinks once a second while the kernel runs.
+
 License: GPL-3.0-only

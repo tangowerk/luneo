@@ -3,6 +3,7 @@
 #![no_main]
 
 mod fb;
+mod led;
 mod mailbox;
 mod mmu;
 mod pattern;
@@ -25,6 +26,7 @@ const HEIGHT: u32 = 480;
 extern "C" fn main() -> ! {
     // SAFETY: called once, on the only running core, before anything depends on the caches.
     unsafe { mmu::init() };
+    led::init();
     uart::init();
     println!();
     println!("luneo-beam {} (Raspberry Pi 4, EL{})", env!("CARGO_PKG_VERSION"), current_el());
@@ -49,7 +51,10 @@ extern "C" fn main() -> ! {
 
     let mut seconds = 0u64;
     loop {
-        time::sleep(1_000_000);
+        led::set(false);
+        time::sleep(500_000);
+        led::set(true);
+        time::sleep(500_000);
         seconds += 1;
         if seconds <= 3 || seconds.is_multiple_of(60) {
             println!("up {seconds} s");
