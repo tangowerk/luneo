@@ -136,6 +136,10 @@ struct Receiver {
     buffers: &'static mut Buffers<RX_COUNT>,
     consumed: u16,
     produced: u16,
+    /// Who sent the last frame.
+    source: [u8; 6],
+    /// Handed to the stack before the next frame.
+    introduction: Option<[u8; ARP_FRAME]>,
 }
 
 struct Transmitter {
@@ -194,7 +198,7 @@ impl Ethernet {
         let _ = phy_read(1); // the first transaction may fail
         phy_read(1).ok_or(Error::Phy)?;
         Ok(Self {
-            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received },
+            rx: Receiver { buffers: rx_buffers, consumed: received, produced: received, source: [0; 6], introduction: None },
             tx: Transmitter { buffers: tx_buffers, produced: sent },
             link: None,
         })
@@ -234,6 +238,20 @@ impl Ethernet {
             read(COUNTERS_TX + 0x28), read(COUNTERS_RX + 0x28), read(COUNTERS_RX + 0x38), read(RUNTS),
             read(TX_CONSUMED), read(TX_PRODUCED), self.rx.consumed, read(RX_PRODUCED), read(COMMAND), read(RGMII),
         );
+    }
+
+    /// Tells the stack that the last frame came from `ip`, as an ARP answer to `to`. Otherwise it would ask first, and
+    /// if that gets lost it sends nothing for a second.
+    pub fn introduce(&mut self, ip: [u8; 4], to: ([u8; 6], [u8; 4])) {
+        let mut frame = [0; ARP_FRAME];
+        let mut at = 0;
+        // Ethernet: to, from, type. ARP: Ethernet, IPv4, their lengths, answer, sender, target.
+        const KIND: [u8; 10] = [8, 6, 0, 1, 8, 0, 6, 4, 0, 2];
+        for part in [&to.0[..], &self.rx.source, &KIND, &self.rx.source, &ip, &to.0, &to.1] {
+            frame[at..at + part.len()].copy_from_slice(part);
+            at += part.len();
+        }
+        self.rx.introduction = Some(frame);
     }
 
     /// Frames the hardware threw away because the ring was full; wraps.
@@ -344,7 +362,7 @@ impl phy::Device for Ethernet {
     type TxToken<'a> = TxToken<'a>;
 
     fn receive(&mut self, _: Instant) -> Option<(RxToken<'_>, TxToken<'_>)> {
-        if self.rx.consumed == self.rx.produced {
+        if self.rx.introduction.is_none() && self.rx.consumed == self.rx.produced {
             self.rx.produced = read(RX_PRODUCED) as u16;
             if self.rx.consumed == self.rx.produced {
                 return None;
@@ -365,11 +383,17 @@ impl phy::Device for Ethernet {
     }
 }
 
+/// Ethernet header and ARP.
+const ARP_FRAME: usize = 14 + 28;
+
 pub struct RxToken<'a>(&'a mut Receiver);
 
 impl phy::RxToken for RxToken<'_> {
     fn consume<R, F: FnOnce(&[u8]) -> R>(self, f: F) -> R {
         let rx = self.0;
+        if let Some(frame) = rx.introduction.take() {
+            return f(&frame);
+        }
         let buffer = &rx.buffers.0[rx.consumed as usize % RX_COUNT];
         // Drops lines the CPU fetched ahead while the hardware still owned the buffer; also the needed barrier.
         mmu::clean_invalidate(buffer.as_ptr() as usize, RX_OFFSET);
@@ -383,6 +407,9 @@ impl phy::RxToken for RxToken<'_> {
         } else {
             &[] // too short for a header: the stack ignores it
         };
+        if let Some(source) = frame.get(6..12) {
+            rx.source.copy_from_slice(source);
+        }
         let result = f(frame);
         rx.consumed = rx.consumed.wrapping_add(1);
         write(RX_CONSUMED, rx.consumed as u32);

@@ -7,7 +7,7 @@ use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp, udp};
 use smoltcp::time::{Duration, Instant};
-use smoltcp::wire::{DhcpOption, EthernetAddress, IpCidr};
+use smoltcp::wire::{DhcpOption, EthernetAddress, IpAddress, IpCidr};
 
 static TCP_RX: Global<[u8; 65535]> = Global::new([0; 65535]);
 static TCP_TX: Global<[u8; 256]> = Global::new([0; 256]);
@@ -78,6 +78,11 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                         // The display belongs to one sender until that one is silent.
                         let only = sender.map(|(_, session, _)| session);
                         if let Some(session) = picture.packet(data, only, &mut display) {
+                            if only.is_none()
+                                && let (IpAddress::Ipv4(ip), Some(own)) = (from.endpoint.addr, interface.ipv4_addr())
+                            {
+                                eth.introduce(ip.octets(), (mac, own.octets()));
+                            }
                             sender = Some((from.endpoint, session, time::micros()));
                         }
                     }
