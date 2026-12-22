@@ -57,6 +57,7 @@ pub fn connected() -> bool {
 
 /// Lets go of the pins; what is printed from now on only goes to the log in RAM. `init` turns it on again.
 pub fn stop() {
+    flush_queue();
     drain();
     // SAFETY: a UART register.
     unsafe { write_volatile(CONTROL, 0) };
@@ -104,8 +105,8 @@ pub fn buffer() {
 
 /// Sends what fits into the UART now.
 pub fn poll() {
-    // SAFETY: a UART register.
-    while unsafe { read_volatile(FLAGS) } & TX_FULL == 0 {
+    // SAFETY: UART registers. Turned off, `put` drops the text.
+    while unsafe { read_volatile(CONTROL) & 1 == 0 || read_volatile(FLAGS) & TX_FULL == 0 } {
         let Some(b) = queue(Queue::pop) else { return };
         put(b);
     }
@@ -122,11 +123,15 @@ pub fn drain() {
     while unsafe { read_volatile(FLAGS) } & BUSY != 0 {}
 }
 
-/// Sends everything queued and prints directly again, for the last words.
-pub fn flush() {
+fn flush_queue() {
     while let Some(b) = queue(Queue::pop) {
         put(b);
     }
+}
+
+/// Sends everything queued and prints directly again, for the last words.
+pub fn flush() {
+    flush_queue();
     queue(|q| q.on = false);
 }
 
@@ -154,6 +159,10 @@ fn out(b: u8) {
 fn put(b: u8) {
     // SAFETY: UART registers.
     unsafe {
+        // Turned off it would never have room again.
+        if read_volatile(CONTROL) & 1 == 0 {
+            return;
+        }
         while read_volatile(FLAGS) & TX_FULL != 0 {}
         write_volatile(DATA, b as u32);
     }
