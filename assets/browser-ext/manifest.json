@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "luneo",
   "description": "Lets the luneo desktop show every browser tab as an app of its own and drive it.",
-  "version": "0.1",
+  "version": "0.8.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqzCUeR76NU4eABlWWXHZ2YYXcC8rHMO/9294dg2xI+u2lxDuoU+ZzEAMc9+kLSBV4lr9lPNaWzVLosLlBA1jXK5eU2Agn3V59Ha4+lDPrJqwZZ2HhZmgfjaGVk0AsN0C2pBvlNSdW0U1ArIw9aAdZyvjf126nPa9vZTz/l72mk3Gs7b39YIklHA2LJ1E9eVWSDa58yT3HPgk/nuU14rD4Y4Z5hWzF9cv/bfvU3PNvt/caDDKBb1mjK94cpXlvp7dxd/QobPOA5IiyN+ofg3ON4BO1bidFt2TxNXFMCXau7YGJDbTVflnf/SNN+0r+48N830+y+vUJk2xK46asTvEswIDAQAB",
   "background": { "service_worker": "sw.js" },
   "permissions": ["tabs", "webNavigation", "nativeMessaging", "bookmarks", "history", "downloads", "favicon"],
   "minimum_chrome_version": "120"

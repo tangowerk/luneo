@@ -6,6 +6,9 @@
 const HOST = "dev.luneo.browser";
 let port = null;
 let retry = 1000;
+// luneod runs and wants tabs as apps (its "active" command). Until then, and in every other desktop,
+// the extension does nothing: Chrome keeps its tab strip, nothing is sent.
+let active = false;
 // Tabs moved out of a tabbed window right now (their window is being made).
 const moving = new Set();
 // The tab each tab was born from (Chrome forgets it when a tab moves to another window).
@@ -36,7 +39,7 @@ async function grouped(windowId) {
 }
 
 function send(msg) {
-  if (!port) return;
+  if (!port || (!active && msg.type !== "hello")) return;
   try {
     port.postMessage(msg);
   } catch (_) {
@@ -64,14 +67,14 @@ function info(t) {
 
 // A tab in a tabbed window gets a window of its own. A tab born from another tab keeps its opener.
 async function popOut(t, focused, settle) {
-  if (moving.has(t.id)) return;
+  if (!active || moving.has(t.id)) return;
   moving.add(t.id);
   try {
     if (settle) {
       await new Promise((r) => setTimeout(r, SETTLE_MS));
       t = await chrome.tabs.get(t.id);
       const w = await chrome.windows.get(t.windowId);
-      if (w.type !== "normal") return;
+      if (w.type !== "normal" || !active) return;
     }
     if ((t.groupId !== undefined && t.groupId !== -1) || (await grouped(t.windowId))) return;
     const w = await chrome.windows.create({ tabId: t.id, type: "popup", focused });
@@ -91,6 +94,36 @@ async function sweep() {
     if ((w.tabs || []).some((t) => t.groupId !== undefined && t.groupId !== -1)) continue;
     for (const t of w.tabs || []) await popOut(t, true, false);
   }
+}
+
+// Turned off in luneo's Setup: the windows of single tabs go back into one with a tab strip.
+async function putBack() {
+  let home = null;
+  for (const w of await chrome.windows.getAll({ populate: true })) {
+    if (w.type !== "popup") continue;
+    for (const t of w.tabs || []) {
+      try {
+        if (home === null) home = (await chrome.windows.create({ tabId: t.id, type: "normal", focused: true })).id;
+        else await chrome.tabs.move(t.id, { windowId: home, index: -1 });
+      } catch (_) {}
+    }
+  }
+}
+
+// luneod's word on whether tabs are apps (after every hello, and when the setting changes).
+async function setActive(on) {
+  retry = 1000;
+  if (on === active) return;
+  active = on;
+  if (!on) return putBack();
+  await sweep();
+  await snapshot();
+  await sendBookmarks();
+  await sendHistory();
+  iconsSent.clear();
+  for (const t of await chrome.tabs.query({})) sendIcon(t.url || "", t.favIconUrl);
+  const ds = await chrome.downloads.search({ orderBy: ["-startTime"], limit: 10 });
+  for (const d of ds) send(download(d));
 }
 
 // Bookmarks and history for luneo's search (SPEC C6): luneod keeps a copy and searches it itself.
@@ -231,6 +264,7 @@ chrome.tabs.onUpdated.addListener((_id, change, t) => {
 // luneo lays it over its opener at the size the page asked for (window.open with a size: Chrome
 // made a popup window of that size), else at a medium one.
 chrome.webNavigation.onCreatedNavigationTarget.addListener(async (d) => {
+  if (!active) return;
   try {
     // A tab in a tabbed window is about to get a window of this extension's (its old window
     // closes on the way).
@@ -283,6 +317,9 @@ chrome.windows.onCreated.addListener(async (w) => {
 async function onCmd(m) {
   try {
     switch (m.cmd) {
+      case "active":
+        await setActive(!!m.on);
+        break;
       case "open": {
         const w = await chrome.windows.create({ url: m.url, type: "popup", focused: true });
         const tab = w.tabs?.[0]?.id ?? null;
@@ -337,10 +374,10 @@ async function onCmd(m) {
         await chrome.history.deleteAll();
         await sendHistory();
         break;
-      case "reload-extension":
-        // luneod wrote a newer version of this extension: load it (the tabs stay).
-        chrome.runtime.reload();
-        return;
+      case "update":
+        // A newer version lies where the policy points (onUpdateAvailable loads it, the tabs stay).
+        await lookForUpdate();
+        break;
     }
     if (m.id != null) send({ type: "done", id: m.id });
   } catch (e) {
@@ -348,26 +385,30 @@ async function onCmd(m) {
   }
 }
 
+// One check is enough: Chrome loads the new version once a page was open (it puts background work off
+// while it runs without a window), then onUpdateAvailable. Too many checks are "throttled": later then.
+async function lookForUpdate() {
+  const r = await chrome.runtime.requestUpdateCheck();
+  send({ type: "update", ...r });
+  if (r.status === "throttled") setTimeout(lookForUpdate, 10 * 60 * 1000);
+}
+
 function connect() {
   port = chrome.runtime.connectNative(HOST);
   port.onMessage.addListener(onCmd);
   port.onDisconnect.addListener(() => {
+    // No luneod (it restarts, or this is another desktop). Windows stay as they are.
     port = null;
+    active = false;
     setTimeout(connect, retry);
     retry = Math.min(retry * 2, 30000);
   });
   send({ type: "hello", id: chrome.runtime.id, version: chrome.runtime.getManifest().version });
-  retry = 1000;
-  sweep()
-    .then(snapshot)
-    .then(sendBookmarks)
-    .then(sendHistory)
-    .then(async () => {
-      for (const t of await chrome.tabs.query({})) sendIcon(t.url || "", t.favIconUrl);
-      const ds = await chrome.downloads.search({ orderBy: ["-startTime"], limit: 10 });
-      for (const d of ds) send(download(d));
-    });
 }
 
+chrome.runtime.onUpdateAvailable.addListener((d) => {
+  send({ type: "update", status: "loading", version: d.version });
+  chrome.runtime.reload();
+});
 chrome.runtime.onStartup.addListener(() => {});
 connect();

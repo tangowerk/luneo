@@ -135,6 +135,12 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
     daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false)
 }
 
+/// A Chrome or Chromium policy installs luneo's browser extension (the package's or the one of
+/// scripts/install-browser-policy.sh).
+pub fn browser_policy() -> bool {
+    ["/etc/opt/chrome", "/etc/chromium"].iter().any(|d| ["luneo.json", "zz-luneo-dev.json"].iter().any(|f| Path::new(d).join("policies/managed").join(f).is_file()))
+}
+
 /// luneo's browser extension is loaded in a browser profile (its id is in the profile's preferences).
 pub fn browser_ext_loaded(id: &str) -> bool {
     let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config"));
@@ -146,17 +152,15 @@ pub fn browser_ext_loaded(id: &str) -> bool {
     })
 }
 
-/// luneo's browser extension: connected (luneod says so), loaded in a Chrome profile (its id in
-/// the profile's preferences), or not yet: how to load it (os-tester 0.7.0 D8).
+/// luneo's browser extension: connected (luneod says so), installed by policy, or missing.
 fn browser_ext(daemon: Option<&serde_json::Value>) -> (Level, String) {
-    const HOW: &str = "load it once: open chrome://extensions, turn on Developer mode, Load unpacked → ~/.local/share/luneo/browser-ext";
     if daemon.and_then(|d| d.pointer("/ui/browser/connected")).and_then(|b| b.as_bool()) == Some(true) {
         return (Level::Ok, String::new());
     }
-    let Some(id) = daemon.and_then(|d| d.pointer("/ui/browser/extension")).and_then(|i| i.as_str()) else {
-        return (Level::Optional, HOW.into());
-    };
-    if browser_ext_loaded(id) { (Level::Ok, "loaded; it connects when the browser runs".into()) } else { (Level::Optional, HOW.into()) }
+    if browser_policy() {
+        return (Level::Ok, "installed by policy; it connects when the browser runs".into());
+    }
+    (Level::Optional, "its policy file is missing: reinstall the luneo package (from source: sudo scripts/install-browser-policy.sh)".into())
 }
 
 /// A config error of a luneod that doesn't know luneo-wm's sections (older than W8): how to go back.

@@ -236,6 +236,9 @@ pub struct DesktopCfg {
     pub pip_corner: String,
     /// Width of a picture-in-picture in px (logical) until a drag or the wheel sizes it.
     pub pip_width: u32,
+    /// Every Chrome tab is an app of its own (luneo's browser extension). Off: Chrome keeps its
+    /// windows with a tab strip.
+    pub browser_apps: bool,
     /// Keep Chrome running without a window (B-212): its extensions stay reachable and a new
     /// window opens without a cold start; closing the last window leaves it running.
     pub warm_browser: bool,
@@ -579,6 +582,7 @@ impl Default for DesktopCfg {
             terminal: String::new(),
             pip_corner: "bottom-right".into(),
             pip_width: 480,
+            browser_apps: true,
             warm_browser: true,
             fast_links: true,
         }

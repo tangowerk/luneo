@@ -107,7 +107,7 @@ fn show_neighbour(app: &mut App, win: u32) {
 /// Opens `url` as a new tab at the end of the app of window `win` (Ctrl+T, Enter), shown.
 pub fn open_tab(app: &mut App, win: u32, url: &str) -> Result<(), String> {
     match tab_of(app, win) {
-        Some((tab, _)) if app.ui.browser.connected => {
+        Some((tab, _)) if super::connected(app) => {
             cmd(app, json!({ "cmd": "open", "url": url, "opener": tab }));
             Ok(())
         }

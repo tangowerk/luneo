@@ -110,6 +110,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if (&a.pip_corner, a.pip_width) != (&b.pip_corner, b.pip_width) {
         crate::pip::forget(app);
     }
+    if old.desktop.browser_apps != app.core.config.desktop.browser_apps {
+        crate::browser::tell_active(app);
+    }
     if old.desktop.warm_browser != app.core.config.desktop.warm_browser {
         crate::browser::warm::config_changed(app);
     }

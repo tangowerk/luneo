@@ -3,7 +3,7 @@
 Every browser tab is an app of its own in luneo: no tab strip, no toolbar. Chrome draws the
 page, luneo is everything around it. Step 4a builds the bridge; step 4b adds the browser
 controls in the status line, the keys, bookmarks, history, downloads and site icons. The
-force-install policy is planned, not built (see the end).
+extension is installed by policy (see "Installed by policy").
 
 ## Parts
 - **Extension** (`assets/browser-ext`, Manifest V3): moves every tab of a tabbed window
@@ -21,8 +21,6 @@ force-install policy is planned, not built (see the end).
 
   The extension connects again when the host goes away, for example after a luneod restart.
 - **luneod** (`crates/luneod/src/browser.rs`):
-  - At start it writes the extension to `$XDG_DATA_HOME/luneo/browser-ext`. The manifest gets
-    this user's key, made once with openssl, which gives a stable id.
   - It writes the host manifests to `~/.config/{google-chrome,chromium}/NativeMessagingHosts/dev.luneo.browser.json`.
     A guest desktop writes them into its own data folder instead.
   - It pairs Chrome windows with luneo-wm windows: the app id is `chrome-<extension id>-<profile>`,
@@ -74,8 +72,7 @@ force-install policy is planned, not built (see the end).
   names the worker after its content (`sw-<hash>.js`) and counts the version up with every
   change (`build` file next to it).
 - Branded Chrome 137+ ignores `--load-extension`. Chromium still loads it with
-  `--disable-features=DisableLoadExtensionCommandLineSwitch`. Google Chrome will get the
-  extension through policy in 4b.
+  `--disable-features=DisableLoadExtensionCommandLineSwitch`.
 
 ## Step 4b: around the page
 - **Status line** (`frame.rs` `paint_web`), shown while a browser app is in front on that monitor:
@@ -102,9 +99,6 @@ force-install policy is planned, not built (see the end).
   reads it from Chrome's cache (`_favicon/?pageUrl=…&size=64`) and sends it as a PNG. luneod
   stores it as `~/.cache/luneo/site-icons/<host>@<hash>.png` and uses it as the app's icon in the
   list and on the start page.
-- **Self-update:** when luneod wrote a newer extension than the one running, it tells the
-  extension once to reload itself (`reload-extension`). This needs Chrome's developer mode (an
-  unpacked extension without it is disabled as "unsupported developer extension").
 - **Message size:** luneod reads a request as one line of at most 64 KiB and drops a client that
   sends a longer one. The extension sends long lists in parts under 48 KB (`reset` on the first,
   `done` on the last), skips larger icons, and `luneo` drops a single message that is still too
@@ -147,15 +141,25 @@ force-install policy is planned, not built (see the end).
 - A window Chrome opens itself (`google-chrome` in a terminal, its menu's "New window") still shows its tab
   strip until the extension has moved the tab.
 
-## Not built: force-install by policy (KC 2026-12-19: developer mode stays)
-- Goal: Google Chrome installs luneo's extension without developer mode. Chrome then shows
-  "managed by your organization".
-- Way: pack the extension once as CRX3 with the user's key (`google-chrome --pack-extension=DIR
-  --pack-extension-key=key.pem`), write an update manifest, and add an `ExtensionSettings` entry
-  `{"<id>": {"installation_mode": "force_installed", "update_url": "<update manifest>"}}` to
-  `/etc/opt/chrome/policies/managed/luneo.json` (root).
-- Open: whether Chrome accepts a `file://` update URL (prüfen), or luneod has to serve the update
-  manifest and CRX over `http://127.0.0.1`. Kept here in case developer mode stops working.
+## Installed by policy (2026-12-22; replaces developer mode)
+- `ExtensionSettings` with `installation_mode: force_installed` and a `file://` update manifest installs the
+  extension, also on a Linux without central management (Chrome 158, Chromium 159). Chrome shows "Managed by your
+  organization". The policy covers the extension only.
+- **Package:** `/etc/opt/chrome/policies/managed/luneo.json`, `/etc/chromium/policies/managed/luneo.json`, the
+  signed `luneo.crx` and `update.xml` in `/usr/share/luneo/browser` (root-owned).
+- **scripts/install-user.sh:** the same two files in `~/.local/share/luneo/browser`; once
+  `sudo scripts/install-browser-policy.sh` (`zz-luneo-dev.json`, sorts after the package's and wins).
+- **Signing:** `scripts/sign-browser-ext.sh` after every change, with a higher `version` in the manifest. It writes
+  `assets/browser-ext/dist` (committed; a test fails when it doesn't belong to the sources). The private key is not in
+  the repo; the id `ghjmeofjflljpjkmemmpnddemjbmfjja` comes from it.
+- **Only with luneod:** the extension does nothing until luneod answers its hello with `active`. No luneod (another
+  desktop): Chrome keeps its tab strip. `desktop.browser_apps = false`: the single windows go back into one with tabs.
+- **Updates:** luneod compares the version in the hello with its own and sends `update`; the extension asks Chrome to
+  check. Chrome loads it ~2 s later, but while it runs without a window only after the first page was open.
+- **Older copies loaded by hand** have ids of their own: luneod gives their folder a last version that uninstalls
+  itself. A copy with the *same* id (the developer's) must be removed in chrome://extensions first: a policy that
+  arrives while it runs leaves the extension broken until Chrome restarts.
+- Chrome refuses to debug a policy-installed extension (CDP: HTTP 403).
 
 ## Links through luneo
 - Measured in the guest (2026-12-21, local page, from the request to the page on screen, Chrome

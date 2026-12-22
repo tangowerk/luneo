@@ -44,13 +44,12 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 
 ## Browser: tabs as apps
 luneo shows every Chrome or Chromium tab as an app of its own, with back, forward, reload and
-the address in the frame. This needs luneo's browser extension, which you load once by hand:
+the address in the frame. luneo's package installs the browser extension this needs by a browser
+policy, so Chrome says "Managed by your organization". The policy covers this extension only, and
+outside a luneo session the extension does nothing. Setup → Default apps → **Browser tabs as apps**
+turns it off: Chrome then keeps its windows with a tab strip.
 
-1. Open `chrome://extensions` and turn on **Developer mode** (top right).
-2. **Load unpacked** and pick `~/.local/share/luneo/browser-ext` (Setup → Default apps →
-   Browser extension: Enter copies this folder, paste it into the file dialog).
-3. The browser's window turns into an app in the frame at once. `luneo doctor` and Setup →
-   Default apps say whether it is connected.
+An extension loaded by hand for luneo 0.7.1 or older removes itself.
 
 Then:
 - Links a page opens in a new tab, and Ctrl+T, join the website app as **tabs**: one place in the
@@ -63,7 +62,7 @@ Then:
   here, Ctrl+Enter as a new app). Ctrl+N opens a new, empty browser app.
 - Bookmarks, history and downloads are in the panel's search. Setup → Default apps: keep Chrome
   running without a window (Keep Chrome warm) and open links from other apps through luneo.
-- To remove it: Remove in `chrome://extensions` (`luneo uninstall` deletes its folder).
+- The extension goes with the luneo package (its policy); `luneo uninstall` deletes its files in your home.
 
 ## Command line
 ```
@@ -407,7 +406,7 @@ gone too.
 
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
 question) stops and disables luneod and undoes what luneo changed in your home (theme includes,
-GTK, the Claude Code hook, the browser extension's folder and host files, the clipboard history;
+GTK, the Claude Code hook, the browser extension's files and host files, the clipboard history;
 for users of older versions also a `hyprland.lua` luneo replaced with Hyprland, and the
 notification, polkit and lock plugins of the Omarchy setup).
 Binaries, luneo.toml and backups stay; `systemctl --user enable --now luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).

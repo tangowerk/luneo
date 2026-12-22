@@ -104,6 +104,11 @@ package() {
     install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
   done
 
+  # Browser extension, installed by Chrome's and Chromium's policy (docs/b199-chrome.md).
+  install -Dm644 -t "$share/browser" assets/browser-ext/dist/{luneo.crx,update.xml}
+  install -Dm644 contrib/browser/luneo.json "$pkgdir/etc/opt/chrome/policies/managed/luneo.json"
+  install -Dm644 contrib/browser/luneo.json "$pkgdir/etc/chromium/policies/managed/luneo.json"
+
   # Lock screen PAM service, root helpers and their polkit actions (docs/system-requirements.md).
   install -Dm644 pam/luneo "$pkgdir/etc/pam.d/luneo"
   # NVIDIA: without this profile its GL driver keeps freed buffers, and a compositor holds ~1 GiB of VRAM.

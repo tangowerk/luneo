@@ -57,9 +57,11 @@ pub fn window(app: &mut App) {
 /// The extension isn't connected: `url` waits for it when a warm Chrome is starting (or starts
 /// now) and the extension is loaded in it.
 pub fn wait(app: &mut App, url: &str) -> bool {
-    let Some(id) = app.ui.browser.ext.clone() else { return false };
+    if !app.core.config.desktop.browser_apps {
+        return false;
+    }
     // The test profile of a guest isn't among the user's: there the timeout decides.
-    if std::env::var_os("LUNEO_GUEST").is_none() && !luneo_proto::doctor::browser_ext_loaded(&id) {
+    if std::env::var_os("LUNEO_GUEST").is_none() && !luneo_proto::doctor::browser_ext_loaded(super::ID) {
         return false;
     }
     if !super::warm::now(app, WAIT) {

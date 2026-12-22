@@ -329,24 +329,27 @@ fn remove_dir(d: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))
 }
 
-/// The browser extension's folder, its key and the Native Messaging host files luneod wrote; the
-/// extension itself the user removes in the browser (luneo can't).
+/// The browser extension's files in the home and the Native Messaging host files luneod wrote; the
+/// extension itself goes with its policy (the package's).
 fn browser_steps(steps: &mut Vec<Step>, notes: &mut Vec<String>) {
     let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
     let ext = data.join("luneo/browser-ext");
+    let dev = data.join("luneo/browser");
     let mut files: Vec<PathBuf> = ["google-chrome", "chromium"].iter().map(|b| config_dir().join(b).join("NativeMessagingHosts/dev.luneo.browser.json")).filter(|p| p.is_file()).collect();
     let key = state_dir().join("luneo/browser-ext.pem");
     if key.is_file() {
         files.push(key);
     }
-    if !ext.is_dir() && files.is_empty() {
+    if !ext.is_dir() && !dev.is_dir() && files.is_empty() {
         return;
     }
     steps.push(Step {
-        what: format!("remove the browser extension's folder ({}) and its host files", ext.display()),
+        what: format!("remove the browser extension's files ({}) and its host files", dev.display()),
         run: Box::new(move || {
-            if ext.is_dir() {
-                remove_dir(&ext)?;
+            for d in [&ext, &dev] {
+                if d.is_dir() {
+                    remove_dir(d)?;
+                }
             }
             for f in &files {
                 std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
@@ -354,7 +357,7 @@ fn browser_steps(steps: &mut Vec<Step>, notes: &mut Vec<String>) {
             Ok(())
         }),
     });
-    notes.push("if you loaded luneo's extension in Chrome or Chromium: remove it in chrome://extensions".into());
+    notes.push("Chrome and Chromium drop luneo's extension once its policy is gone (with the package; from source: sudo scripts/install-browser-policy.sh --remove)".into());
 }
 
 /// Takes luneo's PermissionRequest hook and status line out of Claude Code's settings (M14c,

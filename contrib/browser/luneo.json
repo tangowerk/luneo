@@ -1,0 +1,9 @@
+{
+  "ExtensionSettings": {
+    "ghjmeofjflljpjkmemmpnddemjbmfjja": {
+      "installation_mode": "force_installed",
+      "update_url": "file:///usr/share/luneo/browser/update.xml",
+      "override_update_url": true
+    }
+  }
+}

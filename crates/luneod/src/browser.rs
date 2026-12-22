@@ -1,5 +1,5 @@
 //! Chrome as luneo's page engine (B-199 step 4, SPEC "B-199 step 4 Chrome"): luneo's extension
-//! (assets/browser-ext, built into luneod) gives every tab a window of its own without Chrome's
+//! (assets/browser-ext, installed by Chrome policy) gives every tab a window of its own without Chrome's
 //! tab strip and toolbar; luneo shows each as an app. The extension talks to luneod through
 //! Native Messaging: Chrome starts `luneo` (browserhost.rs), which relays its messages as
 //! `browser.event` requests and luneod's `browser.cmd` events back.
@@ -30,21 +30,22 @@ use tabs::{group_of, join, tab_gone};
 /// The Native Messaging host's name (the extension asks for it).
 pub const HOST: &str = "dev.luneo.browser";
 const MANIFEST: &str = include_str!("../../../assets/browser-ext/manifest.json");
-const WORKER: &str = include_str!("../../../assets/browser-ext/sw.js");
+/// The extension's id (from the project key, scripts/sign-browser-ext.sh).
+pub const ID: &str = "ghjmeofjflljpjkmemmpnddemjbmfjja";
 
 #[derive(Default)]
 pub struct State {
-    /// The extension's id (from its key, made once per user).
+    /// The id of the extension that said hello (an older, hand-loaded copy has its own).
     pub ext: Option<String>,
     /// The extension is connected (its last hello).
     connected: bool,
     /// The IPC clients the extension's Native Messaging hosts talk through: when the last one goes
     /// (Chrome ended), the extension is gone too.
     hosts: std::collections::HashSet<u64>,
-    /// The version luneod wrote (`install_files`): an older one running is told to reload.
-    built: Option<String>,
-    /// A reload was asked for this version already (no loop if Chrome keeps an old copy).
-    reload_asked: Option<String>,
+    /// This luneod's version was asked for already (no loop if Chrome keeps an old copy).
+    update_asked: bool,
+    /// A hand-loaded copy was told to remove itself.
+    retired: bool,
     pub tabs: BTreeMap<i64, Tab>,
     /// Chrome windows made for tabs, not yet matched with a luneo-wm window (oldest first).
     pending: Vec<i64>,
@@ -104,76 +105,9 @@ fn config_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config"))
 }
 
-/// Where luneod puts the extension (with this user's key in its manifest).
+/// Where older luneods put the extension to load by hand (developer mode, until 0.7.1).
 pub fn ext_dir() -> PathBuf {
     data_home().join("luneo/browser-ext")
-}
-
-fn base64(b: &[u8]) -> String {
-    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut s = String::with_capacity(b.len().div_ceil(3) * 4);
-    for c in b.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= c.len() {
-                s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
-            } else {
-                s.push('=');
-            }
-        }
-    }
-    s
-}
-
-/// A Chrome extension id: the first 16 bytes of the public key's SHA-256, each nibble as a–p.
-fn ext_id(digest: &[u8]) -> String {
-    digest.iter().take(16).flat_map(|b| [b >> 4, b & 15]).map(|n| (b'a' + n) as char).collect()
-}
-
-fn run(cmd: &mut std::process::Command) -> Result<Vec<u8>, String> {
-    let out = cmd.output().map_err(|e| format!("{cmd:?}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("{cmd:?}: {}", String::from_utf8_lossy(&out.stderr).trim()));
-    }
-    Ok(out.stdout)
-}
-
-/// Where the extension's private key lies: outside the folder the browser loads (Chromium warns
-/// about a key file in it, os-tester 0.7.0 B2).
-fn key_file() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
-    state.join("luneo/browser-ext.pem")
-}
-
-/// The key's public half (DER) and the id it gives; the key is made the first time (an older
-/// install's key in the extension folder moves out, so the id stays).
-fn key(dir: &Path) -> Result<(String, String), String> {
-    let pem = key_file();
-    if let Some(d) = pem.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let old = dir.join("key.pem");
-    if old.exists() {
-        if pem.exists() {
-            let _ = std::fs::remove_file(&old);
-        } else if std::fs::rename(&old, &pem).is_err() {
-            std::fs::copy(&old, &pem).map_err(|e| format!("{}: {e}", pem.display()))?;
-            let _ = std::fs::remove_file(&old);
-        }
-    }
-    if !pem.exists() {
-        run(crate::spawn::command("openssl").args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out"]).arg(&pem))?;
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&pem, std::fs::Permissions::from_mode(0o600));
-    }
-    let der = run(crate::spawn::command("openssl").args(["pkey", "-pubout", "-outform", "DER", "-in"]).arg(&pem))?;
-    let tmp = dir.join(".pub.der");
-    std::fs::write(&tmp, &der).map_err(|e| e.to_string())?;
-    let digest = run(crate::spawn::command("openssl").args(["dgst", "-sha256", "-binary"]).arg(&tmp));
-    let _ = std::fs::remove_file(&tmp);
-    Ok((base64(&der), ext_id(&digest?)))
 }
 
 /// FNV-1a: a stable name for a file's content.
@@ -191,66 +125,89 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// The extension in its folder (manifest with this user's key) and the Native Messaging host
-/// manifests for Google Chrome and Chromium. Returns the extension's id and version.
-fn install_files() -> Result<(String, String), String> {
-    let dir = ext_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (public, id) = key(&dir)?;
-    let mut m: Json = serde_json::from_str(MANIFEST).map_err(|e| e.to_string())?;
-    m["key"] = json!(public);
-    // Chromium keeps an unpacked extension's worker script cached by its name and refuses one
-    // whose version did not rise: a new worker gets a new name and the next version.
-    let hash = fnv(format!("{MANIFEST}{WORKER}").as_bytes());
-    let worker = format!("sw-{hash:016x}.js");
-    m["background"]["service_worker"] = json!(worker);
-    let stamp = dir.join("build");
-    let (old, n) = std::fs::read_to_string(&stamp)
-        .ok()
-        .and_then(|s| {
-            let (h, n) = s.trim().split_once(' ')?;
-            Some((u64::from_str_radix(h, 16).ok()?, n.parse::<u32>().ok()?))
-        })
-        .unwrap_or((0, 0));
-    let n = if old == hash { n } else { n + 1 };
-    write_if_changed(&stamp, &format!("{hash:016x} {n}\n"))?;
-    let version = format!("{}.{n}", m["version"].as_str().unwrap_or("0.1"));
-    m["version"] = json!(version);
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().into_owned();
-        if n.starts_with("sw") && n.ends_with(".js") && n != worker {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-    write_if_changed(&dir.join(&worker), WORKER)?;
-    write_if_changed(&dir.join("manifest.json"), &serde_json::to_string_pretty(&m).unwrap_or_default())?;
-    // `luneo` lies next to luneod.
-    let luneo = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo"))).unwrap_or_else(|| PathBuf::from("luneo"));
-    let host = json!({
-        "name": HOST,
-        "description": "luneo: shows browser tabs as apps",
-        "path": luneo,
-        "type": "stdio",
-        "allowed_origins": [format!("chrome-extension://{id}/")],
-    });
-    let text = serde_json::to_string_pretty(&host).unwrap_or_default();
-    // A guest desktop (LUNEO_GUEST) shares the user's config folder: its hosts stay in its own data.
-    let base = if std::env::var_os("LUNEO_GUEST").is_some() { dir.join("hosts") } else { config_home() };
-    for browser in ["google-chrome", "chromium"] {
-        write_if_changed(&base.join(browser).join("NativeMessagingHosts").join(format!("{HOST}.json")), &text)?;
-    }
-    Ok((id, version))
+/// The version of the extension this luneod belongs to.
+fn built() -> String {
+    serde_json::from_str::<Json>(MANIFEST).ok().and_then(|m| m["version"].as_str().map(String::from)).unwrap_or_default()
 }
 
-/// At start: the extension's files are in place (made once, then kept in step with luneod).
+/// The Native Messaging host manifests for Google Chrome and Chromium (user level). Origins already
+/// in one stay: a hand-loaded copy must still reach luneod to be told to go (`retire`).
+fn install_hosts() -> Result<(), String> {
+    // `luneo` lies next to luneod.
+    let luneo = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo"))).unwrap_or_else(|| PathBuf::from("luneo"));
+    // A guest desktop (LUNEO_GUEST) shares the user's config folder: its hosts stay in its own data.
+    let base = if std::env::var_os("LUNEO_GUEST").is_some() { ext_dir().join("hosts") } else { config_home() };
+    for browser in ["google-chrome", "chromium"] {
+        let path = base.join(browser).join("NativeMessagingHosts").join(format!("{HOST}.json"));
+        let mut origins = vec![format!("chrome-extension://{ID}/")];
+        let old = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Json>(&t).ok()).unwrap_or_default();
+        for o in old["allowed_origins"].as_array().into_iter().flatten().filter_map(Json::as_str) {
+            if !origins.iter().any(|x| x == o) {
+                origins.push(o.to_string());
+            }
+        }
+        let host = json!({
+            "name": HOST,
+            "description": "luneo: shows browser tabs as apps",
+            "path": luneo,
+            "type": "stdio",
+            "allowed_origins": origins,
+        });
+        write_if_changed(&path, &serde_json::to_string_pretty(&host).unwrap_or_default())?;
+    }
+    Ok(())
+}
+
+/// The policy installs the extension (a guest's test browser has one of its own: LUNEO_BROWSER_POLICY).
+fn managed() -> bool {
+    luneo_proto::doctor::browser_policy() || (crate::guest() && std::env::var_os("LUNEO_BROWSER_POLICY").is_some())
+}
+
+/// A copy loaded by hand before the policy existed (its own id) would work on the same tabs as the
+/// managed one: its folder gets a last version that removes itself, and it is told to load it.
+fn retire(app: &mut App) {
+    if std::mem::replace(&mut app.ui.browser.retired, true) {
+        return;
+    }
+    let dir = ext_dir();
+    let done = std::fs::read_to_string(dir.join("manifest.json")).map_err(|e| e.to_string()).and_then(|t| {
+        let mut m: Json = serde_json::from_str(&t).map_err(|e| e.to_string())?;
+        let (head, n) = m["version"].as_str().and_then(|v| v.rsplit_once('.')).ok_or("no version")?;
+        m["version"] = json!(format!("{head}.{}", n.parse::<u32>().map_err(|e| e.to_string())? + 1));
+        m["background"]["service_worker"] = json!("sw-retire.js");
+        write_if_changed(&dir.join("sw-retire.js"), "chrome.management.uninstallSelf();\n")?;
+        write_if_changed(&dir.join("manifest.json"), &serde_json::to_string_pretty(&m).unwrap_or_default())
+    });
+    match done {
+        Ok(()) => {
+            eprintln!("luneod: browser: the hand-loaded extension makes way for the managed one");
+            cmd(app, json!({ "cmd": "reload-extension" }));
+        }
+        Err(e) => eprintln!("luneod: browser: the hand-loaded extension stays: {e}"),
+    }
+}
+
+/// At start: the browser finds luneo's Native Messaging host.
 pub fn setup(app: &mut App) {
     pages::setup(app);
-    match install_files() {
-        Ok((id, version)) => {
-            app.ui.browser.ext = Some(id);
-            app.ui.browser.built = Some(version);
-        }
-        Err(e) => eprintln!("luneod: browser extension: {e}"),
+    app.ui.browser.ext = Some(ID.into());
+    if let Err(e) = install_hosts() {
+        eprintln!("luneod: browser extension: {e}");
+    }
+}
+
+/// Tells the extension whether tabs are apps (`desktop.browser_apps`): after its hello and when the
+/// setting changes. Off, or without a luneod, it does nothing.
+pub fn tell_active(app: &mut App) {
+    let on = app.core.config.desktop.browser_apps;
+    cmd(app, json!({ "cmd": "active", "on": on }));
+    if !on {
+        let st = &mut app.ui.browser;
+        st.tabs.clear();
+        st.groups.clear();
+        st.pending.clear();
+        st.wins.clear();
+        crate::frame::touch(app);
     }
 }
 
@@ -277,6 +234,11 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
     if crate::ipc::alive(app, client) {
         app.ui.browser.hosts.insert(client);
     }
+    let own = msg["origin"].as_str().is_none_or(|o| o.contains(ID));
+    if !own && managed() {
+        retire(app);
+        return;
+    }
     if pages::event(app, &msg) {
         return;
     }
@@ -300,18 +262,13 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
             if let Some(id) = msg["id"].as_str() {
                 st.ext = Some(id.to_string());
             }
-            // Chrome keeps an unpacked extension as it loaded it: an older one reloads itself from
-            // the files luneod wrote (once per version; a copy that doesn't know "reload" ignores it).
-            let running = msg["version"].as_str().unwrap_or("").to_string();
-            if let Some(built) = st.built.clone()
-                && running != built
-                && st.reload_asked.as_deref() != Some(built.as_str())
-            {
-                st.reload_asked = Some(built);
-                crate::ipc::broadcast(app, "browser.cmd", json!({ "cmd": "reload-extension" }));
-            } else {
-                launch::connected(app);
+            tell_active(app);
+            // Chrome looks for updates every few hours only: an older one is told to look now.
+            let old = msg["version"].as_str().unwrap_or("") != built();
+            if old && !std::mem::replace(&mut app.ui.browser.update_asked, true) {
+                cmd(app, json!({ "cmd": "update" }));
             }
+            launch::connected(app);
         }
         "tabs" => {
             st.tabs = msg["tabs"].as_array().into_iter().flatten().filter_map(|t| Some((t["tab"].as_i64()?, tab_of(t)))).collect();
@@ -375,6 +332,7 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
                 st.pending.retain(|p| *p != w);
             }
         }
+        "update" => eprintln!("luneod: browser extension: update: {} {}", msg["status"].as_str().unwrap_or("?"), msg["version"].as_str().unwrap_or("")),
         "error" => eprintln!("luneod: browser extension: {}: {}", msg["where"].as_str().unwrap_or("?"), msg["message"].as_str().unwrap_or("?")),
         _ => {}
     }
@@ -567,15 +525,15 @@ pub fn client_gone(app: &mut App, client: u64) {
     }
 }
 
-/// luneo's extension is connected (its last hello).
+/// luneo's extension is connected (its last hello) and tabs are apps.
 pub fn connected(app: &App) -> bool {
-    app.ui.browser.connected
+    app.ui.browser.connected && app.core.config.desktop.browser_apps
 }
 
 /// Opens `url` as a new app: through the extension, else by starting the browser with it (the
 /// extension gives its tab a window of its own once it runs).
 pub fn open(app: &mut App, url: &str) -> Result<(), String> {
-    if app.ui.browser.connected {
+    if connected(app) {
         cmd(app, json!({ "cmd": "open", "url": url }));
         return Ok(());
     }
@@ -636,16 +594,15 @@ pub fn state(app: &App) -> Json {
 mod tests {
     use super::*;
 
+    /// The signed package belongs to the sources (scripts/sign-browser-ext.sh ran after a change).
     #[test]
-    fn base64_pads() {
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foo"), "Zm9v");
-    }
-
-    #[test]
-    fn ids_use_a_to_p() {
-        assert_eq!(ext_id(&[0x01, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9]), "abpoaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    fn extension_is_signed() {
+        let worker = include_str!("../../../assets/browser-ext/sw.js");
+        let hash = fnv(format!("{MANIFEST}{worker}").as_bytes());
+        let signed = include_str!("../../../assets/browser-ext/dist/source.hash");
+        assert_eq!(signed.trim(), format!("{hash:016x} {}", built()), "run scripts/sign-browser-ext.sh");
+        assert!(include_str!("../../../assets/browser-ext/dist/update.xml").contains(ID));
+        assert!(include_str!("../../../contrib/browser/luneo.json").contains(ID));
     }
 
     #[test]

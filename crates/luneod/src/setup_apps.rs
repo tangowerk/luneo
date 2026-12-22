@@ -103,7 +103,7 @@ enum Row {
     Warm,
     /// Links from other apps through luneo's extension (browser/links.rs).
     Links,
-    /// The extension itself: connected or how to load it (os-tester 0.7.0 D8).
+    /// Browser tabs as apps: the extension at work, or idle.
     Ext,
 }
 
@@ -342,7 +342,7 @@ fn texts(r: Row) -> (String, String) {
         Row::Terminal => ("Terminal".into(), "what luneo opens for shells and terminal apps".into()),
         Row::Warm => ("Keep Chrome warm".into(), "extensions stay reachable, new windows open at once".into()),
         Row::Links => ("Open links through luneo".into(), "links from other apps open as a Chrome app at once".into()),
-        Row::Ext => ("Browser extension".into(), "browser tabs as luneo apps: tabs and address in the frame".into()),
+        Row::Ext => ("Browser tabs as apps".into(), "every Chrome tab an app of its own, tabs and address in the frame".into()),
     }
 }
 
@@ -414,11 +414,11 @@ fn change(app: &mut App, r: Row, d: i64) {
             }
         }
         Row::Ext => {
-            // The folder to load, on the clipboard for the browser's file dialog.
-            let dir = crate::browser::ext_dir().to_string_lossy().into_owned();
-            match crate::clipboard::copy_text(app, &dir) {
-                Ok(()) => note(app, "folder copied: in chrome://extensions turn on Developer mode, Load unpacked, paste it", false),
-                Err(e) => note(app, &e, true),
+            let next = !app.core.config.desktop.browser_apps;
+            let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": "desktop.browser_apps", "value": next }) };
+            match crate::actions::run(app, call, false, false, true) {
+                Ok(_) => note(app, if next { "browser tabs are apps" } else { "Chrome keeps its tab strip" }, false),
+                Err(e) => note(app, &e.message, true),
             }
         }
         Row::Links => {
@@ -485,6 +485,7 @@ pub fn state(app: &App) -> Json {
         "selected": rows().get(app.ui.setup.apps.sel).map(|r| format!("{r:?}")),
         "defaults": cats,
         "terminal": { "config": app.core.config.desktop.terminal, "used": crate::spawn::terminal_name() },
+        "browser_apps": app.core.config.desktop.browser_apps,
         "warm_browser": app.core.config.desktop.warm_browser,
         "fast_links": app.core.config.desktop.fast_links,
     })
@@ -546,11 +547,17 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 ((if on { "on" } else { "off" }).into(), detail.into(), on)
             }
             Row::Ext => {
-                if crate::browser::connected(app) {
-                    ("connected".into(), "luneo sees the browser's tabs".into(), true)
+                let on = app.core.config.desktop.browser_apps;
+                let detail = if !on {
+                    "Chrome keeps its windows with a tab strip"
+                } else if crate::browser::connected(app) {
+                    "the browser is connected"
+                } else if luneo_proto::doctor::browser_policy() {
+                    "connects when the browser runs"
                 } else {
-                    ("not connected".into(), "Enter copies the folder to load in chrome://extensions (Developer mode, Load unpacked)".into(), false)
-                }
+                    "luneo's extension is not installed: see luneo doctor"
+                };
+                ((if on { "on" } else { "off" }).into(), detail.into(), on)
             }
             Row::Links => {
                 let on = app.core.config.desktop.fast_links;

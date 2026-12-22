@@ -162,6 +162,10 @@ if [ -n "$core" ]; then
   gone "$share/binds.sh"
   for f in "$repo"/assets/sounds/*.oga; do put 644 "$f" "$share/sounds/$(basename "$f")"; done
   for f in "$repo"/assets/emoji/*; do put 644 "$f" "$share/emoji/$(basename "$f")"; done
+  # Browser extension: Chrome's policy points here (sudo scripts/install-browser-policy.sh, once).
+  put 644 "$repo/assets/browser-ext/dist/luneo.crx" "$share/browser/luneo.crx"
+  sed "s|file:///usr/share/luneo/browser/|file://$share/browser/|" "$repo/assets/browser-ext/dist/update.xml" > "$work/update.xml"
+  put 644 "$work/update.xml" "$share/browser/update.xml"
   # App theme templates (rendered by luneod into ~/.local/state/luneo/theme).
   sync_tree "$repo/assets/templates" "$share/templates"
   [ ! -d "$share/backgrounds" ] || { [ -n "$dry" ] && echo "would remove $share/backgrounds"; } || rm -rf "$share/backgrounds"
@@ -230,6 +234,10 @@ if [ -n "$core" ]; then
     claude mcp add -s user luneo -- "$bin/luneo" mcp >/dev/null
   fi
   [ -z "$sys" ] || systemctl --user --no-pager status luneod.service | head -5
+
+  if [ ! -e /etc/opt/chrome/policies/managed/zz-luneo-dev.json ] && [ ! -e /etc/opt/chrome/policies/managed/luneo.json ]; then
+    echo "note: browser tabs as apps need Chrome's policy, once: sudo $repo/scripts/install-browser-policy.sh" >&2
+  fi
 
   # luneo-lock refuses to lock without its PAM service (system file, needs root).
   if ! cmp -s "$repo/pam/luneo" /etc/pam.d/luneo; then
