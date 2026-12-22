@@ -80,12 +80,18 @@ fn clean_serial(s: &str) -> String {
 /// create_network_output from luneod.
 #[allow(clippy::too_many_arguments)]
 pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, refresh: i32, scale: f64, serial: &str) {
+    create_paced(wm, owner, name, width, height, refresh, scale, serial, false);
+}
+
+/// `paced`: the caller calls `tick` itself. None: not created.
+#[allow(clippy::too_many_arguments)]
+pub fn create_paced(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, refresh: i32, scale: f64, serial: &str, paced: bool) -> Option<Output> {
     let taken = wm.screens.iter().any(|s| s.output.name() == name)
         || wm.outputs.known.iter().any(|k| k.name == name)
         || crate::vout::by_name(wm, name).is_some();
     if let Err(e) = check(name, width, height, refresh, wm.netouts.outs.len(), taken) {
         eprintln!("luneo-wm: create_network_output: {e}; ignored");
-        return;
+        return None;
     }
     let output = Output::new(
         name.into(),
@@ -100,20 +106,23 @@ pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32,
     eprintln!("luneo-wm: network display {name} {width}x{height}@{:.2} at scale {scale}", refresh as f64 / 1000.0);
     let period = Duration::from_secs_f64(1000.0 / refresh as f64);
     let o = output.clone();
-    let timer = wm
-        .handle
-        .insert_source(Timer::from_duration(period), move |_, _, wm| {
-            tick(wm, &o);
-            TimeoutAction::ToDuration(period)
+    // A receiver of luneo-beam gives the pace itself (beam.rs).
+    let timer = (!paced)
+        .then(|| {
+            wm.handle.insert_source(Timer::from_duration(period), move |_, _, wm| {
+                tick(wm, &o);
+                TimeoutAction::ToDuration(period)
+            })
         })
-        .ok();
+        .and_then(Result::ok);
     wm.netouts.outs.push(NetOut { output: output.clone(), global, owner, timer });
-    crate::screens::add(wm, output);
+    crate::screens::add(wm, output.clone());
     publish(wm);
+    Some(output)
 }
 
 /// One frame of a network display: frame callbacks, the lock's "seen", waiting captures.
-fn tick(wm: &mut Wm, output: &Output) {
+pub fn tick(wm: &mut Wm, output: &Output) {
     if !wm.screens.iter().any(|s| &s.output == output) {
         return;
     }

@@ -64,6 +64,7 @@ mod vkbd;
 mod vptr;
 mod vout;
 mod netout;
+mod beam;
 mod world;
 mod worldsurf;
 mod zoom;
@@ -235,6 +236,7 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, headless: boo
     for line in &execs {
         state::spawn(&socket, line);
     }
+    beam::config_changed(&mut wm);
     wm.schedule_redraw();
 
     event_loop

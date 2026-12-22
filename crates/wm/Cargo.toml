@@ -21,6 +21,9 @@ wayland-client.workspace = true
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 luneo-wmconf = { path = "../wmconf" }
+# B-198: what luneo-beam speaks. A git dependency once its repository is public.
+luneo-beam-proto = { path = "../../../luneo-beam/crates/proto" }
+lz4_flex = { version = "0.11", default-features = false, features = ["std"] }
 inotify.workspace = true
 # The X focus connection and the client count (W10a, xwm.rs, xwayland.rs): pure Rust, XRes,
 # the version Smithay's X11Wm uses.

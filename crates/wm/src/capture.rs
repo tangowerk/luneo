@@ -155,7 +155,7 @@ pub fn capture_blocked(wm: &Wm) -> bool {
 }
 
 /// What a frame of `src` shows, front to back, in the frame's physical coordinates.
-fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement<R>> {
+pub fn elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, src: &Src, cursor: bool, fs_bg: Id) -> Vec<DrmElement<R>> {
     // A virtual output (A-13) shows test windows only, no screen of the person: also while locked.
     if let Src::Output(name) = src
         && let Some(o) = crate::vout::by_name(wm, name)
