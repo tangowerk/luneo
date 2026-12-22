@@ -10,7 +10,7 @@ repository.workspace = true
 whatsapp-rust = "0.8"
 wacore = "0.8"
 waproto = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "signal", "net"] }
 rusqlite = "0.42"
 # SQLCipher instead of plain SQLite for both stores (encryption at rest; one libsqlite3-sys for rusqlite and
 # whatsapp-rust's diesel store). Links the system libcrypto, which luneo-wa needed already.

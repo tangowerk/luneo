@@ -58,6 +58,41 @@ pub struct Msg {
     /// A voice message's text (transcribed by luneod; empty until then).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub transcript: String,
+    /// A voice message's loudness over its length (WhatsApp sends 64 values, 0..100).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub wave: Vec<u8>,
+    /// A document's size and page count, where the sender's app told them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub bytes: u64,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub pages: u64,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
+/// A message found by its text.
+#[derive(Serialize, Debug, Clone)]
+pub struct Found {
+    pub chat: String,
+    pub id: String,
+    pub ts: i64,
+    pub mine: bool,
+    /// The sender's name in groups.
+    pub sender: String,
+    /// The line around the hit.
+    pub text: String,
+    /// Where the hit is in `text` (bytes).
+    pub at: (usize, usize),
+}
+
+/// A message typed but not sent.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub chat: String,
+    pub text: String,
+    pub ai: bool,
 }
 
 const SCHEMA: &str = "
@@ -74,6 +109,7 @@ CREATE TABLE IF NOT EXISTS names (jid TEXT PRIMARY KEY, name TEXT NOT NULL, prio
 CREATE TABLE IF NOT EXISTS alias (jid TEXT PRIMARY KEY, canon TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS reacts (chat TEXT NOT NULL, id TEXT NOT NULL, who TEXT NOT NULL, emoji TEXT NOT NULL,
   seq INTEGER NOT NULL, PRIMARY KEY (chat, id, who));
+CREATE TABLE IF NOT EXISTS drafts (chat TEXT PRIMARY KEY, text TEXT NOT NULL, ai INT NOT NULL DEFAULT 0);
 ";
 
 /// The user part of a JID as a phone number when it is one ("491701234567@s.whatsapp.net" → "+49 170 1234567").
@@ -106,6 +142,24 @@ fn member_label(jid: &str) -> String {
     let h = jid.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
     const A: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     format!("{MEMBER}{}{}", A[(h % 32) as usize] as char, A[((h >> 5) % 32) as usize] as char)
+}
+
+/// The line of `text` that contains `q` (any case), shortened in front of a late hit, and where the hit is.
+fn excerpt(text: &str, q: &str) -> Option<(String, (usize, usize))> {
+    let q: Vec<char> = q.chars().flat_map(char::to_lowercase).collect();
+    for line in text.lines() {
+        // Lower case can have another length: every lowered char remembers the byte it came from.
+        let low: Vec<(char, usize, usize)> =
+            line.char_indices().flat_map(|(i, c)| c.to_lowercase().map(move |l| (l, i, i + c.len_utf8()))).collect();
+        let Some(k) = low.windows(q.len()).position(|w| w.iter().zip(&q).all(|(a, b)| a.0 == *b)) else { continue };
+        let (lo, hi) = (low[k].1, low[k + q.len() - 1].2);
+        let start = line[..lo].char_indices().rev().nth(24).map_or(0, |(i, _)| line[i..lo].find(' ').map_or(i, |s| i + s + 1));
+        let end = line[hi..].char_indices().nth(120).map_or(line.len(), |(i, _)| hi + i);
+        let lead = if start > 0 { "… " } else { "" };
+        let at = (lo - start + lead.len(), hi - start + lead.len());
+        return Some((format!("{lead}{}", &line[start..end]), at));
+    }
+    None
 }
 
 impl Store {
@@ -456,6 +510,8 @@ impl Store {
         let h: Option<u32> = r.get(9)?;
         let sender: String = r.get(4)?;
         let mine: bool = r.get(3)?;
+        let raw: Option<Vec<u8>> = r.get(18)?;
+        let (wave, bytes, pages) = raw.map(|b| crate::body::facts(&b)).unwrap_or_default();
         Ok(Msg {
             chat: r.get(0)?,
             id: r.get(1)?,
@@ -474,11 +530,15 @@ impl Store {
             deleted: r.get(15)?,
             transcript: r.get(16)?,
             my_reaction: r.get(17)?,
+            wave,
+            bytes,
+            pages,
         })
     }
 
     const MSG_COLS: &str =
-        "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript, my_react";
+        "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript, my_react,
+         CASE WHEN kind IN ('voice', 'document') THEN raw END";
 
     /// The newest `limit` messages older than the cursor, oldest first. The cursor is the oldest shown
     /// message: `before` its ts (0 = from the newest) and `before_id` its id. Without an id only the second
@@ -496,6 +556,75 @@ impl Store {
         // Groups: names of senders resolved in msg_row; the 1:1 sender is the chat itself.
         v.reverse();
         v
+    }
+
+    /// From a few messages before `id` up to the newest, oldest first (at most `limit`, the newest of them then).
+    pub fn around(&self, chat: &str, id: &str, limit: u32) -> Vec<Msg> {
+        const BEFORE: i64 = 30;
+        let n: Option<i64> = self.row(
+            "SELECT count(*) FROM msgs m, (SELECT ts, id FROM msgs WHERE chat = ?1 AND id = ?2) x
+             WHERE m.chat = ?1 AND (m.ts > x.ts OR (m.ts = x.ts AND m.id >= x.id))",
+            params![chat, id],
+            |r| r.get(0),
+        );
+        match n {
+            Some(n) if n > 0 => self.messages(chat, (n + BEFORE).min(limit as i64) as u32, 0, None),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Messages whose text, caption or transcript contains `q` (any case, umlauts too), newest first.
+    pub fn search(&self, q: &str, limit: usize) -> Vec<Found> {
+        let q = q.trim();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let Ok(mut st) = self.db.prepare_cached(
+            "SELECT chat, id, ts, from_me, sender, text, transcript FROM msgs
+             WHERE deleted = 0 AND (text <> '' OR transcript <> '') AND chat NOT LIKE '%@broadcast' AND chat NOT LIKE '%@newsletter'
+             ORDER BY ts DESC",
+        ) else {
+            return Vec::new();
+        };
+        let Ok(mut rows) = st.query([]) else { return Vec::new() };
+        let mut out = Vec::new();
+        while let Ok(Some(r)) = rows.next() {
+            let get = |i: usize| r.get_ref(i).ok().and_then(|v| v.as_str().ok()).unwrap_or("");
+            let Some((text, at)) = [get(5), get(6)].into_iter().find_map(|t| excerpt(t, q)) else { continue };
+            let mine = r.get(3).unwrap_or(false);
+            let sender = get(4);
+            out.push(Found {
+                chat: get(0).to_string(),
+                id: get(1).to_string(),
+                ts: r.get(2).unwrap_or(0),
+                mine,
+                sender: if mine || !get(0).ends_with("@g.us") { String::new() } else { self.name_of(sender) },
+                text,
+                at,
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Keeps what is typed in a chat (empty: nothing).
+    pub fn set_draft(&self, chat: &str, text: &str, ai: bool) {
+        if text.is_empty() {
+            self.exec("DELETE FROM drafts WHERE chat = ?1", [chat]);
+        } else {
+            self.exec("INSERT OR REPLACE INTO drafts (chat, text, ai) VALUES (?1, ?2, ?3)", params![chat, text, ai]);
+        }
+    }
+
+    pub fn draft(&self, chat: &str) -> Option<Draft> {
+        self.row("SELECT chat, text, ai FROM drafts WHERE chat = ?1", [chat], |r| Ok(Draft { chat: r.get(0)?, text: r.get(1)?, ai: r.get(2)? }))
+    }
+
+    pub fn drafts(&self) -> Vec<Draft> {
+        let Ok(mut st) = self.db.prepare_cached("SELECT chat, text, ai FROM drafts") else { return Vec::new() };
+        st.query_map([], |r| Ok(Draft { chat: r.get(0)?, text: r.get(1)?, ai: r.get(2)? })).map(|it| it.flatten().collect()).unwrap_or_default()
     }
 
     pub fn message(&self, chat: &str, id: &str) -> Option<Msg> {
@@ -708,6 +837,47 @@ mod tests {
         assert!(s.messages(c, 3, first.ts, None).is_empty(), "seconds only: the old behaviour");
         let ch = s.chat(c, &[]).unwrap();
         assert_eq!(ch.preview, "newer");
+    }
+
+    #[test]
+    fn search_finds_any_case_and_marks_the_hit() {
+        let s = mem();
+        let c = "4900000000001@s.whatsapp.net";
+        s.put(c, "a", 1, false, c, &text("Der Zug fährt um HALB\nund ÜBERMORGEN auch"), None, 0, false);
+        s.put(c, "b", 2, true, "", &text("nichts"), None, 0, false);
+        s.put(c, "v", 3, false, c, &Body { kind: "voice", secs: 3, ..Default::default() }, None, 0, false);
+        s.set_transcript(c, "v", "bis übermorgen dann");
+        let f = s.search("übermorgen", 10);
+        assert_eq!(f.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["v", "a"]);
+        assert_eq!(&f[1].text[f[1].at.0..f[1].at.1], "ÜBERMORGEN");
+        assert_eq!(s.search("  ", 10).len(), 0);
+        assert_eq!(s.search("e", 1).len(), 1);
+        let long = format!("{} Treffer hier", "wort ".repeat(40));
+        let (t, at) = excerpt(&long, "treffer").unwrap();
+        assert!(t.starts_with("… ") && t.len() < 80 && &t[at.0..at.1] == "Treffer", "{t}");
+    }
+
+    #[test]
+    fn around_reaches_an_old_message() {
+        let s = mem();
+        let c = "4900000000001@s.whatsapp.net";
+        for i in 0..200 {
+            s.put(c, &format!("m{i:03}"), 100 + i, false, c, &text("x"), None, 0, false);
+        }
+        let v = s.around(c, "m050", 2000);
+        assert_eq!((v.len(), v[0].id.as_str(), v.last().unwrap().id.as_str()), (180, "m020", "m199"));
+        assert!(s.around(c, "nope", 2000).is_empty());
+    }
+
+    #[test]
+    fn drafts_are_kept_and_removed() {
+        let s = mem();
+        s.set_draft("a", "halb fertig", false);
+        s.set_draft("b", "Vorschlag", true);
+        assert_eq!(s.draft("a").unwrap().text, "halb fertig");
+        assert_eq!(s.drafts().len(), 2);
+        s.set_draft("a", "", false);
+        assert!(s.draft("a").is_none() && s.draft("b").unwrap().ai);
     }
 
     #[test]

@@ -2,13 +2,17 @@
 //! (whatsapp-rust); luneod starts it once the user linked the account in Setup and drives it over JSON lines:
 //! commands on stdin, events on stdout, diagnostics on stderr (never message text, names or numbers).
 //!
-//! Usage: luneo-wa [--dir DIR]   (default $XDG_STATE_HOME/luneo/whatsapp)
+//! With `--socket PATH` the same lines go over a socket to several clients instead (serve.rs): luneod and the
+//! Chats window; it then runs as its own service (contrib/systemd/luneo-wa.service).
+//!
+//! Usage: luneo-wa [--dir DIR] [--socket PATH]   (DIR: default $XDG_STATE_HOME/luneo/whatsapp)
 //! Environment: LUNEO_WA_SELF_ONLY=1 refuses to send anywhere but the account's own chat (tests).
 
 mod body;
 mod crypt;
 mod demo;
 mod outgoing;
+mod serve;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -29,7 +33,7 @@ use whatsapp_rust::prelude::*;
 use body::Effect;
 use store::Store;
 
-type Out = mpsc::UnboundedSender<String>;
+type Out = mpsc::UnboundedSender<serve::Line>;
 
 struct Shared {
     dir: PathBuf,
@@ -65,7 +69,7 @@ struct Crypt {
 
 impl Shared {
     fn emit(&self, v: Value) {
-        let _ = self.out.send(v.to_string());
+        let _ = self.out.send(serve::Line { to: None, text: v.to_string() });
     }
 
     fn own(&self) -> Vec<String> {
@@ -716,11 +720,12 @@ fn wipe(dir: &Path) {
 }
 
 fn reply(sh: &Shared, req: &Value, cmd: &str, ok: bool, extra: Value) {
+    let (to, req) = serve::origin(req);
     let mut r = json!({ "ev": "reply", "req": req, "cmd": cmd, "ok": ok });
     if let (Some(o), Value::Object(e)) = (r.as_object_mut(), extra) {
         o.extend(e);
     }
-    sh.emit(r);
+    let _ = sh.out.send(serve::Line { to, text: r.to_string() });
 }
 
 /// Where a command runs. Network and file work (`Chat`, `Free`) runs beside the stdin loop, so a
@@ -1103,6 +1108,37 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             }
             reply(true, json!({ "chat": chat, "before": before, "before_id": before_id, "messages": msgs }));
         }
+        // Text search over the stored messages (the Chats window); `after` pages with the last hit's time.
+        "search" => {
+            let hits = sh.store.lock().unwrap().search(v["q"].as_str().unwrap_or(""), v["limit"].as_u64().unwrap_or(40) as usize);
+            reply(true, json!({ "hits": hits }));
+        }
+        // The messages from a bit before `id` up to the newest (a search hit in an old part of the chat).
+        "around" => {
+            let msgs = sh.store.lock().unwrap().around(&chat, v["id"].as_str().unwrap_or(""), v["limit"].as_u64().unwrap_or(2000) as u32);
+            reply(!msgs.is_empty(), json!({ "chat": chat, "messages": msgs }));
+        }
+        // What the user typed but didn't send, per chat; `ai`: a suggestion by the AI (`if_empty`: only
+        // when nothing is typed there). An empty text removes it.
+        "draft" => {
+            let text = v["text"].as_str().unwrap_or("");
+            let ai = v["ai"].as_bool() == Some(true);
+            let st = sh.store.lock().unwrap();
+            let ok = v["if_empty"].as_bool() != Some(true) || st.draft(&chat).is_none_or(|d| d.text.trim().is_empty());
+            if ok {
+                st.set_draft(&chat, text, ai);
+            }
+            drop(st);
+            reply(ok, json!({}));
+            if ok {
+                let from = serve::origin(&req).0;
+                sh.emit(json!({ "ev": "draft", "chat": chat, "text": text, "ai": ai, "from": from }));
+            }
+        }
+        "drafts" => {
+            let d = sh.store.lock().unwrap().drafts();
+            reply(true, json!({ "drafts": d }));
+        }
         // luneod transcribed a voice message: kept with it, the chat view gets the message again.
         "transcript" => {
             let id = v["id"].as_str().unwrap_or("");
@@ -1179,10 +1215,12 @@ fn main() {
     let mut dir = default_dir();
     // 0: real, 1: demo linked, 2: demo that starts unlinked (link shows a fake code).
     let mut demo = 0;
+    let mut socket: Option<PathBuf> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from).unwrap_or(dir),
+            "--socket" => socket = args.next().map(PathBuf::from),
             "--demo" => demo = 1,
             "--demo-unlinked" => demo = 2,
             "--version" => {
@@ -1190,7 +1228,7 @@ fn main() {
                 return;
             }
             _ => {
-                eprintln!("usage: luneo-wa [--dir DIR] [--demo | --demo-unlinked]");
+                eprintln!("usage: luneo-wa [--dir DIR] [--socket PATH] [--demo | --demo-unlinked]");
                 std::process::exit(2);
             }
         }
@@ -1211,7 +1249,7 @@ fn main() {
     let use_keyring = demo == 0 || (demo_store && in_guest);
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("tokio");
     rt.block_on(async move {
-        let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+        let (tx, mut rx) = mpsc::unbounded_channel::<serve::Line>();
         let sh = Arc::new(Shared {
             self_only: std::env::var_os("LUNEO_WA_SELF_ONLY").is_some_and(|v| v != "0"),
             dir: dir.clone(),
@@ -1224,16 +1262,34 @@ fn main() {
             asked_groups: Mutex::default(),
         });
         let _ = SHARED.set(sh.clone());
-        // One writer, so lines never interleave.
-        tokio::spawn(async move {
-            use std::io::Write;
-            while let Some(line) = rx.recv().await {
-                let mut o = std::io::stdout().lock();
-                if writeln!(o, "{line}").and_then(|_| o.flush()).is_err() {
-                    std::process::exit(0);
-                }
+        // The commands of every client (or of stdin), handled one after the other below.
+        let (cmd_tx, mut cmds) = mpsc::unbounded_channel::<Value>();
+        if let Some(path) = &socket {
+            let hub = Arc::new(serve::Hub::default());
+            if let Err(e) = serve::listen(path, hub.clone(), cmd_tx.clone()) {
+                eprintln!("luneo-wa: {e}");
+                std::process::exit(1);
             }
-        });
+            tokio::spawn(async move {
+                while let Some(line) = rx.recv().await {
+                    hub.route(line);
+                }
+            });
+        } else {
+            // One writer, so lines never interleave.
+            tokio::spawn(async move {
+                use std::io::Write;
+                while let Some(line) = rx.recv().await {
+                    let mut o = std::io::stdout().lock();
+                    if writeln!(o, "{}", line.text).and_then(|_| o.flush()).is_err() {
+                        std::process::exit(0);
+                    }
+                }
+            });
+            tokio::spawn(stdin_commands(sh.clone(), cmd_tx.clone()));
+        }
+        // Only the readers keep the queue open: stdin's end closes it.
+        let _keep = socket.is_some().then_some(cmd_tx);
         let mut link = None;
         // A stored session connects at once; without one nothing touches the network until `link`.
         if demo > 0 {
@@ -1269,22 +1325,17 @@ fn main() {
         } else {
             sh.status("unlinked");
         }
-        let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signal");
         let mut runner = Runner::default();
         loop {
             tokio::select! {
-                l = lines.next_line() => match l {
-                    Ok(Some(l)) if l.trim().is_empty() => {}
-                    Ok(Some(l)) => match serde_json::from_str::<Value>(&l) {
-                        Ok(v) => match lane(v["cmd"].as_str().unwrap_or("")) {
-                            Lane::Now => if !command(&sh, &mut link, v).await { break },
-                            l => runner.run(&sh, &link, l, v),
-                        },
-                        Err(_) => sh.emit(json!({ "ev": "reply", "ok": false, "error": "not JSON" })),
+                v = cmds.recv() => match v {
+                    Some(v) => match lane(v["cmd"].as_str().unwrap_or("")) {
+                        Lane::Now => if !command(&sh, &mut link, v).await { break },
+                        l => runner.run(&sh, &link, l, v),
                     },
-                    // luneod went away.
-                    _ => break,
+                    // stdin ended.
+                    None => break,
                 },
                 _ = term.recv() => break,
             }
@@ -1294,14 +1345,35 @@ fn main() {
         if let Some(l) = link.take() {
             let _ = l.handle.shutdown().await;
         }
+        if let Some(p) = &socket {
+            let _ = std::fs::remove_file(p);
+        }
     });
+}
+
+/// Commands as JSON lines on stdin (without `--socket`).
+async fn stdin_commands(sh: Arc<Shared>, tx: mpsc::UnboundedSender<Value>) {
+    let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
+    while let Ok(Some(l)) = lines.next_line().await {
+        if l.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&l) {
+            Ok(v) => {
+                if tx.send(v).is_err() {
+                    return;
+                }
+            }
+            Err(_) => sh.emit(json!({ "ev": "reply", "ok": false, "error": "not JSON" })),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<String>) {
+    fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<serve::Line>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let sh = Shared {
             dir: PathBuf::from("/nonexistent"),
@@ -1356,7 +1428,7 @@ mod tests {
         let ch = &chats[0];
         assert_eq!((ch.name.as_str(), ch.unread, ch.pinned, ch.preview.as_str()), ("Sample", 1, true, "question?"));
         assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0, None).len(), 3);
-        let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|l| l.text).collect();
         assert!(ev.iter().any(|e| e.contains("\"history\"") && e.contains("\"messages\":3")), "{ev:?}");
     }
 

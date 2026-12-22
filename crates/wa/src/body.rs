@@ -119,6 +119,20 @@ pub fn body(m: &wa::Message) -> Body {
     Body { kind: "other", ..Default::default() }
 }
 
+/// Facts of a stored voice message or document: loudness over time, file size, pages.
+pub fn facts(raw: &[u8]) -> (Vec<u8>, u64, u64) {
+    use waproto::protobuf::Message as _;
+    let Ok(m) = wa::Message::decode_from_slice(raw) else { return Default::default() };
+    let m = m.get_base_message();
+    if let Some(a) = m.audio_message.as_option() {
+        return (a.waveform.clone().map(|w| w.to_vec()).unwrap_or_default(), 0, 0);
+    }
+    if let Some(d) = m.document_message.as_option() {
+        return (Vec::new(), d.file_length.unwrap_or(0), d.page_count.unwrap_or(0) as u64);
+    }
+    Default::default()
+}
+
 /// One line for a chat list ("📷 Photo", "🎤 0:24", the text …).
 pub fn preview(kind: &str, text: &str, secs: u32) -> String {
     let t = text.lines().next().unwrap_or("");
