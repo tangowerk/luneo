@@ -151,6 +151,7 @@ pub mod clipedit;
 pub mod browser;
 pub mod card;
 pub mod chats;
+pub mod podcasts;
 pub mod chatctl;
 pub mod events;
 pub mod polkit;

@@ -79,6 +79,8 @@ pub enum Kind {
     Key,
     /// A chat (B-116): Enter opens it in the Chats mode.
     Chat,
+    /// A podcast: Enter opens it; "Continue listening" plays without the window.
+    Podcast,
     /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
     File,
     /// A browser bookmark (B-199 step 4b): Enter opens it (in the browser app whose address is
@@ -103,6 +105,7 @@ impl Kind {
             Kind::System => "system",
             Kind::Key => "keys",
             Kind::Chat => "chat",
+            Kind::Podcast => "podcast",
             Kind::File => "file",
             Kind::Bookmark => "bookmark",
             Kind::History => "history",
@@ -128,6 +131,7 @@ impl Kind {
             Kind::Net => "Network",
             Kind::Undo => "Undo",
             Kind::Chat => "Chats",
+            Kind::Podcast => "Podcasts",
             Kind::File => "Files",
             Kind::Bookmark => "Bookmarks",
             Kind::History => "History",
@@ -770,6 +774,7 @@ fn short_desc(d: &str) -> String {
 fn menu_glyph(key: &str) -> &'static str {
     match key.trim_start_matches("menu:").split(':').next().unwrap_or("") {
         "music" => "\u{f075a}",
+        "app" => "\u{f0994}", // app:podcasts
         "lock" => "\u{f023}",
         "saver" => "\u{f017}",
         "suspend" => "\u{f186}",
@@ -983,6 +988,10 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Entry::new(Kind::System, "menu:music", "Music", "search YouTube and play", call("panel.show", json!({ "mode": "music" })))
             .hay("music musik youtube player song lied"),
     );
+    v.push(
+        Entry::new(Kind::System, "app:podcasts", "Podcasts", "subscribe, listen, new episodes", call("podcasts.open", json!({})))
+            .hay("podcasts podcast folgen episodes hören listen"),
+    );
     // The panel's own views, findable by name (they were only reachable by tile or key).
     for (mode, title, detail, hay) in [
         ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),
@@ -1007,6 +1016,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         );
     }
     v.extend(chat_entries(app));
+    v.extend(podcast_entries());
     v.extend(page_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
@@ -1390,6 +1400,30 @@ fn chat_entries(app: &App) -> Vec<Entry> {
                 .hay(format!("{name} whatsapp chat"))
         })
         .collect()
+}
+
+/// The subscribed podcasts by name, and the episode to go on with.
+fn podcast_entries() -> Vec<Entry> {
+    let ix = crate::podcasts::index();
+    let mut v = Vec::new();
+    if let Some(e) = crate::podcasts::resumable() {
+        let left = (e.secs - e.pos as i64).max(0) / 60;
+        let detail = if left > 0 { format!("{} · {} · {left} min left", e.title, e.podcast) } else { format!("{} · {}", e.title, e.podcast) };
+        let mut x = Entry::new(Kind::Podcast, "podcast:resume", "Continue listening", detail, call("podcasts.play", json!({})))
+            .hay(format!("continue listening weiterhören podcast play {} {}", e.podcast, e.title));
+        x.glyph = Some("\u{f04b}");
+        v.push(x);
+    }
+    v.extend(ix.feeds.into_iter().map(|f| {
+        let detail = match f.new {
+            0 => "Podcast".to_string(),
+            1 => "Podcast · 1 new episode".into(),
+            n => format!("Podcast · {n} new episodes"),
+        };
+        Entry::new(Kind::Podcast, format!("podcast:{}", f.id), f.title.clone(), detail, call("podcasts.open", json!({ "feed": f.id })))
+            .hay(format!("{} podcast", f.title))
+    }));
+    v
 }
 
 pub fn music_changed(app: &mut App) {
@@ -4942,6 +4976,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
             Kind::Chat => Some("\u{f05a3}"),
+            Kind::Podcast => Some(e.glyph.unwrap_or("\u{f0994}")),
             Kind::File => Some(e.glyph.unwrap_or("\u{f0214}")),
             Kind::Bookmark => Some("\u{f00c0}"),
             Kind::History => Some("\u{f02da}"),

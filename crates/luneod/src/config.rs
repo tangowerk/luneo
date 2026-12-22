@@ -53,6 +53,8 @@ pub struct Config {
     pub dictation: DictationCfg,
     /// WhatsApp (B-116): chats in the panel through a linked device.
     pub whatsapp: WhatsappCfg,
+    /// Podcasts (luneo-pod, luneo-podcasts).
+    pub podcasts: PodcastsCfg,
     /// System updates (B-124): checks for pacman updates and the hint in the panel.
     pub updates: UpdatesCfg,
     /// Moonlight host (B-183): devices show the desktop as network displays.
@@ -323,6 +325,21 @@ impl CornersCfg {
 impl Default for DrivesCfg {
     fn default() -> Self {
         DrivesCfg { automount: true }
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PodcastsCfg {
+    /// A notification for every new episode of a subscribed podcast, with Play and Queue.
+    pub notify: bool,
+    /// Minutes between two looks for new episodes (at least 15; 0: only when the window opens).
+    pub check_minutes: u32,
+}
+
+impl Default for PodcastsCfg {
+    fn default() -> Self {
+        PodcastsCfg { notify: true, check_minutes: 60 }
     }
 }
 
@@ -2051,6 +2068,7 @@ mod tests {
         ("focus", "look"),
         ("render", "luneo-wm's renderer name"),
         ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
+        ("podcasts", "notifications and how often to look: no paths, no addresses"),
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),

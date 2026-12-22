@@ -1,0 +1,15 @@
+[package]
+name = "luneo-pod"
+description = "luneo's podcast service: subscriptions, feeds, downloads and playback (mpv) without a window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-proto = { path = "../proto" }
+quick-xml = "0.41"
+rusqlite = "0.42"
+serde_json.workspace = true
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
+libc = "0.2"

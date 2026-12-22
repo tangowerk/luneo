@@ -115,6 +115,8 @@ pub struct TestWindow {
 #[derive(Default)]
 pub struct State {
     pub wm: Option<Wm>,
+    /// luneo's own windows that were started and have not shown up yet ([`open_own`]).
+    starting: Vec<(&'static str, std::time::Instant)>,
     pub workspaces: Vec<Workspace>,
     pub windows: Vec<Window>,
     /// The apps in place order (v28 apps, B-199): window ids, place 1 first.
@@ -195,6 +197,37 @@ fn focused(st: &mut State, window: u32, ws: u32) {
 pub fn focus_window(app: &mut App, id: u32) {
     if let Some(wm) = &app.core.wm.wm {
         wm.focus_window(id);
+    }
+}
+
+/// How long a started window of luneo's own may take to show up before another start is allowed.
+const START_CAP: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Whether `id` was started a moment ago and its window is still to come; notes the start otherwise.
+fn already_starting(st: &mut State, id: &'static str) -> bool {
+    st.starting.retain(|(_, t)| t.elapsed() < START_CAP);
+    if st.starting.iter().any(|(a, _)| *a == id) {
+        return true;
+    }
+    st.starting.push((id, std::time::Instant::now()));
+    false
+}
+
+/// Shows a window of luneo's own (the binary next to luneod, `id` = its name and app id): the open one,
+/// else a new one with `args`. Asked twice while it starts, there is still only one.
+pub fn open_own(app: &mut App, id: &'static str, args: &str) {
+    if let Some(w) = recent_window(&app.core.wm, |a| a == id).map(|w| w.id) {
+        return focus_window(app, w);
+    }
+    if already_starting(&mut app.core.wm, id) {
+        return;
+    }
+    let bin = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(id))).filter(|p| p.exists());
+    let bin = bin.unwrap_or_else(|| id.into()).to_string_lossy().replace('\'', "'\\''");
+    // In a scope of its own: it stays open while luneod restarts.
+    if let Err(e) = crate::ui::exec_app(app, format!("exec '{bin}' {args}").trim_end(), Some(id)) {
+        eprintln!("luneod: {id}: {e}");
+        app.core.wm.starting.retain(|(a, _)| *a != id);
     }
 }
 
@@ -721,6 +754,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::WorkspaceRemoved { id } => st.workspaces.retain(|w| w.id != id),
             ev::Event::Window { id, app_id, title, pid, workspace } => {
+                st.starting.retain(|(a, _)| *a != app_id);
                 let new = !st.windows.iter().any(|w| w.id == id);
                 match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => {
@@ -956,6 +990,16 @@ mod tests {
         assert_eq!(ws_by(&st, "eDP-1 3"), Some(12), "monitor and number as desktop_state shows them");
         assert_eq!(ws_by(&st, "eDP-1:1"), Some(10));
         assert_eq!(ws_by(&st, "DP-2 4"), None, "a number that monitor doesn't have in the list");
+    }
+
+    #[test]
+    fn own_windows_start_once() {
+        let mut st = State::default();
+        assert!(!already_starting(&mut st, "luneo-chats"));
+        assert!(already_starting(&mut st, "luneo-chats"), "asked again while it starts");
+        assert!(!already_starting(&mut st, "luneo-podcasts"), "another program");
+        st.starting[0].1 -= START_CAP;
+        assert!(!already_starting(&mut st, "luneo-chats"), "it never came: try again");
     }
 
     #[test]

@@ -96,6 +96,8 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/stream` | `luneo-stream` | Moonlight host for network displays |
 | `crates/edit` | `luneo-edit` | Screenshot annotation editor |
 | `crates/chats` | `luneo-chats` | The Chats window |
+| `crates/podcasts` | `luneo-podcasts` | The Podcasts window |
+| `crates/pod` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |
 | `crates/kit` | | App kit: window, input, clipboard, drags, images and text fields of luneo's own apps |
 | `crates/wa` | `luneo-wa` | WhatsApp service (opt-in); luneod and Chats are its clients |
 | `crates/wmconf`, `crates/proto` | | Shared config sections and IPC types |

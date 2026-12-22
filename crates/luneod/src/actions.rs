@@ -166,6 +166,27 @@ pub const ACTIONS: &[Def] = &[
         run: music_remove,
     },
     Def {
+        name: "podcasts.play",
+        class: Class::Reversible,
+        summary: "Go on with the last podcast episode where it stopped, or play episode id",
+        schema: schema::<PodcastPlayParams>,
+        run: podcasts_play,
+    },
+    Def {
+        name: "podcasts.open",
+        class: Class::ReadOnly,
+        summary: "Open the Podcasts window (at podcast feed)",
+        schema: schema::<PodcastOpenParams>,
+        run: podcasts_open,
+    },
+    Def {
+        name: "podcasts.check",
+        class: Class::ReadOnly,
+        summary: "Look for new podcast episodes now; new ones come as notifications",
+        schema: schema::<EmptyMusicParams>,
+        run: podcasts_check,
+    },
+    Def {
         name: "whatsapp.status",
         class: Class::ReadOnly,
         summary: "WhatsApp link state and counts only (chats, unread, messages stored): never names or message text. Linking is done by the user in Setup → WhatsApp; the panel's chats mode (panel.show mode=chats) shows the chats",
@@ -951,6 +972,8 @@ pub fn list() -> Vec<ActionInfo> {
 /// panel's `>` line, MCP app:exec) run as the user without confinement; only commands naming
 /// pkexec/sudo/doas/su or a systemctl/loginctl power verb are refused (spawn::guest_line_gate).
 const GUEST_SAFE: &[&str] = &[
+    "podcasts.open",
+    "podcasts.check", // the guest's own subscriptions
     // The guest's compositor: apps, windows, monitors, zoom, keys.
     "desktop.zoom",
     "desktop.key",
@@ -1845,6 +1868,51 @@ struct UniversalParams {
 struct ChatOpenParams {
     /// Chat id as the chat list has it.
     chat: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PodcastPlayParams {
+    /// Episode; none: the last one, where it stopped.
+    id: Option<i64>,
+}
+
+fn podcasts_play(_: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PodcastPlayParams = params(p)?;
+    let last = crate::podcasts::index().resume;
+    if p.id.is_none() && last.is_none() {
+        return Err(failed("no podcast episode to continue".to_string()));
+    }
+    if !dry {
+        crate::podcasts::play(p.id);
+    }
+    let effect = match (p.id, last) {
+        (None, Some(e)) => format!("podcast goes on: {}", e.title),
+        _ => "podcast plays".into(),
+    };
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PodcastOpenParams {
+    /// Podcast as the search lists it.
+    feed: Option<i64>,
+}
+
+fn podcasts_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: PodcastOpenParams = params(p)?;
+    if !dry {
+        crate::podcasts::open(app, p.feed, false);
+    }
+    Ok(Outcome { effect: "Podcasts opened".into(), inverse: None, key: None, state: Json::Null })
+}
+
+fn podcasts_check(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let _: EmptyMusicParams = params(p)?;
+    let runs = dry || crate::podcasts::check(app);
+    let effect = if runs { "looking for new episodes" } else { "nothing to look for (no subscriptions, or it runs already)" };
+    Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn whatsapp_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -3690,6 +3758,7 @@ mod tests {
     /// Every action is classified for a guest: listed in GUEST_SAFE, or here as refused (it
     /// reaches the real system). A new action fails this test until its author decides.
     const GUEST_REFUSED: &[&str] = &[
+        "podcasts.play", // the real speakers (LUNEO_GUEST_ALLOW=podcasts.play with a null sink)
         "music.play",
         "music.search",
         "music.stop",

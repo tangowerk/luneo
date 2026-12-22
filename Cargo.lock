@@ -1951,6 +1951,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-pod"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-proto",
+ "quick-xml",
+ "rusqlite",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "luneo-podcasts"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-proto"
 version = "0.7.1"
 dependencies = [
@@ -4144,6 +4168,7 @@ checksum = "3ac5cecf619ca81f66a96482db09687c9f7465af65f4300a8c30cca05bd5a59d"
 dependencies = [
  "base64 0.23.1",
  "der",
+ "flate2",
  "log",
  "native-tls",
  "percent-encoding",

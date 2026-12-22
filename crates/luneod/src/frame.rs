@@ -743,10 +743,11 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     let own = match w.app_id.as_str() {
         "luneo-edit" => Some("image-x-generic".to_string()),
         crate::chats::APP_ID => Some("\u{f0369}".to_string()),
+        crate::podcasts::APP_ID => Some("\u{f0994}".to_string()),
         _ => None,
     };
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or(own).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
-    let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).or_else(|| (w.app_id == crate::chats::APP_ID).then(|| "Chats".into())).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
+    let program = entry.map(|e| e.0).filter(|n| !n.is_empty()).or_else(|| own_name(&w.app_id).map(String::from)).unwrap_or_else(|| if w.app_id.is_empty() { w.title.clone() } else { w.app_id.clone() });
     // A coding agent's terminal wears the agent's mark (B-189; drawn by luneo, see agent_mark).
     let addr = crate::wmc::addr(w.id);
     let agent = app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr.as_str())).map(|s| s.agent).or_else(|| {
@@ -1831,3 +1832,13 @@ pub fn state(app: &App) -> serde_json::Value {
     }
     serde_json::json!({ "surfaces": surfaces, "apps": apps })
 }
+
+/// luneo's own apps by name (they have no desktop entry).
+fn own_name(app_id: &str) -> Option<&'static str> {
+    match app_id {
+        crate::chats::APP_ID => Some("Chats"),
+        crate::podcasts::APP_ID => Some("Podcasts"),
+        _ => None,
+    }
+}
+

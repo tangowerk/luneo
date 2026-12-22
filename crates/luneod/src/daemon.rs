@@ -81,6 +81,7 @@ pub struct Core {
     /// A voice message being recorded in a chat.
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
+    pub podcasts: crate::podcasts::State,
     /// Moonlight host (B-183).
     pub stream: crate::stream::State,
     /// Control from the phone through the own chat (M17c).
@@ -459,6 +460,7 @@ pub fn run() -> Result<(), String> {
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);
     crate::whatsapp::start(&mut app);
+    crate::podcasts::start(&mut app);
     crate::stream::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();

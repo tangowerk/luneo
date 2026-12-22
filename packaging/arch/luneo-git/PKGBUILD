@@ -32,8 +32,8 @@ optdepends=(
   'tesseract-data-deu: German OCR data'
   'ffmpeg: screen recording on GPUs without Vulkan Video (VA-API or libx264)'
   'xdg-terminal-exec: Super+Return opens your preferred terminal (else kitty, foot, alacritty, konsole … if installed)'
-  'mpv: music mode playback'
-  'mpv-mpris: music in the media row and media keys'
+  'mpv: music and podcast playback'
+  'mpv-mpris: music and podcasts in the media row and media keys'
   'yt-dlp: music mode search'
   'fprintd: fingerprint in the lock screen and polkit dialog'
   'claude-code: the panel AI and agent awareness through Claude Code'
@@ -82,7 +82,7 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-wm luneo-cast luneo-stream; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-wm luneo-cast luneo-stream; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
   # The luneo session (luneo-wm as the compositor, W5).

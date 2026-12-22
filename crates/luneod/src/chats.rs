@@ -148,16 +148,7 @@ pub fn open(app: &mut App, chat: Option<&str>) {
     if crate::palette::is_open(app) {
         crate::card::close(app);
     }
-    let there = crate::wmc::recent_window(&app.core.wm, |a| a == APP_ID).map(|w| w.id);
-    if let Some(id) = there {
-        return crate::wmc::focus_window(app, id);
-    }
-    let bin = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(APP_ID))).filter(|p| p.exists());
-    let bin = bin.unwrap_or_else(|| PathBuf::from(APP_ID)).to_string_lossy().into_owned();
-    // In a scope of its own: it stays open while luneod restarts.
-    if let Err(e) = crate::ui::exec_app(app, &format!("exec '{}'", bin.replace('\'', "'\\''")), Some(APP_ID)) {
-        eprintln!("luneod: luneo-chats: {e}");
-    }
+    crate::wmc::open_own(app, APP_ID, "");
 }
 
 /// Whether the Chats window has the keyboard, and its id.
