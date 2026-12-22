@@ -1,5 +1,5 @@
 //! Renders the start screen to `DIR/WIDTHxHEIGHT-FRAME.ppm` and the music to `DIR/tune.wav`: render DIR
-use luneo_beam_intro::{Info, Panel, Scene, Tune};
+use luneo_beam_intro::{Info, Music, Panel, Scene};
 use std::fmt::Write;
 
 fn main() -> std::io::Result<()> {
@@ -22,11 +22,11 @@ fn main() -> std::io::Result<()> {
     }
     println!("{} us per frame with writing", start.elapsed().as_micros() / count);
 
-    let mut tune = Tune::new();
+    let mut tune = Box::new(Music::new());
     tune.restart();
     let start = std::time::Instant::now();
-    let samples: Vec<u8> = (0..48_000 * 80).flat_map(|_| tune.sample()).flat_map(i16::to_le_bytes).collect();
-    println!("80 s of music in {} ms", start.elapsed().as_millis());
+    let samples: Vec<u8> = (0..48_000 * 180).flat_map(|_| tune.sample()).flat_map(i16::to_le_bytes).collect();
+    println!("180 s of music in {} ms", start.elapsed().as_millis());
     let mut wav = Vec::new();
     wav.extend(b"RIFF");
     wav.extend((36 + samples.len() as u32).to_le_bytes());

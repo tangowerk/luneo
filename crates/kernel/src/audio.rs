@@ -5,7 +5,7 @@
 
 use crate::{PERIPHERALS, clock, display, global::Global, mmu, println, time};
 use core::ptr::{read_volatile, write_volatile};
-use luneo_beam_intro::{Tune, VOICES};
+use luneo_beam_intro::{Music, VOICES};
 use luneo_beam_proto::{self as proto, AudioBuffer, AudioReport, Modulator, Sample, OVERSAMPLING, PWM_RANGE};
 
 const GPIO_FUNCTION_4: usize = PERIPHERALS + 0x20_0010;
@@ -61,7 +61,7 @@ struct Block([u32; 8]);
 // Large, and all zero so that they take no space in the kernel file.
 static SHARED: Global<Shared> = Global::new(Shared { ring: [[[0; 2]; OVERSAMPLING]; RING], block: Block([0; 8]) });
 static BUFFER: Global<AudioBuffer<16384>> = Global::new(AudioBuffer::new());
-static TUNE: Global<Tune> = Global::new(Tune::new());
+static TUNE: Global<Music> = Global::new(Music::new());
 
 /// The music comes slowly (2 s) and goes fast (20 ms), of 1 << 16 per sample.
 const FADE_IN: i32 = 1;
@@ -72,7 +72,7 @@ pub struct Audio {
     buffer: &'static mut AudioBuffer<16384>,
     ring: &'static mut [Pulses; RING],
     modulator: Modulator,
-    tune: &'static mut Tune,
+    tune: &'static mut Music,
     music: bool,
     /// Of the music, up to FULL.
     volume: i32,

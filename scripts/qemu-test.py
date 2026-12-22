@@ -340,8 +340,9 @@ def installs():
     run("install again", "card", "ready", install, SD)
     check_card()
     assert b"kernel=kernel8.img" in card_file("tryboot.txt") and b"kernel=kernelb.img" in card_file("config.txt")
+    # With a card QEMU sometimes sleeps after the reset until something else happens, up to 13 s.
     log = run("trial without network", "short-trial", "started from Trial",
-              lambda _, wait, port: wait("going back") and wait("luneo-beam 0", 2), trial, network=False)
+              lambda _, wait, port: wait("going back") and wait("luneo-beam 0", 2, timeout=20), trial, network=False)
     assert "going back" in log and log.count("luneo-beam 0") >= 2, "no restart after a failed trial"
     assert b"kernel=kernelb.img" in card_file("config.txt"), "failed trial became permanent"
     start_modes()
