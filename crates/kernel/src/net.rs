@@ -2,8 +2,8 @@
 //!
 //! No pairing yet: any host in the network can send a picture.
 
-use crate::{display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::{self, Start}, time, uart};
-use luneo_beam_proto::{MAX_PACKET, PORT, VSYNC_LEN, Vsync};
+use crate::{audio::Audio, display::Display, eth::Ethernet, global::Global, led, load::Loader, ota::Ota, picture::Picture, println, restart::{self, Start}, time, uart};
+use luneo_beam_proto::{MAX_PACKET, PORT, Packet, VSYNC_LEN, Vsync};
 use smoltcp::iface::{Config, Interface, PollIngressSingleResult, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, tcp, udp};
 use smoltcp::time::{Duration, Instant};
@@ -21,7 +21,7 @@ const SENDER_TIMEOUT_US: u64 = 1_000_000;
 /// Once.
 pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: Start) -> ! {
     // SAFETY: the caller calls once.
-    let mut picture = unsafe { Picture::new() };
+    let (mut picture, mut audio) = unsafe { (Picture::new(), Audio::new()) };
     let now = || Instant::from_micros(time::micros() as i64);
 
     let mut config = Config::new(EthernetAddress(mac).into());
@@ -61,6 +61,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
     let mut seconds = 0;
     let mut discarded = eth.discarded();
     let mut dropped = 0;
+    let mut audio_missing = 0;
     let mut longest = 0;
     let mut last_turn = time::micros();
     loop {
@@ -77,18 +78,24 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                     while let Ok((data, from)) = socket.recv() {
                         // The display belongs to one sender until that one is silent.
                         let only = sender.map(|(_, session, _)| session);
-                        if let Some(session) = picture.packet(data, only, &mut display) {
+                        picture.count(data.len());
+                        let packet = Packet::parse(data);
+                        let sound = matches!(packet, Ok(Packet::Audio(_)));
+                        if let Some(session) = picture.packet(packet, only, &mut display, &mut audio) {
                             if only.is_none()
                                 && let (IpAddress::Ipv4(ip), Some(own)) = (from.endpoint.addr, interface.ipv4_addr())
                             {
                                 eth.introduce(ip.octets(), (mac, own.octets()));
                             }
-                            sender = Some((from.endpoint, session, time::micros()));
+                            // Sound may come from another port, but the reports go to the picture's.
+                            let endpoint = sender.filter(|_| sound).map_or(from.endpoint, |(endpoint, ..)| endpoint);
+                            sender = Some((endpoint, session, time::micros()));
                         }
                     }
                 }
             }
         }
+        audio.poll();
         if let Some(vsync) = display.vsync() {
             let page = picture.page(vsync.page);
             let ready = core::mem::replace(&mut shown_ready, page.ready_us) != page.ready_us && page.ready_us > 0;
@@ -109,6 +116,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                     missing_lines: page.missing,
                     mode: display.mode(),
                     ready_us,
+                    audio: audio.report(),
                 };
                 let mut packet = [0; VSYNC_LEN];
                 if report.write(&mut packet).is_ok() {
@@ -164,6 +172,10 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                 eth.log_counters();
             }
             let s = picture.take_stats();
+            if audio.missing() != audio_missing {
+                println!("audio: {} samples came too late or never", audio.missing().wrapping_sub(audio_missing));
+                audio_missing = audio.missing();
+            }
             let (lost, given_up) = (eth.discarded().wrapping_sub(discarded), picture.dropped() - dropped);
             (discarded, dropped) = (eth.discarded(), picture.dropped());
             if s.packets > 0 || lost > 0 {

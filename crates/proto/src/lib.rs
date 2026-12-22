@@ -7,12 +7,14 @@
 #![forbid(unsafe_code)]
 
 mod assemble;
+mod audio;
 mod dither;
 pub mod lz4;
 mod mode;
 mod packet;
 
 pub use assemble::{Assembler, Block};
+pub use audio::*;
 pub use dither::dither;
 pub use mode::{Mode, Timing};
 pub use packet::*;

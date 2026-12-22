@@ -2,7 +2,9 @@
 #![no_std]
 #![no_main]
 
+mod audio;
 mod card;
+mod clock;
 mod display;
 mod eth;
 mod fb;

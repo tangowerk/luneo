@@ -146,10 +146,11 @@ def pictures(qmp_path, wait, port):
             junk = random.Random(i).randbytes(i * 7)
             s.sendto(junk if i % 2 else b"LB\0\1" + junk, ("127.0.0.1", port))
     time.sleep(1.2)  # until then the display belongs to the sender before
-    out = subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{port}", "--lock", "--seconds", "1"],
+    out = subprocess.run([ROOT / "target/release/examples/send", f"127.0.0.1:{port}", "--lock", "--seconds", "1", "--tone"],
                          check=True, stdout=subprocess.PIPE, text=True).stdout
     print(out)
     assert "timeouts 0" in out, "no vsync reports"
+    assert re.search(r"audio: at sample \d{4,}, \d+ missing", out), "no sound"
     time.sleep(1.2)
     screenshot(qmp_path)
 

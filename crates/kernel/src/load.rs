@@ -4,7 +4,7 @@
 //! the UART has the device in hand anyway, so there is no further check.
 
 use crate::restart::FROM_RAM;
-use crate::{eth, mmu, println, restart, time, uart};
+use crate::{audio, eth, mmu, println, restart, time, uart};
 use core::arch::{asm, global_asm};
 use core::ptr::addr_of;
 
@@ -133,6 +133,7 @@ pub fn start(address: usize, len: usize, tree: usize) -> ! {
     uart::flush();
     uart::drain();
     eth::stop();
+    audio::stop();
     let end = (address + len).next_multiple_of(16);
     let code = end.next_multiple_of(64);
     // SAFETY: the copy of the code lies behind the new kernel in free RAM; from the jump on nothing here is used.

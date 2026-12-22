@@ -1,9 +1,10 @@
 //! Received line blocks to pages of the framebuffer, complete frames to the screen.
 
+use crate::audio::Audio;
 use crate::display::Display;
 use crate::fb::PAGES;
 use crate::{global::Global, println, time};
-use luneo_beam_proto::{Assembler, BlockInfo, Encoding, MAX_BLOCK, Mode, Packet, PixelFormat, dither, lz4};
+use luneo_beam_proto::{Assembler, BlockInfo, Encoding, Error, MAX_BLOCK, Mode, Packet, PixelFormat, dither, lz4};
 
 /// Blocks in flight at the same time.
 const SLOTS: usize = 8;
@@ -74,6 +75,11 @@ impl Picture {
         core::mem::take(&mut self.stats)
     }
 
+    pub fn count(&mut self, bytes: usize) {
+        self.stats.packets += 1;
+        self.stats.bytes += bytes as u64;
+    }
+
     /// Blocks given up since the start.
     pub fn dropped(&self) -> u64 {
         self.assembler.dropped
@@ -83,10 +89,11 @@ impl Picture {
         self.pages[page]
     }
 
-    fn set_mode(&mut self, mode: Mode, display: &mut Display) {
+    fn set_mode(&mut self, mode: Mode, display: &mut Display, audio: &mut Audio) {
         if mode == display.mode() {
             return;
         }
+        audio.silence();
         let start = time::micros();
         let done = display.set_mode(mode);
         println!("mode {}{} after {} ms", mode.name(), if done { "" } else { " failed" }, (time::micros() - start) / 1000);
@@ -97,16 +104,18 @@ impl Picture {
     }
 
     /// Returns the sender's session if the packet was used. With `only`, other sessions are ignored.
-    pub fn packet(&mut self, data: &[u8], only: Option<u32>, display: &mut Display) -> Option<u32> {
-        self.stats.packets += 1;
-        self.stats.bytes += data.len() as u64;
-        let fragment = match Packet::parse(data) {
+    pub fn packet(&mut self, packet: Result<Packet, Error>, only: Option<u32>, display: &mut Display, audio: &mut Audio) -> Option<u32> {
+        let fragment = match packet {
             Ok(Packet::Lines(fragment)) => fragment,
             Ok(Packet::SetMode(m)) if only.is_none_or(|s| s == m.session) => {
-                self.set_mode(m.mode, display);
+                self.set_mode(m.mode, display, audio);
                 return Some(m.session);
             }
-            Ok(Packet::SetMode(_)) => {
+            Ok(Packet::Audio(a)) if only.is_none_or(|s| s == a.session) => {
+                audio.push(&a);
+                return Some(a.session);
+            }
+            Ok(Packet::SetMode(_) | Packet::Audio(_)) => {
                 self.stats.foreign += 1;
                 return None;
             }

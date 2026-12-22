@@ -60,13 +60,18 @@ fn lines(p: &[u8]) -> Lines<'_> {
 
 #[test]
 fn vsync_layout_and_round_trip() {
-    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3, mode: Mode::Hdmi720p50, ready_us: 5000 };
+    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3, mode: Mode::Hdmi720p50, ready_us: 5000, audio: Some(AudioReport { position: 77, missing: 2 }) };
     let mut p = [0xff; VSYNC_LEN];
-    assert_eq!(v.write(&mut p), Ok(36));
+    assert_eq!(v.write(&mut p), Ok(44));
     assert_eq!(p[..12], [b'L', b'B', 0, 2, 7, 0, 0, 0, 9, 0, 0, 0]);
     assert_eq!(p[12..20], [8, 7, 6, 5, 4, 3, 2, 1]);
     assert_eq!(Packet::parse(&p), Ok(Packet::Vsync(v)));
-    assert_eq!(p[28..32], [3, 0, 2, 0]);
+    assert_eq!(p[28..32], [3, 0, 2, 1]);
+    assert_eq!(p[36..], [77, 0, 0, 0, 2, 0, 0, 0]);
+    let silent = Vsync { audio: None, ..v };
+    let mut q = [0xff; VSYNC_LEN];
+    silent.write(&mut q).unwrap();
+    assert_eq!(Packet::parse(&q), Ok(Packet::Vsync(silent)));
     assert_eq!(v.write(&mut [0; VSYNC_LEN - 1]), Err(Error::Size));
     p[30] = 99;
     assert_eq!(Packet::parse(&p), Err(Error::Field));
@@ -254,4 +259,126 @@ fn dithering_keeps_the_brightness() {
     let mut odd = [0x00FF_0001; 721];
     dither(&mut odd, 0, false);
     assert!(odd.iter().all(|p| p >> 16 == 0xFF));
+}
+
+#[test]
+fn audio_layout_and_round_trip() {
+    let data = [1, 2, 3, 4, 5, 6, 7, 8];
+    let a = Audio { session: 7, position: 0x0102_0304, lead: 960, data: &data };
+    let mut p = [0xff; 24];
+    assert_eq!(a.write(&mut p), Ok(24));
+    assert_eq!(p[..16], [b'L', b'B', 0, 4, 7, 0, 0, 0, 4, 3, 2, 1, 0xC0, 3, 0, 0]);
+    assert_eq!(Packet::parse(&p), Ok(Packet::Audio(a)));
+    for len in [15, 16, 18, 23] {
+        assert_eq!(Packet::parse(&p[..len]), Err(Error::Size), "{len}");
+    }
+    let mut largest = [0; MAX_PACKET];
+    let len = Audio { data: &[0; MAX_AUDIO * 4], ..a }.write(&mut largest).unwrap();
+    assert!(Packet::parse(&largest[..len]).is_ok() && len > MAX_PACKET - 4);
+}
+
+fn samples(from: u32, count: u32) -> Vec<u8> {
+    (from..from + count).flat_map(|n| [(n % 1000 + 1) as i16; 2]).flat_map(i16::to_le_bytes).collect()
+}
+
+#[test]
+fn audio_comes_out_in_order_after_the_lead() {
+    // Also across the end of the positions.
+    for start in [0u32, 5000, u32::MAX - 700] {
+        let mut b = AudioBuffer::<4096>::new();
+        assert_eq!((b.pop(), b.position()), ([0; 2], None));
+        let part = |n: u32| (0..240).flat_map(|i| [(n * 240 + i) as i16 + 1; 2]).flat_map(i16::to_le_bytes).collect::<Vec<_>>();
+        for n in [0, 2, 1, 1, 3, 4, 6, 5] {
+            b.push(start.wrapping_add(n * 240), 480, &part(n));
+        }
+        for _ in 0..480 {
+            assert_eq!(b.pop(), [0; 2]);
+        }
+        for i in 0..7 * 240 {
+            assert_eq!(b.position(), Some(start.wrapping_add(i)));
+            assert_eq!(b.pop(), [i as i16 + 1; 2]);
+        }
+        assert_eq!(b.missing(), 0);
+    }
+}
+
+#[test]
+fn lost_audio_fades_and_is_counted() {
+    let mut b = AudioBuffer::<4096>::new();
+    b.push(0, 0, &samples(0, 240));
+    b.push(480, 0, &samples(480, 240));
+    let out: Vec<i16> = (0..720).map(|_| b.pop()[0]).collect();
+    assert_eq!((out[239], out[480]), (240, 481));
+    assert!(out[240..480].windows(2).all(|w| w[1] <= w[0]) && out[479] < 32);
+    assert_eq!(b.missing(), 240);
+    // Late samples are gone, the end of the stream is no loss, and another one can start anywhere.
+    b.push(300, 0, &samples(300, 100));
+    for _ in 0..SAMPLE_RATE {
+        b.pop();
+    }
+    assert_eq!((b.position(), b.missing(), b.pop()[0]), (None, 240, 0));
+    b.push(9_000_000, 10, &samples(9_000_000, 240));
+    assert_eq!(b.position(), Some(8_999_990));
+    // The first packet was held up: the next ones show it.
+    b.push(9_010_000, 10, &samples(9_010_000, 240));
+    assert_eq!(b.position(), Some(9_009_990));
+}
+
+/// Strength of a frequency in a signal, amplitude.
+fn strength(signal: &[f64], frequency: f64, rate: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    let n = signal.len() as f64;
+    for (i, s) in signal.iter().enumerate() {
+        // Hann window, as the signal doesn't end where it began.
+        let w = 1.0 - (std::f64::consts::TAU * i as f64 / n).cos();
+        let phase = std::f64::consts::TAU * frequency * i as f64 / rate;
+        re += s * w * phase.cos();
+        im += s * w * phase.sin();
+    }
+    2.0 * re.hypot(im) / n
+}
+
+#[test]
+fn modulated_audio_is_clean() {
+    let rate = (SAMPLE_RATE as usize * OVERSAMPLING) as f64;
+    assert_eq!(PWM_CLOCK, 150_000_000);
+    for (amplitude, tone, wanted_db) in [(32767.0, 1000.0, 70.0), (32767.0, 10_000.0, 68.0), (327.0, 1000.0, 30.0)] {
+        let mut m = Modulator::default();
+        let mut left = vec![];
+        for i in 0..4800 {
+            let s = (amplitude * (std::f64::consts::TAU * tone * i as f64 / SAMPLE_RATE as f64).sin()) as i16;
+            for [l, r] in m.push([s, 0]) {
+                assert!(l <= PWM_RANGE && (308..=317).contains(&r));
+                left.push(l as f64 - PWM_RANGE as f64 / 2.0);
+            }
+        }
+        let left = &left[4320..];
+        let signal = strength(left, tone, rate);
+        assert!((signal / (280.0 * amplitude / 32768.0) - 1.0).abs() < 0.05, "{tone} Hz: {signal}");
+        // All else up to 20 kHz, in steps of the resolution. The window spreads noise over 1.5 steps.
+        let step = rate / left.len() as f64;
+        let noise = (2..(20_000.0 / step) as usize)
+            .map(|n| n as f64 * step)
+            .filter(|f| (f - tone).abs() > 3.0 * step)
+            .map(|f| strength(left, f, rate).powi(2) / 1.5)
+            .sum::<f64>()
+            .sqrt();
+        let db = 20.0 * (signal / noise).log10();
+        println!("{tone} Hz at {amplitude}: {db:.1} dB over noise and distortion");
+        assert!(db > wanted_db, "{db}");
+    }
+}
+
+#[test]
+fn full_scale_square_waves_stay_stable() {
+    let mut m = Modulator::default();
+    for i in 0..48_000 {
+        m.push(if i / 24 % 2 == 0 { [i16::MAX, i16::MIN] } else { [i16::MIN, i16::MAX] });
+    }
+    for _ in 0..100 {
+        m.push([0; 2]);
+    }
+    let quiet: Vec<_> = (0..100).flat_map(|_| m.push([0; 2])).collect();
+    let mean = quiet.iter().map(|q| q[0] as f64).sum::<f64>() / quiet.len() as f64;
+    assert!((mean - 312.5).abs() < 0.05 && quiet.iter().all(|q| (308..=317).contains(&q[0])), "{mean}");
 }

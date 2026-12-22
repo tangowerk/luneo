@@ -1,6 +1,6 @@
 //! Restarts, the watchdog, and how this start came about.
 
-use crate::{PERIPHERALS, mailbox, time};
+use crate::{PERIPHERALS, audio, mailbox, time};
 use core::ptr::{read_volatile, write_volatile};
 
 const PM: usize = PERIPHERALS + 0x10_0000;
@@ -124,6 +124,7 @@ pub fn request_trial() -> Result<(), mailbox::Error> {
 }
 
 pub fn restart() -> ! {
+    audio::stop();
     let _ = mailbox::property(mailbox::NOTIFY_REBOOT, []);
     // SAFETY: a register of the power manager.
     unsafe {

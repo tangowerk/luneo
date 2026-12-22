@@ -5,7 +5,7 @@
 //! clock is the crystal divided by 4: exactly 13.5 MHz, without the jitter of a fractional divider.
 
 use crate::fb::Framebuffer;
-use crate::{PERIPHERALS, display, println, time, uart};
+use crate::{PERIPHERALS, clock, display, println, time, uart};
 use core::ptr::{read_volatile, write_volatile};
 use luneo_beam_proto::Mode;
 
@@ -30,13 +30,6 @@ const RUNNING: u32 = 1;
 
 const DPI: usize = PERIPHERALS + 0x20_8000;
 const DPI_ID: u32 = 0x0064_7069;
-
-const CLOCK: usize = PERIPHERALS + 0x10_1068;
-const DIVIDER: usize = CLOCK + 4;
-const PASSWORD: u32 = 0x5A00_0000;
-const CRYSTAL: u32 = 1;
-const CLOCK_ON: u32 = 1 << 4;
-const CLOCK_BUSY: u32 = 1 << 7;
 
 const GPIO: usize = PERIPHERALS + 0x20_0000;
 const INPUT: u32 = 0;
@@ -72,7 +65,7 @@ pub fn start(fb: &Framebuffer, hdmi_valve: usize, mode: Mode) {
     write(hdmi_valve, read(hdmi_valve) & !1);
     write(HDMI_1, read(HDMI_1) | NO_CHANNEL);
     write(HDMI_0, read(HDMI_0) & !HDMI_0_CHANNEL_0);
-    clock();
+    clock::start(clock::DPI, clock::Source::Crystal, 4);
 
     // One plane without scaling: format and size, position, alpha, source size, status, address, status, pitch, end.
     let lines = fb.height as u32;
@@ -146,15 +139,6 @@ fn halt() {
     write(VERTICAL_CONTROL, read(VERTICAL_CONTROL) & !RUNNING);
     write(PIXEL_VALVE, 0);
     write(DPI, 0);
-}
-
-fn clock() {
-    write(CLOCK, PASSWORD | CRYSTAL);
-    let deadline = time::micros() + 10_000;
-    while read(CLOCK) & CLOCK_BUSY != 0 && time::micros() < deadline {}
-    write(DIVIDER, PASSWORD | 4 << 12);
-    write(CLOCK, PASSWORD | CRYSTAL | CLOCK_ON);
-    time::sleep(100);
 }
 
 fn function(pin: u32, function: u32) {

@@ -10,7 +10,7 @@ pub const PORT: u16 = 24198;
 pub const MAX_PACKET: usize = 1472;
 pub const HEADER: usize = 8;
 pub const LINES_HEADER: usize = HEADER + 20;
-pub const VSYNC_LEN: usize = HEADER + 28;
+pub const VSYNC_LEN: usize = HEADER + 36;
 pub const SET_MODE_LEN: usize = HEADER + 1;
 /// Largest block a receiver takes, both encoded and decoded.
 pub const MAX_BLOCK: usize = 64 * 1024;
@@ -20,7 +20,13 @@ pub const FRAGMENT: usize = MAX_PACKET - LINES_HEADER;
 const TYPE_LINES: u8 = 1;
 const TYPE_VSYNC: u8 = 2;
 const TYPE_SET_MODE: u8 = 3;
+const TYPE_AUDIO: u8 = 4;
 
+pub const AUDIO_HEADER: usize = HEADER + 8;
+/// Samples in the largest audio packet.
+pub const MAX_AUDIO: usize = (MAX_PACKET - AUDIO_HEADER) / 4;
+
+const FLAG_AUDIO: u8 = 1;
 const FLAG_ODD_FIELD: u8 = 1;
 const FLAG_LAST_BLOCK: u8 = 2;
 
@@ -104,6 +110,30 @@ pub struct Vsync {
     pub mode: Mode,
     /// How long before this vsync that frame was ready, 0 if it was on the screen before already. The sender's reserve.
     pub ready_us: u32,
+    /// While a stream plays.
+    pub audio: Option<AudioReport>,
+}
+
+/// What comes out of the receiver at the vsync. The receiver plays in its own clock, the display's: the sender keeps
+/// its lead over `position`, and never has to guess the rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioReport {
+    pub position: u32,
+    /// Samples that came too late or never, since the receiver's start; wraps.
+    pub missing: u32,
+}
+
+/// Sender to receiver: 16 bit little endian stereo samples, left first, at SAMPLE_RATE. The sender may use another port
+/// than for the picture; reports go to that of the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Audio<'a> {
+    pub session: u32,
+    /// Of the first sample in the stream; wraps.
+    pub position: u32,
+    /// How long the receiver waits before it plays the first packet of a stream, in samples: the reserve for a busy
+    /// network, and the delay.
+    pub lead: u16,
+    pub data: &'a [u8],
 }
 
 /// Sender to receiver: switch the display to this mode. Repeat it until the vsync reports name the mode; there are none
@@ -119,6 +149,7 @@ pub enum Packet<'a> {
     Lines(Lines<'a>),
     Vsync(Vsync),
     SetMode(SetMode),
+    Audio(Audio<'a>),
 }
 
 impl<'a> Packet<'a> {
@@ -148,11 +179,20 @@ impl<'a> Packet<'a> {
                     missing_lines: u16_at(p, 28),
                     mode: Mode::from_number(p[30]).ok_or(Error::Field)?,
                     ready_us: u32_at(p, 32),
+                    audio: (p[31] & FLAG_AUDIO != 0)
+                        .then(|| AudioReport { position: u32_at(p, 36), missing: u32_at(p, 40) }),
                 }))
             }
             TYPE_SET_MODE => {
                 let mode = Mode::from_number(*p.get(HEADER).ok_or(Error::Size)?).ok_or(Error::Field)?;
                 Ok(Packet::SetMode(SetMode { session, mode }))
+            }
+            TYPE_AUDIO => {
+                let data = p.get(AUDIO_HEADER..).ok_or(Error::Size)?;
+                if data.is_empty() || !data.len().is_multiple_of(4) || p.len() > MAX_PACKET {
+                    return Err(Error::Size);
+                }
+                Ok(Packet::Audio(Audio { session, position: u32_at(p, 8), lead: u16_at(p, 12), data }))
             }
             t => Err(Error::Type(t)),
         }
@@ -226,9 +266,25 @@ impl Vsync {
         put(out, 20, &self.period_ns.to_le_bytes());
         put(out, 24, &self.shown_frame.to_le_bytes());
         put(out, 28, &self.missing_lines.to_le_bytes());
-        put(out, 30, &[self.mode as u8, 0]);
+        put(out, 30, &[self.mode as u8, if self.audio.is_some() { FLAG_AUDIO } else { 0 }]);
         put(out, 32, &self.ready_us.to_le_bytes());
+        let audio = self.audio.unwrap_or(AudioReport { position: 0, missing: 0 });
+        put(out, 36, &audio.position.to_le_bytes());
+        put(out, 40, &audio.missing.to_le_bytes());
         Ok(VSYNC_LEN)
+    }
+}
+
+impl Audio<'_> {
+    pub fn write(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let len = AUDIO_HEADER + self.data.len();
+        let out = out.get_mut(..len).ok_or(Error::Size)?;
+        header(out, TYPE_AUDIO, self.session);
+        put(out, 8, &self.position.to_le_bytes());
+        put(out, 12, &self.lead.to_le_bytes());
+        put(out, 14, &[0, 0]);
+        put(out, AUDIO_HEADER, self.data);
+        Ok(len)
     }
 }
 

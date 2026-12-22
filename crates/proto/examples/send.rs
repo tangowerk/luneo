@@ -2,14 +2,18 @@
 //!
 //! cargo run --release --example send -- ADDRESS[:PORT] [--ppm FILE] [--size 720x480] [--fps 60] [--seconds 10]
 //!     [--mode 720p60] [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
+//!     [--tone] [--audio FILE] [--lead 30]
 //!
 //! --mbit spreads the packets of a frame at that rate; 0 sends them at once.
 //! --mode switches the display first and sets the size and the rate: 480p60, 576p50, 720p50, 720p60,
 //! and over SCART 240p60, 288p50, 480i60, 576i50.
+//! --tone plays 1000 Hz on the left and 440 Hz on the right, --audio a file of raw samples, over and over
+//! (ffmpeg -i MUSIC -f s16le -ar 48000 -ac 2 FILE); --lead is its delay in ms.
 //! --lock draws and sends each frame when the receiver reports a vsync, and measures when it gets on the screen.
 
-use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, PixelFormat, SetMode, Vsync, fragments};
+use luneo_beam_proto::{Audio, AudioReport, BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, PixelFormat, SAMPLE_RATE, SetMode, Vsync, fragments};
 use std::net::UdpSocket;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -22,6 +26,7 @@ fn main() -> Result<()> {
     let (mut format, mut raw) = (PixelFormat::Rgb888, false);
     let mut lock = false;
     let mut mode = None;
+    let (mut music, mut lead): (Option<Vec<u8>>, f64) = (None, 30.0);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
@@ -44,6 +49,9 @@ fn main() -> Result<()> {
             "--mbit" => mbit = value()?.parse()?,
             "--rgb565" => format = PixelFormat::Rgb565,
             "--raw" => raw = true,
+            "--tone" => music = Some(tone()),
+            "--audio" => music = Some(std::fs::read(value()?)?),
+            "--lead" => lead = value()?.parse()?,
             "--lock" => lock = true,
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg),
             _ => return Err(format!("unknown argument {arg}").into()),
@@ -73,6 +81,13 @@ fn main() -> Result<()> {
     let count = ((seconds * fps) as u32).max(1);
     let (mut bytes, mut late, mut packets) = (0u64, 0, 0u64);
     let mut clock = Clock::default();
+    if let Some(music) = music {
+        // Of its own socket: the system then lets the sound in between the packets of a frame.
+        let sound = UdpSocket::bind("0.0.0.0:0")?;
+        sound.connect(socket.peer_addr()?)?;
+        let played = clock.played.clone();
+        std::thread::spawn(move || play(&sound, session, &music, (lead * SAMPLE_RATE as f64 / 1000.0) as u16, &played));
+    }
     let start = Instant::now();
     let mut packet = [0; MAX_PACKET];
     for frame in 0..count {
@@ -164,6 +179,9 @@ fn switch(socket: &UdpSocket, session: u32, mode: Mode) -> Result<()> {
 #[derive(Default)]
 struct Clock {
     last: Option<Vsync>,
+    played: Played,
+    audio: Option<AudioReport>,
+    audio_missing: u32,
     /// Per frame: the vsync that started it.
     started: Vec<Option<u32>>,
     /// How many frames were on the screen after 0, 1, 2 ... vsyncs.
@@ -216,6 +234,13 @@ impl Clock {
                 self.delays[(v.seq.wrapping_sub(*started) as usize).min(7)] += 1;
             }
         }
+        if let Some(audio) = v.audio {
+            if let Some(last) = self.audio {
+                self.audio_missing += audio.missing.wrapping_sub(last.missing);
+            }
+            self.audio = Some(audio);
+            *self.played.lock().unwrap() = Some((audio.position, Instant::now()));
+        }
         self.last = Some(v);
     }
 
@@ -224,6 +249,9 @@ impl Clock {
             times.sort_unstable();
             let at = |part: usize| times[(times.len() - 1) * part / 100];
             println!("{name}: median {} us, 99 % {} us, most {} us", at(50), at(99), at(100));
+        }
+        if let Some(audio) = self.audio {
+            println!("audio: at sample {}, {} missing", audio.position, self.audio_missing);
         }
         self.ready.sort_unstable();
         let at = |part: usize| self.ready.get(self.ready.len() * part / 100).copied().unwrap_or(0);
@@ -243,6 +271,43 @@ fn receive(socket: &UdpSocket, session: u32) -> Option<Vsync> {
         Ok(Packet::Vsync(v)) if v.session == session => Some(v),
         _ => None,
     }
+}
+
+/// Sample that came out of the receiver, and when.
+type Played = Arc<Mutex<Option<(u32, Instant)>>>;
+
+/// Sends the samples 5 ms at a time, always `lead` before the receiver needs them.
+fn play(socket: &UdpSocket, session: u32, music: &[u8], lead: u16, played: &Played) {
+    const PART: usize = 240;
+    let samples = music.len() / 4;
+    let start = Instant::now();
+    let (mut sent, mut packet) = (0u32, [0; MAX_PACKET]);
+    if samples == 0 {
+        return;
+    }
+    loop {
+        // By the receiver's clock once it reports, until then by ours.
+        let (position, since, ahead) = match *played.lock().unwrap() {
+            Some((position, at)) => (position, at, lead as u32),
+            None => (0, start, 0),
+        };
+        let since = (since.elapsed().as_secs_f64() * SAMPLE_RATE as f64) as u32;
+        let wanted = position.wrapping_add(since).wrapping_add(ahead);
+        while (wanted.wrapping_sub(sent) as i32) >= PART as i32 {
+            let data: Vec<u8> = (0..PART).flat_map(|i| &music[(sent as usize + i) % samples * 4..][..4]).copied().collect();
+            let len = Audio { session, position: sent, lead, data: &data }.write(&mut packet).expect("it fits");
+            // A receiver that is gone is the picture's problem.
+            let _ = socket.send(&packet[..len]);
+            sent = sent.wrapping_add(PART as u32);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// One second, which fits a whole number of both waves.
+fn tone() -> Vec<u8> {
+    let wave = |hz: f64, i: u32| ((i as f64 * hz / SAMPLE_RATE as f64 * std::f64::consts::TAU).sin() * 8000.0) as i16;
+    (0..SAMPLE_RATE).flat_map(|i| [wave(1000.0, i), wave(440.0, i)]).flat_map(i16::to_le_bytes).collect()
 }
 
 /// A gradient with a bright bar that moves 4 pixels per frame.
