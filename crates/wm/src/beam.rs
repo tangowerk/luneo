@@ -23,7 +23,6 @@ use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
 use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::channel::{Event, Sender, channel};
-use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Rectangle, Size, Transform};
 
@@ -148,7 +147,7 @@ pub fn config_changed(wm: &mut Wm) {
             b.link.stop.store(true, Ordering::Relaxed);
             wm.handle.remove(b.source);
             if let Some(s) = b.screen {
-                crate::netout::remove(wm, &ObjectId::null(), &s.output.name());
+                crate::netout::remove_own(wm, &s.output);
             }
         }
     }
@@ -208,7 +207,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
             down(wm, i);
             let refresh = (1_000_000_000_000 / mode.period_ns()) as i32;
             let output = format!("{}{name}", crate::netout::PREFIX);
-            let made = crate::netout::create_paced(wm, ObjectId::null(), &output, w, h, refresh, 1.0, &format!("beam-{name}"), true);
+            let made = crate::netout::create_paced(wm, None, &output, w, h, refresh, 1.0, &format!("beam-{name}"), true);
             wm.beams.list[i].screen = made.map(|output| Screen {
                 output,
                 size: (w, h).into(),
@@ -238,7 +237,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
 
 fn down(wm: &mut Wm, i: usize) {
     if let Some(s) = wm.beams.list[i].screen.take() {
-        crate::netout::remove(wm, &ObjectId::null(), &s.output.name());
+        crate::netout::remove_own(wm, &s.output);
     }
 }
 

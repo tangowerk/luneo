@@ -39,7 +39,8 @@ const GLOBAL_GRACE: Duration = Duration::from_secs(5);
 pub struct NetOut {
     pub output: Output,
     global: Option<GlobalId>,
-    owner: ObjectId,
+    /// None: luneo-wm itself (beam.rs). Not a null id: two of those are never equal.
+    owner: Option<ObjectId>,
     timer: Option<RegistrationToken>,
 }
 
@@ -80,12 +81,12 @@ fn clean_serial(s: &str) -> String {
 /// create_network_output from luneod.
 #[allow(clippy::too_many_arguments)]
 pub fn create(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, refresh: i32, scale: f64, serial: &str) {
-    create_paced(wm, owner, name, width, height, refresh, scale, serial, false);
+    create_paced(wm, Some(owner), name, width, height, refresh, scale, serial, false);
 }
 
 /// `paced`: the caller calls `tick` itself. None: not created.
 #[allow(clippy::too_many_arguments)]
-pub fn create_paced(wm: &mut Wm, owner: ObjectId, name: &str, width: i32, height: i32, refresh: i32, scale: f64, serial: &str, paced: bool) -> Option<Output> {
+pub fn create_paced(wm: &mut Wm, owner: Option<ObjectId>, name: &str, width: i32, height: i32, refresh: i32, scale: f64, serial: &str, paced: bool) -> Option<Output> {
     let taken = wm.screens.iter().any(|s| s.output.name() == name)
         || wm.outputs.known.iter().any(|k| k.name == name)
         || crate::vout::by_name(wm, name).is_some();
@@ -138,20 +139,27 @@ pub fn tick(wm: &mut Wm, output: &Output) {
 /// remove_network_output: only its creator may.
 pub fn remove(wm: &mut Wm, owner: &ObjectId, name: &str) {
     match wm.netouts.outs.iter().position(|n| n.output.name() == name) {
-        Some(i) if wm.netouts.outs[i].owner == *owner => drop_at(wm, i),
+        Some(i) if wm.netouts.outs[i].owner.as_ref() == Some(owner) => drop_at(wm, i),
         Some(_) => eprintln!("luneo-wm: remove_network_output {name}: another client's; ignored"),
         None => eprintln!("luneo-wm: remove_network_output: no network display {name:?}"),
     }
 }
 
+/// A network display of luneo-wm's own goes.
+pub fn remove_own(wm: &mut Wm, output: &Output) {
+    if let Some(i) = wm.netouts.outs.iter().position(|n| n.output == *output && n.owner.is_none()) {
+        drop_at(wm, i);
+    }
+}
+
 /// The network display `name` if `owner` created it.
 pub fn owned(wm: &Wm, owner: &ObjectId, name: &str) -> Option<Output> {
-    wm.netouts.outs.iter().find(|n| n.output.name() == name && n.owner == *owner).map(|n| n.output.clone())
+    wm.netouts.outs.iter().find(|n| n.output.name() == name && n.owner.as_ref() == Some(owner)).map(|n| n.output.clone())
 }
 
 /// The client that created network displays went away: they all go.
 pub fn client_gone(wm: &mut Wm, owner: &ObjectId) {
-    while let Some(i) = wm.netouts.outs.iter().position(|n| n.owner == *owner) {
+    while let Some(i) = wm.netouts.outs.iter().position(|n| n.owner.as_ref() == Some(owner)) {
         drop_at(wm, i);
     }
 }
