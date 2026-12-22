@@ -1920,6 +1920,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-games"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-beam-proto",
+ "luneo-wmconf",
+ "serde_json",
+ "toml_edit",
+]
+
+[[package]]
 name = "luneo-kit"
 version = "0.7.1"
 dependencies = [

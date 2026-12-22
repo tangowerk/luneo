@@ -1,0 +1,159 @@
+//! luneo-games: starts games of old systems on the TV set, each in the mode of its console. (The window follows.)
+//!
+//! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]`
+//! `luneo-games show FILE …`   says what `run` would do
+//! `luneo-games systems`       lists the systems
+
+mod catalogue;
+mod game;
+mod retroarch;
+mod screen;
+
+use std::os::fd::AsRawFd;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use catalogue::Norm;
+use game::Game;
+
+const USAGE: &str = "usage: luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME]\n       luneo-games systems";
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+#[derive(Default)]
+struct Args {
+    file: Option<PathBuf>,
+    resume: bool,
+    system: Option<String>,
+    norm: Option<Norm>,
+    screen: Option<String>,
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// A program of ours: next to this one (the start menu's PATH lacks ~/.local/bin), else from PATH.
+pub fn program(name: &str) -> PathBuf {
+    std::env::current_exe().ok().map(|p| p.with_file_name(name)).filter(|p| p.is_file()).unwrap_or_else(|| name.into())
+}
+
+fn state_dir() -> PathBuf {
+    let base = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    base.unwrap_or_else(|| home().join(".local/state")).join("luneo/games")
+}
+
+fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut a = Args::default();
+    while let Some(arg) = it.next() {
+        let mut value = || it.next().ok_or_else(|| format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--resume" => a.resume = true,
+            "--system" => a.system = Some(value()?),
+            "--screen" => a.screen = Some(value()?),
+            "--norm" => {
+                a.norm = Some(match value()?.as_str() {
+                    "pal" => Norm::Pal,
+                    "ntsc" => Norm::Ntsc,
+                    other => return Err(format!("--norm {other}: pal or ntsc")),
+                })
+            }
+            _ if arg.starts_with("--") || a.file.is_some() => return Err(USAGE.into()),
+            _ => a.file = Some(arg.into()),
+        }
+    }
+    Ok(a)
+}
+
+fn start(a: &Args, dry: bool) -> Result<(), String> {
+    let file = a.file.as_deref().ok_or(USAGE)?;
+    let game = Game::open(file, a.system.as_deref(), a.norm)?;
+    let way = game.system.way(game.norm).ok_or("no such norm")?;
+    let core = retroarch::core(game.system.core);
+    if dry {
+        println!("{}: {} {:?}, {}, picture {:?}", game.name, game.system.name, game.norm, way.mode, way.picture);
+        println!("core: {}", core.as_deref().map_or("missing".into(), |p| p.display().to_string()));
+        return Ok(());
+    }
+    let core = core.ok_or_else(|| format!("The core {} for {} is missing.", game.system.core, game.system.name))?;
+    let state = state_dir();
+    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let lock = std::fs::File::create(state.join("lock")).map_err(|e| e.to_string())?;
+    // SAFETY: plain syscall on an open file.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("A game is already running. Quit it first.".into());
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler only sets a flag.
+        unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
+    }
+    let config = retroarch::prepare(&state, &game, way, a.resume)?;
+    let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
+    play(&core, &config, &game.path, &screen.name)
+}
+
+/// Runs RetroArch until it ends or we are asked to stop.
+fn play(core: &Path, config: &Path, game: &Path, screen: &str) -> Result<(), String> {
+    let mut cmd = Command::new("retroarch");
+    cmd.arg("-c").arg(config).arg("-L").arg(core).arg(game);
+    // The sound output of the TV set (luneo-wm).
+    let sound = config.with_file_name("sound.cfg");
+    std::fs::write(&sound, format!("audio_device = \"luneo-beam-{screen}\"\n")).map_err(|e| e.to_string())?;
+    cmd.arg("--appendconfig").arg(&sound);
+    // SAFETY: prctl is async-signal-safe. RetroArch must not outlive us, nobody would put the mode back.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        })
+    };
+    let mut child = cmd.spawn().map_err(|e| format!("retroarch: {e}"))?;
+    let mut asked: Option<Instant> = None;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() || asked.is_some() { Ok(()) } else { Err(format!("RetroArch ended with {status}.")) };
+        }
+        match asked {
+            None if STOP.load(Ordering::Relaxed) => {
+                // SAFETY: our own child, not waited for yet.
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+                asked = Some(Instant::now());
+            }
+            Some(t) if t.elapsed() > Duration::from_secs(5) => {
+                let _ = child.kill();
+            }
+            _ => {}
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn main() -> ExitCode {
+    let mut it = std::env::args().skip(1);
+    let command = it.next().unwrap_or_default();
+    let done = match command.as_str() {
+        "systems" => {
+            for s in catalogue::SYSTEMS {
+                let core = if retroarch::core(s.core).is_some() { "" } else { " (missing)" };
+                println!("{:13} {:15} {}{core}: {}", s.id, s.name, s.core, s.types.join(" "));
+            }
+            Ok(())
+        }
+        "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
+        _ => Err(USAGE.into()),
+    };
+    let Err(e) = done else { return ExitCode::SUCCESS };
+    eprintln!("luneo-games: {e}");
+    // Started from the menu nobody sees stderr.
+    if command == "run" {
+        let _ = Command::new("notify-send").args(["-a", "luneo", "Games", &e]).status();
+    }
+    ExitCode::FAILURE
+}

@@ -18,6 +18,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `ffmpeg` + `ffprobe` (same package) | converting a finished recording to GIF / Small MP4 from the "Recording saved" toast (B-064); without them the toast action says to install `ffmpeg` | `luneo doctor` (ffmpeg), `command -v ffmpeg ffprobe` | present | `optdepends` |
 | `poppler` (`pdftoppm`, `pdfinfo`) | PDFs in the chats media viewer (B-116): the first 40 pages rendered as PNG into `$XDG_RUNTIME_DIR/luneo-docview-<pid>` while the viewer shows them | `luneo doctor` (pdftoppm) | present | `optdepends` |
 | `mpv` | music mode: playback (B-100); podcasts (luneo-pod) | `mpv --version` | present | `optdepends` |
+| `retroarch`, `libretro-core-info`, `libretro-nestopia`, `libretro-snes9x`, `libretro-genesis-plus-gx` | luneo-games: NES, Super Nintendo, Mega Drive and Master System on the TV set (B-198). C64: the core `vice_x64sc` from libretro's buildbot in `~/.config/retroarch/cores` (no Arch package) | `luneo-games systems` | installed with pacman 2026-12-22 | `optdepends` |
 | `mpv-mpris` | music and podcasts in the media row, media keys (B-100) | `/etc/mpv/scripts/mpris.so` | installed with pacman 2026-12-05 | `optdepends` |
 | `ffmpeg` (same package) | podcast covers: shrunk to 640 px (luneo-pod); without it podcasts show a coloured tile | `command -v ffmpeg` | present | `optdepends` |
 | BlueZ | Bluetooth mode | `org.bluez` on the system bus | present | `optdepends` |

@@ -82,7 +82,7 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-wm luneo-cast luneo-stream; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-games luneo-wm luneo-cast luneo-stream; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
   # The luneo session (luneo-wm as the compositor, W5).
