@@ -23,6 +23,8 @@ use crate::app::App;
 use crate::osd::{OsdKind, OsdState};
 
 const PREFIX: &str = "org.mpris.MediaPlayer2.";
+/// playerctld shows the active player a second time under its own name: not a player of its own.
+const MIRROR: &str = "org.mpris.MediaPlayer2.playerctld";
 const PATH: &str = "/org/mpris/MediaPlayer2";
 const PLAYER: &str = "org.mpris.MediaPlayer2.Player";
 const PROPS: &str = "org.freedesktop.DBus.Properties";
@@ -209,6 +211,9 @@ pub fn start(app: &mut App) {
 
 /// Reads a player's owner and state (blocking, short timeout).
 fn add_player(m: &mut Media, name: &str) {
+    if name == MIRROR {
+        return;
+    }
     let owner: Option<String> = m
         .conn
         .with_proxy("org.freedesktop.DBus", "/org/freedesktop/DBus", CALL_TIMEOUT)
@@ -320,6 +325,7 @@ fn handle(app: &mut App, msg: Message) {
     let before = view_of(m);
     let mut changed_player: Option<String> = None;
     let mut progress = false;
+    let mut started: Option<String> = None;
     match member.as_str() {
         "NameOwnerChanged" if sender == "org.freedesktop.DBus" => {
             let Ok((name, _old, new)) = msg.read3::<String, String, String>() else { return };
@@ -330,6 +336,9 @@ fn handle(app: &mut App, msg: Message) {
                 m.players.retain(|p| p.name != name);
             } else {
                 add_player(m, &name);
+                if m.players.last().is_some_and(|p| p.name == name && p.playing()) {
+                    started = Some(name);
+                }
             }
         }
         "PropertiesChanged" => {
@@ -344,6 +353,7 @@ fn handle(app: &mut App, msg: Message) {
             if p.playing() && !was {
                 *stamps += 1;
                 p.stamp = *stamps;
+                started = Some(p.name.clone());
             }
             let name = p.name.clone();
             if props.contains_key("PlaybackStatus") || props.contains_key("Metadata") {
@@ -360,6 +370,9 @@ fn handle(app: &mut App, msg: Message) {
             return;
         }
         _ => return,
+    }
+    if let Some(name) = started {
+        one_voice(m, &name);
     }
     let after = view_of(m);
     if after.is_some()
@@ -379,6 +392,29 @@ fn handle(app: &mut App, msg: Message) {
             show_osd(app);
         }
     }
+}
+
+/// Browsers also play short clips and page sounds: they don't stop a podcast.
+fn is_browser(p: &Player) -> bool {
+    let n = p.short().to_lowercase();
+    ["firefox", "chrom", "brave", "vivaldi", "opera", "edge", "librewolf", "zen", "plasma-browser"].iter().any(|b| n.contains(b))
+}
+
+/// A podcast and music don't play at once: the player that just started pauses the other side.
+fn one_voice(m: &Media, name: &str) {
+    let Some(p) = m.players.iter().find(|p| p.name == name) else { return };
+    let podcast = crate::podcasts::plays(p.pid).is_some();
+    if !podcast && is_browser(p) {
+        return;
+    }
+    for o in m.players.iter().filter(|o| o.name != name && o.playing()) {
+        if (podcast || crate::podcasts::plays(o.pid).is_some())
+            && let Ok(msg) = Message::new_method_call(&o.name, PATH, PLAYER, "Pause")
+        {
+            let _ = m.conn.send(msg);
+        }
+    }
+    m.conn.channel().flush();
 }
 
 /// Asks a player for its position (the reply arrives through the bus source).
@@ -423,6 +459,9 @@ fn luneo_track<'a>(app: &'a App, p: &Player) -> Option<&'a crate::music::Track> 
 
 /// The player's cover URL, else YouTube's thumbnail of luneo's track (mpv gives none).
 fn art_of(app: &App, p: &Player) -> String {
+    if let Some(e) = crate::podcasts::plays(p.pid) {
+        return if e.cover.is_empty() { String::new() } else { format!("file://{}", e.cover) };
+    }
     if !p.art.is_empty() {
         return p.art.clone();
     }
@@ -534,6 +573,7 @@ pub fn track_key(app: &App) -> Option<String> {
 pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;
     let art = art_of(app, p);
+    let podcast = crate::podcasts::plays(p.pid);
     let cover = match art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
         Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
         None => Some(cover_path(&art))
@@ -558,7 +598,11 @@ pub fn view(app: &App) -> Option<View> {
     {
         artist = t.channel.clone();
     }
-    Some(View { title, artist, player: p.short().to_string(), playing: p.playing(), cover, repeat: p.loop_status.clone() })
+    let mut player = p.short().to_string();
+    if let Some(e) = podcast {
+        (title, artist, player) = (e.title, e.podcast, "Podcasts".into());
+    }
+    Some(View { title, artist, player, playing: p.playing(), cover, repeat: p.loop_status.clone() })
 }
 
 // ---------------------------------------------------------------------------------------------
