@@ -25,6 +25,7 @@ pub struct Win {
     /// The parent's top-left when `float_at` was set (the dialog moves along when it changes).
     pub parent_at: Option<Point<i32, Logical>>,
     /// A dialog nobody moved yet: it stays centred over its parent (its own size may come late).
+    /// A floating app: its size wasn't known when it was placed, its first frame centres it.
     pub centred: bool,
     /// Size luneo-wm gives a floating window (None: the client's own, dialogs).
     pub float_size: Option<(i32, i32)>,
@@ -1374,6 +1375,17 @@ impl Wm {
         self.stage.view(v)?.front(&self.stage.apps)
     }
 
+    /// A floating app's own size is known now: into the middle of its view.
+    pub fn centre_app(&mut self, id: u32) {
+        let Some(w) = self.wins.iter_mut().find(|w| w.id == id) else { return };
+        w.centred = false;
+        let (sw, sh) = w.size;
+        if self.stage.float_at(id).is_some() {
+            let o = self.stage.view_of(id).map_or((0.0, 0.0), |v| v.origin);
+            self.stage.float(id, (o.0 - sw as f64 / 2.0, o.1 - sh as f64 / 2.0));
+        }
+    }
+
     /// A new toplevel's first commit: a dialog (a window with a parent) floats over its parent;
     /// everything else is a new app, shown at once on the active monitor (B-199 Q17; a window
     /// rule's output first makes that monitor the active one), in place of the focused half.
@@ -1410,6 +1422,7 @@ impl Wm {
             let s = fx.size.map(Into::into).unwrap_or(s);
             if s.w > 0 { s } else { (640, 480).into() }
         };
+        let unsized_float = floating && !fixed && fx.size.is_none() && own_size().w == 0;
         let parent_geo = parent.and_then(|a| self.win(a)).and_then(|a| self.space.element_geometry(&a.window));
         let float_at = if dialog {
             // Centred over the window it belongs to.
@@ -1442,7 +1455,7 @@ impl Wm {
             w.float_at = float_at;
             w.parent = parent;
             w.parent_at = parent_geo.map(|g| g.loc);
-            w.centred = dialog;
+            w.centred = dialog || unsized_float;
             if floating {
                 w.float_size = fx.size.or(w.float_size);
             }

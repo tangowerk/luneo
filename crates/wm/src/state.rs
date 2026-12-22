@@ -577,8 +577,12 @@ impl Wm {
             w.size = (size.w, size.h);
             let id = w.id;
             // A dialog centred over its parent: its own size is known now.
-            let recentre = w.centred && w.parent.is_some();
+            let recentre = w.centred;
+            let app = w.parent.is_none();
             self.places_dirty.insert(id);
+            if recentre && app && size.w > 0 && size.h > 0 {
+                self.centre_app(id);
+            }
             if recentre {
                 self.relayout();
             }
