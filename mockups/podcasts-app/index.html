@@ -1,0 +1,97 @@
+<!doctype html><html lang=de><meta charset=utf-8><title>Podcasts: Entwürfe</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#1a1712;color:#ece5d8;font:14px/20px "Adwaita Sans",sans-serif;overflow-x:hidden}
+nav{display:flex;gap:6px;padding:0 14px;align-items:center;height:50px;white-space:nowrap}
+nav button{background:#120f0b;color:#ece5d8;border:1px solid #443a2d;border-radius:99px;padding:5px 12px;font:inherit;cursor:pointer}
+nav .on{background:#f29a1f;color:#000}nav span{color:#a39a8b;margin:0 2px 0 12px}
+#w{width:1920px;height:1080px;position:relative;transform-origin:0 0;background:url(../big-popup/base.png);overflow:hidden}
+#area{position:absolute;left:245px;top:0;right:0;bottom:0;background:#000;display:flex;gap:8px}
+#other{flex:1;background:#0d0c0b;color:#5d564b;font:15px/27px "JetBrainsMono Nerd Font",monospace;padding:30px 36px;white-space:pre;overflow:hidden}
+#app{display:flex;flex-direction:column;background:#050403;overflow:hidden;flex:none;height:100%}
+i{font:16px "JetBrainsMono Nerd Font";font-style:normal;color:#a39a8b;flex:none}
+[data-go]{cursor:pointer}
+small,.dim{color:#a39a8b;font-size:13px}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.body{flex:1;min-height:0;display:flex}
+.side{width:320px;flex:none;border-right:1px solid #2c261e;background:#0b0907;overflow:hidden}
+.main{flex:1;min-width:0;overflow:hidden;padding:0 28px}.main>*{max-width:900px;margin-left:auto;margin-right:auto}
+.wide>*{max-width:1500px}
+.find{margin:12px;height:36px;border-radius:10px;background:#17130e;display:flex;align-items:center;gap:10px;padding:0 12px;color:#8e8678}
+.find.act{outline:1px solid #f29a1f}.find b{font-weight:400;color:#ece5d8;border-right:2px solid #f29a1f;padding-right:2px}
+.lab{padding:14px 20px 6px;font-size:12px;color:#8e8678}.main .lab{padding:24px 10px 8px}
+.r{display:flex;gap:12px;align-items:center;height:56px;margin:0 8px;padding:0 10px;border-radius:10px}.r:hover,.ep:hover{background:#120f0b}.r.s{background:#24190a}
+.r>div:nth-child(2){flex:1;min-width:0}
+.cv{border-radius:18%;flex:none;display:grid;place-items:center;color:#0008;font-weight:700;overflow:hidden}
+.bd{background:#f29a1f;color:#000;border-radius:99px;font-size:12px;line-height:18px;min-width:18px;padding:0 6px;text-align:center}
+.ep{display:flex;gap:16px;align-items:center;padding:12px 10px;border-radius:12px}.ep>div:not(.cv,.pb){flex:1;min-width:0}
+.ep .t{font-size:15px;line-height:22px}.ep.old{opacity:.5}
+.pb{width:36px;height:36px;border-radius:50%;border:1px solid #443a2d;display:grid;place-items:center;flex:none}.pb i{font-size:13px;color:#ece5d8}
+.pb.on{background:#f29a1f;border:0}.pb.on i{color:#000}.pb.big{width:64px;height:64px}.pb.big i{font-size:22px}
+.bar{height:4px;border-radius:4px;background:#2c261e;position:relative}.bar u{position:absolute;inset:0;right:auto;background:#f29a1f;border-radius:4px}
+.bar s{position:absolute;top:-2px;width:2px;height:8px;background:#050403}
+.hero{display:flex;gap:24px;padding:28px 10px 10px;align-items:center}.hero h1{margin:0 0 4px;font-size:24px;line-height:30px;font-weight:600}
+.pill{display:inline-block;border:1px solid #443a2d;border-radius:99px;padding:4px 14px;margin:12px 8px 0 0}
+.foot{height:76px;flex:none;border-top:1px solid #2c261e;background:#0b0907;display:flex;align-items:center;gap:18px;padding:0 20px}
+.foot .mid{flex:1;min-width:0}.foot .ln{display:flex;gap:12px;align-items:center;font-size:12px;color:#8e8678;margin-top:6px}.foot .bar{flex:1}
+.ctl{display:flex;gap:20px;align-items:center}.ctl i{color:#ece5d8;font-size:18px}
+.now{display:flex;gap:44px;padding-top:44px}.now .l{width:340px;flex:none}.now .rgt{flex:1;min-width:0}
+.now h1{font-size:22px;line-height:28px;font-weight:600;margin:18px 0 2px}.now .ctl{justify-content:center;margin-top:22px;gap:28px}
+.chap{display:flex;gap:14px;padding:9px 12px;border-radius:10px}.chap time{color:#8e8678;width:52px}.chap.s{background:#24190a}.chap.s time{color:#f29a1f}
+.note{color:#c9c0b1;line-height:22px;padding:0 12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:22px;padding:4px 10px}.grid .cv{width:100%;aspect-ratio:1;font-size:44px;border-radius:14px}.grid .cell{position:relative;min-width:0}.grid .bd{position:absolute;right:8px;top:8px}
+.nar .now{flex-direction:column;gap:18px;padding-top:20px}.nar .now .l{width:100%;text-align:center}.nar .now .cv{margin:auto;width:220px!important;height:220px!important}.nar .main{padding:0 12px}.nar .side{width:100%;border:0}
+.nar .grid{grid-template-columns:repeat(3,1fr);gap:14px}
+</style>
+<nav id=n></nav><div id=w><div id=area><div id=app></div><div id=other></div></div></div>
+<script>
+const $=i=>document.getElementById(i),q=new URLSearchParams(location.search);
+let v=q.get("v")||"A",b=q.get("b")||"full",s=q.get("s")||"new";
+const W={full:1675,half:833,slim:560};
+const I={find:"\uf002",play:"\uf04b",pause:"\uf04c",back:"\uf060",b15:"\uf0e2",f30:"\uf01e",down:"\uf019",ok:"\uf00c",q:"\uf0cb",next:"\uf051"};
+const ic=k=>`<i>${I[k]}</i>`;
+const P=[["Orbit Weekly","#7fa6d9",2],["Kitchen Science","#e5a06a",1],["Old Maps","#a9c78b",0],["The Long Night","#8d7fc4",3],["Bits & Solder","#e2c25a",1],["Quiet Rivers","#7fc4b8",0],["Second Draft","#d98a96",0],["City Sounds","#b9a58c",0]];
+const cv=(p,n)=>`<div class=cv style="width:${n}px;height:${n}px;background:linear-gradient(145deg,${p[1]},${p[1]}99);font-size:${n*.36}px">${p[0].split(" ").map(x=>x[0]).join("").slice(0,2)}</div>`;
+const E=[[0,"What the new telescope saw first","today · 58 min",.36],[3,"Lights over the harbour, part 2","today · 41 min",0],[1,"Why bread needs time","yesterday · 33 min",0,1],[3,"Lights over the harbour, part 1","yesterday · 44 min",0],[4,"Repairing a radio from 1962","Sun · 1 h 12 min",0],[0,"Three landings in one week","Sat · 52 min",0],[3,"The missing signal","Fri · 39 min",0]];
+const ep=(e,o={})=>`<div class="ep ${o.old?"old":""}" data-go=now>${o.nocv?"":cv(P[e[0]],48)}<div><div class="t cut">${e[1]}</div><small>${o.nocv?"":P[e[0]][0]+" · "}${e[3]?"22 min heard · 36 min left":e[2]}</small>${e[3]?`<div class=bar style="margin-top:7px;max-width:260px"><u style="width:${e[3]*100}%"></u></div>`:""}</div>${e[4]?ic("ok"):ic("down")}<div class="pb ${e[3]?"on":""}">${ic(e[3]?"pause":"play")}</div></div>`;
+const find=a=>`<div class="find ${a?"act":""}" data-go=find>${ic("find")}${a?"<b>space</b>":"Search or paste a feed address"}</div>`;
+const nar=()=>W[b]<700;
+const subs=sel=>P.map((p,i)=>`<div class="r ${sel==i?"s":""}" data-go=pod>${cv(p,38)}<div class=cut>${p[0]}</div>${p[2]?`<span class=bd>${p[2]}</span>`:""}</div>`).join("");
+const newest=()=>`<div class=lab>Continue</div>${ep(E[0])}<div class=lab>New</div>${E.slice(1).map(e=>ep(e)).join("")}`;
+const pod=()=>`<div class=hero>${cv(P[0],nar()?96:148)}<div><h1>Orbit Weekly</h1><span class=dim>Every Tuesday: what happened in space, explained calmly by two engineers.</span><br><span class=pill>Subscribed ✓</span></div></div><div class=lab>Episodes</div>${[E[0],E[5],[0,"How to park a satellite","9 Dec · 49 min"],[0,"Dust, and why it wins","2 Dec · 55 min"],[0,"Listener questions","25 Nov · 1 h 3 min"]].map((e,i)=>ep(e,{nocv:1,old:i>2})).join("")}`;
+const found=()=>`<div class=lab>Your podcasts</div>${ep([0,"Orbit Weekly","subscribed · 214 episodes"],{}).replace(/<i>.*?<\/i>/,"")}<div class=lab>Directory</div>${[["Space, Slowly","#c78bb4","88 episodes · English"],["Raumzeit am Abend","#8bb0c7","131 episodes · German"],["The Space Between Notes","#c7b18b","45 episodes · English"]].map(p=>`<div class=ep data-go=pod>${cv(p,48)}<div><div class=t>${p[0]}</div><small>${p[2]}</small></div><span class=pill style="margin:0">Subscribe</span></div>`).join("")}`;
+const bar=`<div class=bar><u style="width:36%"></u><s style="left:12%"></s><s style="left:30%"></s><s style="left:61%"></s><s style="left:84%"></s></div>`;
+const ctl=big=>`<div class=ctl>${ic("b15")}<div class="pb on ${big?"big":""}">${ic("pause")}</div>${ic("f30")}${big?"":ic("next")}</div>`;
+const CH=[["0:00","Welcome"],["6:58","The first image"],["17:24","How the mirror folds"],["35:20","Questions from listeners"],["48:41","Next week"]];
+const chaps=`<div class=lab style="padding-top:0">Chapters</div>${CH.map((c,i)=>`<div class="chap ${i==2?"s":""}"><time>${c[0]}</time>${c[1]}</div>`).join("")}`;
+const notes=`<div class=lab>About this episode</div><div class=note>After years of waiting the first picture is here. We look at what it shows, how a mirror larger than its rocket was folded, and what the team checks next.</div>`;
+const queue=`<div class=lab>Up next</div>${ep(E[1])}${ep(E[4])}`;
+const now=()=>`<div class=now><div class=l>${cv(P[0],340)}<h1>${E[0][1]}</h1><small>Orbit Weekly · today</small><div style="margin-top:20px">${bar}</div><div style="display:flex;justify-content:space-between;margin-top:8px"><small>22:04</small><small>−36:12</small></div>${ctl(1)}</div><div class=rgt>${chaps}${notes}${nar()?"":queue}</div></div>`;
+const foot=()=>`<div class=foot data-go=now>${cv(P[0],48)}${nar()?"":ctl()}<div class=mid><div class=cut>${E[0][1]} <span class=dim>· How the mirror folds</span></div><div class=ln>22:04 ${bar} −36:12</div></div>${nar()?`<div class="pb on">${ic("pause")}</div>`:ic("q")}</div>`;
+const back=`<div style="padding:16px 8px 0" data-go=new>${ic("back")}</div>`;
+const grid=()=>`<div class=lab>Your podcasts</div><div class=grid>${P.map(p=>`<div class=cell data-go=pod>${cv(p,168)}${p[2]?`<span class=bd>${p[2]}</span>`:""}<div class=cut style="margin-top:8px">${p[0]}</div></div>`).join("")}</div>`;
+function app(){
+ const f=s=="find",page={new:newest,pod,now,find:found}[s];
+ if(v=="A"){
+  const side=`<div class=side>${find(f)}<div class="r ${s=="new"?"s":""}" data-go=new><div style="width:38px;text-align:center">${ic("play")}</div><div>New episodes</div><span class=bd>7</span></div><div class=lab>Podcasts</div>${subs(s=="pod"?0:-1)}</div>`;
+  const m=`<div class=main>${nar()?(s=="new"||f?find(f):back):""}${page()}</div>`;
+  return `<div class=body>${nar()?"":side}${m}</div>${s=="now"?"":foot()}`}
+ if(v=="B"){
+  const side=`<div class=side style="${nar()?"":"width:440px"}">${find(f)}${f?found():s=="pod"?back+pod():newest()}</div>`;
+  if(nar())return s=="now"?`<div class=body><div class=main>${back}${now()}</div></div>`:`<div class=body>${side}</div>${foot()}`;
+  return `<div class=body>${side}<div class=main>${now()}</div></div>`}
+ const m=s=="new"?`${find()}<div class=lab>Continue</div>${ep(E[0])}${grid()}<div class=lab>New</div>${E.slice(1,4).map(e=>ep(e)).join("")}`:f?find(1)+found():back+page();
+ return `<div class=body><div class="main ${s=="new"?"wide":""}">${m}</div></div>${s=="now"?"":foot()}`}
+function d(){
+ $("app").className=nar()?"nar":"";$("app").style.width=W[b]+"px";$("app").innerHTML=app();
+ $("other").style.display=b=="full"?"none":"";$("other").textContent=Array(6).fill("fn main() {\n    let config = Config::load();\n    let mut app = App::new(config);\n\n    for event in app.events() {\n        app.handle(event);\n    }\n}\n").join("\n");
+ $("w").style.transform=`scale(${innerWidth/1920})`;document.body.style.height=50+1080*innerWidth/1920+"px";
+ document.querySelectorAll("[data-go]").forEach(e=>e.onclick=x=>{x.stopPropagation();s=e.dataset.go;d()});
+ const nav=$("n");nav.replaceChildren();
+ const g=(l,a,c,f)=>{const e=document.createElement("span");e.textContent=l;nav.append(e);a.forEach(([k,t])=>{const o=document.createElement("button");o.textContent=t;o.className=k==c?"on":"";o.onclick=()=>{f(k);d()};nav.append(o)})};
+ g("Variante",[["A","A Liste + Leiste"],["B","B Folge im Mittelpunkt"],["C","C Cover-Regal"]],v,k=>v=k);
+ g("Breite",[["full","Voll"],["half","Halb"],["slim","Schmal"]],b,k=>b=k);
+ g("Zustand",[["new","1 Start"],["pod","2 Podcast"],["now","3 Läuft gerade"],["find","4 Suche"]],s,k=>s=k)}
+onresize=d;
+onkeydown=e=>{const k=e.key.toUpperCase();if("ABC".includes(k))v=k;else if("1234".includes(k))s=["new","pod","now","find"][k-1];else if(k=="W")b={full:"half",half:"slim",slim:"full"}[b];else return;d()};
+d()</script></html>
