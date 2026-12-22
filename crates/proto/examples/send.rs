@@ -2,16 +2,18 @@
 //!
 //! cargo run --release --example send -- ADDRESS[:PORT] [--ppm FILE] [--size 720x480] [--fps 60] [--seconds 10]
 //!     [--mode 720p60] [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
-//!     [--tone] [--audio FILE] [--lead 30]
+//!     [--shift X,Y] [--late] [--tone] [--audio FILE] [--lead 30]
 //!
 //! --mbit spreads the packets of a frame at that rate; 0 sends them at once.
 //! --mode switches the display first and sets the size and the rate: 480p60, 576p50, 720p50, 720p60,
-//! and over SCART 240p60, 288p50, 480i60, 576i50.
+//! and over SCART 240p60, 288p50, 480i60, 576i50, with the pixels of consoles 240p60-256, 240p60-320, 240p60-384, 288p50-256, 288p50-320.
+//! --shift moves the picture on the TV, in 1/720 of its width and in lines of a field.
 //! --tone plays 1000 Hz on the left and 440 Hz on the right, --audio a file of raw samples, over and over
 //! (ffmpeg -i MUSIC -f s16le -ar 48000 -ac 2 FILE); --lead is its delay in ms.
 //! --lock draws and sends each frame when the receiver reports a vsync, and measures when it gets on the screen.
+//! --late does so as late as the reserve allows.
 
-use luneo_beam_proto::{Audio, AudioReport, BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, PixelFormat, SAMPLE_RATE, SetMode, Vsync, fragments};
+use luneo_beam_proto::{Audio, AudioReport, BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, Pacer, PixelFormat, RESERVE_US, SAMPLE_RATE, SetMode, Vsync, fragments};
 use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,8 +26,8 @@ fn main() -> Result<()> {
     let (mut fps, mut seconds, mut lines) = (60.0, 10.0, 16);
     let mut mbit = 0.0f64;
     let (mut format, mut raw) = (PixelFormat::Rgb888, false);
-    let mut lock = false;
-    let mut mode = None;
+    let (mut lock, mut late_start) = (false, false);
+    let (mut mode, mut shift) = (None, None);
     let (mut music, mut lead): (Option<Vec<u8>>, f64) = (None, 30.0);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -39,8 +41,8 @@ fn main() -> Result<()> {
             }
             "--mode" => {
                 let name = value()?;
-                let m = Mode::ALL.into_iter().find(|m| m.name() == name).ok_or("unknown mode")?;
-                (width, height, fps) = (m.width(), m.height(), m.timing().hz as f64);
+                let m = Mode::from_name(&name).ok_or("unknown mode")?;
+                (width, height, fps) = (m.width(), m.height(), 1e9 / m.period_ns() as f64);
                 mode = Some(m);
             }
             "--fps" => fps = value()?.parse()?,
@@ -53,9 +55,19 @@ fn main() -> Result<()> {
             "--audio" => music = Some(std::fs::read(value()?)?),
             "--lead" => lead = value()?.parse()?,
             "--lock" => lock = true,
+            "--late" => (lock, late_start) = (true, true),
+            "--shift" => {
+                let by = value()?;
+                let (x, y) = by.split_once(',').ok_or("--shift needs X,Y")?;
+                shift = Some((x.parse()?, y.parse()?));
+            }
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg),
             _ => return Err(format!("unknown argument {arg}").into()),
         }
+    }
+    if let (Some((x, y)), Some(m)) = (shift, &mut mode) {
+        let Mode::Scart(s) = m else { return Err("only SCART pictures can move".into()) };
+        *s = s.shifted(x, y).ok_or("no room to move the picture that far")?;
     }
     let address = address.ok_or("needs the receiver's address")?;
     let address = if address.contains(':') { address } else { format!("{address}:{PORT}") };
@@ -80,7 +92,7 @@ fn main() -> Result<()> {
     let period = Duration::from_secs_f64(1.0 / fps);
     let count = ((seconds * fps) as u32).max(1);
     let (mut bytes, mut late, mut packets) = (0u64, 0, 0u64);
-    let mut clock = Clock::default();
+    let mut clock = Clock { began: Some(Instant::now()), ..Clock::default() };
     if let Some(music) = music {
         // Of its own socket: the system then lets the sound in between the packets of a frame.
         let sound = UdpSocket::bind("0.0.0.0:0")?;
@@ -92,7 +104,9 @@ fn main() -> Result<()> {
     let mut packet = [0; MAX_PACKET];
     for frame in 0..count {
         let due = start + period * frame;
-        if lock {
+        if late_start {
+            clock.wait_late(&socket, session)?;
+        } else if lock {
             clock.wait(&socket, session, frame)?;
         } else {
             match due.checked_duration_since(Instant::now()) {
@@ -154,6 +168,9 @@ fn main() -> Result<()> {
     }
     let took = start.elapsed().as_secs_f64();
     println!("{count} frames, {packets} packets, {:.1} Mbit/s, {late} frames late", bytes as f64 * 8e-6 / took);
+    if late_start {
+        println!("frames begin {} us after the vsync", clock.pacer.0.delay_us());
+    }
     if lock {
         clock.print();
     }
@@ -168,16 +185,18 @@ fn switch(socket: &UdpSocket, session: u32, mode: Mode) -> Result<()> {
     while start.elapsed() < Duration::from_secs(5) {
         socket.send(&packet[..len])?;
         if receive(socket, session).is_some_and(|v| v.mode == mode) {
-            println!("{} after {} ms", mode.name(), start.elapsed().as_millis());
+            println!("{} after {} ms", mode, start.elapsed().as_millis());
             return Ok(());
         }
     }
-    Err(format!("the receiver did not switch to {}", mode.name()).into())
+    Err(format!("the receiver did not switch to {mode}").into())
 }
 
 /// Follows the receiver's vsync reports.
 #[derive(Default)]
 struct Clock {
+    began: Option<Instant>,
+    pacer: Pacing,
     last: Option<Vsync>,
     played: Played,
     audio: Option<AudioReport>,
@@ -190,6 +209,8 @@ struct Clock {
     repeated: u32,
     torn: u32,
     timeouts: u32,
+    /// Interlaced: reports whose field doesn't follow from the one before.
+    wrong_fields: u32,
     ready: Vec<u32>,
     drawing: Vec<u32>,
     /// Encoding and handing over to the system, which waits when the network is busy.
@@ -197,6 +218,35 @@ struct Clock {
 }
 
 impl Clock {
+    /// Returns when the next frame has to begin.
+    fn wait_late(&mut self, socket: &UdpSocket, session: u32) -> Result<()> {
+        let now = |c: &Self| c.began.map_or(0, |b| b.elapsed().as_micros() as u64);
+        socket.set_nonblocking(true)?;
+        let mut start = None;
+        let end = now(self) + 100_000;
+        loop {
+            while let Some(v) = receive(socket, session) {
+                self.pacer.0.report(&v, now(self));
+                self.take(v);
+            }
+            let time = now(self);
+            start = start.or_else(|| self.pacer.0.next(time));
+            match start {
+                Some(s) if s.at_us <= time => break,
+                Some(s) => std::thread::sleep(Duration::from_micros((s.at_us - time).min(200))),
+                None if time > end => {
+                    // Reports only go to who sends.
+                    self.timeouts += self.last.is_some() as u32;
+                    break;
+                }
+                None => std::thread::sleep(Duration::from_micros(200)),
+            }
+        }
+        socket.set_nonblocking(false)?;
+        self.started.push(start.map(|s| s.seq));
+        Ok(())
+    }
+
     /// Returns at the next vsync, or after 100 ms without a report (as before the first frame).
     fn wait(&mut self, socket: &UdpSocket, session: u32, frame: u32) -> Result<()> {
         let mut seq = None;
@@ -223,6 +273,8 @@ impl Clock {
     fn take(&mut self, v: Vsync) {
         if let Some(last) = self.last {
             self.lost_reports += v.seq.wrapping_sub(last.seq).saturating_sub(1);
+            let changed = v.lower_field != last.lower_field;
+            self.wrong_fields += (v.mode.timing().interlaced && changed == v.seq.wrapping_sub(last.seq).is_multiple_of(2)) as u32;
             if v.ready_us == 0 {
                 self.repeated += 1;
             }
@@ -255,6 +307,9 @@ impl Clock {
         }
         self.ready.sort_unstable();
         let at = |part: usize| self.ready.get(self.ready.len() * part / 100).copied().unwrap_or(0);
+        if self.last.is_some_and(|v| v.mode.timing().interlaced) {
+            println!("fields out of order: {}", self.wrong_fields);
+        }
         println!("frames on the screen after 0, 1, 2 ... vsyncs: {:?}", self.delays);
         println!("ready before the vsync: least {} us, 1 % {} us, median {} us", at(0), at(1), at(50));
         println!(
@@ -273,12 +328,20 @@ fn receive(socket: &UdpSocket, session: u32) -> Option<Vsync> {
     }
 }
 
+struct Pacing(Pacer);
+
+impl Default for Pacing {
+    fn default() -> Self {
+        Self(Pacer::new(RESERVE_US))
+    }
+}
+
 /// Sample that came out of the receiver, and when.
 type Played = Arc<Mutex<Option<(u32, Instant)>>>;
 
-/// Sends the samples 5 ms at a time, always `lead` before the receiver needs them.
+/// Sends the samples 2 ms at a time, always `lead` before the receiver needs them.
 fn play(socket: &UdpSocket, session: u32, music: &[u8], lead: u16, played: &Played) {
-    const PART: usize = 240;
+    const PART: usize = 96;
     let samples = music.len() / 4;
     let start = Instant::now();
     let (mut sent, mut packet) = (0u32, [0; MAX_PACKET]);

@@ -54,7 +54,7 @@ extern "C" fn main(tree: usize) -> ! {
 
     if start.origin == restart::Origin::Ram && !display::set_timing(MODE) {
         // The kernel before may have left another mode. Not after power on: the firmware is still busy with the display.
-        println!("no {}", MODE.name());
+        println!("no {MODE}");
     }
     let mut fb = match fb::Framebuffer::new(MODE.width() as u32, MODE.height() as u32) {
         Ok(fb) => fb,
@@ -70,7 +70,7 @@ extern "C" fn main(tree: usize) -> ! {
         Ok(Some(mode)) if mode != MODE => {
             let done = display.set_mode(mode);
             pattern::draw(&mut display.fb, 0);
-            println!("start mode {}{} after {} ms", mode.name(), if done { "" } else { " failed" }, (time::micros() - before) / 1000);
+            println!("start mode {mode}{} after {} ms", if done { "" } else { " failed" }, (time::micros() - before) / 1000);
         }
         Ok(_) => {}
         // Better the wrong output than none.

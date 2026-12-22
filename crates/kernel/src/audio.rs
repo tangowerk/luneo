@@ -38,8 +38,8 @@ const BUS: u32 = 0xC000_0000;
 
 /// In samples, 21 ms.
 const RING: usize = 1024;
-/// How far the ring is filled ahead, 8 ms: longer than the main loop ever takes for pictures.
-const AHEAD: u64 = 384;
+/// How far the ring is filled ahead, 4 ms: longer than the main loop ever takes for pictures.
+const AHEAD: u64 = 192;
 /// The least after the main loop was away for longer.
 const RESTART: u64 = 48;
 /// Half of the modulator's filter.

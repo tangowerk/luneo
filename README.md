@@ -14,6 +14,7 @@ cargo test               # protocol tests on the host
 scripts/build.sh         # target/kernel8.img (needs the aarch64-unknown-none target and llvm-tools)
 scripts/qemu-test.py     # boots the kernel in QEMU (raspi4b), checks log, DHCP and received pictures
 cargo run --release --example send -- ADDRESS   # sends a moving test picture, options in the source
+cargo run --release --example send -- ADDRESS --mode 240p60-256 --late   # the pixels of a console over SCART, low latency
 ```
 
 `scripts/load.py` starts a new kernel over the UART on a running receiver and prints its log, no card swap needed.

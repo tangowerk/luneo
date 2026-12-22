@@ -18,7 +18,7 @@ case ${HDMI:=0} in
     *) echo "HDMI must be 0 or 1" >&2; exit 1 ;;
 esac
 case ${START:=480p60} in
-    480p60|576p50|720p50|720p60|240p60|288p50|480i60|576i50) echo "# start $START" >> $config ;;
+    480p60|576p50|720p50|720p60|240p60|288p50|480i60|576i50|240p60-256|288p50-256|240p60-320|288p50-320|240p60-384) echo "# start $START" >> $config ;;
     *) echo "no mode $START" >&2; exit 1 ;;
 esac
 scripts/build.sh

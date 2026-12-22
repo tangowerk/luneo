@@ -2,12 +2,12 @@
 //! no real interlacing.
 //!
 //! Compositor (HVS) channel 0, which the HDMI port used before, feeds pixel valve 0, and that the DPI block. The pixel
-//! clock is the crystal divided by 4: exactly 13.5 MHz, without the jitter of a fractional divider.
+//! clock is the crystal divided by a whole number: exact, without the jitter of a fractional divider.
 
 use crate::fb::Framebuffer;
 use crate::{PERIPHERALS, clock, display, println, time, uart};
 use core::ptr::{read_volatile, write_volatile};
-use luneo_beam_proto::Mode;
+use luneo_beam_proto::Scart;
 
 const HVS: usize = PERIPHERALS + 0x40_0000;
 /// The top bits choose the channel of HDMI 1.
@@ -20,6 +20,9 @@ const LIST: usize = HVS + 0x20;
 const CHANNEL: usize = HVS + 0x40;
 const BACKGROUND: usize = HVS + 0x44;
 const INTERLACED: u32 = 1 << 30;
+const STATUS: usize = HVS + 0x48;
+/// Not in any documentation; compared with the lines on the pins in both interlaced modes.
+const LOWER_FIELD: u32 = 1 << 27;
 /// Where our display list lies, in words; the firmware uses the start of the memory.
 const LIST_AT: u32 = 0x600;
 const LIST_MEMORY: usize = HVS + 0x4000;
@@ -54,9 +57,8 @@ pub fn present() -> bool {
 }
 
 /// Shows page 0 of `fb`, which must have the mode's size. HDMI goes dark.
-pub fn start(fb: &Framebuffer, hdmi_valve: usize, mode: Mode) {
-    let t = mode.timing();
-    let [h, v] = [t.h, t.v].map(|t| t.map(u32::from));
+pub fn start(fb: &Framebuffer, hdmi_valve: usize, t: &Scart) {
+    let h = t.h.map(u32::from);
     let interlaced = t.interlaced as u32;
 
     halt();
@@ -65,9 +67,9 @@ pub fn start(fb: &Framebuffer, hdmi_valve: usize, mode: Mode) {
     write(hdmi_valve, read(hdmi_valve) & !1);
     write(HDMI_1, read(HDMI_1) | NO_CHANNEL);
     write(HDMI_0, read(HDMI_0) & !HDMI_0_CHANNEL_0);
-    clock::start(clock::DPI, clock::Source::Crystal, 4);
+    clock::start(clock::DPI, clock::Source::Crystal, t.divider as u32);
 
-    // One plane without scaling: format and size, position, alpha, source size, status, address, status, pitch, end.
+    // One plane without scaling, so the pixels of a game stay as they are: format and size, position, alpha, source size, status, address, status, pitch, end.
     let lines = fb.height as u32;
     let list = [
         0x4800_D807, 0, 0x4000_FFF0, lines << 16 | h[0], 0, fb.page_address(0) as u32 | 0xC000_0000, 0, fb.pitch as u32,
@@ -83,22 +85,11 @@ pub fn start(fb: &Framebuffer, hdmi_valve: usize, mode: Mode) {
     // In interlaced modes the compositor takes every other line on its own, and the even ones for the upper field.
     write(BACKGROUND, read(BACKGROUND) & !INTERLACED | (interlaced * INTERLACED));
 
-    let (front, sync, back) = (v[1] - v[0], v[2] - v[1], v[3] - v[2]);
     let control = 1 << 1 | 46 << 15 | 0b111 << 12 | 1 << 2; // empty FIFO, its fill level, start conditions, DPI clock
     let vertical = 1 << 1 | (interlaced * (1 << 4 | (h[3] / 2) << 6)); // continuous; every other field half a line later
-    for (register, value) in [
-        (0x00, 1 << 1),
-        (0x0C, (h[3] - h[2]) << 16 | (h[2] - h[1])),
-        (0x10, (h[1] - h[0]) << 16 | h[0]),
-        (0x14, (back + interlaced) << 16 | sync),
-        (0x18, front << 16 | v[0]),
-        (0x1C, back << 16 | sync),
-        (0x20, front << 16 | v[0]),
-        (0x08, 0),
-        (0x04, vertical),
-        (0x34, 8 << 2),
-        (0x00, control),
-    ] {
+    write(PIXEL_VALVE, 1 << 1);
+    place(t);
+    for (register, value) in [(0x08, 0), (0x04, vertical), (0x34, 8 << 2), (0x00, control)] {
         write(PIXEL_VALVE + register, value);
     }
     // On, 18 bits without gaps, both syncs active low.
@@ -117,6 +108,27 @@ pub fn start(fb: &Framebuffer, hdmi_valve: usize, mode: Mode) {
     for pin in PINS.filter(|p| !uart || !UART_PINS.contains(p)) {
         function(pin, DPI_FUNCTION);
     }
+}
+
+/// Sync and porches. While the output runs: only for the same raster, and best right after a vsync.
+pub fn place(t: &Scart) {
+    let [h, v] = [t.h, t.v].map(|t| t.map(u32::from));
+    let (front, sync, back) = (v[1] - v[0], v[2] - v[1], v[3] - v[2]);
+    for (register, value) in [
+        (0x0C, (h[3] - h[2]) << 16 | (h[2] - h[1])),
+        (0x10, (h[1] - h[0]) << 16 | h[0]),
+        (0x14, (back + t.interlaced as u32) << 16 | sync),
+        (0x18, front << 16 | v[0]),
+        (0x1C, back << 16 | sync),
+        (0x20, front << 16 | v[0]),
+    ] {
+        write(PIXEL_VALVE + register, value);
+    }
+}
+
+/// Between a vsync and the next one: whether the field has the odd lines.
+pub fn lower_field() -> bool {
+    read(STATUS) & LOWER_FIELD != 0
 }
 
 /// Gives the compositor back to HDMI, which needs a new mode from the firmware then. False: nothing to do.

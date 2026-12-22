@@ -51,6 +51,8 @@ pub struct Vsync {
     pub period_ns: u32,
     /// The page the screen shows from now on.
     pub page: usize,
+    /// Interlaced modes: the odd lines are next.
+    pub lower_field: bool,
 }
 
 struct Hardware {
@@ -104,12 +106,25 @@ impl Display {
         // `find` waited for a vsync just now.
         self.time_ns = time::micros() * 1000;
         // Exact: the display's clock and the CPU's timer come from the same crystal.
-        self.period_ns = mode.timing().period_ns();
+        self.period_ns = mode.period_ns();
         (self.shown, self.presented) = (0, 0);
     }
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// If the mode only differs in the place of the picture: moves it and goes on.
+    pub fn move_picture(&mut self, mode: Mode) -> bool {
+        let (Mode::Scart(old), Mode::Scart(new)) = (self.mode, mode) else { return false };
+        if !old.same_raster(&new) {
+            return false;
+        }
+        if self.hardware.is_some() {
+            scart::place(&new);
+        }
+        self.mode = mode;
+        true
     }
 
     /// Switches the mode, which takes about 0.2 s. All pages are new then, and the screen is black. False: the mode is
@@ -122,22 +137,22 @@ impl Display {
             if !mode.is_scart() && !set_timing(mode) {
                 return false;
             }
-            let height = if scart { Mode::Scart576i50.height() } else { mode.height() };
-            self.fb = match Framebuffer::new(mode.width() as u32, height as u32) {
+            let size = if scart { Mode::SCART_576I50 } else { mode };
+            self.fb = match Framebuffer::new(size.width() as u32, size.height() as u32) {
                 Ok(fb) => fb,
-                Err(e) => panic!("no framebuffer for {}: {e:?}", mode.name()),
+                Err(e) => panic!("no framebuffer for {mode}: {e:?}"),
             };
         }
-        assert!(self.fb.set_height(mode.height()));
+        assert!(self.fb.set_size(mode.width(), mode.height()));
         for y in 0..self.fb.height {
             self.fb.line(0, y).fill(0);
         }
         self.fb.show_lines(0, 0, self.fb.height);
-        if let Some((_, hdmi)) = port().filter(|_| scart) {
+        if let (Some((_, hdmi)), Mode::Scart(signal), true) = (port(), mode, scart) {
             if !self.mode.is_scart() {
                 wait_for_firmware(&self.fb);
             }
-            scart::start(&self.fb, hdmi, mode);
+            scart::start(&self.fb, hdmi, &signal);
         }
         self.attach(mode);
         // The count goes on, so that the sender sees no jump back.
@@ -159,6 +174,7 @@ impl Display {
             time_us: self.time_ns / 1000,
             period_ns: self.period_ns as u32,
             page: self.shown,
+            lower_field: self.hardware.is_some() && self.mode.timing().interlaced && scart::lower_field(),
         })
     }
 
@@ -269,7 +285,7 @@ pub fn set_timing(mode: Mode) -> bool {
         v[0] << 16,
         v[1] | v[2] << 16,
         v[3],
-        t.hz as u32,
+        (1_000_000_000 / mode.period_ns()) as u32,
         sync | WIDE | LIMITED_RANGE,
     ];
     // The firmware does it but never says so: only the pixel valve tells.

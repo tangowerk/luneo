@@ -1,6 +1,6 @@
 //! Packet layouts. Every packet starts with magic "LB", version, type and the session id.
 
-use crate::Mode;
+use crate::{Mode, Scart};
 
 pub const MAGIC: [u8; 2] = *b"LB";
 pub const VERSION: u8 = 0;
@@ -10,8 +10,10 @@ pub const PORT: u16 = 24198;
 pub const MAX_PACKET: usize = 1472;
 pub const HEADER: usize = 8;
 pub const LINES_HEADER: usize = HEADER + 20;
-pub const VSYNC_LEN: usize = HEADER + 36;
-pub const SET_MODE_LEN: usize = HEADER + 1;
+pub const VSYNC_LEN: usize = HEADER + 36 + MODE;
+pub const SET_MODE_LEN: usize = HEADER + MODE;
+/// A mode: number (4: SCART), then for SCART the divider, 1 if interlaced, a zero byte, and the timing.
+const MODE: usize = 20;
 /// Largest block a receiver takes, both encoded and decoded.
 pub const MAX_BLOCK: usize = 64 * 1024;
 /// Payload of every fragment of a block except the last, which holds the rest.
@@ -27,6 +29,7 @@ pub const AUDIO_HEADER: usize = HEADER + 8;
 pub const MAX_AUDIO: usize = (MAX_PACKET - AUDIO_HEADER) / 4;
 
 const FLAG_AUDIO: u8 = 1;
+const FLAG_LOWER_FIELD: u8 = 2;
 const FLAG_ODD_FIELD: u8 = 1;
 const FLAG_LAST_BLOCK: u8 = 2;
 
@@ -108,6 +111,8 @@ pub struct Vsync {
     /// Lines of that frame which had not arrived in time.
     pub missing_lines: u16,
     pub mode: Mode,
+    /// Interlaced modes: the field that begins now has the odd lines, counted from 0.
+    pub lower_field: bool,
     /// How long before this vsync that frame was ready, 0 if it was on the screen before already. The sender's reserve.
     pub ready_us: u32,
     /// While a stream plays.
@@ -137,7 +142,7 @@ pub struct Audio<'a> {
 }
 
 /// Sender to receiver: switch the display to this mode. Repeat it until the vsync reports name the mode; there are none
-/// while the receiver switches.
+/// while the receiver switches. If only the place of the picture differs, it moves without a break.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SetMode {
     pub session: u32,
@@ -177,15 +182,18 @@ impl<'a> Packet<'a> {
                     period_ns: u32_at(p, 20),
                     shown_frame: u32_at(p, 24),
                     missing_lines: u16_at(p, 28),
-                    mode: Mode::from_number(p[30]).ok_or(Error::Field)?,
+                    mode: mode_at(p, 44)?,
+                    lower_field: p[30] & FLAG_LOWER_FIELD != 0,
                     ready_us: u32_at(p, 32),
-                    audio: (p[31] & FLAG_AUDIO != 0)
+                    audio: (p[30] & FLAG_AUDIO != 0)
                         .then(|| AudioReport { position: u32_at(p, 36), missing: u32_at(p, 40) }),
                 }))
             }
             TYPE_SET_MODE => {
-                let mode = Mode::from_number(*p.get(HEADER).ok_or(Error::Size)?).ok_or(Error::Field)?;
-                Ok(Packet::SetMode(SetMode { session, mode }))
+                if p.len() < SET_MODE_LEN {
+                    return Err(Error::Size);
+                }
+                Ok(Packet::SetMode(SetMode { session, mode: mode_at(p, HEADER)? }))
             }
             TYPE_AUDIO => {
                 let data = p.get(AUDIO_HEADER..).ok_or(Error::Size)?;
@@ -266,11 +274,13 @@ impl Vsync {
         put(out, 20, &self.period_ns.to_le_bytes());
         put(out, 24, &self.shown_frame.to_le_bytes());
         put(out, 28, &self.missing_lines.to_le_bytes());
-        put(out, 30, &[self.mode as u8, if self.audio.is_some() { FLAG_AUDIO } else { 0 }]);
+        let audio = if self.audio.is_some() { FLAG_AUDIO } else { 0 };
+        put(out, 30, &[audio | if self.lower_field { FLAG_LOWER_FIELD } else { 0 }, 0]);
         put(out, 32, &self.ready_us.to_le_bytes());
         let audio = self.audio.unwrap_or(AudioReport { position: 0, missing: 0 });
         put(out, 36, &audio.position.to_le_bytes());
         put(out, 40, &audio.missing.to_le_bytes());
+        put_mode(out, 44, self.mode);
         Ok(VSYNC_LEN)
     }
 }
@@ -292,7 +302,7 @@ impl SetMode {
     pub fn write(&self, out: &mut [u8]) -> Result<usize, Error> {
         let out = out.get_mut(..SET_MODE_LEN).ok_or(Error::Size)?;
         header(out, TYPE_SET_MODE, self.session);
-        out[HEADER] = self.mode as u8;
+        put_mode(out, HEADER, self.mode);
         Ok(SET_MODE_LEN)
     }
 }
@@ -312,6 +322,40 @@ fn header(out: &mut [u8], kind: u8, session: u32) {
 
 fn put(out: &mut [u8], at: usize, bytes: &[u8]) {
     out[at..at + bytes.len()].copy_from_slice(bytes);
+}
+
+fn put_mode(out: &mut [u8], at: usize, mode: Mode) {
+    let out = &mut out[at..at + MODE];
+    out.fill(0);
+    out[0] = match mode {
+        Mode::Hdmi480p60 => 0,
+        Mode::Hdmi576p50 => 1,
+        Mode::Hdmi720p50 => 2,
+        Mode::Hdmi720p60 => 3,
+        Mode::Scart(s) => {
+            (out[1], out[2]) = (s.divider, s.interlaced as u8);
+            for (to, n) in out[4..].as_chunks_mut::<2>().0.iter_mut().zip(s.h.into_iter().chain(s.v)) {
+                *to = n.to_le_bytes();
+            }
+            4
+        }
+    };
+}
+
+/// Refuses timings that could harm a TV set.
+fn mode_at(p: &[u8], at: usize) -> Result<Mode, Error> {
+    match p[at] {
+        0 => Ok(Mode::Hdmi480p60),
+        1 => Ok(Mode::Hdmi576p50),
+        2 => Ok(Mode::Hdmi720p50),
+        3 => Ok(Mode::Hdmi720p60),
+        4 if p[at + 2] < 2 => {
+            let four = |first: usize| core::array::from_fn(|i| u16_at(p, at + first + i * 2));
+            let s = Scart { divider: p[at + 1], interlaced: p[at + 2] == 1, h: four(4), v: four(12) };
+            if s.is_safe() { Ok(Mode::Scart(s)) } else { Err(Error::Field) }
+        }
+        _ => Err(Error::Field),
+    }
 }
 
 fn u16_at(p: &[u8], at: usize) -> u16 {

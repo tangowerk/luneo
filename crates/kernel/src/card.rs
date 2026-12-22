@@ -101,7 +101,7 @@ pub fn install(update: &Update) -> Result<(), Error> {
         let current = Config::read(root, CONFIG)?;
         let other = 1 - config::kernel(current.text()).ok_or(Error::Config)?;
         let from = if update.config.is_empty() { current.text() } else { update.config };
-        let start = update.start.and_then(proto::Mode::from_number).map(proto::Mode::name);
+        let start = update.start.and_then(|i| proto::Mode::PRESETS.get(i as usize)).map(|(name, _)| *name);
         let mut trial = [0; MAX_CONFIG];
         let len = config::make(from, other, update.build, start, &mut trial).ok_or(Error::Config)?;
         replace(root, config::KERNELS[other], update.kernel)?;

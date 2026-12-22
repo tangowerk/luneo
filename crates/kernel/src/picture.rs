@@ -93,10 +93,13 @@ impl Picture {
         if mode == display.mode() {
             return;
         }
+        if display.move_picture(mode) {
+            return;
+        }
         audio.silence();
         let start = time::micros();
         let done = display.set_mode(mode);
-        println!("mode {}{} after {} ms", mode.name(), if done { "" } else { " failed" }, (time::micros() - start) / 1000);
+        println!("mode {mode}{} after {} ms", if done { "" } else { " failed" }, (time::micros() - start) / 1000);
         if done {
             self.current = None;
             self.pages = [EMPTY; PAGES];

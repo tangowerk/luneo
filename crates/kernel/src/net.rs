@@ -115,6 +115,7 @@ pub unsafe fn run(mut eth: Ethernet, mac: [u8; 6], mut display: Display, boot: S
                     shown_frame: page.frame,
                     missing_lines: page.missing,
                     mode: display.mode(),
+                    lower_field: vsync.lower_field,
                     ready_us,
                     audio: audio.report(),
                 };

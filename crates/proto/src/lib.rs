@@ -11,10 +11,12 @@ mod audio;
 mod dither;
 pub mod lz4;
 mod mode;
+mod pacer;
 mod packet;
 
 pub use assemble::{Assembler, Block};
 pub use audio::*;
 pub use dither::dither;
-pub use mode::{Mode, Timing};
+pub use mode::{Mode, Scart, Timing};
+pub use pacer::{Pacer, RESERVE_US, Start};
 pub use packet::*;

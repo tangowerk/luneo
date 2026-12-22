@@ -58,11 +58,11 @@ impl Framebuffer {
         Ok(Self { width: width as usize, height: height as usize, pitch, pixels })
     }
 
-    /// Uses fewer or more lines of the same memory; false: not that many.
-    pub fn set_height(&mut self, height: usize) -> bool {
-        let fits = self.pitch / 4 * height * ROWS <= self.pixels.len();
+    /// Another size of the pages in the same memory; false: they don't fit.
+    pub fn set_size(&mut self, width: usize, height: usize) -> bool {
+        let fits = width * COLUMNS * 4 <= self.pitch && self.pitch / 4 * height * ROWS <= self.pixels.len();
         if fits {
-            self.height = height;
+            (self.width, self.height) = (width, height);
         }
         fits
     }

@@ -60,50 +60,183 @@ fn lines(p: &[u8]) -> Lines<'_> {
 
 #[test]
 fn vsync_layout_and_round_trip() {
-    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3, mode: Mode::Hdmi720p50, ready_us: 5000, audio: Some(AudioReport { position: 77, missing: 2 }) };
+    let v = Vsync { session: 7, seq: 9, time_us: 0x0102_0304_0506_0708, period_ns: 16_683_333, shown_frame: 41, missing_lines: 3, mode: Mode::Hdmi720p50, lower_field: true, ready_us: 5000, audio: Some(AudioReport { position: 77, missing: 2 }) };
     let mut p = [0xff; VSYNC_LEN];
-    assert_eq!(v.write(&mut p), Ok(44));
+    assert_eq!(v.write(&mut p), Ok(64));
     assert_eq!(p[..12], [b'L', b'B', 0, 2, 7, 0, 0, 0, 9, 0, 0, 0]);
     assert_eq!(p[12..20], [8, 7, 6, 5, 4, 3, 2, 1]);
     assert_eq!(Packet::parse(&p), Ok(Packet::Vsync(v)));
-    assert_eq!(p[28..32], [3, 0, 2, 1]);
-    assert_eq!(p[36..], [77, 0, 0, 0, 2, 0, 0, 0]);
+    assert_eq!(p[28..32], [3, 0, 3, 0]);
+    assert_eq!(p[44..], [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(p[36..44], [77, 0, 0, 0, 2, 0, 0, 0]);
     let silent = Vsync { audio: None, ..v };
     let mut q = [0xff; VSYNC_LEN];
     silent.write(&mut q).unwrap();
     assert_eq!(Packet::parse(&q), Ok(Packet::Vsync(silent)));
     assert_eq!(v.write(&mut [0; VSYNC_LEN - 1]), Err(Error::Size));
-    p[30] = 99;
+    p[44] = 99;
     assert_eq!(Packet::parse(&p), Err(Error::Field));
+}
+
+fn scart(name: &str) -> Scart {
+    match Mode::from_name(name) {
+        Some(Mode::Scart(s)) => s,
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
 fn set_mode_layout_and_round_trip() {
-    for (number, mode) in Mode::ALL.into_iter().enumerate() {
+    for (name, mode) in Mode::PRESETS {
         let mut p = [0xff; SET_MODE_LEN];
-        assert_eq!(SetMode { session: 7, mode }.write(&mut p), Ok(9));
-        assert_eq!(p, [b'L', b'B', 0, 3, 7, 0, 0, 0, number as u8]);
+        assert_eq!(SetMode { session: 7, mode }.write(&mut p), Ok(28));
+        assert_eq!(p[..8], [b'L', b'B', 0, 3, 7, 0, 0, 0]);
         assert_eq!(Packet::parse(&p), Ok(Packet::SetMode(SetMode { session: 7, mode })));
-        assert_eq!(Packet::parse(&p[..8]), Err(Error::Size));
+        assert_eq!(Packet::parse(&p[..27]), Err(Error::Size));
+        assert_eq!((mode.name(), Mode::from_name(name)), (Some(name), Some(mode)));
         p[8] = 99;
         assert_eq!(Packet::parse(&p), Err(Error::Field));
+    }
+    let mut p = [0; SET_MODE_LEN];
+    SetMode { session: 7, mode: Mode::SCART_576I50 }.write(&mut p).unwrap();
+    assert_eq!(p[8..], [4, 4, 1, 0, 0xD0, 2, 0xDC, 2, 0x1B, 3, 0x60, 3, 0x20, 1, 0x22, 1, 0x25, 1, 0x38, 1]);
+}
+
+#[test]
+fn modes_run_at_their_rate() {
+    let mhz = |name| 1_000_000_000_000 / Mode::from_name(name).unwrap().period_ns();
+    for (name, want) in [
+        ("480p60", 60_000), ("576p50", 50_000), ("720p50", 50_000), ("720p60", 60_000), ("240p60", 60_054), ("288p50", 50_080),
+        ("480i60", 59_940), ("576i50", 50_000), ("240p60-256", 60_089), ("288p50-256", 50_022), ("240p60-320", 59_914),
+        ("288p50-320", 50_080), ("240p60-384", 60_089),
+    ] {
+        assert_eq!(mhz(name), want, "{name}");
+    }
+    for (name, mode) in Mode::PRESETS {
+        assert!(mode.timing().h.is_sorted() && mode.timing().v.is_sorted() && mode.width() * 3 * 16 <= MAX_BLOCK, "{name}");
+        assert!(!matches!(mode, Mode::Scart(s) if !s.is_safe()), "{name}");
+    }
+    assert_eq!((scart("240p60").v[0], Mode::SCART_576I50.height()), (240, 576));
+    let custom = Mode::Scart(Scart { v: [224, 236, 239, 262], ..scart("240p60-256") });
+    assert_eq!((custom.name(), custom.to_string().as_str()), (None, "256x224p at 60.089 Hz"));
+}
+
+#[test]
+fn refuses_signals_that_could_harm_a_tv() {
+    let good = scart("240p60-320");
+    let bad = [
+        Scart { divider: 4, ..good },                          // 31 kHz
+        Scart { divider: 0, ..good },
+        Scart { h: [320, 350, 382, 500], ..good },             // 13.5 kHz
+        Scart { v: [240, 244, 247, 350], ..good },             // 45 Hz
+        Scart { h: [320, 350, 351, 430], ..good },             // no sync to speak of
+        Scart { h: [320, 350, 350, 430], ..good },
+        Scart { h: [320, 382, 350, 430], ..good },
+        Scart { h: [420, 422, 428, 430], ..good },             // no blanking
+        Scart { v: [240, 244, 262, 262], ..good },
+        Scart { v: [255, 256, 259, 262], ..good },
+        Scart { h: [0; 4], v: [0; 4], ..good },
+        Scart { h: [u16::MAX; 4], v: [u16::MAX; 4], divider: 255, ..good },
+    ];
+    for (i, s) in bad.into_iter().enumerate() {
+        let mut p = [0; SET_MODE_LEN];
+        SetMode { session: 1, mode: Mode::Scart(s) }.write(&mut p).unwrap();
+        assert_eq!(Packet::parse(&p), Err(Error::Field), "{i} {s:?}");
     }
 }
 
 #[test]
-fn modes_run_at_their_exact_rate() {
-    for mode in Mode::ALL {
-        let t = mode.timing();
-        let exact = 1_000_000_000 / t.hz as u64;
-        // SCART as TV sets know it: 262 and 312 whole lines, 59.94 Hz interlaced.
-        let tolerance = if mode.is_scart() { exact / 500 } else { 1 };
-        assert!(t.period_ns().abs_diff(exact) <= tolerance, "{} {}", mode.name(), t.period_ns());
-        assert!(t.h.is_sorted() && t.v.is_sorted());
-        assert!(mode.width() * 3 * 16 <= MAX_BLOCK);
+fn the_picture_moves_within_its_raster() {
+    for name in ["240p60", "576i50", "240p60-256", "288p50-320"] {
+        let s = scart(name);
+        let moved = s.shifted(8, -1).unwrap();
+        assert!(s.same_raster(&moved) && Mode::Scart(s).period_ns() == Mode::Scart(moved).period_ns());
+        assert_eq!((s.h[1] - moved.h[1], moved.v[1] - s.v[1]), (32 / s.divider as u16, 1));
+        assert_eq!(moved.h[2] - moved.h[1], s.h[2] - s.h[1]);
+        assert_eq!(s.shifted(0, 0), Some(s));
+        for far in [(400, 0), (-400, 0), (0, 100), (0, -100), (i16::MIN, i16::MIN), (i16::MAX, i16::MAX)] {
+            assert_eq!(s.shifted(far.0, far.1), None);
+        }
     }
-    assert_eq!(Mode::Scart480i60.timing().period_ns(), 16_683_333);
-    assert_eq!(Mode::Scart576i50.timing().period_ns(), 20_000_000);
-    assert_eq!((Mode::Scart240p60.height(), Mode::Scart576i50.height()), (240, 576));
+    assert!(!scart("240p60").same_raster(&scart("480i60")));
+}
+
+/// A receiver, a network with jitter and lost reports, and frames that take `work` to `work` + `spread` us.
+/// Every hundredth takes `hiccup` more. Returns the delay at the end, late frames of the second half and the largest error of the predicted vsyncs.
+fn pace(period_ns: u32, work: usize, spread: usize, lost_percent: usize, hiccup: usize) -> (u32, u32, u64) {
+    let mut rng = Rng(7);
+    let mut pacer = Pacer::new(RESERVE_US);
+    // The receiver's clock is 20 ppm faster and began at another time.
+    let local = |t: f64| (5_000_000.0 + t * (1.0 - 20e-6)) as u64;
+    let period = period_ns as f64 / 1000.0;
+    let count = 3000u32;
+    // Per vsync: when its frame got ready, in the receiver's time.
+    let mut ready = vec![None::<f64>; count as usize + 8];
+    let (mut late, mut error) = (0, 0);
+    let mut busy_until = 0;
+    for seq in 1..count {
+        let at = seq as f64 * period;
+        let ready_us = match ready[seq as usize] {
+            Some(r) if r <= at => (at - r).max(1.0) as u32,
+            _ => 0,
+        };
+        if seq > count / 2 && ready_us == 0 {
+            late += 1;
+        }
+        let v = Vsync {
+            session: 1, seq, time_us: at as u64, period_ns, shown_frame: 0, missing_lines: 0,
+            mode: Mode::Hdmi480p60, lower_field: false, ready_us, audio: None,
+        };
+        let arrival = local(at) + 100 + rng.below(60) as u64 + if rng.below(50) == 0 { 700 } else { 0 };
+        if rng.below(100) >= lost_percent {
+            pacer.report(&v, arrival);
+        }
+        let Some(start) = pacer.next(arrival.max(busy_until)) else { continue };
+        if seq > 100 {
+            let vsync = local(start.seq as f64 * period) + 100 + pacer.delay_us() as u64;
+            error = error.max(start.at_us.abs_diff(vsync));
+        }
+        let took = (work + rng.below(spread + 1) + if rng.below(100) == 0 { hiccup } else { 0 }) as u64;
+        busy_until = start.at_us + took / 2; // the rest is the receiver's part
+        let done = (start.at_us + took - 5_000_000) as f64 / (1.0 - 20e-6);
+        let shown = (done / period).ceil() as usize;
+        if shown < ready.len() && ready[shown].is_none_or(|r| done > r) {
+            ready[shown] = Some(done);
+        }
+    }
+    (pacer.delay_us(), late, error)
+}
+
+#[test]
+fn frames_begin_as_late_as_possible() {
+    for lost in [0, 10] {
+        let (delay, late, error) = pace(16_651_555, 4000, 500, lost, 0);
+        println!("lost {lost} %: delay {delay} us, late {late}, vsync predicted within {error} us");
+        // 16651 - 4500 - 1500 would be the ideal.
+        assert!((9000..=10_800).contains(&delay) && late <= 2, "{delay} {late}");
+        assert!(error < 1000, "{error}");
+    }
+    let (delay, late, _) = pace(16_651_555, 4000, 500, 0, 2500);
+    println!("with hiccups: delay {delay} us, late {late}");
+    assert!((7000..=9500).contains(&delay) && late <= 1, "{delay} {late}");
+    // Work that just fits begins at the vsync; work that takes longer gets a steady place before the vsync after.
+    assert!(pace(16_651_555, 15_000, 300, 0, 0).0 < 400);
+    assert_eq!(pace(16_651_555, 20_000, 300, 0, 0).1, 0);
+}
+
+#[test]
+fn pacer_is_silent_with_the_receiver() {
+    let mut p = Pacer::new(RESERVE_US);
+    assert_eq!(p.next(0), None);
+    let v = Vsync {
+        session: 1, seq: u32::MAX, time_us: 77, period_ns: 20_000_000, shown_frame: 0, missing_lines: 0, mode: Mode::Hdmi480p60,
+        lower_field: false, ready_us: 0, audio: None,
+    };
+    p.report(&v, 1_000_000);
+    assert_eq!(p.next(1_000_000), Some(Start { at_us: 1_000_000, seq: u32::MAX }));
+    assert_eq!(p.next(1_005_000), Some(Start { at_us: 1_020_000, seq: 0 }));
+    assert_eq!(p.next(1_100_000), Some(Start { at_us: 1_100_000, seq: 4 }));
+    assert_eq!(p.next(1_300_000), None);
 }
 
 #[test]

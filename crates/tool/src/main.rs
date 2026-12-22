@@ -75,8 +75,9 @@ fn send(action: Action, args: &[String]) -> Result<()> {
             "--config" => config = Some(value()?),
             "--start" if action == Action::Install => {
                 let name = value()?;
-                let names = || Mode::ALL.map(Mode::name).join(", ");
-                start = Some(Mode::from_name(&name).ok_or_else(|| format!("no mode {name}, there are {}", names()))? as u8);
+                let number = Mode::PRESETS.iter().position(|(n, _)| *n == name);
+                let names = || Mode::PRESETS.map(|(n, _)| n).join(", ");
+                start = Some(number.ok_or_else(|| format!("no mode {name}, there are {}", names()))? as u8);
             }
             "--no-wait" => wait = false,
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg.clone()),

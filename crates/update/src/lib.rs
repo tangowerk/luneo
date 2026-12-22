@@ -46,7 +46,7 @@ pub enum Error {
 pub struct Update<'a> {
     pub action: Action,
     pub build: u64,
-    /// Number of the mode that the receiver shows after power on from now on; `None` leaves it.
+    /// Number of the preset mode that the receiver shows after power on from now on; `None` leaves it.
     pub start: Option<u8>,
     pub kernel: &'a [u8],
     pub config: &'a [u8],
