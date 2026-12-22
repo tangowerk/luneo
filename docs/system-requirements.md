@@ -11,6 +11,7 @@ that needs root, a system package or a system service adds its row here when it 
 | `upower` | battery, power source | UPower on the system bus | present | `depends` |
 | NetworkManager | network mode, wired check | NM on the system bus | present | `optdepends` |
 | `pipewire-audio` (`pw-loopback`) | an agent test monitor's sound on the speakers (B-211: the PiP's speaker button plays the monitor's own silent sink on the default output) | `command -v pw-loopback` | present (pipewire-audio 1.6) | `optdepends` |
+| `pipewire-audio` (`pw-cat`) | the sound output of a `[[beam]]` TV set (B-198: luneo-wm runs it as a sink, through coreutils' `stdbuf`) | `command -v pw-cat stdbuf` | present (pipewire-audio 1.6) | `optdepends` |
 | `yt-dlp` | music mode: YouTube search and streams (B-100) | `yt-dlp --version` | installed with pacman 2026-12-05 | `optdepends` |
 | `ffmpeg` (+ the GPU's VA-API driver, e.g. mesa for AMD, `intel-media-driver`) | screen recording where the GPU has no Vulkan Video encode (B-054): luneo-rec feeds ffmpeg NV12 frames (VA-API, else libx264) | `ffmpeg -encoders \| grep h264_vaapi` | present | `optdepends` |
 | `ffmpeg` + `ffprobe` (same package) | converting a finished recording to GIF / Small MP4 from the "Recording saved" toast (B-064); without them the toast action says to install `ffmpeg` | `luneo doctor` (ffmpeg), `command -v ffmpeg ffprobe` | present | `optdepends` |

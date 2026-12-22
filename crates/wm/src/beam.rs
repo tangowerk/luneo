@@ -61,11 +61,15 @@ struct Screen {
 }
 
 /// What the threads share.
-struct Link {
-    stop: AtomicBool,
+pub struct Link {
+    pub stop: AtomicBool,
+    /// The receiver answers.
+    pub up: AtomicBool,
+    /// The sample it plays, and when it said so.
+    pub played: Mutex<Option<(u32, Instant)>>,
     mode: Mutex<Mode>,
-    /// The frame begun after this vsync was sent.
-    sent: Mutex<Option<u32>>,
+    /// The frame begun after this vsync was sent; the application had it ready this many us after its start.
+    sent: Mutex<Option<(u32, u32)>>,
     stats: Mutex<Stats>,
 }
 
@@ -77,6 +81,8 @@ struct Tick {
 
 struct Frame {
     tick: Tick,
+    /// From the tick until the application was ready, us.
+    app: u32,
     /// RGBA, without padding.
     pixels: Vec<u8>,
     width: usize,
@@ -104,6 +110,12 @@ struct Stats {
     late: u32,
     missing: u32,
     lost: u32,
+    /// Samples the receiver missed; its count at the last report with sound.
+    samples: u32,
+    counted: Option<u32>,
+    /// The middle of the picture was bright, and that changed with the frame just sent.
+    bright: bool,
+    flip: bool,
 }
 
 fn stats_on() -> bool {
@@ -159,7 +171,7 @@ pub fn config_changed(wm: &mut Wm) {
 }
 
 fn start(wm: &mut Wm, conf: luneo_wmconf::Beam, mode: Mode) {
-    let link = Arc::new(Link { stop: false.into(), mode: Mutex::new(mode), sent: Mutex::new(None), stats: Mutex::default() });
+    let link = Arc::new(Link { stop: false.into(), up: false.into(), played: Mutex::new(None), mode: Mutex::new(mode), sent: Mutex::new(None), stats: Mutex::default() });
     let (tx, rx) = channel();
     let name = conf.name.clone();
     let source = wm.handle.insert_source(rx, move |ev, _, wm| {
@@ -304,7 +316,7 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     drop(fb);
     let pixels = renderer.map_texture(&mapping).map_err(|e| e.to_string())?.to_vec();
     let b = &wm.beams.list[i];
-    let frame = Frame { tick, pixels, width: size.w as usize, height: size.h as usize };
+    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize };
     if stats_on() {
         let mut st = b.link.stats.lock().unwrap();
         st.app.push((drawn - tick.at).as_micros() as u32);
@@ -337,6 +349,10 @@ fn listen(address: &str, name: &str, link: &Link, tx: &Sender<Msg>, queue: mpsc:
     std::thread::scope(|scope| {
         let out = socket.clone();
         scope.spawn(move || transmit(&out, session, link, queue));
+        // Of its own socket: the system then lets the sound in between the packets of a frame.
+        if let Ok(own) = connect(address) {
+            scope.spawn(move || crate::beam_sound::run(&own, session, name, link));
+        }
         follow(&socket, name, session, link, tx);
     });
 }
@@ -381,11 +397,12 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
                 continue;
             }
             heard = Instant::now();
-            if let Some(seq) = link.sent.lock().unwrap().take() {
-                pacer.sent(seq);
+            if let Some((seq, app)) = link.sent.lock().unwrap().take() {
+                pacer.sent(seq, app);
             }
             pacer.report(&v, now());
             note(link, &v, last.as_ref());
+            *link.played.lock().unwrap() = v.audio.map(|a| (a.position, heard));
             if v.missing_lines > 0 {
                 let _ = tx.send(Msg::Again);
             }
@@ -395,12 +412,14 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
                     eprintln!("luneo-wm: beam {name}: connected, {mode}");
                 }
                 up = Some(mode);
+                link.up.store(true, Ordering::Relaxed);
                 let _ = tx.send(Msg::Up(mode));
             }
         }
         if up.is_some() && heard.elapsed() > GONE {
             eprintln!("luneo-wm: beam {name}: no answer any more");
             (up, next) = (None, None);
+            link.up.store(false, Ordering::Relaxed);
             let _ = tx.send(Msg::Down);
         }
         if up.is_some() && next.is_none() {
@@ -469,9 +488,14 @@ fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver
                 }
             }
         }
-        *link.sent.lock().unwrap() = Some(f.tick.seq);
+        *link.sent.lock().unwrap() = Some((f.tick.seq, f.app));
         if stats_on() {
-            link.stats.lock().unwrap().send.push(began.elapsed().as_micros() as u32);
+            let mut st = link.stats.lock().unwrap();
+            st.send.push(began.elapsed().as_micros() as u32);
+            // For latency tests: when a picture that goes bright or dark reaches the screen (`note`).
+            let bright = f.pixels[(f.height / 2 * f.width + f.width / 2) * 4 + 1] > 128;
+            st.flip |= bright != st.bright;
+            st.bright = bright;
         }
     }
 }
@@ -482,16 +506,28 @@ fn note(link: &Link, v: &Vsync, last: Option<&Vsync>) {
     }
     let mut s = link.stats.lock().unwrap();
     s.missing += v.missing_lines as u32;
+    if let Some(a) = v.audio {
+        s.samples += s.counted.map_or(0, |c| a.missing.wrapping_sub(c));
+        s.counted = Some(a.missing);
+    }
     s.lost += last.map_or(0, |l| v.seq.wrapping_sub(l.seq).saturating_sub(1));
     if v.ready_us > 0 {
         s.ready.push(v.ready_us);
+        if std::mem::take(&mut s.flip) {
+            let t = Duration::from(smithay::utils::Clock::<smithay::utils::Monotonic>::new().now());
+            eprintln!("FLIP {} {}", s.bright as u8, t.as_micros());
+        }
     } else {
         s.late += 1;
     }
 }
 
 fn print_stats(link: &Link, delay: u32) {
-    let mut s = std::mem::take(&mut *link.stats.lock().unwrap());
+    let mut s = {
+        let mut now = link.stats.lock().unwrap();
+        let next = Stats { bright: now.bright, flip: now.flip, counted: now.counted, ..Stats::default() };
+        std::mem::replace(&mut *now, next)
+    };
     let show = |v: &mut Vec<u32>| {
         v.sort_unstable();
         let at = |p: usize| v.get((v.len() * p / 100).min(v.len().saturating_sub(1))).copied().unwrap_or(0);
@@ -499,8 +535,8 @@ fn print_stats(link: &Link, delay: u32) {
     };
     let frames = s.ready.len();
     eprintln!(
-        "beam: start {delay} us after the vsync; min/median/99 %/max us: app {}, draw {}, send {}, ready {}; {frames} new, {} vsyncs without, lines missing {}, reports lost {}",
-        show(&mut s.app), show(&mut s.draw), show(&mut s.send), show(&mut s.ready), s.late, s.missing, s.lost
+        "beam: start {delay} us after the vsync; min/median/99 %/max us: app {}, draw {}, send {}, ready {}; {frames} new, {} vsyncs without, lines missing {}, reports lost {}, samples missing {}",
+        show(&mut s.app), show(&mut s.draw), show(&mut s.send), show(&mut s.ready), s.late, s.missing, s.lost, s.samples
     );
 }
 

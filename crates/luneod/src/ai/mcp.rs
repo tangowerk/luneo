@@ -479,7 +479,7 @@ pub const POWER: [&str; 4] = ["system.logout", "system.reboot", "system.shutdown
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
 /// Keys that start programs are `config::STARTS_PROGRAMS` (one place, with tests); these are the
 /// ones that redirect data or control luneo.
-const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule", "palette.web_search", "stream"];
+const SENSITIVE_KEYS: &[&str] = &["ai", "whatsapp", "dictation", "agents", "notify.rule", "palette.web_search", "stream", "beam"];
 
 /// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
 /// or removing the parent changes the child too).
@@ -1160,6 +1160,8 @@ mod confirm_tests {
         assert!(sensitive(&c("config.set", json!({ "key": "hypr.autostart", "value": [] }))));
         assert!(sensitive(&c("config.set", json!({ "key": "ai.providers.x.url", "value": "http://x" }))));
         assert!(sensitive(&c("keys.bind", json!({}))));
+        // Sends a screen and sound to a device in the network.
+        assert!(sensitive(&c("config.set", json!({ "key": "beam", "value": [{ "name": "tv", "address": "x", "mode": "576i50" }] }))));
         assert!(sensitive(&c("autostart.set", json!({}))));
         assert!(sensitive(&c("config.set", json!({ "key": "autostart", "value": [{ "cmd": "x" }] }))));
         assert!(sensitive(&c("config.set", json!({ "key": "env.LD_PRELOAD", "value": "/x.so" }))));

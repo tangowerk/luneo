@@ -65,6 +65,7 @@ mod vptr;
 mod vout;
 mod netout;
 mod beam;
+mod beam_sound;
 mod world;
 mod worldsurf;
 mod zoom;
