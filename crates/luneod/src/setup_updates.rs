@@ -282,7 +282,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let row_h = ROW_H + 18.0;
     let pkg_h = ROW_H;
     let height = |r: &Row| if matches!(r, Row::Pkg(_)) { pkg_h } else { row_h };
-    let vx = lx + 36.0 + 280.0;
+    let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let head_of = |r: &Row, prev: Option<&Row>| -> Option<String> {
         match (r, prev) {
@@ -390,7 +390,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip: how updates run.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2, col) = (
         "Updates run in a terminal you see: pacman's questions stay yours, the password goes through polkit.".to_string(),
         "Arch updates everything together (no partial updates). Check the news before big updates.".to_string(),

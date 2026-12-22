@@ -436,7 +436,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
         R_SINGLE | R_SINGLE_ASPECT | R_SINGLE_MARGIN => (
             "Alone on an ultrawide, an app keeps this shape, as high as the screen allows, centred.",

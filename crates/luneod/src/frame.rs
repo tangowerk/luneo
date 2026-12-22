@@ -1043,7 +1043,7 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     let x0 = PAD + 4.0;
     let tw = c.text(x0, cy, &v.time, panel::num(t, 22.0, true), if t.accent_figures { t.accent } else { t.text });
     let (day, rest) = v.date.split_once(' ').unwrap_or((v.date.as_str(), ""));
-    let df = panel::ui(t, 11.0, false);
+    let df = panel::ui(t, t.fs_label, false);
     c.text(x0 + tw + 10.0, cy - 7.0, day, df, t.muted);
     c.text(x0 + tw + 10.0, cy + 7.0, rest, df, t.muted);
     hits.push(0.0, PAD, w, CLOCK_H, Hit::Frame(FHit::Clock));
@@ -1138,7 +1138,7 @@ fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, x0: f32, y: f32, w: f32, h
         if parts.is_empty() { format!("{n} agent session{}", if n == 1 { "" } else { "s" }) } else { parts.join(", ") }
     };
     let tx = x0 + shown as f32 * (d + gap) + 4.0;
-    fitted(c, tx, cy, &text, panel::ui(t, 11.0, false), w - PAD - tx, if waits > 0 { t.warn } else { t.muted });
+    fitted(c, tx, cy, &text, panel::ui(t, t.fs_label, false), w - PAD - tx, if waits > 0 { t.warn } else { t.muted });
     hits.push(0.0, y, w, DOTS_H, Hit::Frame(FHit::Agents));
 }
 
@@ -1146,7 +1146,7 @@ fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, x0: f32, y: f32, w: f32, h
 #[allow(clippy::too_many_arguments)]
 fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout, compact: bool, scroll: f32, w: f32, hits: &mut Hits) {
     let ly = lay.sec_y;
-    let lf = panel::ui(t, 11.0, false);
+    let lf = panel::ui(t, t.fs_label, false);
     c.text(PAD + 8.0, ly, "Apps", lf, t.muted);
     let count = v.len().to_string();
     let cw = c.measure(&count, lf);
@@ -1158,7 +1158,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
     let mut y = top - scroll;
     let mut menu = None;
     let nf = panel::ui(t, 13.0, false);
-    let subf = panel::ui(t, 11.0, false);
+    let subf = panel::ui(t, t.fs_label, false);
     for a in v {
         let full = a.height();
         if y + full >= top && y < h {
@@ -1344,7 +1344,7 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
             fitted(c, tx, cy, &m.title, tf, tw, t.text);
         } else {
             fitted(c, tx, cy - 7.0, &m.title, tf, tw, t.text);
-            fitted(c, tx, cy + 8.0, &m.artist, panel::ui(t, 11.0, false), tw, t.muted);
+            fitted(c, tx, cy + 8.0, &m.artist, panel::ui(t, t.fs_label, false), tw, t.muted);
         }
         hits.push(PAD, y, px - 8.0 - PAD, mh, Hit::Frame(FHit::Music));
     }
@@ -1359,7 +1359,7 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
 #[allow(clippy::too_many_arguments)]
 fn paint_notes(c: &mut Canvas, t: &Theme, a: &AppView, x0: f32, y0: f32, rw: f32, top: f32, h: f32, hits: &mut Hits) {
     let (nx, maxw) = (x0 + 12.0, rw - 20.0);
-    let f = panel::ui(t, 11.0, false);
+    let f = panel::ui(t, t.fs_label, false);
     let gf = panel::icon(11.0);
     let mut y = y0;
     let mut line = |c: &mut Canvas, glyph: &str, text: &str, col: Rgba, hit: Option<FHit>, y: &mut f32| {
@@ -1388,10 +1388,13 @@ fn paint_notes(c: &mut Canvas, t: &Theme, a: &AppView, x0: f32, y0: f32, rw: f32
     line(c, "", &add, t.faint, Some(FHit::Note(a.id, None)), &mut y);
 }
 
+/// Room for a chip's glyph: the icon font draws wider than it says.
+const GLYPH_W: f32 = 14.0;
+
 /// Width of a status chip, at most `max`.
 fn chip_w(c: &mut Canvas, t: &Theme, ch: &ChipView, max: f32) -> f32 {
     let tf = panel::ui(t, t.fs_small, false);
-    let gw = c.measure(&ch.glyph, panel::icon(14.0));
+    let gw = c.measure(&ch.glyph, panel::icon(14.0)).max(GLYPH_W);
     let text = panel::fit(c, &ch.text, tf, (max - 25.0 - gw).max(10.0));
     (9.0 + gw + 6.0 + c.measure(&text, tf) + 10.0).min(max)
 }
@@ -1400,9 +1403,12 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
     let y = cy - CHIP_H / 2.0;
     let r = 7.0;
     c.border(x, y, w, CHIP_H, r, t.border.max(1.0), if ch.bad { t.warn } else { t.line_strong });
-    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else { (t.accent, t.text) };
+    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else {
+        // The accent is for what wants a look: notifications and downloads.
+        (if matches!(ch.key, "notify" | "download") { t.accent } else { t.muted }, t.text)
+    };
     let gx = x + 9.0;
-    let gw = c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
+    let gw = c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol).max(GLYPH_W);
     let tf = panel::ui(t, t.fs_small, false);
     fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
 }
@@ -1524,7 +1530,7 @@ fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f3
         let cy = y + TAB_H / 2.0;
         let gw = c.measure(g, gf);
         c.text(x0 + 6.0 + (14.0 - gw) / 2.0, cy, g, gf, t.faint);
-        let kf = panel::num(t, 10.0, false);
+        let kf = panel::num(t, 11.0, false);
         let kw = if key.is_empty() { 0.0 } else { c.measure(key, kf) };
         if kw > 0.0 {
             c.text(x0 + w - 6.0 - kw, cy, key, kf, t.faint);

@@ -163,7 +163,7 @@ fn draw(app: &mut App) {
         let y = TOP + (line - top) as f32 * STEP;
         c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 9.0, 1.5, 18.0, ink);
         let hint = if e.id.is_some() { "ctrl+enter keeps · esc drops · empty removes" } else { "ctrl+enter pins · esc drops" };
-        let hf = crate::panel::ui(&t, 11.0, false);
+        let hf = crate::panel::ui(&t, t.fs_label, false);
         let hint = crate::panel::fit(c, hint, hf, w - 2.0 * PAD);
         c.text(PAD, h - 14.0, &hint, hf, t.faint);
         done = Some((top, lay));

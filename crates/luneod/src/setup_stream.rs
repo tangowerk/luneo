@@ -203,7 +203,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let rh = ROW_H + 18.0;
-    let vx = lx + 36.0 + 280.0;
+    let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let bottom = y + h - DETAIL_H;
     let mut ry = y + 6.0;
@@ -271,7 +271,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += rh;
     }
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let l1 = "A Moonlight device shows a network display of its own (Extend) or a monitor (Mirror).";
     let l2 = "Keyboard and mouse of the device work here; the lock screen shows there too.";
     let s_ = fit(c, l1, bf, lw - 40.0);

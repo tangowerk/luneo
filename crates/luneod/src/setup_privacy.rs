@@ -86,7 +86,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, _h:
     let p = &app.ui.setup.privacy;
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let mut ry = y + 6.0;
     c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Privacy · personal history"), lf, t.faint);

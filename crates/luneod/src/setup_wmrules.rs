@@ -870,7 +870,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += ROW_H;
     }
     let dy = y + list_h;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match sel.checked_sub(1).and_then(|i| list.get(i)) {
         None => (
             "Rules match windows by app id and title (regexes over the whole text) when they open.".to_string(),

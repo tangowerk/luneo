@@ -314,7 +314,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 24.0;
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let head_of = |r: &Row, prev: Option<&Row>| -> Option<String> {
         match r {
             Row::Theme => Some("Getting started".into()),
@@ -441,7 +441,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let l1 = "Everything luneo needs outside your home folder; the same list as `luneo doctor` in a terminal.";
     let l2 = if can_install() { "Packages install through pacman after your password (luneo's polkit dialog)." } else { "pacman or pkexec isn't available: install packages yourself." };
     let l1 = fit(c, l1, bf, lw - 40.0);

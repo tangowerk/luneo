@@ -61,13 +61,30 @@ pub struct Font {
     pub weight: u16,
 }
 
-/// Attributes of `f`, with tabular figures: digits keep one width, so a ticking clock or a
-/// changing percentage doesn't shift the text around it (Adwaita Sans' digits are
-/// proportional, B-028; a no-op for monospace fonts).
+/// Attributes of `f` for everything but digits.
 fn base_attrs(f: Font) -> Attrs<'static> {
+    Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight))
+}
+
+/// `a` with tabular figures: digits keep one width, so a ticking clock or a changing percentage
+/// doesn't shift the text around it (Adwaita Sans' digits are proportional, B-028; a no-op for
+/// monospace fonts). For digits only: the feature also widens the hyphen ("USB - C").
+fn tabular(a: Attrs<'static>) -> Attrs<'static> {
     let mut feats = FontFeatures::new();
     feats.enable(FeatureTag::new(b"tnum"));
-    Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight)).font_features(feats)
+    a.font_features(feats)
+}
+
+/// `text` cut into runs of digits and of everything else: (run, is digits).
+fn digit_runs(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        let digits = rest.chars().next()?.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digits).unwrap_or(rest.len());
+        let (run, tail) = rest.split_at(end);
+        rest = tail;
+        Some((run, digits))
+    })
 }
 
 /// Style of one span in [`Canvas::rich_at`].
@@ -1041,7 +1058,13 @@ impl Canvas<'_> {
         let mut buf = Buffer::new(fonts, Metrics::new(f.size * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
         let attrs = base_attrs(f);
-        buf.set_text(text, &attrs, Shaping::Advanced, None);
+        if text.bytes().any(|b| b.is_ascii_digit()) {
+            let tab = tabular(attrs.clone());
+            let runs = digit_runs(text).map(|(s, d)| (s, if d { tab.clone() } else { attrs.clone() }));
+            buf.set_rich_text(runs, &attrs, Shaping::Advanced, None);
+        } else {
+            buf.set_text(text, &attrs, Shaping::Advanced, None);
+        }
         buf.shape_until_scroll(fonts, false);
         buf
     }
@@ -1083,7 +1106,7 @@ impl Canvas<'_> {
         let mut buf = Buffer::new(&mut self.c.fonts, Metrics::new(f.size * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
         let base = base_attrs(f);
-        let attrs = spans.iter().enumerate().map(|(i, (t, st))| {
+        let attrs = spans.iter().enumerate().flat_map(|(i, (t, st))| {
             let mut a = base.clone().metadata(i);
             if st.bold {
                 a = a.weight(Weight(f.weight.max(700)));
@@ -1091,7 +1114,7 @@ impl Canvas<'_> {
             if st.italic {
                 a = a.style(Style::Italic);
             }
-            (*t, a)
+            digit_runs(t).map(move |(s, d)| (s, if d { tabular(a.clone()) } else { a.clone() }))
         });
         buf.set_rich_text(attrs, &base, Shaping::Advanced, None);
         buf.shape_until_scroll(&mut self.c.fonts, false);
@@ -1301,6 +1324,15 @@ mod tnum_tests {
     }
 
     #[test]
+    fn digit_runs_cover_the_text() {
+        let runs = |s| digit_runs(s).collect::<Vec<_>>();
+        assert_eq!(runs("USB-C 45 %"), [("USB-C ", false), ("45", true), (" %", false)]);
+        assert_eq!(runs("16:48"), [("16", true), (":", false), ("48", true)]);
+        assert_eq!(runs("ü2"), [("ü", false), ("2", true)]);
+        assert!(runs("").is_empty());
+    }
+
+    #[test]
     fn digits_are_tabular() {
         let mut fonts = FontSystem::new();
         let f = Font { family: "Adwaita Sans", size: 20.0, weight: 400 };
@@ -1308,7 +1340,7 @@ mod tnum_tests {
         if (width(&mut fonts, "1111", &plain) - width(&mut fonts, "4444", &plain)).abs() < 0.5 {
             return; // font missing or already tabular
         }
-        let a = base_attrs(f);
+        let a = tabular(base_attrs(f));
         assert!((width(&mut fonts, "1111", &a) - width(&mut fonts, "4444", &a)).abs() < 0.5);
     }
 }

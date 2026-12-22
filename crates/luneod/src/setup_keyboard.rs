@@ -423,7 +423,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 18.0;
-    let vx = lx + 36.0 + 260.0;
+    let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let mut ry = y + 6.0;
     c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Keyboard"), lf, t.faint);
@@ -510,7 +510,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         }
     }
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let l1 = fit(c, "Changes apply at once to every keyboard; undo (Super+Ctrl+Z) goes back.", bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
     let l2 = fit(c, "Stored as input:kb_layout, kb_variant and kb_options in luneo.toml. Key binds stay on the same keys.", sf, lw - 40.0);

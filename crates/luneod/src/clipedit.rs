@@ -195,7 +195,7 @@ fn paint(c: &mut Canvas, t: &Theme, e: &Edit, w: f32, h: f32, hits: &mut Hits) -
     hits.push(ax, ay, aw, ah, Hit::ClipText);
     // The changes.
     let ty = ay + ah + 8.0;
-    let tf = panel::ui(t, 11.0, false);
+    let tf = panel::ui(t, t.fs_label, false);
     let mut x = PAD;
     for (i, (_, label)) in TOOLS.iter().enumerate() {
         let bw = c.measure(label, tf) + 16.0;
@@ -207,8 +207,8 @@ fn paint(c: &mut Canvas, t: &Theme, e: &Edit, w: f32, h: f32, hits: &mut Hits) -
     // Footer: keys, Cancel, Copy.
     let fy = ty + TOOL_H + (FOOT_H - 26.0) / 2.0;
     let fc = fy + 13.0;
-    let kf = panel::num(t, 10.0, false);
-    let lf = panel::ui(t, 11.0, false);
+    let kf = panel::num(t, 11.0, false);
+    let lf = panel::ui(t, t.fs_label, false);
     let mut x = PAD;
     for (k, l) in [("Esc", "discard"), ("Ctrl ↵", "copy + paste")] {
         let kw = c.measure(k, kf) + 10.0;

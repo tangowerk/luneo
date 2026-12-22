@@ -1568,6 +1568,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         crate::setup_lists::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
+    let lw = lw.min(PAGE_MAX);
 
     if let Some(nav) = wm_page(app) {
         crate::setup_wm::paint(c, t, app, nav, lx, y, lw, h, hits);
@@ -1711,7 +1712,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
 
     // Detail strip.
     let dy = y + list_h;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     if let Some(&idx) = list.get(sel) {
         let o = &s.opts[idx];
         let user = changed(app, o);
@@ -1741,6 +1742,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     if let (Some(edit), Some(ry), Some(&idx)) = (&s.edit, sel_y, list.get(sel)) {
         paint_editor(c, t, &s.opts[idx], edit, lx, lw, ry + ROW_H + 4.0, y0, y + list_h, hits);
     }
+}
+
+/// Setup's rows end here on a wide screen: a value stays near its name.
+const PAGE_MAX: f32 = 1120.0;
+
+/// Where a page's values start: the names and their explanations get what the width allows.
+pub(crate) fn value_x(lx: f32, lw: f32) -> f32 {
+    lx + 36.0 + (lw * 0.42).clamp(300.0, 440.0)
 }
 
 #[allow(clippy::too_many_arguments)]

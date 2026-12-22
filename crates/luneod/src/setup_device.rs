@@ -331,7 +331,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 24.0;
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let cur = charge::read();
     let (stop, start) = values(app);
@@ -451,7 +451,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = if nav == "battery" {
         ("Changing the limit touches the system: luneo asks for your password in its own dialog.", "The laptop keeps the limit across reboots.")
     } else {

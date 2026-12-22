@@ -107,7 +107,8 @@ const fn white(a: f32) -> Rgba {
     Rgba(255, 255, 255, (a * 255.0) as u8)
 }
 
-/// Ember: its own colours on Glass's shapes (font, radii, spacing, shadow, motion; KC 2026-12-16).
+/// Ember: its own colours on Glass's shapes (font, radii, spacing, shadow, motion; KC 2026-12-16). Black
+/// with warm greys, the selection glows a little (KC 2026-12-22).
 pub const EMBER: Theme = Theme {
     name: ThemeName::Ember,
     font_ui: "Adwaita Sans",
@@ -115,18 +116,18 @@ pub const EMBER: Theme = Theme {
     fs_body: 14.0,
     fs_small: 12.0,
     fs_large: 22.0,
-    fs_label: 11.0,
+    fs_label: 12.0,
     label_upper: false,
     weight_strong: 600,
     surface: hex(0x000000),
-    surface_2: hex(0x0e0e0e),
-    surface_hi: hex(0x1a1a1a),
-    line: hex(0x2a2a2a),
-    line_strong: hex(0x3a3a3a),
-    text: hex(0xd8d2c6),
-    muted: hex(0x7d776c),
-    faint: hex(0x6a645a),
-    accent: hex(0xe68e0d),
+    surface_2: hex(0x120f0b),
+    surface_hi: hex(0x24190a),
+    line: hex(0x2c261e),
+    line_strong: hex(0x443a2d),
+    text: hex(0xece5d8),
+    muted: hex(0xa39a8b),
+    faint: hex(0x8e8678),
+    accent: hex(0xf29a1f),
     on_accent: hex(0x000000),
     active: hex(0x00f0ff),
     warn: hex(0xd35f5f),
@@ -152,7 +153,7 @@ pub const LUNAR: Theme = Theme {
     fs_body: 14.0,
     fs_small: 12.0,
     fs_large: 20.0,
-    fs_label: 11.0,
+    fs_label: 12.0,
     label_upper: false,
     weight_strong: 600,
     surface: hex(0x17181b),
@@ -161,8 +162,8 @@ pub const LUNAR: Theme = Theme {
     line: hex(0x2c2e33),
     line_strong: hex(0x3b3e44),
     text: hex(0xe6e6e3),
-    muted: hex(0x8d8f94),
-    faint: hex(0x6e7177),
+    muted: hex(0xa6a8ad),
+    faint: hex(0x90939a),
     accent: hex(0xc9d3e6),
     on_accent: hex(0x101114),
     active: hex(0xffffff),
@@ -189,7 +190,7 @@ pub const GLASS: Theme = Theme {
     fs_body: 14.0,
     fs_small: 12.0,
     fs_large: 22.0,
-    fs_label: 11.0,
+    fs_label: 12.0,
     label_upper: false,
     weight_strong: 600,
     surface: Rgba(24, 26, 34, 148),
@@ -198,8 +199,8 @@ pub const GLASS: Theme = Theme {
     line: white(0.09),
     line_strong: white(0.16),
     text: hex(0xf2f3f7),
-    muted: hex(0xa4a9b6),
-    faint: hex(0x7a8090),
+    muted: hex(0xb4b9c5),
+    faint: hex(0x9aa0ae),
     accent: hex(0x8fb0ff),
     on_accent: hex(0x0c1020),
     active: hex(0xffffff),
@@ -336,6 +337,33 @@ pub fn apply_override(t: &mut Theme, key: &str, value: &Token) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Even the faintest text stays readable (WCAG AA, 4.5:1), on the selection too.
+    #[test]
+    fn text_is_readable() {
+        // Translucent surfaces: over Glass's own colour, opaque.
+        let over = |c: Rgba, b: Rgba| {
+            let m = |x: u8, y: u8| ((x as f32 * c.3 as f32 + y as f32 * (255 - c.3) as f32) / 255.0) as u8;
+            Rgba(m(c.0, b.0), m(c.1, b.1), m(c.2, b.2), 255)
+        };
+        let lum = |c: Rgba| {
+            let f = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+        };
+        for t in [&EMBER, &LUNAR, &GLASS] {
+            let base = Rgba(t.surface.0, t.surface.1, t.surface.2, 255);
+            for bg in [base, over(t.surface_2, base), over(t.surface_hi, base)] {
+                for fg in [t.text, t.muted, t.faint] {
+                    let (a, b) = (lum(fg), lum(bg));
+                    let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(ratio >= 4.5, "{:?}: {fg:?} on {bg:?} is {ratio:.1}:1", t.name);
+                }
+            }
+        }
+    }
 
     #[test]
     fn overrides_from_args() {

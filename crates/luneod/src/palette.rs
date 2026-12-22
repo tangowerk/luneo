@@ -34,6 +34,8 @@ mod dirs;
 pub use dirs::{DirFor, open_folders};
 
 pub const ROW_H: f32 = 40.0;
+/// Rows end here on a wide screen: value and name stay together.
+const LIST_MAX: f32 = 1120.0;
 /// Icon column of the list.
 const ICON: f32 = 24.0;
 /// Visible list rows before the first paint measured the main area.
@@ -4952,6 +4954,9 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
         let tw = c.measure(&s, lf);
         c.text(right - tw, cy, &s, lf, t.faint);
         right -= 64.0f32.max(tw + 12.0);
+    } else if e.level.is_some() {
+        // The volume bars stand in one column, with or without a label.
+        right -= 64.0;
     }
     if let Some((pct, muted)) = e.level {
         let nf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
@@ -5299,7 +5304,7 @@ pub fn paint_main(
         | Mode::Music
         | Mode::Folder
         | Mode::History
-        | Mode::Models => w,
+        | Mode::Models => w.min(LIST_MAX),
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         Mode::Agents => (w * 0.6).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),

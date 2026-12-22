@@ -316,8 +316,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
         let mw = x + w - 9.0 - mx;
         let s = panel::fit(c, size, panel::ui(t, 12.0, false), mw);
         c.text(mx, cy - 8.0, &s, panel::ui(t, 12.0, false), t.text);
-        let s = panel::fit(c, meta, panel::ui(t, 11.0, false), mw);
-        c.text(mx, cy + 8.0, &s, panel::ui(t, 11.0, false), t.muted);
+        let s = panel::fit(c, meta, panel::ui(t, t.fs_label, false), mw);
+        c.text(mx, cy + 8.0, &s, panel::ui(t, t.fs_label, false), t.muted);
         return;
     }
     let f = body_font(t, v);
@@ -342,16 +342,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
 /// Copy and Paste, side by side at the card's foot.
 fn paint_foot(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, hits: &mut Hits) {
     let gf = panel::icon(10.0);
-    let lf = panel::ui(t, 11.0, false);
+    let lf = panel::ui(t, t.fs_label, false);
     let bw = (w - 18.0 - 6.0) / 2.0;
     for (i, (g, label, hit)) in [("\u{f0c5}", "Copy", FHit::ClipCopy), ("\u{f0ea}", "Paste", FHit::ClipPaste)].into_iter().enumerate() {
         let bx = x + 9.0 + i as f32 * (bw + 6.0);
         c.rrect(bx, y, bw, FOOT_H, 6.0, t.surface);
         c.border(bx, y, bw, FOOT_H, 6.0, 1.0, t.line);
-        let tw = c.measure(g, gf) + 5.0 + c.measure(label, lf);
+        let tw = c.measure(g, gf).max(10.0) + 6.0 + c.measure(label, lf);
         let tx = bx + (bw - tw) / 2.0;
-        let gw = c.text(tx, y + FOOT_H / 2.0, g, gf, t.muted);
-        c.text(tx + gw + 5.0, y + FOOT_H / 2.0, label, lf, t.text);
+        let gw = c.text(tx, y + FOOT_H / 2.0, g, gf, t.muted).max(10.0);
+        c.text(tx + gw + 6.0, y + FOOT_H / 2.0, label, lf, t.text);
         hits.push(bx, y, bw, FOOT_H, Hit::Frame(hit));
     }
 }

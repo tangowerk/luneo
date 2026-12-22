@@ -736,7 +736,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
         Row::LidDocked => Some("Lid"),
@@ -802,6 +802,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         let meaning = |c: &mut Canvas, s: &str| {
             c.text(vx, dy, s, sf, t.faint);
         };
+        // Nothing stands under a switch: its explanation may run on.
+        let what_wide = |c: &mut Canvas, s: &str| {
+            let s = fit(c, s, sf, lw - 56.0);
+            c.text(lx + 36.0, dy, &s, sf, t.faint);
+        };
         match *r {
             Row::LidDocked => {
                 c.text(lx + 36.0, ly, "Closed, with an external monitor", label_f, t.text);
@@ -846,7 +851,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Agent(i) => {
                 let (l, w) = AGENT_TEXTS[i];
                 c.text(lx + 36.0, ly, l, label_f, t.text);
-                what(c, w);
+                what_wide(c, w);
                 toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
             }
             Row::Grant(i) => {
@@ -865,7 +870,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
-                what(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
+                what_wide(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
                 toggle(c, t, vx, ly, crate::agents::statusline_on());
             }
             Row::Corner(i) => {
@@ -888,7 +893,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::CornerFull => {
                 c.text(lx + 36.0, ly, "Also over fullscreen windows", label_f, t.text);
-                what(c, "games and videos in fullscreen: off keeps the corners quiet there");
+                what_wide(c, "games and videos in fullscreen: off keeps the corners quiet there");
                 toggle(c, t, vx, ly, app.core.config.corners.fullscreen);
             }
             Row::Fade => {
@@ -909,7 +914,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Focus(i @ 2..=5) => {
                 let (l, w) = focus_bool_texts(i);
                 c.text(lx + 36.0, ly, l, label_f, t.text);
-                what(c, w);
+                what_wide(c, w);
                 toggle(c, t, vx, ly, focus_bool(&app.core.config.focus, i));
             }
             Row::Focus(6) => {
@@ -970,18 +975,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Automount => {
                 c.text(lx + 36.0, ly, "Mount USB sticks and SD cards", label_f, t.text);
-                what(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
+                what_wide(c, "when one is plugged in; a toast opens it, \"Eject …\" in the search removes it");
                 toggle(c, t, vx, ly, app.core.config.drives.automount);
             }
             Row::AppScopes => {
                 c.text(lx + 36.0, ly, "Each app in its own scope", label_f, t.text);
-                what(c, "memory per app is visible; when memory runs out, only that app is stopped");
+                what_wide(c, "memory per app is visible; when memory runs out, only that app is stopped");
                 toggle(c, t, vx, ly, app.core.config.desktop.app_scopes);
             }
             Row::Notif(2) => {
                 let (l, w) = texts(*r);
                 c.text(lx + 36.0, ly, &l, label_f, t.text);
-                what(c, w);
+                what_wide(c, w);
                 toggle(c, t, vx, ly, app.core.config.notify.keep_expired);
             }
             Row::Notif(i) => {
@@ -1000,12 +1005,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::PanelViz => {
                 c.text(lx + 36.0, ly, "Music visualizer in the player", label_f, t.text);
-                what(c, "a synthwave horizon that moves with the music; only while the panel is open");
+                what_wide(c, "a synthwave horizon that moves with the music; only while the panel is open");
                 toggle(c, t, vx, ly, app.core.config.panel.visualizer);
             }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
-                what(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
+                what_wide(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
                 toggle(c, t, vx, ly, app.core.config.crash.toasts);
             }
             Row::Game(2) => {
@@ -1023,7 +1028,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             Row::Game(i) => {
                 let (l, w) = GAME_TEXTS[i];
                 c.text(lx + 36.0, ly, l, label_f, t.text);
-                what(c, w);
+                what_wide(c, w);
                 toggle(c, t, vx, ly, game_on(&app.core.config.games, i));
             }
             Row::Power(i) => {
@@ -1043,7 +1048,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match list.get(sel) {
         Some(Row::LidDocked) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),

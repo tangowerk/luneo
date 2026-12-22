@@ -336,7 +336,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
         R_TAP | R_CLICKFINGER | R_DWT => ("Applies to every touchpad that offers it.", "the keyboard layout is under Input → Keyboard layout"),
         R_SCROLL => ("Touchpads and trackpoints only; mouse wheels keep their notches.", "0.1 … 10 · luneo's default is 0.4"),

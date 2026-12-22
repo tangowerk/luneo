@@ -444,7 +444,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     let mut right = x0 + w - PAD;
     if p.kind == Kind::New {
         let tag = "new tab";
-        let kf = crate::panel::num(t, 10.0, false);
+        let kf = crate::panel::num(t, 11.0, false);
         let tw = c.measure(tag, kf) + 10.0;
         right -= tw;
         c.border(right, cy - 8.0, tw, 16.0, 4.0, 1.0, t.line_strong);
@@ -477,8 +477,8 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     // Rows.
     let gf = ui(t, 10.5, false);
     let rf = ui(t, 12.0, false);
-    let df = ui(t, 11.0, false);
-    let kf = crate::panel::num(t, 10.0, false);
+    let df = ui(t, t.fs_label, false);
+    let kf = crate::panel::num(t, 11.0, false);
     if !p.rows.is_empty() {
         y += 2.0;
     }
@@ -536,7 +536,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     c.rect(x0 + 1.0, y, w - 2.0, 1.0, t.line);
     y += 1.0;
     let fcy = y + FOOT_H / 2.0;
-    let ff = ui(t, 10.0, false);
+    let ff = ui(t, 11.0, false);
     let keys: [(&str, &str); 3] = match p.kind {
         Kind::Address => [("↵", "open here"), ("Ctrl ↵", "as new app"), ("Esc", "close")],
         Kind::New | Kind::Tabs => [("↵", "new tab"), ("Ctrl ↵", "as new app"), ("Esc", "close")],

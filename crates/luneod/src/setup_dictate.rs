@@ -428,7 +428,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
         Row::Enabled => Some("Dictation · hold Menu while you speak (Super+< on laptops)"),
@@ -599,7 +599,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     }
     // Detail strip.
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2): (&str, &str) = match list.get(sel) {
         Some(Row::Enabled) => (
             "Hold Menu while you speak: the text appears as you go, releasing ends it. The keys are in Setup → Keys.",

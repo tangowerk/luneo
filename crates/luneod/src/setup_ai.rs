@@ -592,7 +592,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
-    let vx = lx + 36.0 + 300.0;
+    let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let def = default_name(app);
     let mut ry = y + 6.0;
@@ -748,7 +748,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += row_h;
     }
     let dy = y + h - DETAIL_H;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let l1 = fit(c, "luneo asks only when you do: the panel, a digest, a suggestion or a question from your phone.", bf, lw - 40.0);
     c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
     let l2 = fit(c, "API keys stay in your keyring (Secret Service) · [ai.providers] in luneo.toml has the same settings", sf, lw - 40.0);

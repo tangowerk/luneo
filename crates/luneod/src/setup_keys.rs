@@ -1000,7 +1000,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
 
     // Detail strip.
     let dy = y + list_h;
-    c.rect(lx, dy, lw, t.border.max(1.0), t.line);
+    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let mf = num_font(t, t.fs_small);
     let df = ui(t, t.fs_body, false);
     match list.get(sel).copied().flatten().and_then(|i| k.rows.get(i)) {
