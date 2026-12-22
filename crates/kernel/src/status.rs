@@ -1,6 +1,6 @@
 //! What the screen shows while nobody sends a picture: who this is, how to reach it, how it is.
 //!
-//! It may stay for days, so it is dim and wanders: tubes burn in.
+//! It may stay for days, so it is mostly black and wanders: tubes burn in. Not darker than this: a tube swallows dark greys.
 
 use crate::{card, display::Display, mailbox, picture::Picture, time};
 use core::fmt::{self, Write};
@@ -27,9 +27,9 @@ const REFRESH_US: u64 = 1_000_000;
 /// One step of the way per this many seconds.
 const STEP_S: u64 = 20;
 
-const TITLE: u32 = 0x48_9068;
-const LABEL: u32 = 0x58_5858;
-const VALUE: u32 = 0x90_9090;
+const TITLE: u32 = 0x70_E0A0;
+const LABEL: u32 = 0x98_9898;
+const VALUE: u32 = 0xD8_D8D8;
 /// Where the values begin.
 const TAB: usize = 9;
 
