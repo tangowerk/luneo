@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds target/luneo-beam.img, an SD card image: firmware, config.txt and the kernel on one FAT32 partition.
+# HDMI=1 uses the HDMI port away from USB-C (default 0, next to it).
 # Needs curl, mtools, dosfstools and sfdisk; no root.
 set -eu
 cd "$(dirname "$0")/.."
@@ -8,7 +9,13 @@ firmware=target/firmware/$version
 image=target/luneo-beam.img
 sectors=131072 # 64 MiB
 start=2048
+config=target/config.txt
 
+case ${HDMI:=0} in
+    0) cp boot/config.txt $config ;;
+    1) sed '/^hdmi_/{s/:0=/:x=/;s/:1=/:0=/;s/:x=/:1=/}' boot/config.txt > $config ;;
+    *) echo "HDMI must be 0 or 1" >&2; exit 1 ;;
+esac
 scripts/build.sh
 mkdir -p "$firmware"
 while read -r _ file; do
@@ -21,6 +28,6 @@ rm -f "$image"
 truncate -s $((sectors * 512)) "$image"
 echo "start=$start, type=c, bootable" | sfdisk --quiet --label dos "$image"
 mkfs.fat -F 32 -s 1 -n LUNEO-BEAM --offset $start "$image" $(((sectors - start) / 2)) > /dev/null
-mcopy -i "$image@@$((start * 512))" "$firmware"/* boot/config.txt target/kernel8.img ::
+mcopy -i "$image@@$((start * 512))" "$firmware"/* $config target/kernel8.img ::
 mdir -b -i "$image@@$((start * 512))" ::
 ls -l "$image"

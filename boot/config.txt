@@ -6,9 +6,11 @@ kernel=kernel8.img
 enable_uart=1
 uart_2ndstage=1
 
-# HDMI 480p60 (CEA mode 3, 720x480 16:9), also when the display is switched on later.
-hdmi_force_hotplug=1
-hdmi_drive=2
-hdmi_group=1
-hdmi_mode=3
+# HDMI port 0 (next to USB-C): 480p60 (CEA mode 3, 720x480 16:9), also when the display is switched on later.
+# Port 1 is off: the framebuffer goes to one port only. HDMI=1 scripts/sdcard.sh swaps the ports.
+hdmi_force_hotplug:0=1
+hdmi_drive:0=2
+hdmi_group:0=1
+hdmi_mode:0=3
+hdmi_ignore_hotplug:1=1
 disable_overscan=1

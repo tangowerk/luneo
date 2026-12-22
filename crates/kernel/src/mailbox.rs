@@ -6,6 +6,8 @@ use core::ptr::{read_volatile, write_volatile};
 pub const BOARD_REVISION: u32 = 0x0001_0002;
 pub const MAC_ADDRESS: u32 = 0x0001_0003;
 pub const ARM_MEMORY: u32 = 0x0001_0005;
+pub const DISPLAY_COUNT: u32 = 0x0004_0013;
+pub const DISPLAY_ID: u32 = 0x0004_0016;
 pub const SET_CLOCK_RATE: u32 = 0x0003_8002;
 
 const BASE: usize = PERIPHERALS + 0xB880;

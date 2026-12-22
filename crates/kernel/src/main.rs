@@ -73,6 +73,13 @@ fn board() {
     if let Ok([base, size]) = mailbox::property(mailbox::ARM_MEMORY, [0, 0]) {
         println!("arm memory {} MiB at {base:#x}", size >> 20);
     }
+    // The framebuffer goes to the first display. Firmware ids: 2 is HDMI 0, 7 is HDMI 1.
+    if let Ok([count]) = mailbox::property(mailbox::DISPLAY_COUNT, [0]) {
+        println!("displays {count}");
+    }
+    if let Ok([id]) = mailbox::property(mailbox::DISPLAY_ID, [0]) {
+        println!("display id {id}");
+    }
 }
 
 fn current_el() -> u64 {
