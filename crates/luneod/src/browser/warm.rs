@@ -110,6 +110,15 @@ fn later(app: &mut App, after: Duration) {
     });
 }
 
+/// The installed apps changed: a browser installed since luneod started can be kept warm now
+/// (os-tester 0.7.0 B5: Chromium installed later never ran warm).
+pub fn apps_changed(app: &mut App) {
+    if app.ui.browser.warm.watched.is_none() {
+        app.ui.browser.warm.gave_up = false;
+        sync(app);
+    }
+}
+
 /// Watches the running Chrome, or starts a warm one.
 pub fn sync(app: &mut App) {
     let on = app.core.config.desktop.warm_browser;

@@ -103,12 +103,15 @@ enum Row {
     Warm,
     /// Links from other apps through luneo's extension (browser/links.rs).
     Links,
+    /// The extension itself: connected or how to load it (os-tester 0.7.0 D8).
+    Ext,
 }
 
 fn rows() -> Vec<Row> {
     let mut v: Vec<Row> = (0..CATS.len()).map(Row::Cat).collect();
     v.push(Row::Terminal);
     if crate::browser::warm::available() {
+        v.push(Row::Ext);
         v.push(Row::Warm);
         v.push(Row::Links);
     }
@@ -339,6 +342,7 @@ fn texts(r: Row) -> (String, String) {
         Row::Terminal => ("Terminal".into(), "what luneo opens for shells and terminal apps".into()),
         Row::Warm => ("Keep Chrome warm".into(), "extensions stay reachable, new windows open at once".into()),
         Row::Links => ("Open links through luneo".into(), "links from other apps open as a Chrome app at once".into()),
+        Row::Ext => ("Browser extension".into(), "browser tabs as luneo apps: tabs and address in the frame".into()),
     }
 }
 
@@ -407,6 +411,14 @@ fn change(app: &mut App, r: Row, d: i64) {
             match crate::actions::run(app, call, false, false, true) {
                 Ok(_) => note(app, if next { "Chrome kept warm" } else { "Chrome no longer kept warm" }, false),
                 Err(e) => note(app, &e.message, true),
+            }
+        }
+        Row::Ext => {
+            // The folder to load, on the clipboard for the browser's file dialog.
+            let dir = crate::browser::ext_dir().to_string_lossy().into_owned();
+            match crate::clipboard::copy_text(app, &dir) {
+                Ok(()) => note(app, "folder copied: in chrome://extensions turn on Developer mode, Load unpacked, paste it", false),
+                Err(e) => note(app, &e, true),
             }
         }
         Row::Links => {
@@ -532,6 +544,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let on = app.core.config.desktop.warm_browser;
                 let detail = if on { "runs without a window, ~150 MB" } else { "Chrome ends with its last window" };
                 ((if on { "on" } else { "off" }).into(), detail.into(), on)
+            }
+            Row::Ext => {
+                if crate::browser::connected(app) {
+                    ("connected".into(), "luneo sees the browser's tabs".into(), true)
+                } else {
+                    ("not connected".into(), "Enter copies the folder to load in chrome://extensions (Developer mode, Load unpacked)".into(), false)
+                }
             }
             Row::Links => {
                 let on = app.core.config.desktop.fast_links;

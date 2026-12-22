@@ -311,8 +311,50 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             run: Box::new(|| quiet(Command::new("claude").args(["mcp", "remove", "-s", "user", "luneo"]))),
         });
     }
+    browser_steps(&mut steps, &mut notes);
+    // What luneo kept of you (os-tester 0.7.0 U3): copied texts and images, site icons.
+    let clip = state_dir().join("luneo/clipboard");
+    if clip.is_dir() {
+        steps.push(Step { what: format!("delete the clipboard history ({}: copied texts and images)", clip.display()), run: Box::new(move || remove_dir(&clip)) });
+    }
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".cache")).join("luneo");
+    if cache.is_dir() {
+        steps.push(Step { what: format!("delete luneo's cache ({}: site icons, thumbnails)", cache.display()), run: Box::new(move || remove_dir(&cache)) });
+    }
     root_notes(&mut notes);
     (steps, notes)
+}
+
+fn remove_dir(d: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))
+}
+
+/// The browser extension's folder, its key and the Native Messaging host files luneod wrote; the
+/// extension itself the user removes in the browser (luneo can't).
+fn browser_steps(steps: &mut Vec<Step>, notes: &mut Vec<String>) {
+    let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share"));
+    let ext = data.join("luneo/browser-ext");
+    let mut files: Vec<PathBuf> = ["google-chrome", "chromium"].iter().map(|b| config_dir().join(b).join("NativeMessagingHosts/dev.luneo.browser.json")).filter(|p| p.is_file()).collect();
+    let key = state_dir().join("luneo/browser-ext.pem");
+    if key.is_file() {
+        files.push(key);
+    }
+    if !ext.is_dir() && files.is_empty() {
+        return;
+    }
+    steps.push(Step {
+        what: format!("remove the browser extension's folder ({}) and its host files", ext.display()),
+        run: Box::new(move || {
+            if ext.is_dir() {
+                remove_dir(&ext)?;
+            }
+            for f in &files {
+                std::fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            }
+            Ok(())
+        }),
+    });
+    notes.push("if you loaded luneo's extension in Chrome or Chromium: remove it in chrome://extensions".into());
 }
 
 /// Takes luneo's PermissionRequest hook and status line out of Claude Code's settings (M14c,
@@ -377,7 +419,7 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
     if steps.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("luneo.toml, luneo's state and the backups stay.");
+    println!("luneo.toml, luneo's other state and the backups stay.");
     if dry_run {
         println!("(dry run: nothing changed; afterwards: {})", back_line(source_checkout(std::env::current_exe().ok().as_deref()).as_deref()).trim_start_matches("Done. "));
         return ExitCode::SUCCESS;
@@ -421,10 +463,18 @@ fn source_checkout(exe: Option<&Path>) -> Option<std::path::PathBuf> {
 
 /// The last line of an uninstall (B-132 N6): the install script exists only in a source tree.
 fn back_line(repo: Option<&Path>) -> String {
-    match repo {
+    // Without luneod luneo-wm opens its rescue terminal after 20 s (os-tester 0.7.0 U4).
+    let out = if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.eq_ignore_ascii_case("luneo")) {
+        "\nYou are still in the luneo session: log out now (Super+Shift+Escape) and pick another session; \
+without luneod a rescue terminal opens here in 20 seconds."
+    } else {
+        ""
+    };
+    let line = match repo {
         Some(r) => format!("Done: you can remove the package now (sudo pacman -R luneo). To keep luneo instead: `systemctl --user enable --now luneod` (or {}).", r.join("scripts/install-user.sh").display()),
         None => "Done: you can remove the package now (sudo pacman -R luneo). To keep luneo instead: `systemctl --user enable --now luneod`.".into(),
-    }
+    };
+    format!("{line}{out}")
 }
 
 #[cfg(test)]

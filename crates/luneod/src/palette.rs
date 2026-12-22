@@ -519,7 +519,9 @@ pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
     if app.ui.pal.frecency.is_none() {
         app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
     }
-    app.ui.pal.apps.refresh();
+    if app.ui.pal.apps.refresh() {
+        crate::browser::warm::apps_changed(app);
+    }
     app.refresh_icon_theme();
     let mut pal = Palette::new(None);
     pal.mode = mode;
@@ -4134,10 +4136,14 @@ pub fn key(app: &mut App, k: KeyIn) {
                 close(app);
             } else if in_sub {
                 p.sub = None;
-            } else if !p.query.is_empty() {
+            } else if !p.query.is_empty() && !(p.mode == Mode::Keys && p.help_from.is_some()) {
                 edit(app, String::clear);
             } else if let Some((from, (name, _))) = p.help_from.filter(|_| p.mode == Mode::Keys) {
-                // F1's list goes back to the view it was opened from.
+                // F1's list goes back to the view it was opened from, its filter with it (os-tester
+                // 0.7.0 F9: three Esc to close).
+                if !p.query.is_empty() {
+                    edit(app, String::clear);
+                }
                 let chat = app.ui.chats.sel.clone();
                 switch_mode(app, from, from != Mode::All);
                 if from == Mode::Chats && name == "Chat" && !chat.is_empty() {

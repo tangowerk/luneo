@@ -82,13 +82,13 @@ pub enum Focus {
     Name,
 }
 
-/// A place on the left: a workspace's folder, Home, a bookmark, a drive.
+/// A place on the left: an open app's project folder, Home, a bookmark, a drive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
     pub label: String,
     pub path: PathBuf,
     pub glyph: &'static str,
-    /// A workspace's folder (Alt+1–9 pick them).
+    /// An open app's project folder (Alt+1–9 pick them).
     pub workspace: bool,
     /// Recent (no folder of its own).
     pub recent: bool,

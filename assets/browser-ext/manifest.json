@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "luneo",
-  "description": "Lets luneo show every tab as an app of its own and drive it (luneo desktop, B-199).",
+  "description": "Lets the luneo desktop show every browser tab as an app of its own and drive it.",
   "version": "0.1",
   "background": { "service_worker": "sw.js" },
   "permissions": ["tabs", "webNavigation", "nativeMessaging", "bookmarks", "history", "downloads", "favicon"],

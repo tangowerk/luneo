@@ -527,7 +527,7 @@ fn keys_text(d: &Dlg) -> String {
     }
     k.extend(["ctrl+h hidden", "ctrl+l path", "type to filter"]);
     if d.places.iter().any(|p| p.workspace) {
-        k.push("alt+1–9 workspace");
+        k.push("alt+1–9 project folder");
     }
     k.push("esc cancel");
     k.join(" · ")

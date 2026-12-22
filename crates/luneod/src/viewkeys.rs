@@ -12,7 +12,7 @@ const SEARCH: &[(&str, &str)] = &[
     ("enter", "open / run the selected row"),
     ("ctrl+enter", "the row's alternative (run a > command in the background, copy instead of paste)"),
     ("tab", "actions of the selected row"),
-    ("↑ at the top", "workspaces and windows (overview)"),
+    ("↑ at the top", "the apps of every monitor (overview)"),
     ("← →", "quick settings / notifications and agents"),
     ("ctrl+a, ctrl+c", "select and copy the search text"),
     ("ctrl+v, shift+insert", "paste into the search"),
@@ -24,12 +24,12 @@ const SEARCH: &[(&str, &str)] = &[
 ];
 
 const OVERVIEW: &[(&str, &str)] = &[
-    ("arrows", "move between workspaces and windows"),
-    ("enter", "go to the window or workspace"),
-    ("tab", "window menu"),
-    ("0–9", "move the window to that workspace"),
-    ("del, del", "close the window (asks once)"),
-    ("drag", "move a window onto a workspace"),
+    ("arrows", "move between the apps"),
+    ("enter", "show the app"),
+    ("tab", "app menu"),
+    ("0–9", "give the app that place in the list"),
+    ("del, del", "close the app (asks once)"),
+    ("drag", "move an app onto another monitor"),
     ("↓", "back to the list"),
 ];
 

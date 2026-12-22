@@ -521,8 +521,15 @@ fn panel_view(call: &Call, effect: &str, from: &str, count: Option<String>) -> V
         "system.shutdown" => ("All windows close and the computer turns off.", "Shut down", None, ""),
         _ => ("Can't be undone.", "Run", None, ""),
     };
+    // A glyph by what it does (os-tester 0.7.0 A1: ↻ on Shut down).
+    let glyph = match call.name.as_str() {
+        "system.shutdown" => "\u{f011}",
+        "system.logout" => "\u{f08b}",
+        "window.close_all" => "\u{f00d}",
+        _ => "\u{f2f1}",
+    };
     View {
-        glyph: "\u{f2f1}",
+        glyph,
         who: "luneo".into(),
         what: "· you chose this".into(),
         count,

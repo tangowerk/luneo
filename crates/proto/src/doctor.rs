@@ -135,6 +135,26 @@ pub fn browser_off(daemon: Option<&serde_json::Value>) -> bool {
     daemon.and_then(|d| d.pointer("/apptheme/browser_enabled")).and_then(|b| b.as_bool()) == Some(false)
 }
 
+/// luneo's browser extension: connected (luneod says so), loaded in a Chrome profile (its id in
+/// the profile's preferences), or not yet: how to load it (os-tester 0.7.0 D8).
+fn browser_ext(daemon: Option<&serde_json::Value>) -> (Level, String) {
+    const HOW: &str = "load it once: open chrome://extensions, turn on Developer mode, Load unpacked → ~/.local/share/luneo/browser-ext";
+    if daemon.and_then(|d| d.pointer("/browser/connected")).and_then(|b| b.as_bool()) == Some(true) {
+        return (Level::Ok, String::new());
+    }
+    let Some(id) = daemon.and_then(|d| d.pointer("/browser/extension")).and_then(|i| i.as_str()) else {
+        return (Level::Optional, HOW.into());
+    };
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| Path::new(&std::env::var_os("HOME").unwrap_or_default()).join(".config"));
+    let loaded = ["google-chrome", "chromium", "BraveSoftware/Brave-Browser", "microsoft-edge"].iter().any(|b| {
+        let dir = config.join(b);
+        std::fs::read_dir(&dir).into_iter().flatten().flatten().any(|p| {
+            ["Secure Preferences", "Preferences"].iter().any(|f| std::fs::read_to_string(p.path().join(f)).is_ok_and(|t| t.contains(id)))
+        })
+    });
+    if loaded { (Level::Ok, "loaded; it connects when the browser runs".into()) } else { (Level::Optional, HOW.into()) }
+}
+
 /// A config error of a luneod that doesn't know luneo-wm's sections (older than W8): how to go back.
 pub fn wm_rollback_hint(err: &str) -> Option<String> {
     ["output", "input", "look", "window_rule"].iter().any(|k| err.contains(&format!("unknown field `{k}`"))).then(|| {
@@ -493,6 +513,10 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
             String::new()
         };
         push("browser-color", "Root helpers", "Browser colour", "Chrome follows luneo's theme colour", opt(browser && !off), detail, None);
+    }
+    if chromium {
+        let (level, detail) = browser_ext(daemon);
+        push("browser-ext", "Services", "Browser extension", "browser tabs as luneo apps (tabs, address, history in the search)", level, detail, None);
     }
 
     // Secrets (B-120 API keys, B-116 WhatsApp store key): report only.

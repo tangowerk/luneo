@@ -136,9 +136,31 @@ fn run(cmd: &mut std::process::Command) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
-/// The key's public half (DER) and the id it gives; the key is made the first time.
+/// Where the extension's private key lies: outside the folder the browser loads (Chromium warns
+/// about a key file in it, os-tester 0.7.0 B2).
+fn key_file() -> PathBuf {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
+    state.join("luneo/browser-ext.pem")
+}
+
+/// The key's public half (DER) and the id it gives; the key is made the first time (an older
+/// install's key in the extension folder moves out, so the id stays).
 fn key(dir: &Path) -> Result<(String, String), String> {
-    let pem = dir.join("key.pem");
+    let pem = key_file();
+    if let Some(d) = pem.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let old = dir.join("key.pem");
+    if old.exists() {
+        if pem.exists() {
+            let _ = std::fs::remove_file(&old);
+        } else if std::fs::rename(&old, &pem).is_err() {
+            std::fs::copy(&old, &pem).map_err(|e| format!("{}: {e}", pem.display()))?;
+            let _ = std::fs::remove_file(&old);
+        }
+    }
     if !pem.exists() {
         run(crate::spawn::command("openssl").args(["genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048", "-out"]).arg(&pem))?;
         use std::os::unix::fs::PermissionsExt;
