@@ -1,6 +1,6 @@
 # luneo-beam
 
-**Bare-metal gigabit ethernet 15 kHz RGB beam engine.**\
+**Bare-metal gigabit ethernet 15 kHz RGB scanout engine.**\
 No OS. No scaler. No codec. Just phosphor.
 
 Turns a Raspberry Pi 4 into a network display for [luneo](https://github.com/tangowerk/luneo): CRTs at 15 kHz RGB
