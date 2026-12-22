@@ -134,6 +134,9 @@ impl Display {
         }
         self.fb.show_lines(0, 0, self.fb.height);
         if let Some((_, hdmi)) = port().filter(|_| scart) {
+            if !self.mode.is_scart() {
+                wait_for_firmware(&self.fb);
+            }
             scart::start(&self.fb, hdmi, mode);
         }
         self.attach(mode);
@@ -222,6 +225,22 @@ fn valve(mode: Mode) -> Option<usize> {
     scart::present().then_some(scart::PIXEL_VALVE)
 }
 
+/// The firmware may show a new framebuffer only after its answer. Taking over before that would put its display list
+/// over ours.
+fn wait_for_firmware(fb: &Framebuffer) {
+    let want = fb.page_address(0) as u32 | BUS;
+    let deadline = time::micros() + 200_000;
+    while time::micros() < deadline {
+        // Scaled to the HDMI mode, so the address is not where it is otherwise.
+        let list = LIST_MEMORY + (read(LISTS) as usize & 0xFFF) * 4;
+        if (POINTER_WORD..POINTER_WORD + 4).any(|i| read(list + i * 4) == want) {
+            time::sleep(1000);
+            return;
+        }
+    }
+    println!("the firmware doesn't show the new framebuffer");
+}
+
 /// Changes the signal to an HDMI mode; the framebuffer has to follow. False: it didn't change.
 pub fn set_timing(mode: Mode) -> bool {
     let Some((id, valve)) = port() else { return true };
@@ -271,6 +290,16 @@ impl Hardware {
                 return Some(found);
             }
             time::sleep(1000);
+        }
+        // What the compositor shows instead.
+        println!(
+            "no vsync or not our picture: valve {pixel_valve:#x} control {:#x} {:#x}, status {:#x}, state {:#x}",
+            read(pixel_valve), read(pixel_valve + 4), read(pixel_valve + INTERRUPT_STATUS), read(pixel_valve + 0x2C)
+        );
+        for c in 0..3 {
+            let list = read(LISTS + c * 4) as usize & 0xFFF;
+            let words: [u32; 9] = core::array::from_fn(|i| read(LIST_MEMORY + (list + i) * 4));
+            println!("channel {c}: control {:#x}, list {list:#x} {words:x?}, not {want:#x}", read(CHANNELS + c * 16));
         }
         None
     }
