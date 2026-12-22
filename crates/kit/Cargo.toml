@@ -1,0 +1,23 @@
+[package]
+name = "luneo-kit"
+description = "Window, input, images and text fields for luneo's own apps"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-render = { path = "../render" }
+luneo-proto = { path = "../proto" }
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+calloop.workspace = true
+unicode-segmentation = "1.13"
+libc = "0.2"
+png = "0.18"
+zune-jpeg = "0.5.15"
+resvg = { version = "0.50", default-features = false, features = ["svgz"] }
+
+[dev-dependencies]
+jpeg-encoder = "0.7.1"

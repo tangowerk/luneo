@@ -244,7 +244,7 @@ impl Images {
 
 /// The GTK icon theme: gsettings, else settings.ini, else hicolor.
 fn system_theme() -> String {
-    let out = crate::spawn::command("gsettings")
+    let out = luneo_proto::spawn::command("gsettings")
         .args(["get", "org.gnome.desktop.interface", "icon-theme"])
         .stderr(std::process::Stdio::null())
         .output();
@@ -274,7 +274,7 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Done>) {
     let mut next = rx.recv().ok();
     while let Some(job) = next {
         let (w, h) = (job.key.1, job.key.2);
-        let px = load(&mut themes, &job, w, h).map_err(|e| if !e.is_empty() { eprintln!("luneod: image: {e}") }).ok();
+        let px = load(&mut themes, &job, w, h).map_err(|e| if !e.is_empty() { eprintln!("image: {e}") }).ok();
         if events.send(Done { key: job.key, px }).is_err() {
             return;
         }

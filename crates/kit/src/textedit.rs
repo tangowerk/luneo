@@ -6,6 +6,54 @@
 
 use unicode_segmentation::UnicodeSegmentation;
 
+/// Byte ranges of `text` wrapped to `w` (at spaces, else anywhere); line breaks end a line.
+pub fn wrap_by(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut base = 0;
+    for para in text.split('\n') {
+        // Grapheme cluster boundaries of the paragraph (and its end): a break never splits an emoji.
+        let idx: Vec<usize> = unicode_segmentation::UnicodeSegmentation::grapheme_indices(para, true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(para.len()))
+            .collect();
+        let mut k0 = 0; // index into idx where the line starts
+        while k0 + 1 < idx.len() {
+            let start = idx[k0];
+            let last = idx.len() - 1;
+            // Galloping, then binary search: the most characters (at least one) that still fit. Only
+            // pieces about a line long are measured, so long drafts stay linear.
+            let (mut lo, mut step) = (k0 + 1, 16);
+            let mut hi = loop {
+                let probe = (lo + step).min(last);
+                if measure(&para[start..idx[probe]]) > w {
+                    break probe - 1;
+                }
+                if probe == last {
+                    break last;
+                }
+                lo = probe;
+                step *= 2;
+            };
+            if hi == last && measure(&para[start..]) <= w {
+                break;
+            }
+            hi = hi.max(lo);
+            while lo < hi {
+                let mid = (lo + hi).div_ceil(2);
+                if measure(&para[start..idx[mid]]) <= w { lo = mid } else { hi = mid - 1 }
+            }
+            let fit = idx[lo];
+            // Break after the last space inside the line, if any; else mid-word.
+            let brk = para[start..fit].rfind(' ').map(|j| start + j + 1).filter(|&b| b > start).unwrap_or(fit);
+            out.push((base + start, base + brk));
+            k0 = idx.partition_point(|&j| j < brk);
+        }
+        out.push((base + idx[k0.min(idx.len() - 1)], base + para.len()));
+        base += para.len() + 1;
+    }
+    out
+}
+
 /// The text with a cursor and the selection's other end (`anchor`; equal to `cur` when nothing is
 /// selected). Both are byte offsets on char boundaries.
 #[derive(Clone, Debug, Default)]
@@ -27,7 +75,7 @@ pub struct Layout {
 impl Layout {
     /// Wraps `text` to `w` and measures every char boundary of every line with `measure`.
     pub fn build(text: &str, w: f32, mut measure: impl FnMut(&str) -> f32) -> Layout {
-        let mut lines = if text.is_empty() { Vec::new() } else { crate::chats::wrap_by(text, w, &mut measure) };
+        let mut lines = if text.is_empty() { Vec::new() } else { wrap_by(text, w, &mut measure) };
         if lines.is_empty() {
             lines.push((0, 0));
         }

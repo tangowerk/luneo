@@ -1907,6 +1907,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-kit"
+version = "0.7.1"
+dependencies = [
+ "calloop 0.14.5",
+ "jpeg-encoder",
+ "libc",
+ "luneo-proto",
+ "luneo-render",
+ "png",
+ "resvg",
+ "smithay-client-toolkit 0.21.1",
+ "unicode-segmentation",
+ "wayland-client",
+ "wayland-protocols",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "luneo-lock"
 version = "0.7.1"
 dependencies = [
@@ -2026,6 +2044,7 @@ dependencies = [
  "inotify",
  "jpeg-encoder",
  "libc",
+ "luneo-kit",
  "luneo-proto",
  "luneo-render",
  "luneo-wmconf",
