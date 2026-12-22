@@ -58,6 +58,15 @@ impl Framebuffer {
         Ok(Self { width: width as usize, height: height as usize, pitch, pixels })
     }
 
+    /// Uses fewer or more lines of the same memory; false: not that many.
+    pub fn set_height(&mut self, height: usize) -> bool {
+        let fits = self.pitch / 4 * height * ROWS <= self.pixels.len();
+        if fits {
+            self.height = height;
+        }
+        fits
+    }
+
     pub fn address(&self) -> usize {
         self.pixels.as_ptr() as usize
     }

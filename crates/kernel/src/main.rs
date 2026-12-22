@@ -17,6 +17,7 @@ mod ota;
 mod pattern;
 mod picture;
 mod restart;
+mod scart;
 mod sd;
 mod time;
 mod uart;

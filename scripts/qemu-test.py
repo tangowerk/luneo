@@ -157,7 +157,8 @@ def pictures(qmp_path, wait, port):
 def switch_modes(qmp_path, wait, port):
     """Every mode, the first one again at the end: the picture has the new size and arrives whole."""
     assert wait("address 10.0.2.15/24"), "no address from DHCP"
-    for mode, width, height in (("576p50", 720, 576), ("720p50", 1280, 720), ("720p60", 1280, 720), ("480p60", 720, 480)):
+    for mode, width, height in (("576p50", 720, 576), ("720p50", 1280, 720), ("720p60", 1280, 720), ("240p60", 720, 240),
+                                ("576i50", 720, 576), ("480p60", 720, 480)):
         sent = ROOT / f"target/sent-{mode}.ppm"
         pixels = bytes(c for y in range(height) for x in range(width) for c in (x * 255 // width, y * 255 // height, x & 255))
         sent.write_bytes(b"P6\n%d %d\n255\n" % (width, height) + pixels)
@@ -323,7 +324,7 @@ def test_pictures():
 def test_modes():
     log = run("modes", "normal", "ready", switch_modes)
     assert "PANIC" not in log and "EXCEPTION" not in log
-    assert re.findall(r"^mode (\S+) after", log, re.M) == ["576p50", "720p50", "720p60", "480p60"]
+    assert re.findall(r"^mode (\S+) after", log, re.M) == ["576p50", "720p50", "720p60", "240p60", "576i50", "480p60"]
 
 
 def test_crash_restarts():

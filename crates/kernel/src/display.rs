@@ -6,7 +6,7 @@
 //! neither: there a timer stands in, and the firmware flips.
 
 use crate::fb::{Framebuffer, PAGES};
-use crate::{PERIPHERALS, mailbox, println, time};
+use crate::{PERIPHERALS, mailbox, println, scart, time};
 use core::ptr::{read_volatile, write_volatile};
 use luneo_beam_proto::Mode;
 
@@ -75,27 +75,37 @@ pub struct Display {
 
 impl Display {
     pub fn new(fb: Framebuffer, mode: Mode) -> Self {
-        let start = time::micros();
-        let hardware = Hardware::find(&fb);
-        println!(
-            "vsync from {}, after {} ms",
-            if hardware.is_some() { "the pixel valve" } else { "a timer" },
-            (time::micros() - start) / 1000
-        );
-        Self {
+        let mut display = Self {
             fb,
             mode,
-            hardware,
+            hardware: None,
             seq: 0,
             reported: 0,
-            // `find` waited for a vsync just now.
-            time_ns: time::micros() * 1000,
-            // Exact: the display's clock and the CPU's timer come from the same crystal.
-            period_ns: mode.timing().period_ns(),
+            time_ns: 0,
+            period_ns: 0,
             shown: 0,
             presented: 0,
             free_from: [0; PAGES],
-        }
+        };
+        display.attach(mode);
+        display
+    }
+
+    /// Follows the signal that was just set up and shows page 0.
+    fn attach(&mut self, mode: Mode) {
+        let start = time::micros();
+        self.mode = mode;
+        self.hardware = valve(mode).and_then(|v| Hardware::find(&self.fb, v));
+        println!(
+            "vsync from {}, after {} ms",
+            if self.hardware.is_some() { "the pixel valve" } else { "a timer" },
+            (time::micros() - start) / 1000
+        );
+        // `find` waited for a vsync just now.
+        self.time_ns = time::micros() * 1000;
+        // Exact: the display's clock and the CPU's timer come from the same crystal.
+        self.period_ns = mode.timing().period_ns();
+        (self.shown, self.presented) = (0, 0);
     }
 
     pub fn mode(&self) -> Mode {
@@ -105,21 +115,32 @@ impl Display {
     /// Switches the mode, which takes about 0.2 s. All pages are new then, and the screen is black. False: the mode is
     /// still the old one.
     pub fn set_mode(&mut self, mode: Mode) -> bool {
-        self.fb.flush();
-        if !set_timing(mode) {
-            return false;
+        let scart = mode.is_scart() && scart::present();
+        // With HDMI off the firmware doesn't answer calls for a framebuffer, so all SCART modes share one.
+        if !(scart && self.mode.is_scart()) {
+            self.fb.flush();
+            if !mode.is_scart() && !set_timing(mode) {
+                return false;
+            }
+            let height = if scart { Mode::Scart576i50.height() } else { mode.height() };
+            self.fb = match Framebuffer::new(mode.width() as u32, height as u32) {
+                Ok(fb) => fb,
+                Err(e) => panic!("no framebuffer for {}: {e:?}", mode.name()),
+            };
         }
-        let mut fb = match Framebuffer::new(mode.width() as u32, mode.height() as u32) {
-            Ok(fb) => fb,
-            Err(e) => panic!("no framebuffer for {}: {e:?}", mode.name()),
-        };
-        for y in 0..fb.height {
-            fb.line(0, y).fill(0);
+        assert!(self.fb.set_height(mode.height()));
+        for y in 0..self.fb.height {
+            self.fb.line(0, y).fill(0);
         }
-        fb.show_lines(0, 0, fb.height);
+        self.fb.show_lines(0, 0, self.fb.height);
+        if let Some((_, hdmi)) = port().filter(|_| scart) {
+            scart::start(&self.fb, hdmi, mode);
+        }
+        self.attach(mode);
         // The count goes on, so that the sender sees no jump back.
-        let seq = self.seq.wrapping_add(1);
-        *self = Self { seq, reported: seq, free_from: [seq; PAGES], ..Self::new(fb, mode) };
+        self.seq = self.seq.wrapping_add(1);
+        self.reported = self.seq;
+        self.free_from = [self.seq; PAGES];
         true
     }
 
@@ -186,7 +207,7 @@ impl Display {
 }
 
 /// Firmware id and pixel valve of the active HDMI port; `None` in QEMU.
-fn port() -> Option<(u32, usize)> {
+pub fn port() -> Option<(u32, usize)> {
     match mailbox::property(mailbox::DISPLAY_ID, [0]) {
         Ok([2]) => Some((2, PERIPHERALS + 0x20_A000)),
         Ok([7]) => Some((7, PERIPHERALS + 0x21_6000)),
@@ -194,9 +215,17 @@ fn port() -> Option<(u32, usize)> {
     }
 }
 
-/// Changes the signal; the framebuffer has to follow. False: it didn't change.
+fn valve(mode: Mode) -> Option<usize> {
+    if !mode.is_scart() {
+        return port().map(|(_, valve)| valve);
+    }
+    scart::present().then_some(scart::PIXEL_VALVE)
+}
+
+/// Changes the signal to an HDMI mode; the framebuffer has to follow. False: it didn't change.
 pub fn set_timing(mode: Mode) -> bool {
     let Some((id, valve)) = port() else { return true };
+    let dark = scart::stop();
     let t = mode.timing();
     let [h, v] = [t.h, t.v].map(|t| t.map(u32::from));
     let pair = |high: u32, low: u32, unit: u32| ((high / unit) << 16) | (low / unit);
@@ -204,7 +233,7 @@ pub fn set_timing(mode: Mode) -> bool {
     let ([h0, h1], [v0, v1]) = (porches(h, 2), porches(v, 1));
     let want = [(HORIZONTAL, h0), (HORIZONTAL + 4, h1), (VERTICAL, v0), (VERTICAL + 4, v1)];
     let done = || want.iter().all(|&(register, value)| read(valve + register) == value);
-    if done() {
+    if !dark && done() {
         return true;
     }
     const WIDE: u32 = 2 << 4;
@@ -234,8 +263,7 @@ pub fn set_timing(mode: Mode) -> bool {
 }
 
 impl Hardware {
-    fn find(fb: &Framebuffer) -> Option<Self> {
-        let (_, pixel_valve) = port()?;
+    fn find(fb: &Framebuffer, pixel_valve: usize) -> Option<Self> {
         let want = fb.page_address(0) as u32 | BUS;
         let deadline = time::micros() + FIND_US;
         while time::micros() < deadline {

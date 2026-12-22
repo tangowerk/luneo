@@ -4,7 +4,8 @@
 //!     [--mode 720p60] [--rgb565] [--raw] [--lines 16] [--mbit 0] [--lock]
 //!
 //! --mbit spreads the packets of a frame at that rate; 0 sends them at once.
-//! --mode switches the display first and sets the size and the rate: 480p60, 576p50, 720p50 or 720p60.
+//! --mode switches the display first and sets the size and the rate: 480p60, 576p50, 720p50, 720p60,
+//! and over SCART 240p60, 288p50, 480i60, 576i50.
 //! --lock draws and sends each frame when the receiver reports a vsync, and measures when it gets on the screen.
 
 use luneo_beam_proto::{BlockInfo, Encoding, MAX_BLOCK, MAX_PACKET, Mode, PORT, Packet, PixelFormat, SetMode, Vsync, fragments};

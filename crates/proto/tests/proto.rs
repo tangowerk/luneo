@@ -90,10 +90,15 @@ fn modes_run_at_their_exact_rate() {
     for mode in Mode::ALL {
         let t = mode.timing();
         let exact = 1_000_000_000 / t.hz as u64;
-        assert!(t.period_ns().abs_diff(exact) <= 1, "{} {}", mode.name(), t.period_ns());
+        // SCART as TV sets know it: 262 and 312 whole lines, 59.94 Hz interlaced.
+        let tolerance = if mode.is_scart() { exact / 500 } else { 1 };
+        assert!(t.period_ns().abs_diff(exact) <= tolerance, "{} {}", mode.name(), t.period_ns());
         assert!(t.h.is_sorted() && t.v.is_sorted());
         assert!(mode.width() * 3 * 16 <= MAX_BLOCK);
     }
+    assert_eq!(Mode::Scart480i60.timing().period_ns(), 16_683_333);
+    assert_eq!(Mode::Scart576i50.timing().period_ns(), 20_000_000);
+    assert_eq!((Mode::Scart240p60.height(), Mode::Scart576i50.height()), (240, 576));
 }
 
 #[test]

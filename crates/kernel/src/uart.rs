@@ -40,6 +40,28 @@ pub fn init() {
     }
 }
 
+/// Whether an adapter is on the pins: its output holds ours high also against a pull-down.
+pub fn connected() -> bool {
+    const LEVEL: *const u32 = (GPIO + 0x34) as _;
+    let pull = |up: u32| {
+        // SAFETY: a GPIO register, only used here.
+        unsafe { write_volatile(PULL_0, read_volatile(PULL_0) & !(0b11 << 30) | up << 30) }
+    };
+    pull(0b10);
+    crate::time::sleep(1000);
+    // SAFETY: a GPIO register.
+    let high = unsafe { read_volatile(LEVEL) } >> 15 & 1 == 1;
+    pull(if high { 0b01 } else { 0 });
+    high
+}
+
+/// Lets go of the pins; what is printed from now on only goes to the log in RAM. `init` turns it on again.
+pub fn stop() {
+    drain();
+    // SAFETY: a UART register.
+    unsafe { write_volatile(CONTROL, 0) };
+}
+
 /// Text waiting for the UART once `buffer` was called: 115200 baud would hold up the network.
 struct Queue {
     on: bool,
