@@ -1,0 +1,102 @@
+<!doctype html><html lang=de><meta charset=utf-8><title>Spiele: Entwürfe</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#1a1712;color:#ece5d8;font:14px/20px "Adwaita Sans",sans-serif;overflow-x:hidden}
+nav{display:flex;gap:6px;padding:0 14px;align-items:center;height:50px;white-space:nowrap}
+nav button{background:#120f0b;color:#ece5d8;border:1px solid #443a2d;border-radius:99px;padding:5px 12px;font:inherit;cursor:pointer}
+nav .on{background:#f29a1f;color:#000}nav span{color:#a39a8b;margin:0 2px 0 12px}
+#w{width:1920px;height:1080px;position:relative;transform-origin:0 0;background:url(../big-popup/base.png);overflow:hidden}
+#area{position:absolute;left:245px;top:0;right:0;bottom:0;background:#000;display:flex;gap:8px}
+#other{flex:1;background:#0d0c0b;color:#5d564b;font:15px/27px "JetBrainsMono Nerd Font",monospace;padding:30px 36px;white-space:pre;overflow:hidden}
+#app{display:flex;flex-direction:column;background:#050403;overflow:hidden;flex:none;height:100%}
+i{font:16px "JetBrainsMono Nerd Font";font-style:normal;color:#a39a8b;flex:none}
+[data-go]{cursor:pointer}
+small,.dim{color:#a39a8b;font-size:13px}
+.cut{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.body{flex:1;min-height:0;display:flex}
+.side{width:320px;flex:none;border-right:1px solid #2c261e;background:#0b0907;overflow:hidden}
+.main{flex:1;min-width:0;overflow:hidden;padding:0 28px}.main>*{max-width:900px;margin-left:auto;margin-right:auto}
+.wide>*{max-width:1500px}
+.find{margin:12px;height:36px;border-radius:10px;background:#17130e;display:flex;align-items:center;gap:10px;padding:0 12px;color:#8e8678}
+.find.act{outline:1px solid #f29a1f}.find b{font-weight:400;color:#ece5d8;border-right:2px solid #f29a1f;padding-right:2px}
+.lab{padding:14px 20px 6px;font-size:12px;color:#8e8678}.main .lab{padding:24px 10px 8px}
+.r{display:flex;gap:12px;align-items:center;height:56px;margin:0 8px;padding:0 10px;border-radius:10px}.r:hover,.ep:hover{background:#120f0b}.r.s{background:#24190a}
+.r>div:nth-child(2){flex:1;min-width:0}
+.cv{border-radius:18%;flex:none;display:grid;place-items:center;color:#0008;font-weight:700;overflow:hidden}
+.bd{background:#f29a1f;color:#000;border-radius:99px;font-size:12px;line-height:18px;min-width:18px;padding:0 6px;text-align:center}
+.ep{display:flex;gap:16px;align-items:center;padding:12px 10px;border-radius:12px}.ep>div:not(.cv,.pb){flex:1;min-width:0}
+.ep .t{font-size:15px;line-height:22px}.ep.old{opacity:.5}
+.pb{width:36px;height:36px;border-radius:50%;border:1px solid #443a2d;display:grid;place-items:center;flex:none}.pb i{font-size:13px;color:#ece5d8}
+.pb.on{background:#f29a1f;border:0}.pb.on i{color:#000}.pb.big{width:64px;height:64px}.pb.big i{font-size:22px}
+.bar{height:4px;border-radius:4px;background:#2c261e;position:relative}.bar u{position:absolute;inset:0;right:auto;background:#f29a1f;border-radius:4px}
+.bar s{position:absolute;top:-2px;width:2px;height:8px;background:#050403}
+
+.main{padding-bottom:20px}.pill{display:inline-block;border:1px solid #443a2d;border-radius:99px;padding:6px 16px;white-space:nowrap}.pill.on{background:#f29a1f;border-color:#f29a1f;color:#000;font-weight:600}
+.acts{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(176px,1fr));gap:24px 22px;padding:4px 10px}.cell{min-width:0;border-radius:14px}.cell .n{margin-top:9px}
+.row{display:flex;gap:20px;overflow:hidden;padding:4px 10px}.row .cell{width:176px;flex:none}
+.box{position:relative;border-radius:10px;overflow:hidden;width:100%;aspect-ratio:4/3;flex:none;display:flex;align-items:flex-end;color:#fff;font-weight:700}
+.box b{position:relative;padding:8px 10px;line-height:1.15;text-shadow:0 1px 6px #000a}.box svg{position:absolute;inset:0;width:100%;height:100%}
+.box .st{position:absolute;right:8px;top:8px;background:#000b;color:#ece5d8;border-radius:99px;font:600 11px/18px "Adwaita Sans";padding:0 8px}
+.box .st.run{background:#f29a1f;color:#000}
+.hero{display:flex;gap:28px;padding:32px 10px 8px;align-items:center}.hero h1{margin:0 0 4px;font-size:26px;line-height:32px;font-weight:600}
+.opt{display:flex;align-items:center;gap:14px;padding:12px;border-radius:10px}.opt>div:first-child{flex:1;min-width:0}.opt:hover{background:#120f0b}
+.seg{display:flex;border:1px solid #443a2d;border-radius:99px;overflow:hidden;flex:none}.seg span{padding:4px 14px;color:#a39a8b}.seg .on{background:#24190a;color:#f29a1f}
+.foot{height:76px;flex:none;border-top:1px solid #2c261e;background:#0b0907;display:flex;align-items:center;gap:16px;padding:0 20px}.foot>div:nth-child(2){flex:1;min-width:0}
+.ok{color:#a9c78b}.pad{display:block;margin:10px auto 0;max-width:100%}
+.two{display:flex;gap:36px}.two>*{flex:1;min-width:0}.nar .two{display:block}.nar .hero{flex-direction:column;align-items:stretch;gap:16px;padding-top:12px}.nar .hero .box{width:100%!important}
+.stack .hero{flex-direction:column;align-items:stretch;gap:16px;padding-top:20px}.stack .hero .box{width:100%!important;aspect-ratio:2/1}.nar .main{padding:0 12px}.nar .side{width:100%;border:0}.nar .grid{grid-template-columns:repeat(2,1fr);gap:16px}.nar .row .cell{width:150px}
+.chips{display:flex;gap:8px;padding:4px 10px 8px;flex-wrap:wrap}
+.toast{margin:20px 10px 0;padding:14px 16px;border-radius:12px;background:#17130e;display:flex;gap:14px;align-items:center}.toast>div{flex:1}
+</style>
+<nav id=n></nav><div id=w><div id=area><div id=app></div><div id=other></div></div></div>
+<script>
+const $=i=>document.getElementById(i),q=new URLSearchParams(location.search);
+let v=q.get("v")||"A",b=q.get("b")||"full",s=q.get("s")||"start";
+const W={full:1675,half:833,slim:560},nar=()=>W[b]<700;
+const I={find:"\uf002",play:"\uf04b",stop:"\uf04d",back:"\uf060",tv:"\uf26c",pad:"\uf11b",all:"\uf00a",clock:"\uf017",add:"\uf067",ok:"\uf00c",cog:"\uf013",folder:"\uf07b"};
+const ic=k=>`<i>${I[k]}</i>`;
+const SY=["All games","NES","Super Nintendo","Commodore 64","Mega Drive","Master System"],CNT=[23,8,9,3,2,1];
+// Invented titles: name, system, colours, when, state saved, norm
+const G=[["Moss Castle",3,"#3f6fb5","#e0a458","today",1,"PAL"],["Star Courier",2,"#3a2f6b","#e2607a","yesterday",1,"NTSC"],["Turbo Beetle",4,"#14737a","#f2c14e","Sunday",1,"NTSC"],["Pixel Harbour",1,"#a33d3d","#f0c987","Sunday",0,"NTSC"],["Cloud Runner",2,"#4a90b8","#f6e7c1","2 Dec",1,"PAL"],["Robot Garden",1,"#2f6b45","#c9e265","1 Dec",0,"NTSC"],["Ice Tower",5,"#5f7fb0","#eaf4ff","",0,"PAL"],["Night Parade",3,"#5b2a5e","#ff9e5e","",0,"PAL"],["Lava Express",4,"#7a2416","#ffb02e","",0,"NTSC"],["Owl Detective",2,"#4b4031","#d8c08a","",0,"PAL"],["Bubble Mine",1,"#1f5673","#8fe0d0","",0,"NTSC"],["Comet League",2,"#24304f","#9db4ff","",0,"NTSC"]];
+const box=(g,w,o={})=>{const h=[...g[0]].reduce((a,c)=>a*31+c.charCodeAt()>>>0,7),r=n=>(h>>>n)%60;return `<div class=box style="${w?`width:${w}px;`:""}background:linear-gradient(${g[2]},${g[2]}99);font-size:${w>200?26:w&&w<90?0:16}px"><svg viewBox="0 0 160 120" preserveAspectRatio=none><circle cx=${90+r(3)*.8} cy=${28+r(5)*.4} r=${14+r(7)*.2} fill="${g[3]}"/><path d="M0 ${70+r(2)*.3}L${30+r(4)*.5} ${45+r(6)*.3}L${80+r(8)*.3} ${88-r(1)*.2}L${120+r(9)*.3} ${52+r(3)*.3}L160 90V120H0Z" fill="#0006"/><path d="M0 100L60 86L110 104L160 92V120H0Z" fill="#0008"/></svg>${w&&w<90?"":`<b>${g[0]}</b>`}${o.run?"<span class='st run'>running</span>":o.st&&g[5]?"<span class=st>saved</span>":""}</div>`};
+const cell=(g,i)=>`<div class=cell data-go=${s=="run"&&!i?"run":"game"}>${box(g,0,{st:1,run:s=="run"&&!i})}<div class="n cut">${g[0]}</div><small>${SY[g[1]]}</small></div>`;
+const find=a=>`<div class="find ${a?"act":""}" data-go=add>${ic("find")}${a?"<b>cas</b>":"Search or add a game"}</div>`;
+const line=(g,sel,i)=>`<div class="r ${sel?"s":""}" data-go=game>${box(g,50)}<div><div class=cut>${g[0]}</div><small>${SY[g[1]]}${g[4]?" · "+g[4]:""}</small></div>${s=="run"&&!i?"<span class=bd>TV</span>":g[5]?"<small>saved</small>":""}</div>`;
+const tv=`<div class=r data-go=start style="cursor:default">${ic("tv")}<div><div>TV set</div><small><span class=ok>●</span> ready</small></div></div>`;
+const chips=`<div class=chips>${SY.map((n,i)=>`<span class="pill ${i?"":"on"}" style="font-weight:400">${n}</span>`).join("")}</div>`;
+const start=()=>`<div class=lab>Continue</div><div class=${nar()?"grid":"row"}>${G.slice(0,nar()?2:5).map(cell).join("")}</div>${v=="A"&&!nar()?"":'<div class=lab>All games</div>'+chips}${v=="A"&&!nar()?'<div class=lab>All games</div>':""}<div class=grid>${G.map((g,i)=>cell(g,i+1)).join("")}</div>`;
+const shelves=()=>`<div class=lab>Continue</div><div class=row>${G.slice(0,8).filter(g=>g[4]).map(cell).join("")}</div>${[2,1,3,4].map(n=>`<div class=lab>${SY[n]} <span style="margin-left:6px;color:#5d564b">${CNT[n]}</span></div><div class=row>${[...G.filter(g=>g[1]==n),...(n<3?G.filter(g=>g[1]==n).slice().reverse():[])].map((g,i)=>cell(g,i+1)).join("")}</div>`).join("")}`;
+const seg=(a,k)=>`<div class=seg>${a.map((t,i)=>`<span class="${i==k?"on":""}">${t}</span>`).join("")}</div>`;
+const opt=(t,d,r,go="")=>`<div class=opt ${go}><div>${t}<br><small>${d}</small></div>${r}</div>`;
+const opts=()=>`<div class=lab>Settings for this game</div>${opt("TV norm","From the file's name: Europe",seg(["PAL 50 Hz","NTSC 60 Hz"],0))}${opt("Screen","The TV set switches to the picture of the C64",seg(["TV set","Monitor"],0))}${opt("Controller","Start = key 1 · X = space · Select = keyboard",`<span class=pill>Change</span>`,"data-go=pad")}${opt("Picture","Position and borders, with the game on the TV",`<span class=pill>Adjust</span>`)}${opt("More","Everything else, in RetroArch's own menu",`<span class=pill>Open</span>`)}`;
+const game=()=>{const g=G[0],r=s=="run";return `<div class=hero>${box(g,v=="B"?420:340)}<div style="flex:1"><h1>${g[0]}</h1><span class=dim>Commodore 64 · PAL · ${r?"running on the TV set for 12 min":"played today, 1 h 40 min in all"}</span><div class=acts>${r?`<span class="pill on">${ic("stop").replace("<i>","<i style='color:#000;font-size:13px'>")} Save and quit</span><span class=pill>Start again</span>`:`<span class="pill on" data-go=run>Continue</span><span class=pill data-go=run>Start again</span>`}</div>${r?'<div style="margin-top:14px"><small>The Xbox button opens the menu on the TV.</small></div>':'<div style="margin-top:14px"><small>Saved today at 21:14, when you quit.</small></div>'}</div></div>${opts()}`};
+const padpic=`<svg class=pad width=560 viewBox="0 0 560 300" fill=none stroke="#a39a8b" stroke-width=2 font-family="Adwaita Sans" font-size=14><path d="M180 70H380C440 70 462 210 438 246C420 270 388 238 362 208H198C172 238 140 270 122 246C98 210 120 70 180 70Z" fill="#17130e"/><circle cx=190 cy=118 r=20 /><path d="M222 150h14v14h14v14h-14v14h-14v-14h-14v-14h14z"/><circle cx=330 cy=172 r=20 /><g fill="#24190a"><circle cx=376 cy=100 r=11 /><circle cx=352 cy=122 r=11 /><circle cx=400 cy=122 r=11 /><circle cx=376 cy=144 r=11 /></g><circle cx=280 cy=96 r=12 stroke="#f29a1f"/><circle cx=254 cy=124 r=6 /><circle cx=306 cy=124 r=6 /><g stroke="#f29a1f" stroke-width=1.5><path d="M280 84V34M254 130V262M306 130V262M387 144L470 180M352 111L352 60L430 34M208 171H60M190 98L90 60"/></g><g fill="#ece5d8" stroke=none><text x=280 y=26 text-anchor=middle>Menu</text><text x=240 y=282 text-anchor=end>Keyboard</text><text x=306 y=282>Key 1 (start)</text><text x=476 y=186>Fire</text><text x=436 y=38>Space</text><text x=54 y=176 text-anchor=end>Joystick</text><text x=84 y=58 text-anchor=end>Joystick</text></g></svg>`;
+const pad=()=>`<div class=hero style="padding-bottom:0"><div style="flex:1"><h1>Controller</h1><span class=dim>Moss Castle · Xbox Wireless Controller, connected</span></div>${seg(["This game","All C64 games"],0)}</div>${padpic}<div class=lab>Press a button on the controller, then choose what it does</div>${[["A","Fire"],["X","Space"],["Start","Key 1"],["Select","On-screen keyboard"]].map(r=>opt(r[0],"","<span class=pill>"+r[1]+"</span>").replace("<br><small></small>","")).join("")}`;
+const found=()=>`<div class=lab>Your games</div>${[G[0]].map(g=>line(g)).join("")}<div class=lab>In your collection <span style="color:#5d564b">· NAS, 5 folders</span></div>${[["Castle of Echoes",2,"#5a4a7a","#f0b35a","Europe · USA · Japan"],["Cascade",3,"#28636b","#ffd27a","Europe"],["Casino Shuttle",4,"#70303f","#ffe08a","USA, Europe"],["Castaway Kid",1,"#2d7a5a","#ffe9a8","USA"]].map((g,i)=>`<div class=r style="height:64px">${box(g,60)}<div><div class=cut>${g[0]}</div><small>${SY[g[1]]} · ${g[4]}</small></div>${i?`<span class=pill>Add</span>`:`<span class="pill on" style="font-weight:400">Add Europe</span>`}</div>`).join("")}<div class=toast>${ic("folder")}<div>Files dropped on this window are added too.<br><small>Added games are copied to this computer. The NAS may be off afterwards.</small></div></div>`;
+const foot=()=>`<div class=foot data-go=run>${box(G[0],60)}<div><div class=cut>Moss Castle</div><small>on the TV set · 12 min</small></div><span class=pill>Save and quit</span></div>`;
+const back=(t="start")=>`<div style="padding:18px 10px 0" data-go=${t}>${ic("back")}</div>`;
+function app(){
+ const page={start,game,run:game,add:found,pad}[s],bk=back(s=="pad"?"game":"start");
+ if(v=="A"){
+  const side=`<div class=side>${find(s=="add")}${SY.map((n,i)=>`<div class="r ${!i&&s!="add"?"s":""}" style="height:44px" data-go=start><div class=cut>${n}</div><small>${CNT[i]}</small></div>`).join("")}<div class=lab>Screen</div>${tv}</div>`;
+  const inner=s=="start"||s=="add"?"":bk;
+  return `<div class=body>${nar()?"":side}<div class="main ${s=="start"?"wide":""}">${nar()&&!inner?find(s=="add"):inner}${page()}</div></div>${s=="run"?foot():""}`}
+ if(v=="B"){
+  const list=`<div class=side style="${nar()?"":"width:400px"}">${find(s=="add")}${s=="add"?found():`<div class=lab>Last played</div>${G.slice(0,6).map((g,i)=>line(g,!i,i)).join("")}<div class=lab>Not played yet</div>${G.slice(6).map(g=>line(g,0,9)).join("")}`}</div>`;
+  if(nar())return s=="start"||s=="add"?`<div class=body>${list}</div>`:`<div class=body><div class=main>${bk}${page()}</div></div>`;
+  return `<div class=body>${list}<div class=main>${s=="pad"?bk+pad():game()}</div></div>`}
+ return `<div class=body><div class="main ${s=="start"?"wide":""}">${s=="start"||s=="add"?find(s=="add"):bk}${s=="start"?shelves():page()}</div></div>${s=="run"?foot():""}`}
+function d(){
+ $("app").className=nar()?"nar":v=="B"&&b=="half"?"stack":"";$("app").style.width=W[b]+"px";$("app").innerHTML=app();
+ $("other").style.display=b=="full"?"none":"";$("other").textContent=Array(6).fill("fn main() {\n    let config = Config::load();\n    let mut app = App::new(config);\n\n    for event in app.events() {\n        app.handle(event);\n    }\n}\n").join("\n");
+ $("w").style.transform=`scale(${innerWidth/1920})`;document.body.style.height=50+1080*innerWidth/1920+"px";
+ document.querySelectorAll("[data-go]").forEach(e=>e.onclick=x=>{x.stopPropagation();s=e.dataset.go;d()});
+ const nav=$("n");nav.replaceChildren();
+ const g=(l,a,c,f)=>{const e=document.createElement("span");e.textContent=l;nav.append(e);a.forEach(([k,t])=>{const o=document.createElement("button");o.textContent=t;o.className=k==c?"on":"";o.onclick=()=>{f(k);d()};nav.append(o)})};
+ g("Variante",[["A","A Systeme + Cover"],["B","B Liste + Spiel"],["C","C Regale"]],v,k=>v=k);
+ g("Breite",[["full","Voll"],["half","Halb"],["slim","Schmal"]],b,k=>b=k);
+ g("Zustand",[["start","1 Start"],["game","2 Spiel"],["run","3 Läuft"],["add","4 Hinzufügen"],["pad","5 Controller"]],s,k=>s=k)}
+onresize=d;
+onkeydown=e=>{const k=e.key.toUpperCase();if("ABC".includes(k))v=k;else if("12345".includes(k))s=["start","game","run","add","pad"][k-1];else if(k=="W")b={full:"half",half:"slim",slim:"full"}[b];else return;d()};
+d()</script></html>
