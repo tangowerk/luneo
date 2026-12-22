@@ -34,6 +34,7 @@ const QUIET: Duration = Duration::from_millis(60);
 
 /// Runs until the receiver is given up.
 pub fn run(socket: &UdpSocket, session: u32, name: &str, link: &Link) {
+    let _precedence = crate::priority::realtime();
     let mut told = false;
     while !link.stop.load(Ordering::Relaxed) {
         if !link.up.load(Ordering::Relaxed) {

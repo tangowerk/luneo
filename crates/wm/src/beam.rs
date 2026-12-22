@@ -24,7 +24,7 @@ use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::channel::{Event, Sender, channel};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Physical, Rectangle, Size, Transform};
+use smithay::utils::{Logical, Physical, Point, Rectangle, Size, Transform};
 
 use crate::state::Wm;
 
@@ -34,6 +34,8 @@ const LINES: usize = 16;
 const GONE: Duration = Duration::from_secs(2);
 /// How often the mode is asked for: also keeps the display ours while nothing changes.
 const ASK: Duration = Duration::from_millis(300);
+/// A pointer that rests this long over a fullscreen window isn't drawn: nobody at the TV set moves it out of the way.
+const POINTER_REST: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Beams {
@@ -57,6 +59,8 @@ struct Screen {
     fs_bg: Id,
     /// Callbacks went out after this vsync, the game's frame isn't there yet.
     waiting: Option<Tick>,
+    /// Where the pointer was last and since when.
+    pointer: (Point<f64, Logical>, Instant),
 }
 
 /// What the threads share.
@@ -170,6 +174,8 @@ pub fn config_changed(wm: &mut Wm) {
 }
 
 fn start(wm: &mut Wm, conf: luneo_wmconf::Beam, mode: Mode) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(crate::priority::high);
     let link = Arc::new(Link { stop: false.into(), up: false.into(), played: Mutex::new(None), mode: Mutex::new(mode), sent: Mutex::new(None), stats: Mutex::default() });
     let (tx, rx) = channel();
     let name = conf.name.clone();
@@ -215,6 +221,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
                 texture: None,
                 fs_bg: Id::new(),
                 waiting: None,
+                pointer: (Point::default(), Instant::now()),
             });
         }
         Msg::Down => down(wm, i),
@@ -293,7 +300,16 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let Some(s) = &wm.beams.list[i].screen else { return Ok(false) };
     let (name, size, fs_bg) = (s.output.name(), s.size, s.fs_bg.clone());
     let scale = s.output.current_scale().fractional_scale();
-    let elems = crate::capture::elements(wm, renderer, &crate::capture::Src::Output(name), true, fs_bg);
+    let output = s.output.clone();
+    let pointer = wm.pointer_screen;
+    if s.pointer.0 != pointer
+        && let Some(s) = &mut wm.beams.list[i].screen
+    {
+        s.pointer = (pointer, drawn);
+    }
+    let rests = wm.beams.list[i].screen.as_ref().is_some_and(|s| s.pointer.1.elapsed() >= POINTER_REST);
+    let cursor = !(rests && wm.wins.iter().any(|w| w.surface().is_some_and(|root| is_game(wm, &output, &root))));
+    let elems = crate::capture::elements(wm, renderer, &crate::capture::Src::Output(name), cursor, fs_bg);
     let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
     let damage = s.damage.get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
     match damage.damage_output(1, &elems) {
@@ -372,6 +388,7 @@ fn connect(address: &str) -> Result<UdpSocket, String> {
 fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender<Msg>) {
     // SAFETY: plain syscall for this thread: sleeps end on time (the default slack is 50 us).
     unsafe { libc::prctl(libc::PR_SET_TIMERSLACK, 1000 as libc::c_ulong) };
+    let _precedence = crate::priority::realtime();
     let start = Instant::now();
     let now = || start.elapsed().as_micros() as u64;
     let mut pacer = Pacer::new(RESERVE_US);
@@ -451,6 +468,7 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
 
 /// Encodes and sends frames; of several waiting only the newest.
 fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver<Frame>) {
+    let _precedence = crate::priority::realtime();
     let mut number = 0u32;
     let mut rgb = Vec::new();
     let mut packet = [0; MAX_PACKET];

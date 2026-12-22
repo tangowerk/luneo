@@ -27,6 +27,7 @@ mod lock;
 mod look;
 mod power;
 mod present;
+mod priority;
 mod xwayland;
 mod xtest;
 mod xwm;
