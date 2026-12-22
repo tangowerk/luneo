@@ -198,9 +198,9 @@ def reload_after_fault():
     assert "address 10.0.2.15/24" in log and "EXCEPTION" not in log, "reload failed"
 
 
-def update(port, action, key, kernel):
+def update(port, action, key, kernel, *args):
     r = subprocess.run([ROOT / "target/release/beam-update", action, "--key", key, "--kernel", ROOT / f"target/test-{kernel}.img",
-                        "--no-wait", f"127.0.0.1:{port}"],
+                        "--no-wait", *args, f"127.0.0.1:{port}"],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
     print("update:", r.stdout.strip())
     return r.stdout
@@ -305,6 +305,35 @@ def installs():
               lambda _, wait, port: wait("going back") and time.sleep(0.5), trial, network=False)
     assert "going back" in log and log.count("luneo-beam 0") >= 2, "no restart after a failed trial"
     assert b"kernel=kernelb.img" in card_file("config.txt"), "failed trial became permanent"
+    start_modes()
+
+
+def start_mode(_, wait, port):
+    assert wait("address 10.0.2.15/24"), "no address from DHCP"
+    update(port, "install", ROOT / "target/test.key", "card", "--start", "576i50")
+    assert wait("written to the card"), "not installed"
+
+
+def start_modes():
+    """The start mode changes with an install: on trial first, then for good, and a kernel without one stays at 480p60."""
+    trial = (*SD, *device_tree(1, 1700000000))
+    log = run("set start mode", "card", "ready", start_mode, SD)
+    assert "start mode" not in log
+    assert b"# start 576i50" in card_file("tryboot.txt") and b"# start" not in card_file("config.txt")
+    log = run("start mode on trial", "card", "started from Trial", lambda _, wait, port: wait("is permanent"), trial)
+    assert "start mode 576i50 after" in log and b"# start 576i50" in card_file("config.txt")
+    check_card()
+
+    def picture(qmp_path, wait, port):
+        assert wait("address 10.0.2.15/24"), "no address from DHCP"
+        screenshot(qmp_path, "qemu-start")
+        magic, size, _, data = (ROOT / "target/qemu-start.ppm").read_bytes().split(b"\n", 3)
+        assert size == b"720 576", size
+        for x, y, want in ((0, 0, b"\xff\xff\xff"), (719, 575, b"\xff\xff\xff"), (495, 100, b"\xff\0\0")):
+            assert data[(y * 720 + x) * 3:][:3] == want, (x, y)
+
+    log = run("start mode from the card", "card", "ready", picture, SD)
+    assert "start mode 576i50 after" in log and "PANIC" not in log and "EXCEPTION" not in log
 
 
 def test_key(name):

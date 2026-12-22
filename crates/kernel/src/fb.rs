@@ -16,7 +16,7 @@ const BGR: u32 = 0;
 const SET_VIRTUAL_OFFSET: u32 = 0x0004_8009;
 /// On the screen, waiting for the vsync, replaced while waiting, being drawn.
 pub const PAGES: usize = COLUMNS * ROWS;
-const COLUMNS: usize = 2;
+pub const COLUMNS: usize = 2;
 const ROWS: usize = 2;
 
 pub struct Framebuffer {

@@ -3,6 +3,7 @@
 //! into config.txt, in one write of a single sector. Until then every other start brings the old one back.
 
 use crate::sd::{self, Card};
+use luneo_beam_proto as proto;
 use embedded_sdmmc::{Mode, TimeSource, Timestamp, VolumeIdx, VolumeManager};
 use luneo_beam_update::{MAX_CONFIG, Update, config};
 
@@ -100,8 +101,9 @@ pub fn install(update: &Update) -> Result<(), Error> {
         let current = Config::read(root, CONFIG)?;
         let other = 1 - config::kernel(current.text()).ok_or(Error::Config)?;
         let from = if update.config.is_empty() { current.text() } else { update.config };
+        let start = update.start.and_then(proto::Mode::from_number).map(proto::Mode::name);
         let mut trial = [0; MAX_CONFIG];
-        let len = config::make(from, other, update.build, &mut trial).ok_or(Error::Config)?;
+        let len = config::make(from, other, update.build, start, &mut trial).ok_or(Error::Config)?;
         replace(root, config::KERNELS[other], update.kernel)?;
         replace(root, TRIAL, &trial[..len])
     })
@@ -125,6 +127,14 @@ pub fn confirm() -> Result<u64, Error> {
         file.close()?;
         verify(root, CONFIG, trial.text())?;
         Ok(config::build(trial.text()))
+    })
+}
+
+/// The mode to begin with, if one is set. A kernel on trial has its own config.
+pub fn start_mode(trial: bool) -> Result<Option<proto::Mode>, Error> {
+    with_card(|root| {
+        let config = Config::read(root, if trial { TRIAL } else { CONFIG })?;
+        config::start(config.text()).map(|name| proto::Mode::from_name(name).ok_or(Error::Config)).transpose()
     })
 }
 

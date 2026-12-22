@@ -64,7 +64,18 @@ extern "C" fn main(tree: usize) -> ! {
     let before = time::micros();
     pattern::draw(&mut fb, 0);
     println!("pattern drawn in {} us", time::micros() - before);
-    let display = display::Display::new(fb, MODE);
+    let mut display = display::Display::new(fb, MODE);
+    let before = time::micros();
+    match card::start_mode(start.origin == restart::Origin::Trial) {
+        Ok(Some(mode)) if mode != MODE => {
+            let done = display.set_mode(mode);
+            pattern::draw(&mut display.fb, 0);
+            println!("start mode {}{} after {} ms", mode.name(), if done { "" } else { " failed" }, (time::micros() - before) / 1000);
+        }
+        Ok(_) => {}
+        // Better the wrong output than none.
+        Err(e) => println!("no start mode from the card: {e:?}"),
+    }
     println!("ready");
 
     #[cfg(feature = "fault-test")]

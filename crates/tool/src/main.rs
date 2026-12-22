@@ -2,15 +2,16 @@
 //!
 //! beam-update keygen KEYFILE [PUBFILE]              new key pair; without PUBFILE the public key is printed
 //! beam-update run|install --key KEYFILE ADDRESS[:PORT] [--kernel target/kernel8.img] [--config FILE]
-//!             [--no-wait]
+//!             [--start MODE] [--no-wait]
 //!
 //! beam-update status ADDRESS[:PORT]                 how the receiver was started, and the build on its card
 //! beam-update log ADDRESS[:PORT]                    the receiver's log, also of the start before (after a crash)
 //!
 //! `run` starts the kernel until the next boot. `install` writes it to the card, restarts the receiver and waits until
 //! the new kernel has made itself permanent; if that one doesn't work, the old one comes back.
+//! With `--start` the receiver shows this mode after power on from then on, e.g. 576i50 for SCART or 480p60 for HDMI.
 
-use luneo_beam_proto::PORT;
+use luneo_beam_proto::{Mode, PORT};
 use luneo_beam_update::{Action, LOG_REQUEST, SigningKey, Update};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -42,7 +43,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         _ => Err("usage: beam-update keygen KEYFILE [PUBFILE] | status ADDRESS | log ADDRESS | run|install --key KEYFILE ADDRESS [--kernel FILE] \
-                  [--config FILE] [--no-wait]"
+                  [--config FILE] [--start MODE] [--no-wait]"
             .into()),
     }
 }
@@ -63,7 +64,7 @@ fn keygen(path: &str, public: Option<&str>) -> Result<()> {
 
 fn send(action: Action, args: &[String]) -> Result<()> {
     let (mut address, mut key, mut config) = (None, None, None);
-    let mut wait = true;
+    let (mut wait, mut start) = (true, None);
     let mut kernel = "target/kernel8.img".to_string();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -72,6 +73,11 @@ fn send(action: Action, args: &[String]) -> Result<()> {
             "--key" => key = Some(value()?),
             "--kernel" => kernel = value()?,
             "--config" => config = Some(value()?),
+            "--start" if action == Action::Install => {
+                let name = value()?;
+                let names = || Mode::ALL.map(Mode::name).join(", ");
+                start = Some(Mode::from_name(&name).ok_or_else(|| format!("no mode {name}, there are {}", names()))? as u8);
+            }
             "--no-wait" => wait = false,
             _ if address.is_none() && !arg.starts_with('-') => address = Some(arg.clone()),
             _ => return Err(format!("unknown argument {arg}").into()),
@@ -83,7 +89,7 @@ fn send(action: Action, args: &[String]) -> Result<()> {
     let kernel = std::fs::read(&kernel).map_err(|e| format!("{kernel}: {e}"))?;
     let config = config.map(std::fs::read).transpose()?.unwrap_or_default();
     let build = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-    let update = Update { action, build, kernel: &kernel, config: &config };
+    let update = Update { action, build, start, kernel: &kernel, config: &config };
     let mut package = vec![0; update.package_len()];
     update.write(&key, &mut package);
     Update::open(&package, &key.verifying_key()).map_err(|e| format!("the receiver would refuse this: {e:?}"))?;

@@ -40,6 +40,10 @@ impl Mode {
         Self::ALL.into_iter().find(|&m| m as u8 == number)
     }
 
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.name() == name)
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Hdmi480p60 => "480p60",

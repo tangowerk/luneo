@@ -1,6 +1,6 @@
 //! Update packages: a kernel and optionally a config.txt, signed with Ed25519.
 //!
-//! Little endian: "LBUP", format 0, action, two zero bytes, build (u64, seconds since 1970), length of the kernel and
+//! Little endian: "LBUP", format 0, action, start mode + 1 (0: keep the one on the card), zero byte, build (u64, seconds since 1970), length of the kernel and
 //! of the config (u32 each), eight zero bytes, kernel, config, signature over all bytes before it. Over TCP the length
 //! of the package (u32) comes first; the receiver answers with one line of text, "OK ..." or "ERROR ...".
 //! Length 0 asks for the state instead: "OK STATE build N", with the state ram, card, trial or confirmed (a trial that
@@ -46,6 +46,8 @@ pub enum Error {
 pub struct Update<'a> {
     pub action: Action,
     pub build: u64,
+    /// Number of the mode that the receiver shows after power on from now on; `None` leaves it.
+    pub start: Option<u8>,
     pub kernel: &'a [u8],
     pub config: &'a [u8],
 }
@@ -77,7 +79,7 @@ impl<'a> Update<'a> {
             return Err(Error::Layout);
         }
         let (kernel, config) = content.split_at(kernel_len);
-        Ok(Self { action, build: number(8) as u64 | (number(12) as u64) << 32, kernel, config })
+        Ok(Self { action, build: number(8) as u64 | (number(12) as u64) << 32, start: header[6].checked_sub(1), kernel, config })
     }
 
     /// Length of the package that `write` makes.
@@ -91,6 +93,7 @@ impl<'a> Update<'a> {
         out[..4].copy_from_slice(MAGIC);
         out[4] = FORMAT;
         out[5] = self.action as u8;
+        out[6] = self.start.map_or(0, |s| s + 1);
         out[8..16].copy_from_slice(&self.build.to_le_bytes());
         out[16..20].copy_from_slice(&(self.kernel.len() as u32).to_le_bytes());
         out[20..24].copy_from_slice(&(self.config.len() as u32).to_le_bytes());

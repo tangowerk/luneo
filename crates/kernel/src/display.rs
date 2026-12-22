@@ -5,7 +5,7 @@
 //! right after the last visible line, so a page presented before that is on the screen in the next frame. QEMU has
 //! neither: there a timer stands in, and the firmware flips.
 
-use crate::fb::{Framebuffer, PAGES};
+use crate::fb::{COLUMNS, Framebuffer, PAGES};
 use crate::{PERIPHERALS, mailbox, println, scart, time};
 use core::ptr::{read_volatile, write_volatile};
 use luneo_beam_proto::Mode;
@@ -184,7 +184,9 @@ impl Display {
 
     /// A page that is neither on the screen nor about to be.
     pub fn free_page(&self) -> Option<usize> {
-        (0..PAGES).find(|&p| p != self.presented && self.seq.wrapping_sub(self.free_from[p]) as i32 >= 0)
+        // QEMU takes an offset to the right for bytes: only the left pages there.
+        let step = if self.hardware.is_some() { 1 } else { COLUMNS };
+        (0..PAGES).step_by(step).find(|&p| p != self.presented && self.seq.wrapping_sub(self.free_from[p]) as i32 >= 0)
     }
 
     pub fn presented(&self) -> usize {

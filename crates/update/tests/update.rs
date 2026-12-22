@@ -10,13 +10,13 @@ fn package(update: &Update, key: &SigningKey) -> Vec<u8> {
     out
 }
 
-const UPDATE: Update = Update { action: Action::Install, build: 0x1234_5678_9ABC, kernel: &[7; 1000], config: b"a=1\n" };
+const UPDATE: Update = Update { action: Action::Install, build: 0x1234_5678_9ABC, start: Some(7), kernel: &[7; 1000], config: b"a=1\n" };
 
 #[test]
 fn round_trip() {
     let p = package(&UPDATE, &key(1));
     assert_eq!(Update::open(&p, &key(1).verifying_key()), Ok(UPDATE));
-    let run = Update { action: Action::Run, config: b"", ..UPDATE };
+    let run = Update { action: Action::Run, start: None, config: b"", ..UPDATE };
     assert_eq!(Update::open(&package(&run, &key(1)), &key(1).verifying_key()), Ok(run));
 }
 

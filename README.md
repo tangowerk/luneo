@@ -18,7 +18,8 @@ cargo run --release --example send -- ADDRESS   # sends a moving test picture, o
 
 `scripts/load.py` starts a new kernel over the UART on a running receiver and prints its log, no card swap needed.
 
-`scripts/sdcard.sh` builds `target/luneo-beam.img` for the SD card (downloads the Raspberry Pi firmware). Log: GPIO
+`scripts/sdcard.sh` builds `target/luneo-beam.img` for the SD card (downloads the Raspberry Pi firmware). `START=576i50`
+makes it start with SCART instead of HDMI; later `scripts/ota.sh install ADDRESS --start MODE` changes that. Log: GPIO
 14/15, 115200 8N1, 3.3 V. The green LED blinks once a second while the kernel runs.
 
 License: GPL-3.0-only

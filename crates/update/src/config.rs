@@ -1,10 +1,12 @@
-//! The part of config.txt that decides which kernel the firmware starts. There are two; an update goes to the other one.
+//! The part of config.txt that decides which kernel the firmware starts (there are two; an update goes to the other one),
+//! and our own settings, comments to the firmware.
 
 use crate::MAX_CONFIG;
 
 pub const KERNELS: [&str; 2] = ["kernel8.img", "kernelb.img"];
 const KERNEL: &[u8] = b"kernel=";
 const BUILD: &[u8] = b"# build ";
+const START: &[u8] = b"# start ";
 
 fn lines(config: &[u8]) -> impl Iterator<Item = &[u8]> {
     config.split(|&b| b == b'\n').map(<[u8]>::trim_ascii)
@@ -24,9 +26,19 @@ pub fn build(config: &[u8]) -> u64 {
         .unwrap_or(0)
 }
 
-/// Copies a config, with another kernel and build. `None` if it has no line for the kernel or gets too long.
-pub fn make(from: &[u8], kernel: usize, build: u64, out: &mut [u8; MAX_CONFIG]) -> Option<usize> {
+/// Name of the mode after power on, if one is set.
+pub fn start(config: &[u8]) -> Option<&str> {
+    lines(config).find_map(|l| l.strip_prefix(START)).and_then(|l| core::str::from_utf8(l).ok())
+}
+
+/// Copies a config, with another kernel and build, and with another mode after power on if `start` is given. Leaves out
+/// comments if it would get too long otherwise. `None` if that isn't enough, or without a line for the kernel.
+pub fn make(from: &[u8], kernel: usize, build: u64, start: Option<&str>, out: &mut [u8; MAX_CONFIG]) -> Option<usize> {
     self::kernel(from)?;
+    copy(from, kernel, build, start, true, out).or_else(|| copy(from, kernel, build, start, false, out))
+}
+
+fn copy(from: &[u8], kernel: usize, build: u64, start: Option<&str>, comments: bool, out: &mut [u8; MAX_CONFIG]) -> Option<usize> {
     let mut len = 0;
     let mut add = |part: &[u8]| {
         out.get_mut(len..len + part.len())?.copy_from_slice(part);
@@ -34,7 +46,10 @@ pub fn make(from: &[u8], kernel: usize, build: u64, out: &mut [u8; MAX_CONFIG]) 
         Some(())
     };
     for line in from.trim_ascii_end().split(|&b| b == b'\n').map(<[u8]>::trim_ascii) {
-        if line.starts_with(BUILD) {
+        if line.starts_with(BUILD) || start.is_some() && line.starts_with(START) {
+            continue;
+        }
+        if !comments && (line.is_empty() || line.starts_with(b"#") && !line.starts_with(START)) {
             continue;
         }
         if line.starts_with(KERNEL) {
@@ -43,6 +58,11 @@ pub fn make(from: &[u8], kernel: usize, build: u64, out: &mut [u8; MAX_CONFIG]) 
         } else {
             add(line)?;
         }
+        add(b"\n")?;
+    }
+    if let Some(start) = start {
+        add(START)?;
+        add(start.as_bytes())?;
         add(b"\n")?;
     }
     add(BUILD)?;

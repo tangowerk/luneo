@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds target/luneo-beam.img, an SD card image: firmware, config.txt and the kernel on one FAT32 partition.
-# HDMI=1 uses the HDMI port away from USB-C (default 0, next to it).
+# HDMI=1 uses the HDMI port away from USB-C (default 0, next to it). START=576i50 or another mode: what the receiver
+# shows after power on (default 480p60 over HDMI; SCART from 240p60, 288p50, 480i60, 576i50).
 # Needs curl, mtools, dosfstools and sfdisk; no root.
 set -eu
 cd "$(dirname "$0")/.."
@@ -15,6 +16,10 @@ case ${HDMI:=0} in
     0) cp boot/config.txt $config ;;
     1) sed '/^hdmi_/{s/:0=/:x=/;s/:1=/:0=/;s/:x=/:1=/}' boot/config.txt > $config ;;
     *) echo "HDMI must be 0 or 1" >&2; exit 1 ;;
+esac
+case ${START:=480p60} in
+    480p60|576p50|720p50|720p60|240p60|288p50|480i60|576i50) echo "# start $START" >> $config ;;
+    *) echo "no mode $START" >&2; exit 1 ;;
 esac
 scripts/build.sh
 mkdir -p "$firmware"
