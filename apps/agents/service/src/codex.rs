@@ -23,8 +23,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 
-use super::{Agent, Detail, Phase, Session};
-use crate::app::App;
+use crate::{Detail, Phase, Session};
 
 /// Bytes read from the end of a rollout.
 const TAIL: u64 = 256 * 1024;
@@ -56,8 +55,8 @@ pub struct Cache {
     files: HashMap<PathBuf, ((u64, i64), Phase, Detail)>,
 }
 
-/// The running Codex sessions, for agents::scan (which sorts, keeps details and toasts).
-pub fn sessions(app: &mut App, windows: &HashMap<i64, String>) -> Vec<Session> {
+/// The running Codex sessions, for the scan.
+pub fn sessions(old_list: &[Session], cache: &mut Cache) -> Vec<Session> {
     let Some(home) = dir().filter(|d| d.is_dir()) else { return Vec::new() };
     let sessions_dir = home.join("sessions");
     let mut out = Vec::new();
@@ -65,61 +64,42 @@ pub fn sessions(app: &mut App, windows: &HashMap<i64, String>) -> Vec<Session> {
     for pid in processes() {
         let file = rollout_of(pid, &sessions_dir);
         let (phase, detail) = match &file {
-            Some(f) => read_cached(&mut app.core.agents.codex, f),
+            Some(f) => read_cached(cache, f),
             None => (Phase::Other, Detail::default()),
         };
         if let Some(f) = &file {
             seen.push(f.clone());
         }
         let id = file.as_deref().map(session_id).unwrap_or_default();
-        let old = app.core.agents.list.iter().find(|s| s.pid == pid && s.agent == Agent::Codex);
+        let old = old_list.iter().find(|s| s.pid == pid && s.agent == "codex");
         let since = match old {
             Some(o) if o.phase == phase && o.session_id == id => o.since,
-            _ => super::now_ms(),
+            _ => crate::now_ms(),
         };
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let started = std::fs::metadata(format!("/proc/{pid}"))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as u64);
-        let dir = super::short(&cwd);
+        let started = crate::started(pid);
+        let dir = crate::short(&cwd);
         out.push(Session {
-            agent: Agent::Codex,
+            agent: "codex",
             pid,
-            name: super::project(&dir).to_string(),
+            name: crate::project(&dir).to_string(),
             dir,
             phase,
             since,
             started,
-            window: super::window_of(pid, windows),
             transcript: None,
             session_id: id,
             detail,
         });
     }
-    app.core.agents.codex.files.retain(|f, _| seen.contains(f));
+    cache.files.retain(|f, _| seen.contains(f));
     out
 }
 
 /// Interactive codex processes of this user.
 fn processes() -> Vec<i64> {
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
     let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return v };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else { continue };
-        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        if comm.trim() != "codex" {
-            continue;
-        }
-        use std::os::unix::fs::MetadataExt;
-        if std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid()) != Some(uid) {
-            continue;
-        }
-        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let args: Vec<String> = cmd.split(|b| *b == 0).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    for (pid, args) in crate::processes("codex") {
         if interactive(&args) {
             v.push(pid);
         }
@@ -229,7 +209,7 @@ fn parse<'a>(lines: impl Iterator<Item = &'a str>) -> (Phase, Detail) {
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !text.trim().is_empty() {
-                    d.last = super::first_lines(text.trim(), 400);
+                    d.last = crate::first_lines(text.trim(), 400);
                 }
             }
             ("response_item", "function_call" | "custom_tool_call" | "local_shell_call") => {
@@ -251,7 +231,7 @@ fn parse<'a>(lines: impl Iterator<Item = &'a str>) -> (Phase, Detail) {
 fn call(p: &Json) -> (String, String) {
     if p["type"] == "local_shell_call" {
         let cmd = p["action"]["command"].as_array().map(|a| a.iter().filter_map(Json::as_str).collect::<Vec<_>>().join(" "));
-        return ("shell".into(), super::first_lines(&cmd.unwrap_or_default(), 160));
+        return ("shell".into(), crate::first_lines(&cmd.unwrap_or_default(), 160));
     }
     let name = p["name"].as_str().unwrap_or("tool").to_string();
     let args = match &p["arguments"] {
@@ -272,17 +252,17 @@ fn call(p: &Json) -> (String, String) {
         _ => p["input"].as_str().unwrap_or("").to_string(),
     };
     let target = if target.is_empty() { p["input"].as_str().unwrap_or("").to_string() } else { target };
-    (name, super::first_lines(&target, 160))
+    (name, crate::first_lines(&target, 160))
 }
 
-/// Paths whose changes mean a Codex session may have moved on (agents::start watches them).
+/// Paths whose changes mean a Codex session may have moved on (watch.rs).
 pub fn watched() -> Vec<PathBuf> {
     dir().filter(|d| d.is_dir()).into_iter().collect()
 }
 
 /// A Codex session is working: scan again soon (its rollout lies in a dated folder).
-pub fn working(app: &App) -> bool {
-    app.core.agents.list.iter().any(|s| s.agent == Agent::Codex && s.phase == Phase::Working)
+pub fn working(list: &[Session]) -> bool {
+    list.iter().any(|s| s.agent == "codex" && s.phase == Phase::Working)
 }
 
 #[cfg(test)]

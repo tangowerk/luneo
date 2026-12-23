@@ -226,7 +226,7 @@ pub fn create(app: &mut App, client: u64, size: (i64, i64, f64), reply: Reply) {
     };
     let agent = app.cap.agent.grants.get(&client).map(|g| g.agent.clone()).unwrap_or_else(|| "agent".into());
     app.cap.testmon.mons.push(Mon::new(name.clone(), client, agent, (size.0, size.1, size.2, 0), false));
-    crate::agents::thumb::sync(app);
+    crate::agents::tell(app);
     let n = name.clone();
     open(
         app,
@@ -251,7 +251,7 @@ pub fn create(app: &mut App, client: u64, size: (i64, i64, f64), reply: Reply) {
 /// Drops an output that failed to come (luneo-wm may still make it: it is removed too).
 fn forget(app: &mut App, name: &str) {
     app.cap.testmon.mons.retain(|m| m.name != name);
-    crate::agents::thumb::sync(app);
+    crate::agents::tell(app);
     remove_output(app, name);
 }
 

@@ -68,7 +68,7 @@ const UNMAP_SETTLE: Duration = Duration::from_millis(90);
 /// Drag: motion steps and their interval (apps start a drag only after real time passes).
 const DRAG_STEPS: u32 = 12;
 const DRAG_STEP: Duration = Duration::from_millis(16);
-/// Visible pointer (`[agents] show_pointer`): glide step, the agent's name beside the pointer
+/// Visible pointer (setting `show_pointer`): glide step, the agent's name beside the pointer
 /// stays this long after its last pointer action, a window gets framed again for typing after.
 const GLIDE_STEP: Duration = Duration::from_millis(16);
 const TAG_HOLD: Duration = Duration::from_millis(1600);
@@ -873,7 +873,7 @@ fn shoot(app: &mut App, text: String, after: After, reply: Reply) {
         (_, None) => json!({ "target": "monitor" }),
     };
     let mut args = args;
-    args["max_px"] = json!(app.core.config.agents.action_image_px.clamp(256, agent::LONG_EDGE));
+    args["max_px"] = json!(crate::optional::number(app, "access", "action_image_px").unwrap_or(1024).clamp(256, agent::LONG_EDGE as u64));
     agent::call(
         app,
         agent::CAPTURE,
@@ -2011,7 +2011,7 @@ fn wait_frame(app: &mut App, addr: Option<String>, tries: u32) {
 }
 
 fn frame_for_keys_now(app: &mut App, addr: Option<&str>) {
-    if !app.core.config.agents.show_pointer || crate::card::is_open(app) {
+    if !crate::optional::switch(app, "access", "show_pointer") || crate::card::is_open(app) {
         return;
     }
     let Some(addr) = addr.map(str::to_string).or_else(|| super::wmlayout::active_window(app)) else { return };
@@ -2035,7 +2035,7 @@ fn glide_target(app: &App, tool: &str, a: &In) -> Result<Option<(Vec<(f64, f64)>
     if tool != MOVE && a.path.is_some() {
         return Err("path only works with mouse:move".into());
     }
-    if !matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN) || !(app.core.config.agents.show_pointer || asked) {
+    if !matches!(tool, CLICK | MOVE | SCROLL | DRAG | MOUSE_DOWN) || !(crate::optional::switch(app, "access", "show_pointer") || asked) {
         return Ok(None);
     }
     let Ok((x, y)) = xy(a) else { return Ok(None) };
@@ -2100,7 +2100,7 @@ fn glide_step(app: &mut App, i: u32, n: u32, pts: std::rc::Rc<Vec<(f64, f64)>>, 
 
 /// The name of the agent in control, beside the pointer at `g` (global logical).
 fn show_tag(app: &mut App, (gx, gy): (f64, f64)) {
-    if !app.core.config.agents.show_pointer {
+    if !crate::optional::switch(app, "access", "show_pointer") {
         return;
     }
     let Some(o) = super::outputs(app).into_iter().find(|o| o.contains(gx, gy)) else { return };

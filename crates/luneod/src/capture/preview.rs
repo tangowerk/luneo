@@ -1,7 +1,7 @@
 //! Previews of the agents' test monitors (M9d): the user sees what an agent does there.
 //!
 //! A test monitor's small live picture is a PiP (`crate::pip`, B-211 step 2: it comes with the
-//! first window there, `[agents] preview`); this module keeps whether the person hid it and runs
+//! first window there, the setting `preview`); this module keeps whether the person hid it and runs
 //! the mirror. The mirror's picture is a live view (v33, PiP step 3: luneo-wm draws it in front of
 //! the mirror window's content, inset by [`MIRROR_PAD`] so the window's rounded corners stay
 //! clear). Without luneo-wm the mirror falls back to an output stream (`wl::stream`: a frame when
@@ -130,7 +130,7 @@ fn height_for(app: &App, name: &str, width: u32) -> u32 {
     ((width as f64 * aspect).round() as u32 + HEAD as u32).max(90)
 }
 
-/// A new test monitor of an agent: its PiP comes with its first window (`[agents] preview`).
+/// A new test monitor of an agent: its PiP comes with its first window (the setting `preview`).
 pub fn created(app: &mut App, name: &str) {
     entry(app, name);
     crate::pip::test_sync(app);

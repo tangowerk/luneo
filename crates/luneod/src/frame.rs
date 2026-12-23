@@ -80,7 +80,7 @@ pub struct State {
     /// Height the unfolded notes add to each output's list (scroll range).
     extra: HashMap<String, f32>,
     /// The coding agent running in each terminal window, looked up at most every few seconds.
-    agent_in: HashMap<u32, (std::time::Instant, Option<crate::agents::Agent>)>,
+    agent_in: HashMap<u32, (std::time::Instant, Option<&'static crate::optional::Agent>)>,
     /// Per output: the app list's visible range (top, bottom) and the bottom block's height.
     lists: HashMap<String, (f32, f32)>,
     bottoms: HashMap<String, f32>,
@@ -964,7 +964,7 @@ fn mono_colour(name: &str) -> Rgba {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, icon: Option<&str>, name: &str) {
     let r = (size * 0.27).round();
-    if let Some(a) = icon.and_then(|i| i.strip_prefix("agent:")).and_then(crate::agents::Agent::parse) {
+    if let Some(a) = icon.and_then(|i| i.strip_prefix("agent:")).and_then(crate::optional::Agent::parse) {
         // The icon the agent installed on the system, else luneo's own mark.
         if !a.icon_names().iter().any(|n| c.image(x, y, size, size, r, app.images.glyph(n))) {
             agent_mark(c, t, x, y, size, r, a);
@@ -1000,22 +1000,22 @@ fn blend(a: Rgba, b: Rgba, k: f32) -> Rgba {
 
 /// luneo's own mark for a coding agent (B-189, KC: stylised, fitting the theme, no copy of a logo):
 /// a tile tinted with the agent's hue on the theme's surface, a simple line symbol on it.
-pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f32, a: crate::agents::Agent) {
-    use crate::agents::Agent;
-    let hue = match a {
-        Agent::Claude => Rgba(222, 128, 92, 255),
-        Agent::Opencode => Rgba(150, 172, 196, 255),
-        Agent::Agy => Rgba(104, 150, 240, 255),
-        Agent::Codex => Rgba(92, 190, 150, 255),
+pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f32, a: &crate::optional::Agent) {
+    let hue = match a.command() {
+        "claude" => Rgba(222, 128, 92, 255),
+        "opencode" => Rgba(150, 172, 196, 255),
+        "agy" => Rgba(104, 150, 240, 255),
+        "codex" => Rgba(92, 190, 150, 255),
+        _ => mono_colour(a.command()),
     };
     // The hue softened towards the theme's text, the tile towards its surface: right on dark and light themes.
     let fg = blend(hue, t.text, 0.25);
     c.rrect(x, y, s, s, r, blend(t.surface_2, hue, 0.2));
     let (cx, cy) = (x + s / 2.0, y + s / 2.0);
     let w = (s * 0.085).max(1.5);
-    match a {
+    match a.command() {
         // A spark: eight rays, long and short in turn.
-        Agent::Claude => {
+        "claude" => {
             for i in 0..8 {
                 let ang = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
                 let (r0, r1) = if i % 2 == 0 { (s * 0.07, s * 0.31) } else { (s * 0.07, s * 0.2) };
@@ -1024,7 +1024,7 @@ pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f
             }
         }
         // Brackets around a block cursor.
-        Agent::Opencode => {
+        "opencode" => {
             let (h, bw) = (s * 0.27, s * 0.09);
             for side in [-1.0f32, 1.0] {
                 let ex = cx + side * s * 0.25;
@@ -1035,7 +1035,7 @@ pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f
             c.rect(cx - s * 0.06, cy - s * 0.1, s * 0.12, s * 0.2, fg);
         }
         // Rising: an arrow up, lifted off the ground line.
-        Agent::Agy => {
+        "agy" => {
             let top = cy - s * 0.27;
             c.line(cx, top, cx, cy + s * 0.12, w, fg);
             c.line(cx, top, cx - s * 0.16, top + s * 0.16, w, fg);
@@ -1043,11 +1043,18 @@ pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f
             c.line(cx - s * 0.24, cy + s * 0.28, cx + s * 0.24, cy + s * 0.28, w, fg);
         }
         // A prompt: > and _.
-        Agent::Codex => {
+        "codex" => {
             let lx = cx - s * 0.22;
             c.line(lx, cy - s * 0.17, lx + s * 0.17, cy, w, fg);
             c.line(lx + s * 0.17, cy, lx, cy + s * 0.17, w, fg);
             c.line(cx + s * 0.02, cy + s * 0.2, cx + s * 0.24, cy + s * 0.2, w, fg);
+        }
+        // One luneo has no mark for: its initial.
+        _ => {
+            let f = panel::ui(t, (s * 0.47).round(), true);
+            let l: String = a.label().chars().take(1).flat_map(char::to_uppercase).collect();
+            let lw = c.measure(&l, f);
+            c.text(cx - lw / 2.0, cy, &l, f, fg);
         }
     }
 }
@@ -1826,7 +1833,11 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::Tray(_) | FHit::TrayMore | FHit::TrayMenu | FHit::TrayBack | FHit::TrayEntry(_) => crate::tray::act(app, out, &h),
-        FHit::Agents => crate::pages::open(app, Mode::Agents, Some(out.to_string())),
+        FHit::Agents => {
+            if let Some(m) = crate::optional::by_mode("agents") {
+                let _ = crate::optional::show(app, m, false, false);
+            }
+        }
         FHit::Question => crate::approve::recall(app),
         FHit::Clock | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),

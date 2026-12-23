@@ -30,17 +30,18 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `private` | About people: agents can't change its settings |
 | `used_by` | A section of luneo.toml (`beam`): with entries there the app is on without `on`. luneo-wm goes by the same rule |
 | `core` | It was a part of luneo before it became an app (above) |
-| `was` | `{ section, renamed, on, keys, part_of }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays; `part_of`: the app it was a part of, off with that one |
+| `was` | `{ section, renamed, on, keys, part_of }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays; `part_of`: the app it was a part of, off with that one (also a new `core` app) |
 | `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` a `send` or `run` action answers, below) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers or texts with names; a text without them is typed in Setup). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
 | `[find]` | `words`, `label`, `action`, `param`: one of the words and a text in the panel's search (`music moebius`) is a row that runs the action with the text as `param` |
+| `[[agent]]` | A coding agent luneo knows: `command` (its program), `label`, `icons` (names of its icon in the icon theme, the best first). Only `apps/agents`; `luneo-lookout` reads what its sessions do |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## Parts of luneod that can be switched off
-AI, Agents and Recording have an `app.toml` too, but no programs of their own
-yet: their code is in luneod. Dictation has its service (`luneo-ear`), but the key, the display and the typing are
-luneod's. `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
+AI, Desktop access (MCP) and Recording have an `app.toml` too, but no programs of their own: their code is in luneod.
+Dictation (`luneo-ear`) and Agent sessions (`luneo-lookout`, `luneo-agents`) have their programs, but the key, the display
+and the typing, or the terminals, the dots and the toasts, are luneod's (its line to such a service: `optional/link.rs`). `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
 Everybody else in luneod asks `optional::part("ID")`.
 
 | Key | Meaning |
@@ -51,8 +52,8 @@ Everybody else in luneod asks `optional::part("ID")`.
 | `sections` | Sections of luneo.toml whose settings the search leaves out |
 
 What keeps running because of a setting (the AI providers) reads as off in
-luneod's memory while the part is off (`mask`); the file keeps the user's values. Agents off also ends every agent's
-access (MCP) and refuses new ones; luneo's own AI keeps its tools.
+luneod's memory while the part is off (`mask`); the file keeps the user's values. Desktop access off also ends every
+agent's access and refuses new ones; luneo's own AI keeps its tools.
 
 ## The service
 - Started on demand as a transient user unit (`luneo_proto::apps::start`); it ends by itself when it has nothing to do.
@@ -73,7 +74,7 @@ access (MCP) and refuses new ones; luneo's own AI keeps its tools.
 and music never play at once. `idle`: the entry is hidden while the app plays.
 
 `status` is a line for Setup → Apps and `luneo doctor`, `warn: true`: it needs the user. `rows` are lines below the app there:
-`{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action`, with `confirm` (a question) only the second one. What must not be on the disk in
+`{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action` (one of the app's, or one of luneod's that its `[inside]` names), with `confirm` (a question) only the second one. What must not be on the disk in
 the clear goes to luneod's memory instead, with `app.publish` (Chats: its stores are encrypted, so are the names).
 
 A `run` action prints toasts, one JSON line each; the first button is the click on the toast itself:
@@ -113,6 +114,7 @@ Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with 
 | `app.ai` `{system, prompt, for}` | `text`: one question without tools; `for`: another function of Setup → AI |
 | `app.transcribe` `{path}` | `text`: speech in an audio file |
 | `app.screenshot` | `path`: the focused monitor; not while the screen is locked |
+| `app.picture` `{monitor, w, h}` | `path`, `w`, `h`: an agent's test monitor as raw RGBA, at most that large; whoever asked deletes the file. No other monitor, and not while the screen is locked |
 | `app.open` `{params}`, `app.setup` | The app's window; Setup → Apps |
 
 Actions of luneod itself run with `action.run`, as for the CLI.
@@ -120,3 +122,6 @@ Actions of luneod itself run with `action.run`, as for the CLI.
 The event `media` says what plays, whatever plays it, at every change and every second while it plays. It goes only to
 clients that subscribed to exactly this name: `title`, `artist`, `player`, `playing`, `cover` (a file), `repeat`,
 `position`, `length`, `volume`, `can_seek`, `stream` (where PipeWire can listen to it); null: no player.
+
+The event `agents` goes the same way to the Agents window, when it changes: `sessions` (with `phase`, `terminal`, `monitor`,
+what each does), `ended`, `agents` (the installed ones) and `folders` for a new session.

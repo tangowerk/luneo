@@ -232,8 +232,6 @@ pub enum Mode {
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
-    /// The Agents app (B-189): every agent session, today's ended ones, a new one.
-    Agents,
     /// The AI view's stored conversations (B-208 step 3b).
     History,
     /// The AI view's model switcher: every provider's models (B-208 step 3b).
@@ -243,7 +241,7 @@ pub enum Mode {
 impl Mode {
     /// Modes whose rows show live state: Enter keeps them open.
     fn live(self) -> bool {
-        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Agents)
+        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network)
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
@@ -259,7 +257,6 @@ impl Mode {
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
-            "agents" | "agent" | "agenten" | "sessions" => Some(Mode::Agents),
             "history" | "chathistory" | "verlauf" => Some(Mode::History),
             "models" | "model" | "modelle" => Some(Mode::Models),
             _ => None,
@@ -279,10 +276,6 @@ pub enum Preview {
     Text(String),
     /// Emoji large, with its name and keywords.
     Emoji(String, String, String),
-    /// An agent session (B-189): its test monitor's picture (image key, w, h) with a caption above
-    /// the text. With a monitor name luneo-wm draws the picture live (key unused, w × h the
-    /// monitor's size; PiP step 3).
-    Session(String, Option<(u64, u32, u32)>, String, Option<String>),
 }
 
 #[derive(Clone, Debug)]
@@ -406,9 +399,6 @@ pub struct Palette {
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
     pub rows: Cell<usize>,
-    /// The live picture the painted preview wants (set while painting): test monitor and its
-    /// rectangle (surface-local logical px).
-    pub live_pic: std::cell::RefCell<Option<(String, [f32; 4])>>,
     /// The mode was entered from inside the card (F1, a menu entry): Esc returns to the search.
     back: bool,
     /// Keys mode opened with F1 from this view: its keys come first, Esc goes back to it.
@@ -482,7 +472,6 @@ impl Palette {
             area: Area::Main,
             left_sel: 0,
             rows: Cell::new(ROWS),
-            live_pic: Default::default(),
             back: false,
             help_from: None,
             base: Vec::new(),

@@ -59,10 +59,20 @@ fn change(app: &mut App, i: usize, d: i64) {
     let confirmed = app.ui.setup.optional.confirm.take();
     match rows().get(i) {
         Some(Row::Line(m, l)) => {
-            let Some(a) = m.actions.iter().find(|a| a.name == l.action).filter(|_| d > 0) else { return };
+            let a = m.actions.iter().find(|a| a.name == l.action);
+            if d <= 0 || a.is_none() && !optional::owns(m, &l.action) {
+                return;
+            }
             if !l.confirm.is_empty() && confirmed.as_ref() != Some(l) {
                 app.ui.setup.optional.confirm = Some(l.clone());
-            } else if let Err(e) = optional::run(app, m, a, l.params.clone().into(), false) {
+                return;
+            }
+            let params: Json = l.params.clone().into();
+            let r = match a {
+                Some(a) => optional::run(app, m, a, params, false).map(drop),
+                None => crate::actions::run(app, luneo_proto::Call { name: l.action.clone(), params }, false, true, true).map(drop),
+            };
+            if let Err(e) = r {
                 note(app, &e.message, true);
             }
         }

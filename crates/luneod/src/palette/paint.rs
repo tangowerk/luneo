@@ -276,7 +276,6 @@ pub(super) fn mode_label(m: Mode) -> &'static str {
         Mode::Audio => "Audio",
         Mode::Network => "Network",
         Mode::Folder => "Folder",
-        Mode::Agents => "Agents",
     }
 }
 
@@ -331,7 +330,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Audio => "\u{f04c3}",
         Mode::Network => "\u{f05a9}",
         Mode::Folder => "\u{f024b}",
-        Mode::Agents => "\u{f06a9}",
         Mode::All => "\u{f002}",
     };
     let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -379,7 +377,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Audio => "Outputs, inputs, apps",
                 Mode::Network => "Wi-Fi, wired, VPN",
                 Mode::Folder => p.dir_hint.as_str(),
-                Mode::Agents => "Filter sessions · claude <project> opens a new one",
             };
             // A narrow panel (a TV set's 720 pixels): the short form.
             let room = x + w - 8.0 - (tx + 8.0);
@@ -481,7 +478,7 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Agents | Mode::Models)
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Models)
             || (p.mode == Mode::Keys && p.help_from.is_some())
             || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
@@ -511,7 +508,6 @@ pub fn paint_main(
         | Mode::History
         | Mode::Models => w.min(LIST_MAX),
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
-        Mode::Agents => (w * 0.6).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
     let list_top = cy;
@@ -530,18 +526,12 @@ pub fn paint_main(
         }
         cy += ROW_H;
     }
-    let mut live = None;
     if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Folder) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
-            let rect = Cell::new(None);
-            paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0, &rect);
-            if let (Preview::Session(_, _, _, Some(mon)), Some(r)) = (pv, rect.get()) {
-                live = Some((mon.clone(), r));
-            }
+            paint_preview(c, t, pv, sw, x + lw + 8.0, list_top, w - lw - 16.0, y + h - list_top - 8.0);
         }
     }
-    *p.live_pic.borrow_mut() = live;
 }
 
 /// Footer of the card for the palette state: (hint, note, count).
@@ -596,8 +586,6 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::History => format!("enter continue · del delete · type to filter · {back}"),
                     Mode::Models => format!("enter use it (also from now on) · type to filter · {back}"),
                     Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
-                    Mode::Agents if p.sub.is_some() => "enter run · esc back".to_string(),
-                    Mode::Agents => format!("enter jumps in · tab: test monitor, folder, new session · type to filter · {back}"),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
                     Mode::Setup => String::new(),
@@ -625,10 +613,9 @@ pub(super) const PICK_LIST_W: f32 = 250.0;
 /// Clipboard entries are text: a wider list.
 pub(super) const CLIP_LIST_W: f32 = 330.0;
 
-/// Picker preview: the background (cover, 16:10) with the theme's colours below. `live`: where a
-/// live picture goes (set for a session's live picture).
+/// Picker preview: the background (cover, 16:10) with the theme's colours below.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rgba], x: f32, y: f32, w: f32, h: f32, live: &Cell<Option<[f32; 4]>>) {
+pub(super) fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo_render::Rgba], x: f32, y: f32, w: f32, h: f32) {
     let m = 14.0;
     let (bx, bw) = (x + m * 0.5, w - m * 1.5);
     let by = y + m * 0.5;
@@ -655,30 +642,6 @@ pub(super) fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo
             for (i, l) in lines.iter().enumerate() {
                 c.text(bx + 12.0, by + 10.0 + lh * (i as f32 + 0.5), l, f, t.text);
             }
-            return;
-        }
-        Preview::Session(text, pic, caption, mon) => {
-            let bh = h - m;
-            c.rrect(bx, by, bw, bh, r, t.surface_2);
-            let mut ty = by;
-            if let Some((k, pw, ph)) = *pic {
-                let iw = bw - 24.0;
-                let ih = (iw * ph.max(1) as f32 / pw.max(1) as f32).min(bh * 0.55);
-                let iw = ih * pw.max(1) as f32 / ph.max(1) as f32;
-                c.rrect(bx + 11.0, by + 11.0, iw + 2.0, ih + 2.0, 4.0, t.line);
-                if mon.is_some() {
-                    // luneo-wm draws the picture over this (whole px: its rectangle is integral).
-                    let (ix, iy) = ((bx + 12.0).round(), (by + 12.0).round());
-                    c.rect(ix, iy, iw.round(), ih.round(), luneo_render::Rgba(0, 0, 0, 255));
-                    live.set(Some([ix, iy, iw.round(), ih.round()]));
-                } else {
-                    c.image(bx + 12.0, by + 12.0, iw, ih, 3.0, k);
-                }
-                let lf = ui_font(t, t.fs_small, false);
-                c.text(bx + 12.0, by + 12.0 + ih + 14.0, caption, lf, t.muted);
-                ty = by + ih + 34.0;
-            }
-            paint_preview(c, t, &Preview::Text(text.clone()), sw, x, ty - y + y, w, h - (ty - by), live);
             return;
         }
         Preview::Contain(k) => {

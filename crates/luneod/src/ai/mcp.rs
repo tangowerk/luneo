@@ -165,8 +165,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // The panel AI's own connection (Some(live)), by the process behind it; a `session` value from
     // anyone else counts for nothing.
     let panel = panel_connection(app, client);
-    if panel.is_none() && !crate::optional::part("agents") {
-        return text("The user has switched Agents off (luneo: Setup → Apps): no access to the desktop.", true);
+    if panel.is_none() && !crate::optional::part("access") {
+        return text("The user has switched Desktop access off (luneo: Setup → Apps): no access to the desktop.", true);
     }
     // The palette's own AI always gets the core profile, whatever its proxy says.
     let profile = match panel {
@@ -316,10 +316,10 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }
-    // A coding agent on this computer using its own test monitor (B-211, `[agents]
-    // test_monitor_free`): nothing reaches the person's monitors, and the PiP shows what it does.
+    // A coding agent on this computer using its own test monitor (B-211, the setting
+    // `test_monitor_free`): nothing reaches the person's monitors, and the PiP shows what it does.
     if scope == Scope::TestMonitor
-        && app.core.config.agents.test_monitor_free
+        && crate::optional::switch(app, "access", "test_monitor_free")
         && let Some(found) = local_agent(app, client)
     {
         eprintln!("luneod: agent {agent} ({found}): test monitor granted without asking");
@@ -355,8 +355,7 @@ pub(crate) fn local_agent(app: &App, client: u64) -> Option<String> {
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
     let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    crate::agents::Agent::ALL
-        .into_iter()
+    crate::optional::Agent::all()
         .find(|a| comm.trim() == a.command() || exe == a.command())
         .map(|a| format!("{} pid {pid}", a.command()))
 }
@@ -455,7 +454,7 @@ pub const POWER: [&str; 4] = ["system.logout", "system.reboot", "system.shutdown
 /// to keep code running or to send keys elsewhere, so agents and the panel's AI ask first.
 /// Keys that start programs are `config::STARTS_PROGRAMS` (one place, with tests); these are the
 /// ones that redirect data or control luneo.
-const SENSITIVE_KEYS: &[&str] = &["ai", "dictation", "agents", "notify.rule", "palette.web_search", "beam"];
+const SENSITIVE_KEYS: &[&str] = &["ai", "dictation", "notify.rule", "palette.web_search", "beam"];
 
 /// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
 /// or removing the parent changes the child too).

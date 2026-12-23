@@ -5,6 +5,7 @@
 mod answer;
 mod host;
 mod inside;
+pub mod link;
 mod migrate;
 
 use std::cell::RefCell;
@@ -95,6 +96,51 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(default, rename = "timer")]
     timers: Vec<AppTimer>,
+    /// Programs that are coding agents.
+    #[serde(default, rename = "agent")]
+    agents: Vec<Agent>,
+}
+
+/// A coding agent: luneo knows it by its program, in a terminal and behind a connection, also while its sessions
+/// aren't followed.
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Agent {
+    /// The program, and the word in the search (`claude luneo`).
+    command: String,
+    label: String,
+    /// Names its own package may give its icon.
+    #[serde(default)]
+    icons: Vec<String>,
+}
+
+impl Agent {
+    pub fn all() -> impl Iterator<Item = &'static Agent> {
+        all().iter().flat_map(|m| &m.agents)
+    }
+
+    pub fn command(&self) -> &str {
+        &self.command
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn icon_names(&self) -> &[String] {
+        &self.icons
+    }
+
+    pub fn parse(s: &str) -> Option<&'static Agent> {
+        let s = s.trim();
+        Agent::all().find(|a| a.command.eq_ignore_ascii_case(s) || a.label.eq_ignore_ascii_case(s))
+    }
+
+    /// The program, if installed (PATH or ~/.local/bin).
+    pub fn program(&self) -> Option<PathBuf> {
+        let p = crate::ai::claude::find_command(&self.command);
+        p.is_file().then_some(p)
+    }
 }
 
 /// `WORD some text` in the panel's search offers `action` with the text as `param`.
@@ -285,6 +331,9 @@ impl Manifest {
                 return Err(format!("setting {:?}", s.key));
             }
         }
+        if let Some(a) = self.agents.iter().find(|a| !word(&a.command) || a.label.is_empty()) {
+            return Err(format!("agent {:?}", a.command));
+        }
         for b in &self.binds {
             let own = |v: &toml::Value| v.as_str().and_then(|c| c.strip_prefix(&format!("run {}.", self.id))).is_some();
             if !b.get("luneo").is_some_and(own) || b.contains_key("exec") || b.contains_key("dsp") {
@@ -416,6 +465,16 @@ fn setting(app: &App, m: &Manifest, key: &str) -> Option<Json> {
 /// Whether an app is on and its switch `key` too.
 pub fn flag(app: &App, id: &str, key: &str) -> bool {
     on().find(|m| m.id == id).and_then(|m| setting(app, m, key)) == Some(json!(true))
+}
+
+/// The switch `key` of app `id`, as set or by default, also while the app is off.
+pub fn switch(app: &App, id: &str, key: &str) -> bool {
+    all().iter().find(|m| m.id == id).and_then(|m| setting(app, m, key)) == Some(json!(true))
+}
+
+/// Whether luneod's action `name` belongs to `m`, as one of its rows in Setup names it.
+pub fn owns(m: &Manifest, name: &str) -> bool {
+    m.inside.as_ref().is_some_and(|i| i.action(name))
 }
 
 /// The whole number `key` of app `id`, as set or by default.
@@ -914,6 +973,9 @@ pub fn sync(app: &mut App) {
     }
     crate::guide::sync(app);
     crate::dictate::sync(app);
+    crate::agents::sync(app);
+    crate::ai::remember::publish(app);
+    crate::pip::test_sync(app);
     crate::stream::sync(app);
 }
 

@@ -58,13 +58,13 @@ never a wider one. `access:request` (`scope`, `app`, `window`, `project`, `reaso
 connection that has a grant gets yes or no (Esc keeps what it has); without `scope` it tells the
 current access, which also heads `desktop_state`. A refused call says why and points to
 `access:request`. desktop_state and the change line only show the windows the scope covers.
-`[agents] max_test_monitors` (default 4) limits test monitors at once.
+`[app.access] max_test_monitors` (default 4) limits test monitors at once.
 
 Ctrl+R in the dialog remembers a `read`, `testmonitor`, `app` or `window` grant (never `desktop`)
 for the program behind the connection, as the kernel names its executable (a version directory
 such as `…/versions/2.1.3` counts as `…/versions/*`, so updates keep it), in that program's working
-directory: its next connections there get it without asking, unless they ask for more. Setup →
-Agents lists them with their last use; Del revokes one (running connections keep it until they end;
+directory: its next connections there get it without asking, unless they ask for more. Setup → Apps →
+Desktop access lists them with their last use; Enter twice revokes one (running connections keep it until they end;
 the kill switch ends them). One unused for 30 days is forgotten. Stored in
 `$XDG_STATE_HOME/luneo/agent-grants.json`.
 
@@ -94,8 +94,8 @@ Protocol details (MCP 2025-11-25, older versions negotiated):
 ## Seeing the screen
 Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at full resolution)
-and `screen:ocr`. Images go out as JPEG with the long edge `[agents] image_px` (default 1568,
-Setup → Assistants → Agents; `max_px` per capture), the check picture of input calls with
+and `screen:ocr`. Images go out as JPEG with the long edge `[app.access] image_px` (default 1568,
+Setup → Apps → Desktop access; `max_px` per capture), the check picture of input calls with
 `screenshot: true` with `action_image_px` (default 1024: ~870 instead of ~2050 tokens at 16:10);
 `screen:zoom` always uses `image_px`. The full-resolution copy
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen:wait` (returns when a
@@ -135,7 +135,7 @@ over, the connection ends or after 30 s), lossless PNG files and `screen_file:co
 image, `clipboard:set` and `clipboard:read` (never password-manager entries). `test_monitor`
 creates a virtual monitor of the agent's own (up to 4, `LUNEO-TEST-n`) that the user watches in a
 picture-in-picture once a window is there, on the monitor of the agent's terminal, with the session's status dot
-(drawn by luneo-wm at the test monitor's frame rate; `[agents] preview`, default on; corner and width as
+(drawn by luneo-wm at the test monitor's frame rate; `[app.access] preview`, default on; corner and width as
 app PiPs; its × hides it, a click or "Larger" opens the larger mirror, closing the mirror brings it back) (a test monitor
 nothing shows, no picture, capture or input for 2 s, gets frame callbacks about once a second; a screenshot or
 input brings the full rate back at once and waits up to 50 ms for the apps' current picture). Programs there
@@ -166,6 +166,10 @@ the user once for read access and sends the structure until then. Run by the use
 everything. luneo watches nothing while nobody waits or follows.
 
 ## Coding-agent sessions (B-189)
+Two switches in Setup → Apps: **Agent sessions** (this section) and **Desktop access** (everything above: MCP). What the
+sessions do is read by a service of its own, `luneo-lookout`; luneod gets the finished list and adds the terminal's window,
+the dots, the toasts and the way in.
+
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
 luneo shows what they do and brings the one that waits to the front. Questions are answered in
 the session's own terminal; luneo has no answer buttons. Detected today: Claude Code (its
@@ -181,16 +185,17 @@ the agent installed (e.g. `antigravity`), else luneo's own mark.
   jumps in).
 - Frame: a pill with one dot per session (the theme's warning colour: waits, ok colour: works,
   text colour: done), waiting ones first; its border takes the warning colour while one waits.
-  A click opens the Agents app.
-- Toast and sound when a session starts waiting or is done (`[agents] toast_waiting`,
+  A click opens the Agents window.
+- Toast and sound when a session starts waiting or is done (`[app.agents] toast_waiting`,
   `toast_done`, `sound`), unless its terminal has the focus.
-- Agents app (search "agents", or the frame's dots): running sessions (waiting first) and the
+- Agents window (`luneo-agents`; search "agents", or the frame's dots): running sessions (waiting first) and the
   ones that ended today (since luneod started); the preview shows state, folder, start, context,
-  branch, the current step, the last text and the live picture of the session's test monitor.
+  branch, the current step, the last text and a picture of the session's test monitor, new every second (a click opens
+  the live mirror).
   Enter jumps into the terminal; Tab: watch its test monitor (the mirror, click or type to take
   over), open its folder, a new session there.
 - New session: `claude <project>` (or `opencode`, `agy`, `codex`) in the search opens the user's
-  terminal in that project (a direct subfolder of `[agents] project_root`, default `~/projects`)
+  terminal in that project (a direct subfolder of `[app.agents] project_root`, default `~/projects`)
   with the agent running. Actions `session.new`, `session.jump`, `session.mirror` (not offered to
   agents).
 - A session's test monitor is found through the process tree: the MCP client that owns it runs
@@ -198,7 +203,7 @@ the agent installed (e.g. `antigravity`), else luneo's own mark.
 
 Earlier versions had agent lanes (B-196, headless Claude Code with Allow/Deny and answers in the
 panel) and a Claude Code PermissionRequest hook; both are gone. luneod removes its old hook entry
-from `~/.claude/settings.json` at start; `[agents] tasks_root` is retired.
+from `~/.claude/settings.json` at start.
 
 ## Reading window contents (AT-SPI)
 Agents read window contents through AT-SPI instead of pixels where apps support it:

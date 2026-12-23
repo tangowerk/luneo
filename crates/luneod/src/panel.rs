@@ -63,8 +63,6 @@ pub enum Hit {
     Frame(crate::frame::FHit),
     /// Agents block: a Claude Code session (pid).
     Agent(i64),
-    /// A button on an agent's card.
-    AgentBtn(i64, crate::agents::Btn),
     Item(String),
     Dismiss(String),
     ClearAll,

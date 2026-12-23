@@ -36,7 +36,7 @@ pub struct State {
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Themes | Mode::Keys | Mode::Agents
+        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Themes | Mode::Keys
     )
 }
 
@@ -48,7 +48,6 @@ pub fn name(mode: Mode) -> &'static str {
         Mode::Network => "network",
         Mode::Themes => "themes",
         Mode::Keys => "keys",
-        Mode::Agents => "agents",
         _ => "page",
     }
 }
@@ -65,7 +64,6 @@ pub fn title(mode: Mode) -> &'static str {
         Mode::Network => "Network",
         Mode::Themes => "Themes",
         Mode::Keys => "Keys",
-        Mode::Agents => "Agents",
         _ => "luneo",
     }
 }
@@ -78,7 +76,6 @@ fn icon(mode: Mode) -> &'static str {
         Mode::Audio => "audio-volume-high",
         Mode::Network => "network-wireless",
         Mode::Themes => "preferences-desktop-theme",
-        Mode::Agents => "utilities-terminal",
         _ => "preferences-desktop-keyboard-shortcuts",
     }
 }
@@ -184,11 +181,6 @@ pub fn open(app: &mut App, mode: Mode, output: Option<String>) {
     };
     app.place(role(mode), spec);
     app.set_title(&role(mode), title(mode));
-    // The Agents app shows the sessions' test monitors live: their streams start with it, not only
-    // with the panel (Take 9 #58: opened from the frame's dots, its picture stayed grey).
-    if mode == Mode::Agents {
-        crate::agents::thumb::sync(app);
-    }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "open": name(mode) }));
 }
 
@@ -199,7 +191,6 @@ fn app_id(mode: Mode) -> &'static str {
         Mode::Audio => "luneo-page-audio",
         Mode::Network => "luneo-page-network",
         Mode::Themes => "luneo-page-themes",
-        Mode::Agents => "luneo-page-agents",
         _ => "luneo-page-keys",
     }
 }
@@ -216,10 +207,6 @@ pub fn closed(app: &mut App, mode: Mode) {
     }
     app.ui.pages.list.retain(|p| p.mode != mode);
     app.destroy(&role(mode));
-    match mode {
-        Mode::Agents => crate::agents::thumb::sync(app),
-        _ => {}
-    }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "closed": name(mode) }));
 }
 

@@ -26,6 +26,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("window_kill", "force quit is the person's: agents ask apps to close"),
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
+    ("access_forget", "the user's row in Setup: what an agent was remembered with"),
     ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),

@@ -128,6 +128,7 @@ fn flush(app: &mut App) {
 /// Subscriptions changed (subscribe, client gone): forget the sent areas when nobody listens
 /// any more; the first listener's baseline is the state now (what `state` gave it).
 pub fn subs_changed(app: &mut App) {
+    crate::agents::subs_changed(app);
     if !crate::ipc::wants(app, "state.") {
         app.core.state.sent.clear();
     } else if app.core.state.sent.is_empty() {

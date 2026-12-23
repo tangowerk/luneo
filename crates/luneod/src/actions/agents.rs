@@ -44,6 +44,14 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false, // a real agent with the user's account (LUNEO_GUEST_ALLOW=session.new with fake agents on PATH)
     },
     Def {
+        name: "access.forget",
+        class: Class::Irreversible,
+        summary: "Forget the access an agent's program was remembered with in a folder: it has to ask again",
+        schema: schema::<ForgetParams>,
+        run: access_forget,
+        guest: true,
+    },
+    Def {
         name: "agent.stop",
         class: Class::ReadOnly,
         summary: "Kill switch: end every agent's access (those connections can't ask again) and stop a running palette AI request",
@@ -69,11 +77,30 @@ pub(super) fn desktop_agents(app: &mut App, p: Json, _dry: bool) -> Result<Outco
 
 pub(super) fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: NotifyDndParams = params(p)?;
-    let was = crate::agents::statusline_on();
+    let was = crate::agents::claude::statusline_on();
     let on = p.on.unwrap_or(!was);
-    let effect = crate::agents::set_statusline(on, dry).map_err(failed)?;
+    let effect = crate::agents::claude::set_statusline(on, dry).map_err(failed)?;
     let inverse = (on != was).then(|| call("agents.claude_limits", json!({ "on": was })));
     Ok(Outcome { effect, inverse, key: Some("agents.claude_limits".into()), state: json!({ "on": on }) })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ForgetParams {
+    /// The program, as remembered.
+    program: String,
+    folder: String,
+}
+
+pub(super) fn access_forget(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ForgetParams = params(p)?;
+    let l = &mut app.cap.agent.remembered;
+    let name = l.entries().iter().find(|e| e.program == p.program && e.cwd == p.folder).map(|e| e.name.clone()).ok_or_else(|| failed("nothing remembered there"))?;
+    if !dry {
+        l.forget(&p.program, &p.folder);
+        crate::ai::remember::publish(app);
+    }
+    Ok(Outcome { effect: format!("{name} in {}: asks again next time", crate::ai::remember::short_dir(&p.folder)), inverse: None, key: None, state: Json::Null })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -115,7 +142,7 @@ pub(super) fn session_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcom
 
 pub(super) fn session_new(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: SessionNewParams = params(p)?;
-    let agent = crate::agents::Agent::parse(&p.agent).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("agent {:?}: claude, opencode, agy or codex", p.agent)))?;
+    let agent = crate::optional::Agent::parse(&p.agent).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("no agent {:?}", p.agent)))?;
     let effect = crate::agents::new_session(app, agent, &crate::wsdir::expand(p.dir.trim()), dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }

@@ -87,7 +87,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 24] = [
+const NAV: [Nav; 23] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
@@ -101,7 +101,6 @@ const NAV: [Nav; 24] = [
     nav("power", "Power & lid", ""),
     nav("battery", "Battery", ""),
     nav("ai", "AI", "Assistants"),
-    nav("agents", "Agents", ""),
     nav("optional", "Apps", "Apps"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),

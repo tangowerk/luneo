@@ -127,7 +127,6 @@ pub struct State {
     error: Option<String>,
     /// Timings of the last part: audio ms, server ms.
     timing: Option<(u64, u64)>,
-    link: link::Link,
     /// Recordings started so far (the newest one's id).
     seq: u64,
     /// The newest recording's words so far.
@@ -160,7 +159,7 @@ pub fn state_json(app: &App) -> Json {
     let s = &app.core.dictate;
     json!({
         "enabled": on(),
-        "service": s.link.up(),
+        "service": link::up(app),
         "recording": s.rec.as_ref().map(|r| json!({
             "mode": format!("{:?}", r.mode).to_lowercase(),
             "ms": r.started.elapsed().as_millis() as u64,

@@ -25,7 +25,7 @@ Running Claude Code sessions in the panel, with toasts when they need the user o
   name, "Claude Code · dir", phase · since). Click or Enter jumps to the terminal. Keyboard: Right
   from the main area lands on the first session; Down leaves to the feed; Up from the top of the
   feed comes back.
-- Toasts (`[agents]`, Setup → Desktop → Agents): "<name> needs you" on → waiting, "<name> is done"
+- Toasts (`[app.agents]`, Setup → Apps → Agent sessions): "<name> needs you" on → waiting, "<name> is done"
   on working → idle, only when the session's window isn't focused; one item per session (replaced),
   removed when the session works again or ends. Sound: luneo's notification sound unless
   `agents.sound`, `notify.sound` is off or do-not-disturb is on.

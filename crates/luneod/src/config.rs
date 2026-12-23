@@ -41,7 +41,6 @@ pub struct Config {
     /// Desktop behaviour (M12f): workspaces per monitor, lid, zoom and more.
     pub desktop: DesktopCfg,
     /// Coding agent sessions (M11d): Claude Code sessions in the panel and their toasts.
-    pub agents: AgentsCfg,
     /// Power profile on AC and on battery (B-052).
     pub power: PowerCfg,
     /// Game mode while a fullscreen game has the focus (W10b).
@@ -613,7 +612,6 @@ mod tests {
         ("display", "nightlight, brightness"),
         ("capture", "folders, codecs, a webcam name"),
         ("desktop", "desktop.terminal starts programs"),
-        ("agents", "toasts (sensitive in ai::mcp)"),
         ("power", "profile names"),
         ("games", "game mode switches and a power profile name"),
         ("crash", "toasts"),
@@ -732,7 +730,6 @@ mod tests {
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
-        ("agents.project_root", false, "a folder; new agent sessions open only when the user starts one"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("autostart[].*", true, "commands run at login"),
         ("env.*", true, "variables for every started program"),

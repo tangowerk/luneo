@@ -407,11 +407,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Audio => return audio_entries(app),
         Mode::Network => return net_entries(app, true),
         Mode::Folder => return dirs::entries(app),
-        Mode::Agents => {
-            crate::agents::refresh_details(app);
-            crate::agents::page_tick(app);
-            return agent_app_entries(app);
-        }
     }
     let mut v = windows(app);
     // The panel's own views, findable by name (they were only reachable by tile or key).
@@ -421,7 +416,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
         ("keys", "Key binds", "every shortcut, Enter runs it", "keys shortcuts binds tasten kürzel"),
-        ("agents", "Agents", "coding-agent sessions: who waits, jump in, a new one", "agents agent agenten sessions sitzungen claude opencode agy codex"),
     ] {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
@@ -700,150 +694,9 @@ pub(super) fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
     out
 }
 
-/// The Agents app (B-189): running sessions (waiting first), today's ended ones, and a new
-/// session per installed agent. Enter jumps in; the preview tells the details.
-pub(super) fn agent_app_entries(app: &App) -> Vec<Entry> {
-    use crate::agents::Phase;
-    let now = crate::journal::now_ms();
-    let ago = |ms: u64| {
-        let s = now.saturating_sub(ms) / 1000;
-        match s {
-            0..60 => "under a minute".to_string(),
-            60..3600 => format!("{} min", s / 60),
-            _ => format!("{} h {} min", s / 3600, s / 60 % 60),
-        }
-    };
-    let clock = |ms: u64| crate::panel::local_hm((ms / 1000) as i64, false);
-    let mut v = Vec::new();
-    let list = &app.core.agents.list;
-    for (i, s) in list.iter().enumerate() {
-        let state = match s.phase {
-            Phase::NeedsYou => format!("waiting for you for {}", ago(s.since)),
-            Phase::Working => format!("working for {}", ago(s.since)),
-            Phase::Done => format!("done for {}", ago(s.since)),
-            Phase::Background => format!("done for {}, a background job still runs", ago(s.since)),
-            Phase::Other => "running".to_string(),
-        };
-        let step = match (&s.detail.activity, s.phase) {
-            (Some((tool, target)), Phase::NeedsYou) => format!("asks: {tool} {target}"),
-            (Some((tool, target)), _) => format!("{tool} {target}"),
-            (None, _) => crate::agents::first_lines(&s.detail.last, 120).lines().next().unwrap_or("").to_string(),
-        };
-        let mon = crate::agents::monitor(app, s);
-        let topic = crate::agents::topic(app, s);
-        let mut lines = vec![
-            format!("{}  ·  {}", s.agent.label(), state),
-            format!("Folder: {}", s.dir),
-            format!("Terminal: {}", if s.window.is_some() { "open (enter jumps in)" } else { "not found" }),
-        ];
-        if s.started > 0 {
-            lines.push(format!("Started: {}", clock(s.started)));
-        }
-        if s.detail.context > 0 {
-            lines.push(format!("Context: {}k tokens", s.detail.context / 1000));
-        }
-        if !s.detail.branch.is_empty() {
-            lines.push(format!("Branch: {}", s.detail.branch));
-        }
-        lines.push(format!("Test monitor: {}", mon.clone().unwrap_or_else(|| "none".into())));
-        if let Some((tool, target)) = &s.detail.activity {
-            lines.push(String::new());
-            lines.push(format!("{} {tool} {target}", if s.phase == Phase::NeedsYou { "Asks:" } else { "Now: " }));
-        }
-        if !s.detail.last.is_empty() {
-            lines.push(String::new());
-            lines.push(s.detail.last.clone());
-        }
-        let call = Call { name: "session.jump".into(), params: json!({ "pid": s.pid }) };
-        let mut e = Entry::new(
-            Kind::Action,
-            format!("agent:{}", s.pid),
-            match &topic {
-                Some(t) => format!("{}  ·  {}  ·  {t}", crate::agents::project_of(s), s.agent.label()),
-                None => format!("{}  ·  {}", crate::agents::project_of(s), s.agent.label()),
-            },
-            format!("{state}{}{step}", if step.is_empty() { "" } else { " · " }),
-            Run::Call(call),
-        );
-        // The filter finds a session by what names it (project, folder, agent, its title), not by
-        // what it last wrote (Take 10 #87).
-        e = e.hay(format!("{} {} {} {} {}", crate::agents::project_of(s), s.dir, s.agent.label(), s.agent.command(), topic.as_deref().unwrap_or("")));
-        e.warn = s.phase == Phase::NeedsYou;
-        e.tag = Some("");
-        e.glyph = Some(match s.phase {
-            Phase::NeedsYou => "\u{f0026}",
-            Phase::Working => "\u{f0954}",
-            Phase::Done | Phase::Background => "\u{f012c}",
-            Phase::Other => "\u{f0a7a}",
-        });
-        e.group = format!("Running · {}", list.len());
-        let live = mon.as_deref().and_then(|m| crate::agents::thumb::live_size(app, m));
-        let pic = match live {
-            Some((w, h)) => Some((0, w, h)),
-            None => mon.as_deref().and_then(|m| crate::agents::thumb::image(app, m)),
-        };
-        let live = live.and(mon.clone());
-        let cap = format!("{} · live · tab: watch it", mon.unwrap_or_default());
-        e.preview = Some((Preview::Session(lines.join("\n"), pic, cap, live), Vec::new()));
-        e.order = i as i64;
-        v.push(e);
-    }
-    let day = crate::panel::day_start_ms();
-    // An agent that restarted itself in the same folder (agy after "trust this folder?") is one
-    // session, not an ended one and a new one (Take 10 #94).
-    let replaced = |e: &crate::agents::Ended| list.iter().any(|s| s.agent == e.agent && s.dir == e.dir && s.started + 60_000 >= e.at && s.started <= e.at + 60_000);
-    let ended: Vec<&crate::agents::Ended> = app.core.agents.ended.iter().rev().filter(|e| e.at >= day && !replaced(e)).collect();
-    let n0 = v.len();
-    for (i, x) in ended.iter().enumerate() {
-        let proj = x.dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&x.dir).to_string();
-        let ran = if x.started > 0 && x.at > x.started {
-            let m = (x.at - x.started) / 60_000;
-            if m < 60 { format!(" · ran {m} min") } else { format!(" · ran {} h {} min", m / 60, m % 60) }
-        } else {
-            String::new()
-        };
-        let mut lines = vec![format!("{} · ended {}{ran}", x.agent.label(), clock(x.at)), format!("Folder: {}", x.dir)];
-        if !x.last.is_empty() {
-            lines.push(String::new());
-            lines.push(x.last.clone());
-        }
-        let mut e = Entry::new(Kind::Action, format!("ended:{i}"), format!("{proj}  ·  {}", x.agent.label()), format!("ended {}", clock(x.at)), Run::None);
-        e.glyph = Some("\u{f0e1e}");
-        e.tag = Some("");
-        e.group = format!("Ended today · {}", ended.len());
-        e.preview = Some((Preview::Text(lines.join("\n")), Vec::new()));
-        e.order = (n0 + i) as i64;
-        v.push(e);
-    }
-    // A new session: one row per installed agent, in the focused app's folder or the newest project.
-    let dir = crate::agents::project_dirs(app).into_iter().next();
-    let n1 = v.len();
-    for (i, a) in crate::agents::Agent::ALL.into_iter().filter(|a| a.program().is_some()).enumerate() {
-        let Some(d) = &dir else { break };
-        let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let call = Call { name: "session.new".into(), params: json!({ "agent": a.command(), "dir": crate::wsdir::tilde(d) }) };
-        let mut e = Entry::new(
-            Kind::Action,
-            format!("session:new:{}", a.command()),
-            format!("New {} session in {name}", a.label()),
-            format!("opens your terminal there · or type {} <project>", a.command()),
-            Run::Call(call),
-        );
-        e.glyph = Some("\u{f0415}");
-        e.tag = Some("");
-        e.group = "New session".into();
-        e.order = (n1 + i) as i64;
-        v.push(e);
-    }
-    if v.is_empty() {
-        v.push(Entry::new(Kind::Action, "agent:none", "No agent session runs", "no coding agent is installed", Run::None));
-    }
-    v
-}
-
 /// `claude [project]` / `opencode [project]` …: a new session of that agent in a project folder,
 /// opened in the user's terminal (B-189).
-pub(super) fn new_session_entries(app: &App, agent: crate::agents::Agent, rest: &[&str]) -> Vec<Entry> {
+pub(super) fn new_session_entries(app: &App, agent: &'static crate::optional::Agent, rest: &[&str]) -> Vec<Entry> {
     if agent.program().is_none() {
         return Vec::new();
     }

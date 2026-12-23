@@ -339,12 +339,12 @@ fn size_for(app: &mut App, src: &Src, width: u32) -> (u32, u32) {
     (width, ((width as f64 * h as f64 / w as f64).round() as u32).max(60))
 }
 
-/// Whether test monitor `name` wants its PiP: luneo-wm draws it, `[agents] preview` is on, a
+/// Whether test monitor `name` wants its PiP: luneo-wm draws it, the setting `preview` is on, a
 /// window is there (terminal-only agents get none), the person didn't hide it and its mirror is
 /// closed.
 fn test_wanted(app: &App, name: &str) -> bool {
     app.core.wm.wm.is_some()
-        && app.core.config.agents.preview
+        && crate::optional::switch(app, "access", "preview")
         && app.core.wm.test_windows.iter().any(|t| t.output == name)
         && crate::capture::preview::pip_ok(app, name)
 }

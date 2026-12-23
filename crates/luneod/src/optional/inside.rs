@@ -48,7 +48,7 @@ impl Inside {
     }
 
     /// Whether the whole action is the app's.
-    fn action(&self, name: &str) -> bool {
+    pub(super) fn action(&self, name: &str) -> bool {
         self.actions.iter().any(|a| if a.ends_with('.') { name.starts_with(a.as_str()) } else { a == name })
     }
 
@@ -148,7 +148,8 @@ pub(super) fn switched(app: &mut App, m: &'static Manifest, on: bool) {
         }
     }
     match (&*m.id, on) {
-        ("agents", _) => crate::agents::switched(app, on),
+        // No agent keeps its access.
+        ("access", false) => drop(crate::capture::control::stop(app)),
         ("ai", false) => crate::ai::cancel(app),
         ("video", false) if crate::capture::video::running(app) => {
             crate::capture::video::stop(app);
@@ -182,7 +183,7 @@ mod tests {
         let (ai, dictation, video, agents) = (inside("ai"), inside("dictation"), inside("video"), inside("agents"));
         assert!(ai.command("dictate ai Menu") && ai.command("run panel.ask") && !ai.command("dictate start Menu"));
         assert!(dictation.command("dictate start less") && video.command("record pause") && !video.command("capture"));
-        assert!(agents.command("panel agents") && agents.command("panel show agents") && !agents.command("panel"));
+        assert!(agents.command("session.new") && !agents.command("panel"));
     }
 
     #[test]

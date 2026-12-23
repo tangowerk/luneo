@@ -15,7 +15,7 @@ and with a kill switch.
   clipboard history, emoji, calculator and web search, plus notifications, quick settings
   (audio, network, Bluetooth) and media in one place.
 - **AI agents on the desktop.** luneo accompanies your coding-agent sessions: who works, who
-  waits (in the panel, as dots in the frame, in an Agents app), one key to jump in. `luneo mcp` lets any MCP agent see the screen, read app contents
+  waits (in the panel, as dots in the frame, in an Agents window), one key to jump in. `luneo mcp` lets any MCP agent see the screen, read app contents
   through accessibility and use mouse and keyboard, after one grant you can revoke at any time.
 - **Network displays.** An iPad, a TV or a phone becomes a real extra monitor through the
   [Moonlight](https://moonlight-stream.org) app, with sound, touch and gamepads. It can also
@@ -99,6 +99,8 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `apps/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |
+| `apps/agents/window` | `luneo-agents` | The Agents window: the coding agents' sessions, a jump to each, new ones |
+| `apps/agents/service` | `luneo-lookout` | Reads what the coding agents' sessions do (Claude Code, opencode, agy, Codex) |
 | `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
 | `apps/music/service` | `luneo-tunes` | Music service: YouTube search and playback with yt-dlp and mpv; runs only while needed |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |

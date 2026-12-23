@@ -1246,9 +1246,7 @@ impl App {
     }
 
     /// Hands images the renderer lacks to the image worker (started on first use).
-    pub fn request_images(&mut self, mut missing: Vec<luneo_render::ImageKey>) {
-        // Live pictures of test monitors come from their streams, not the image worker.
-        missing.retain(|k| !crate::agents::thumb::serve(self, *k));
+    pub fn request_images(&mut self, missing: Vec<luneo_render::ImageKey>) {
         if missing.is_empty() {
             return;
         }

@@ -44,7 +44,7 @@ pub struct Map {
     /// A monitor seen through Hyprland's cursor zoom: (factor, logical x, y of the view's top
     /// left corner on the monitor); NaN corners: a free camera, position unknown.
     pub zoom: Option<(f64, f64, f64)>,
-    /// Long edge of the picture handed out (None: `[agents] image_px`).
+    /// Long edge of the picture handed out (None: the setting `image_px`).
     pub edge: Option<u32>,
 }
 
@@ -640,7 +640,7 @@ fn mapped(app: &mut App, s: Shot, what: String, mut map: Map, view: Option<(f64,
     }
     app.cap.agent.next += 1;
     let id = app.cap.agent.next;
-    let edge = map.edge.unwrap_or(app.core.config.agents.image_px).clamp(256, LONG_EDGE);
+    let edge = map.edge.unwrap_or(crate::optional::number(app, "access", "image_px").unwrap_or(1568) as u32).clamp(256, LONG_EDGE);
     let path = dir().join(format!("{id}.png"));
     let p2 = path.clone();
     background(

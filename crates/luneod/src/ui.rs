@@ -93,11 +93,6 @@ pub struct Ui {
     reply_send: Option<(u8, RegistrationToken)>,
     /// Keyboard selection in the agents block (inside Area::Right, above the feed).
     pub agent_sel: Option<usize>,
-    /// Focused button on the selected agent card (Tab cycles).
-    pub agent_btn: usize,
-    /// First session shown in the agents column (it scrolls) and the column's last rectangle.
-    pub agent_first: std::cell::Cell<usize>,
-    pub agent_rect: std::cell::Cell<[f32; 4]>,
 
     /// The notifications' place in the card (wheel) and their first shown row.
     pub feed_rect: std::cell::Cell<[f32; 4]>,
@@ -660,7 +655,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Frame(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
+        Hit::Frame(_) | Hit::Agent(_) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
         Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}

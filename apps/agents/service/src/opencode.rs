@@ -21,8 +21,9 @@ use std::path::PathBuf;
 
 use serde_json::Value as Json;
 
-use super::{Agent, Detail, Phase, Session};
-use crate::app::App;
+use std::sync::mpsc::Sender;
+
+use crate::{Detail, Ev, Phase, Session};
 
 /// Event types luneo needs (the text deltas and the rest stay on the service).
 const TYPES: &[&str] = &[
@@ -68,7 +69,7 @@ struct Oc {
 }
 
 /// A running session when the connection began.
-struct Active {
+pub struct Active {
     id: String,
     dir: String,
     title: String,
@@ -81,7 +82,7 @@ struct Active {
     context: u64,
 }
 
-enum Msg {
+pub enum Msg {
     /// The state when the connection began.
     Snapshot(u64, Vec<Active>),
     Event(u64, Json),
@@ -90,7 +91,7 @@ enum Msg {
 
 /// opencode's state directory: `LUNEO_OPENCODE_STATE` (tests), else `$XDG_STATE_HOME/opencode`;
 /// a guest only sees a test directory.
-fn dir() -> Option<PathBuf> {
+pub fn dir() -> Option<PathBuf> {
     if let Some(d) = std::env::var_os("LUNEO_OPENCODE_STATE") {
         return Some(PathBuf::from(d));
     }
@@ -114,70 +115,17 @@ fn service() -> Option<(String, String, String)> {
     Some((id, v["url"].as_str()?.trim_end_matches('/').to_string(), v["password"].as_str().unwrap_or("").to_string()))
 }
 
-/// Watches opencode's state folder: a service appearing (or a new one) gets a connection.
-pub fn start(app: &mut App) {
-    let Some(d) = dir() else { return };
-    let _ = std::fs::create_dir_all(&d);
-    if let Ok(ino) = inotify::Inotify::init() {
-        use inotify::WatchMask;
-        if ino.watches().add(&d, WatchMask::CLOSE_WRITE | WatchMask::MOVED_TO | WatchMask::CREATE | WatchMask::DELETE).is_ok() {
-            let mut buf = vec![0u8; 4096];
-            let _ = app.handle().insert_source(
-                calloop::generic::Generic::new(ino, calloop::Interest::READ, calloop::Mode::Level),
-                move |_, ino, app: &mut App| {
-                    // SAFETY: reading events does not move or close the fd calloop watches.
-                    let ino = unsafe { ino.get_mut() };
-                    let mut hit = false;
-                    while let Ok(events) = ino.read_events(&mut buf) {
-                        let mut any = false;
-                        for e in events {
-                            any = true;
-                            hit |= e.name.and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("service.json"));
-                        }
-                        if !any {
-                            break;
-                        }
-                    }
-                    if hit {
-                        connect(app);
-                    }
-                    Ok(calloop::PostAction::Continue)
-                },
-            );
-        }
-    }
-    connect(app);
-}
-
-/// Agents were switched off: what the service still says counts for nothing.
-pub(super) fn forget(app: &mut App) {
-    let st = &mut app.core.agents.opencode;
-    st.service = None;
-    st.seq += 1;
-    st.sessions.clear();
-}
-
-/// Connects to the running service, unless already connected to it.
-pub(super) fn connect(app: &mut App) {
-    if !crate::optional::part("agents") {
-        return;
-    }
+/// Forgets what the service said and connects to the running one, unless already connected to it.
+pub fn connect(st: &mut State, tx: &Sender<Ev>) {
     let Some((id, url, password)) = service() else { return };
-    let st = &mut app.core.agents.opencode;
     if st.service.as_deref() == Some(id.as_str()) {
         return;
     }
     st.service = Some(id);
     st.seq += 1;
     st.sessions.clear();
-    let seq = st.seq;
-    let (tx, rx) = calloop::channel::channel::<Msg>();
-    let _ = app.handle().insert_source(rx, |ev, _, app: &mut App| {
-        if let calloop::channel::Event::Msg(m) = ev {
-            handle(app, m);
-        }
-    });
-    let _ = std::thread::Builder::new().name("luneo-opencode".into()).spawn(move || listen(seq, &url, &password, &tx));
+    let (seq, tx) = (st.seq, tx.clone());
+    let _ = std::thread::Builder::new().name("opencode".into()).spawn(move || listen(seq, &url, &password, &tx));
 }
 
 fn auth(password: &str) -> String {
@@ -204,7 +152,7 @@ fn base64(b: &[u8]) -> String {
 }
 
 /// The connection thread: the state so far, then the event stream until it ends.
-fn listen(seq: u64, url: &str, password: &str, tx: &calloop::channel::Sender<Msg>) {
+fn listen(seq: u64, url: &str, password: &str, tx: &Sender<Ev>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(3)))
         .http_status_as_error(false)
@@ -235,7 +183,7 @@ fn listen(seq: u64, url: &str, password: &str, tx: &calloop::channel::Sender<Msg
             snap.push(Active { id, dir, title, created, updated, wait, context });
         }
     }
-    if tx.send(Msg::Snapshot(seq, snap)).is_err() {
+    if tx.send(Ev::Opencode(Msg::Snapshot(seq, snap))).is_err() {
         return;
     }
     let types: String = TYPES.iter().map(|t| format!("types={t}")).collect::<Vec<_>>().join("&");
@@ -255,21 +203,21 @@ fn listen(seq: u64, url: &str, password: &str, tx: &calloop::channel::Sender<Msg
             let Ok(line) = line else { break };
             let Some(data) = line.strip_prefix("data:") else { continue };
             let Ok(v) = serde_json::from_str::<Json>(data.trim()) else { continue };
-            if tx.send(Msg::Event(seq, v)).is_err() {
+            if tx.send(Ev::Opencode(Msg::Event(seq, v))).is_err() {
                 return;
             }
         }
     }
-    let _ = tx.send(Msg::Gone(seq));
+    let _ = tx.send(Ev::Opencode(Msg::Gone(seq)));
 }
 
 fn first_resource(r: &Json) -> String {
     r["resources"].as_array().and_then(|a| a.first()).and_then(Json::as_str).unwrap_or("").to_string()
 }
 
-fn handle(app: &mut App, m: Msg) {
-    let st = &mut app.core.agents.opencode;
-    let now = super::now_ms();
+/// What the connection said into the state; false: nothing luneo shows changed.
+pub fn handle(st: &mut State, m: Msg) -> bool {
+    let now = crate::now_ms();
     match m {
         Msg::Snapshot(seq, list) if seq == st.seq => {
             for a in list {
@@ -282,25 +230,17 @@ fn handle(app: &mut App, m: Msg) {
                 o.detail.activity = a.wait;
                 o.detail.context = a.context;
             }
+            true
         }
-        Msg::Event(seq, v) if seq == st.seq => {
-            if !apply(st, &v, now) {
-                return;
-            }
-        }
+        Msg::Event(seq, v) if seq == st.seq => apply(st, &v, now),
         Msg::Gone(seq) if seq == st.seq => {
             // The service ended (or the stream broke): a new service.json brings the next one.
             st.service = None;
             st.sessions.clear();
-            let t = calloop::timer::Timer::from_duration(std::time::Duration::from_secs(5));
-            let _ = app.handle().insert_source(t, |_, _, app: &mut App| {
-                connect(app);
-                calloop::timer::TimeoutAction::Drop
-            });
+            true
         }
-        _ => return,
+        _ => false,
     }
-    super::scan_soon(app);
 }
 
 /// One event into the state; false: nothing luneo shows changed.
@@ -361,11 +301,11 @@ fn apply(st: &mut State, v: &Json, now: u64) -> bool {
                 .find_map(|k| input[*k].as_str())
                 .or_else(|| input.as_object().and_then(|m| m.values().find_map(Json::as_str)))
                 .unwrap_or("");
-            o.detail.activity = Some((name, super::first_lines(target, 160)));
+            o.detail.activity = Some((name, crate::first_lines(target, 160)));
         }
         "session.text.ended" => {
             if let Some(t) = d["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                o.detail.last = super::first_lines(t, 400);
+                o.detail.last = crate::first_lines(t, 400);
             }
         }
         "session.usage.updated" => {
@@ -382,30 +322,24 @@ fn apply(st: &mut State, v: &Json, now: u64) -> bool {
     true
 }
 
-/// The opencode TUIs and their sessions, for agents::scan.
-pub fn sessions(app: &App, windows: &HashMap<i64, String>) -> Vec<Session> {
-    let st = &app.core.agents.opencode;
+/// The opencode TUIs and their sessions, for the scan.
+pub fn sessions(old_list: &[Session], st: &State) -> Vec<Session> {
     let mut out = Vec::new();
     for pid in tuis() {
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         // The newest session of the TUI's folder.
         let s = st.sessions.iter().filter(|(_, o)| o.dir == cwd && o.phase.is_some()).max_by_key(|(_, o)| o.since);
-        let started = std::fs::metadata(format!("/proc/{pid}"))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as u64);
-        let dir = super::short(&cwd);
-        let old = app.core.agents.list.iter().find(|o| o.pid == pid && o.agent == Agent::Opencode);
+        let started = crate::started(pid);
+        let dir = crate::short(&cwd);
+        let old = old_list.iter().find(|o| o.pid == pid && o.agent == "opencode");
         out.push(Session {
-            agent: Agent::Opencode,
+            agent: "opencode",
             pid,
-            name: super::project(&dir).to_string(),
+            name: crate::project(&dir).to_string(),
             dir,
             phase: s.and_then(|(_, o)| o.phase).unwrap_or(Phase::Other),
             since: s.map(|(_, o)| o.since).or(old.map(|o| o.since)).unwrap_or(started),
             started,
-            window: super::window_of(pid, windows),
             transcript: None,
             session_id: s.map(|(id, _)| id.clone()).unwrap_or_default(),
             detail: s.map(|(_, o)| o.detail.clone()).unwrap_or_default(),
@@ -416,24 +350,10 @@ pub fn sessions(app: &App, windows: &HashMap<i64, String>) -> Vec<Session> {
 
 /// Interactive opencode processes of this user (not `opencode service`, `run`, `acp`, `serve` …).
 fn tuis() -> Vec<i64> {
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
     let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return v };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else { continue };
-        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        if comm.trim() != "opencode" {
-            continue;
-        }
-        use std::os::unix::fs::MetadataExt;
-        if std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid()) != Some(uid) {
-            continue;
-        }
-        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let args: Vec<String> = cmd.split(|b| *b == 0).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    for (pid, args) in crate::processes("opencode") {
         // A TUI's own helper processes run with the same name: count the topmost only.
-        if is_tui(&args) && super::ppid(pid).and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok()).is_none_or(|c| c.trim() != "opencode") {
+        if is_tui(&args) && crate::ppid(pid).and_then(|p| std::fs::read_to_string(format!("/proc/{p}/comm")).ok()).is_none_or(|c| c.trim() != "opencode") {
             v.push(pid);
         }
     }

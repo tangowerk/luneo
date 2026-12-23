@@ -13,14 +13,12 @@
 //!
 //! Presence files of ended sessions stay behind: only open descriptors count.
 
-use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value as Json;
 
-use super::{Agent, Detail, Phase, Session};
-use crate::app::App;
+use crate::{Detail, Phase, Session};
 
 /// A step waiting for the user's approval (CORTEX_STEP_STATUS_WAITING).
 const STEP_WAITING: i64 = 9;
@@ -39,8 +37,8 @@ pub fn dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".gemini/antigravity-cli"))
 }
 
-/// The running agy sessions, for agents::scan (which sorts, keeps details and toasts).
-pub fn sessions(app: &App, windows: &HashMap<i64, String>) -> Vec<Session> {
+/// The running agy sessions, for the scan.
+pub fn sessions(old_list: &[Session]) -> Vec<Session> {
     let Some(state) = dir().filter(|d| d.is_dir()) else { return Vec::new() };
     let mut out = Vec::new();
     for pid in processes() {
@@ -50,31 +48,26 @@ pub fn sessions(app: &App, windows: &HashMap<i64, String>) -> Vec<Session> {
             Some(c) => phase_of(&state, c),
             None => (Phase::Other, 0),
         };
-        let old = app.core.agents.list.iter().find(|s| s.pid == pid && s.agent == Agent::Agy);
+        let old = old_list.iter().find(|s| s.pid == pid && s.agent == "agy");
         // A changed phase (or a new conversation) starts the clock again.
         let since = match old {
             Some(o) if o.phase == phase && o.session_id == conv.clone().unwrap_or_default() => o.since,
-            _ => super::now_ms(),
+            _ => crate::now_ms(),
         };
         let detail = match &conv {
             Some(c) if steps > 0 => detail_of(&state, c),
             _ => Detail::default(),
         };
-        let started = std::fs::metadata(format!("/proc/{pid}"))
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_millis() as u64);
-        let dir = super::short(&cwd);
+        let started = crate::started(pid);
+        let dir = crate::short(&cwd);
         out.push(Session {
-            agent: Agent::Agy,
+            agent: "agy",
             pid,
-            name: super::project(&dir).to_string(),
+            name: crate::project(&dir).to_string(),
             dir,
             phase,
             since,
             started,
-            window: super::window_of(pid, windows),
             transcript: None,
             session_id: conv.unwrap_or_default(),
             detail,
@@ -85,22 +78,8 @@ pub fn sessions(app: &App, windows: &HashMap<i64, String>) -> Vec<Session> {
 
 /// Interactive agy processes of this user (not `agy server`, `acp`, `mic-serve`, print mode).
 fn processes() -> Vec<i64> {
-    // SAFETY: getuid has no preconditions.
-    let uid = unsafe { libc::getuid() };
     let mut v = Vec::new();
-    let Ok(rd) = std::fs::read_dir("/proc") else { return v };
-    for e in rd.flatten() {
-        let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i64>().ok()) else { continue };
-        let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
-        if comm.trim() != "agy" {
-            continue;
-        }
-        use std::os::unix::fs::MetadataExt;
-        if std::fs::metadata(format!("/proc/{pid}")).ok().map(|m| m.uid()) != Some(uid) {
-            continue;
-        }
-        let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
-        let args: Vec<String> = cmd.split(|b| *b == 0).skip(1).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    for (pid, args) in crate::processes("agy") {
         let sub = args.iter().find(|a| !a.starts_with('-'));
         if matches!(sub.map(String::as_str), Some("server" | "acp" | "mic-serve" | "remote-control"))
             || args.iter().any(|a| matches!(a.as_str(), "-p" | "--print" | "--prompt"))
@@ -198,10 +177,10 @@ fn parse<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
                 .find_map(|k| a[*k].as_str())
                 .or_else(|| a.as_object().and_then(|o| o.values().find_map(Json::as_str)))
                 .unwrap_or("");
-            (name, super::first_lines(target, 160))
+            (name, crate::first_lines(target, 160))
         });
         if let Some(t) = v["content"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-            d.last = super::first_lines(t, 400);
+            d.last = crate::first_lines(t, 400);
         }
         let ctx = ["input_tokens", "cache_read_tokens"].iter().filter_map(|k| v[*k].as_u64()).sum::<u64>();
         if ctx > 0 {
@@ -210,7 +189,7 @@ fn parse<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
     }
 }
 
-/// Paths whose changes mean an agy session may have moved on (agents::start watches them).
+/// Paths whose changes mean an agy session may have moved on (watch.rs).
 pub fn watched() -> Vec<PathBuf> {
     let Some(d) = dir().filter(|d| d.is_dir()) else { return Vec::new() };
     vec![d.clone(), d.join("presence"), d.join("conversations")]

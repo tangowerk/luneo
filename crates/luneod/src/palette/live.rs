@@ -351,19 +351,6 @@ pub(super) fn network_changed_here(app: &mut App) {
     }
 }
 
-/// Agent sessions changed (B-189): refresh an open Agents app.
-pub fn agents_changed(app: &mut App) {
-    crate::pages::also(app, Mode::Agents, agents_changed_here);
-    agents_changed_here(app);
-}
-
-pub(super) fn agents_changed_here(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Agents) {
-        mode_changed(app);
-        crate::card::refresh_soon(app);
-    }
-}
-
 /// Rebuilds the rows of an open live mode, keeping the selection on the same entry.
 pub(super) fn mode_changed(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };

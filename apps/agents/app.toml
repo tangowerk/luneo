@@ -1,16 +1,61 @@
-# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/agents.rs, ai/mcp.rs).
-# `agent.stop` isn't listed: it stops luneo's own AI too.
+# What luneo knows of this app (docs/apps.md). The way into a session's terminal, the dots in the frame and the toasts are
+# luneod's (crates/luneod/src/agents.rs).
 api = 1
 id = "agents"
-name = "Agents"
-about = "Coding agents: their sessions, and access to the desktop after you agreed (MCP)"
-words = "claude code codex opencode agy mcp sessions agenten sitzungen"
-glyph = "\U000F018D"
+name = "Agent sessions"
+about = "Follows coding agents in your terminals: who works, who waits for you, a jump to them"
+words = "claude code codex opencode agy agents agent agenten sessions session sitzungen"
+glyph = "\U000F06A9"
+window = "luneo-agents"
+service = "luneo-lookout"
+always = true
 core = true
 private = true
+was = { section = "agents", keys = ["toast_waiting", "toast_done", "sound", "project_root"] }
 
 [inside]
-actions = ["agents.", "session.", "desktop.agents"]
-modes = ["agents"]
-pages = ["agents"]
-sections = ["agents"]
+actions = ["session.", "desktop.agents"]
+
+[[agent]]
+command = "claude"
+label = "Claude Code"
+icons = ["claude-code", "claude"]
+
+[[agent]]
+command = "opencode"
+label = "opencode"
+icons = ["opencode"]
+
+[[agent]]
+command = "agy"
+label = "agy"
+icons = ["antigravity-cli", "antigravity"]
+
+[[agent]]
+command = "codex"
+label = "Codex"
+icons = ["codex", "openai-codex"]
+
+[[setting]]
+key = "toast_waiting"
+label = "Tell me when a session needs me"
+about = "a toast when it waits for a permission or an answer and its terminal isn't focused"
+default = true
+
+[[setting]]
+key = "toast_done"
+label = "Tell me when a session is done"
+about = "a toast when it has finished and waits for the next prompt"
+default = true
+
+[[setting]]
+key = "sound"
+label = "With sound"
+about = "luneo's notification sound with these toasts (never during do not disturb)"
+default = true
+
+[[setting]]
+key = "project_root"
+label = "Projects"
+about = "the folder whose subfolders a new session can start in"
+default = "~/projects"

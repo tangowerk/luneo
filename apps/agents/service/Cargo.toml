@@ -1,0 +1,16 @@
+[package]
+name = "luneo-lookout"
+description = "luneo's agent sessions without a window: reads what coding agents write about themselves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-proto = { path = "../../../crates/proto" }
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+inotify.workspace = true
+rusqlite = "0.42"
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }

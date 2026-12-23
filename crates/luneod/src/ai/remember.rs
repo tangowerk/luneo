@@ -1,7 +1,7 @@
 //! Remembered agent grants (B-187 step 2, SPEC 2026-12-18): the grant dialog's "remember" switch
 //! keeps a read / testmonitor / app / window grant (never desktop) for the program behind the
 //! connection, as the kernel names it, in its working directory. A new connection of that program
-//! there gets it without asking. Setup → Agents lists them with their last use and revokes them;
+//! there gets it without asking. Setup → Apps lists them with their last use and revokes them;
 //! one unused for 30 days is forgotten. Stored in `$XDG_STATE_HOME/luneo/agent-grants.json`.
 
 use serde::{Deserialize, Serialize};
@@ -110,12 +110,10 @@ impl List {
         self.save();
     }
 
-    /// Forgets entry `i`; returns it.
-    pub fn forget(&mut self, i: usize) -> Option<Entry> {
+    /// Forgets what `program` got in `cwd`; returns it.
+    pub fn forget(&mut self, program: &str, cwd: &str) -> Option<Entry> {
         self.load();
-        if i >= self.entries.len() {
-            return None;
-        }
+        let i = self.entries.iter().position(|e| e.program == program && e.cwd == cwd)?;
         let e = self.entries.remove(i);
         self.save();
         Some(e)
@@ -127,6 +125,7 @@ impl List {
 pub fn lookup(app: &mut App, client: u64) -> Option<Scope> {
     let (_, program, cwd) = crate::ipc::peer_identity(app, client)?;
     let s = app.cap.agent.remembered.take(&program, &cwd, crate::items::unix_now())?;
+    publish(app);
     let scope = Scope::parse(&s).ok()?;
     if let Scope::Window(w) = &scope
         && super::scope::window(app, w).is_none()
@@ -143,6 +142,32 @@ pub fn remember(app: &mut App, client: u64, scope: &Scope) {
     }
     let Some((name, program, cwd)) = crate::ipc::peer_identity(app, client) else { return };
     app.cap.agent.remembered.put(name, program, cwd, scope.name(), crate::items::unix_now());
+    publish(app);
+}
+
+/// The remembered grants as rows of Setup → Apps → Desktop access; Enter twice revokes one.
+pub fn publish(app: &mut App) {
+    let day = |t: u64| {
+        let (t, mut buf) = (t as libc::time_t, [0u8; 32]);
+        // SAFETY: localtime_r and strftime with valid pointers and the buffer's size; tm is plain data.
+        let n = unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y-%m-%d".as_ptr(), &tm)
+        };
+        String::from_utf8_lossy(&buf[..n]).into_owned()
+    };
+    let row = |e: &Entry| {
+        let scope = Scope::parse(&e.scope).map_or(e.scope.clone(), |s| s.label(app));
+        serde_json::json!({
+            "label": format!("{} · {}", e.name, short_dir(&e.cwd)), "value": scope,
+            "about": format!("doesn't ask again · since {} · last used {}", day(e.since), day(e.last)),
+            "action": "access.forget", "params": { "program": e.program, "folder": e.cwd },
+            "confirm": "enter again: it asks next time (a connection that has the access keeps it until it ends)",
+        })
+    };
+    let rows: Vec<serde_json::Value> = app.cap.agent.remembered.entries().iter().map(row).collect();
+    crate::optional::said(app, "access", &serde_json::json!({ "event": "publish", "publish": { "rows": rows } }));
 }
 
 /// `~/…` for the user's home.

@@ -2121,6 +2121,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-agents"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-beam-intro"
 version = "0.1.0"
 
@@ -2252,6 +2264,19 @@ dependencies = [
  "tiny-skia",
  "wayland-client",
  "wayland-protocols",
+]
+
+[[package]]
+name = "luneo-lookout"
+version = "0.7.1"
+dependencies = [
+ "inotify",
+ "libc",
+ "luneo-proto",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -2429,7 +2454,6 @@ dependencies = [
  "pipewire",
  "png",
  "regex-lite",
- "rusqlite",
  "schemars",
  "serde",
  "serde_json",

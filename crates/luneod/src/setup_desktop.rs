@@ -19,11 +19,6 @@ enum Row {
     ZoomStep,
     /// `[desktop]` picture-in-picture: 0 pip_corner, 1 pip_width.
     Pip(usize),
-    /// `[agents]` toggle: 0 toast_waiting, 1 toast_done, 2 sound, 3 show_pointer, 4 preview,
-    /// 5 test_monitor_free.
-    Agent(usize),
-    /// `[agents]` picture size: 0 image_px, 1 action_image_px.
-    AgentImg(usize),
     /// `[power]` profile: 0 on AC, 1 on battery.
     Power(usize),
     /// `[games]`: 0 mode, 1 quiet, 2 power_profile, 3 gamemode (W10b), 4 tearing (W10c).
@@ -54,8 +49,6 @@ enum Row {
     PanelTray,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
     Notif(usize),
-    /// A remembered agent grant (B-187): del revokes it.
-    Grant(usize),
 }
 
 const NOTIF_CLICKS: [&str; 2] = ["open", "open_remove"];
@@ -190,19 +183,6 @@ const GAME_TEXTS: [(&str, &str); 5] = [
     ("Tearing when a game asks", "frames go on screen at once instead of at the next refresh (less lag, may tear); window rules per game"),
 ];
 
-const AGENT_KEYS: [&str; 6] = ["toast_waiting", "toast_done", "sound", "show_pointer", "preview", "test_monitor_free"];
-
-fn agent_val(c: &crate::config::AgentsCfg, i: usize) -> bool {
-    match i {
-        0 => c.toast_waiting,
-        1 => c.toast_done,
-        2 => c.sound,
-        3 => c.show_pointer,
-        4 => c.preview,
-        _ => c.test_monitor_free,
-    }
-}
-
 const LID_DOCKED: [&str; 3] = ["display-off", "lock", "nothing"];
 const ZOOM_STEPS: [f64; 3] = [0.5, 1.0, 2.0];
 const PIP_CORNERS: [&str; 4] = ["top-left", "top-right", "bottom-left", "bottom-right"];
@@ -217,19 +197,6 @@ fn pip_corner_label(v: &str) -> &'static str {
     }
 }
 
-/// Long edges offered for agents' screenshots (`[agents] image_px`, `action_image_px`).
-const IMAGE_PX: [u32; 5] = [512, 768, 1024, 1280, 1568];
-const IMAGE_KEYS: [&str; 2] = ["image_px", "action_image_px"];
-
-fn image_val(c: &crate::config::AgentsCfg, i: usize) -> u32 {
-    if i == 0 { c.image_px } else { c.action_image_px }
-}
-
-/// Roughly the tokens a 16:10 picture of this long edge costs an AI (width × height / 750).
-fn image_tokens(px: u32) -> u32 {
-    (px as f64 * px as f64 * 0.625 / 750.0).round() as u32
-}
-
 #[derive(Default)]
 pub struct Page {
     sel: usize,
@@ -242,14 +209,14 @@ impl Page {
 }
 
 /// The Setup pages this module draws (KC 2026-12-11: the old Desktop page split by topic).
-pub const PAGES: [&str; 6] = ["desktop", "effects", "power", "agents", "session", "games"];
+pub const PAGES: [&str; 5] = ["desktop", "effects", "power", "session", "games"];
 
 /// Rows of the open page.
 fn rows(app: &App) -> Vec<Row> {
-    rows_of(app, crate::setup::nav_id(app))
+    rows_of(crate::setup::nav_id(app))
 }
 
-fn rows_of(app: &App, page: &str) -> Vec<Row> {
+fn rows_of(page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
             Row::Corner(0),
@@ -260,6 +227,7 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::CornerFull,
             Row::PanelRecent,
             Row::PanelTray,
+            Row::ClaudeLimits,
             Row::Notif(0),
             Row::Notif(1),
             Row::Notif(2),
@@ -269,11 +237,6 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
         ],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
-        "agents" => {
-            let mut v = vec![Row::Agent(0), Row::Agent(1), Row::Agent(2), Row::Agent(3), Row::Agent(4), Row::Agent(5), Row::AgentImg(0), Row::AgentImg(1), Row::ClaudeLimits];
-            v.extend((0..app.cap.agent.remembered.entries().len()).map(Row::Grant));
-            v
-        }
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
         "games" => (0..GAME_KEYS.len()).map(Row::Game).collect(),
         _ => Vec::new(),
@@ -291,8 +254,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::ZoomStep => (c.zoom_step - d.zoom_step).abs() > 1e-6,
         Row::Pip(0) => c.pip_corner != d.pip_corner,
         Row::Pip(_) => c.pip_width != d.pip_width,
-        Row::Agent(i) => agent_val(&app.core.config.agents, i) != agent_val(&Default::default(), i),
-        Row::AgentImg(i) => image_val(&app.core.config.agents, i) != image_val(&Default::default(), i),
         Row::Power(i) => power_val(&app.core.config.power, i) != power_val(&Default::default(), i),
         Row::Game(2) => app.core.config.games.power_profile != crate::config::GamesCfg::default().power_profile,
         Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
@@ -303,7 +264,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
         Row::AppScopes => app.core.config.desktop.app_scopes != crate::config::DesktopCfg::default().app_scopes,
-        Row::ClaudeLimits => crate::agents::statusline_on(),
+        Row::ClaudeLimits => crate::agents::claude::statusline_on(),
         Row::Corner(i) => app.core.config.corners.get(i) != crate::config::CornersCfg::default().get(i),
         Row::CornerDelay => app.core.config.corners.delay_ms != crate::config::CornersCfg::default().delay_ms,
         Row::CornerFull => app.core.config.corners.fullscreen != crate::config::CornersCfg::default().fullscreen,
@@ -312,7 +273,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Focus(6) => app.core.config.focus.fade_ms != crate::config::FocusCfg::default().fade_ms,
         Row::Focus(i) => focus_pct(&app.core.config.focus, i) != focus_pct(&Default::default(), i),
         Row::Fx(i) => fx_val(&app.core.config.look, i) != fx_val(&Default::default(), i),
-        Row::Grant(_) => false,
     }
 }
 
@@ -325,9 +285,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Pip(0) => s("Picture-in-picture corner", "where a new one starts (Super+P)"),
         Row::Pip(_) => s("Picture-in-picture width", "how wide a new one starts"),
-        Row::Agent(i) => s(AGENT_TEXTS[i].0, AGENT_TEXTS[i].1),
-        Row::AgentImg(0) => s("Screenshot size for agents", "smaller pictures cost an AI fewer tokens"),
-        Row::AgentImg(_) => s("Screenshot size after an agent's click or key", "the check picture of input calls"),
         Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the panel's status line"),
         Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
@@ -344,7 +301,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Fx(_) => s("Windows slide to their new place", "when the layout moves them: a window opens or closes, gaps, layout"),
 
         Row::Automount => s("Mount USB sticks and SD cards", "when one is plugged in"),
-        Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelRecent => s("Recent files in the panel", "the files and folders used last, before you type; privacy, zuletzt benutzte Dateien"),
         Row::PanelTray => s("Background apps under the app list", "programs that run without a window but with a tray icon (Steam, messengers); Infobereich, Tray, Hintergrund"),
@@ -357,18 +313,9 @@ fn texts(r: Row) -> (String, &'static str) {
     }
 }
 
-const AGENT_TEXTS: [(&str, &str); 6] = [
-    ("Tell me when a session needs me", "a toast when Claude Code waits for a permission or an answer"),
-    ("Tell me when a session is done", "a toast when Claude Code has finished and waits for the next prompt"),
-    ("With sound", "luneo's notification sound with these toasts (never during do not disturb)"),
-    ("Show where an agent works", "the pointer glides to its target with the agent's name; typing frames the window"),
-    ("Show what agents do on their test monitors", "a picture-in-picture once an app is there, with the agent's status dot; a click opens it larger"),
-    ("Agents may use their test monitor without asking", "coding agents on this computer: their own test monitor only, more is still asked"),
-];
-
 /// Setup search: the rows of `page`.
-pub fn search(app: &App, page: &str) -> Vec<crate::setup::SearchRow> {
-    rows_of(app, page)
+pub fn search(_app: &App, page: &str) -> Vec<crate::setup::SearchRow> {
+    rows_of(page)
         .into_iter()
         .enumerate()
         .map(|(row, r)| {
@@ -387,7 +334,7 @@ pub fn select(app: &mut App, i: usize) {
 }
 
 pub fn counts(app: &App, page: &str) -> (usize, usize) {
-    let r: Vec<Row> = rows_of(app, page).into_iter().filter(|r| !matches!(r, Row::Grant(_))).collect();
+    let r: Vec<Row> = rows_of(page);
     (r.iter().filter(|x| changed(app, **x)).count(), r.len())
 }
 
@@ -421,7 +368,6 @@ fn closest(list: &[f64], v: f64) -> f64 {
 fn change(app: &mut App, r: Row, d: i64) {
     let (c, def) = (cfg(app).clone(), DesktopCfg::default());
     match r {
-        Row::Grant(_) => note(app, "del revokes it", false),
         Row::LidDocked => set_field(app, "lid_docked", json!(cycle(&LID_DOCKED, c.lid_docked.as_str(), d)), json!(def.lid_docked)),
         Row::ZoomStep => {
             let v = cycle(&ZOOM_STEPS, closest(&ZOOM_STEPS, c.zoom_step), d);
@@ -434,17 +380,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::Pip(_) => {
             let near = *PIP_WIDTHS.iter().min_by_key(|x| x.abs_diff(c.pip_width)).unwrap_or(&480);
             set_field(app, "pip_width", json!(cycle(&PIP_WIDTHS, near, d)), json!(def.pip_width));
-        }
-        Row::AgentImg(i) => {
-            let cur = image_val(&app.core.config.agents, i);
-            let cur = *IMAGE_PX.iter().min_by_key(|p| p.abs_diff(cur)).unwrap_or(&IMAGE_PX[4]);
-            let v = cycle(&IMAGE_PX, cur, d);
-            set(app, &format!("agents.{}", IMAGE_KEYS[i]), (v != image_val(&Default::default(), i)).then_some(json!(v)));
-        }
-        Row::Agent(i) => {
-            let v = !agent_val(&app.core.config.agents, i);
-            let d = agent_val(&Default::default(), i);
-            set(app, &format!("agents.{}", AGENT_KEYS[i]), (v != d).then_some(json!(v)));
         }
         Row::Power(i) => {
             let cur = power_val(&app.core.config.power, i).to_string();
@@ -494,7 +429,7 @@ fn change(app: &mut App, r: Row, d: i64) {
             let v = !app.core.config.desktop.app_scopes;
             set(app, "desktop.app_scopes", (v != crate::config::DesktopCfg::default().app_scopes).then_some(json!(v)));
         }
-        Row::ClaudeLimits => claude_limits(app, !crate::agents::statusline_on()),
+        Row::ClaudeLimits => claude_limits(app, !crate::agents::claude::statusline_on()),
         Row::Corner(i) => {
             let cur = app.core.config.corners.get(i).to_string();
             let cur = crate::corners::ACTIONS.iter().copied().find(|a| *a == cur).unwrap_or("off");
@@ -559,21 +494,10 @@ fn reset(app: &mut App, r: Row) {
         return;
     }
     let key = match r {
-        Row::Grant(_) => return revoke(app, r),
         Row::LidDocked => "lid_docked",
         Row::ZoomStep => "zoom_step",
         Row::Pip(0) => "pip_corner",
         Row::Pip(_) => "pip_width",
-        Row::AgentImg(i) => {
-            set(app, &format!("agents.{}", IMAGE_KEYS[i]), None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
-        Row::Agent(i) => {
-            set(app, &format!("agents.{}", AGENT_KEYS[i]), None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::Game(i) => {
             set(app, &format!("games.{}", GAME_KEYS[i]), None);
             note(app, "back to luneo's default", false);
@@ -661,7 +585,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::Down => p.sel = (sel + 1).min(n - 1),
         Keysym::Up => p.sel = sel.saturating_sub(1),
         Keysym::Right | Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
-        Keysym::Delete if matches!(r, Row::Grant(_)) => revoke(app, r),
         Keysym::Delete => reset(app, r),
         _ => return false,
     }
@@ -673,22 +596,12 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) => false,
         _ => {
             change(app, r, -1);
             true
         }
     }
-}
-
-/// Forgets a remembered agent grant (connections that have it keep it until they end).
-fn revoke(app: &mut App, r: Row) {
-    let Row::Grant(i) = r else { return };
-    let Some(e) = app.cap.agent.remembered.forget(i) else { return };
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.desktop;
-    p.sel = p.sel.min(n.saturating_sub(1));
-    note(app, &format!("{} in {}: asks again next time", e.name, crate::ai::remember::short_dir(&e.cwd)), false);
 }
 
 pub fn click(app: &mut App, hit: &Hit) {
@@ -709,8 +622,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
-        Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
+        Some(Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -760,13 +672,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
-        Row::Agent(0) => Some("Agents · Claude Code sessions (panel, right column)"),
         Row::Power(0) => Some("Power profile · set when the power source changes"),
         Row::Game(0) => Some("Games · Super keys, monitor, fullscreen and tearing per game: Window rules"),
         Row::Crash => Some("Crashes"),
         Row::Automount => Some("Drives"),
         Row::AppScopes => Some("Apps"),
-        Row::Grant(0) => Some("Remembered access · agents that don't ask again"),
         _ => None,
     };
     // Scroll so the selected row is in view.
@@ -854,38 +764,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 chooser(c, &format!("{} px", c_.pip_width));
                 meaning(c, "the wheel or a drag on its inner edge sizes it; luneo keeps that too");
             }
-            Row::AgentImg(i) => {
-                let label = if i == 0 { "Screenshot size" } else { "After a click or key" };
-                c.text(lx + 36.0, ly, label, label_f, t.text);
-                what(c, if i == 0 { "the pictures agents look at" } else { "the check picture of input calls" });
-                let px = image_val(&app.core.config.agents, i);
-                chooser(c, &format!("{px} px"));
-                meaning(c, &format!("about {} tokens per picture; screen:zoom still shows details", image_tokens(px)));
-            }
-            Row::Agent(i) => {
-                let (l, w) = AGENT_TEXTS[i];
-                c.text(lx + 36.0, ly, l, label_f, t.text);
-                what_wide(c, w);
-                toggle(c, t, vx, ly, agent_val(&app.core.config.agents, i));
-            }
-            Row::Grant(i) => {
-                let Some(e) = app.cap.agent.remembered.entries().get(i) else { continue };
-                let dir = crate::ai::remember::short_dir(&e.cwd);
-                c.text(lx + 36.0, ly, &format!("{} · {dir}", e.name), label_f, t.text);
-                let ago = |t: u64| match crate::items::age(t).as_str() {
-                    "now" => "just now".to_string(),
-                    a => format!("{a} ago"),
-                };
-                what(c, &format!("remembered {} · last used {}", ago(e.since), ago(e.last)));
-                let scope = crate::ai::scope::Scope::parse(&e.scope).map_or(e.scope.clone(), |s| s.label(app));
-                let vf = ui(t, t.fs_body, is_sel);
-                let scope = fit(c, &scope, vf, lx + lw - vx - 20.0);
-                c.text(vx, ly, &scope, vf, t.muted);
-            }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
                 what_wide(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
-                toggle(c, t, vx, ly, crate::agents::statusline_on());
+                toggle(c, t, vx, ly, crate::agents::claude::statusline_on());
             }
             Row::Corner(i) => {
                 let v = app.core.config.corners.get(i);
@@ -1136,18 +1018,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Some(Row::ClaudeLimits) => (
             "Puts luneo's command into Claude Code's settings (statusLine); your own status line keeps showing.",
             "space on/off · del: off (Claude Code's settings as before)",
-        ),
-        Some(Row::AgentImg(_)) => (
-            "Long edge of the screenshots agents get over MCP; fewer pixels, fewer tokens per picture.",
-            "←→ choose · del: luneo's default",
-        ),
-        Some(Row::Grant(_)) => (
-            "A new connection of this program in this folder gets this access without asking; forgotten after 30 days unused.",
-            "del revokes (connections that have it keep it until they end; the kill switch ends them)",
-        ),
-        Some(Row::Agent(_)) => (
-            "Claude Code sessions show in the panel; toasts only when their terminal isn't focused.",
-            "space on/off · del: luneo's default",
         ),
         _ => ("", "del: luneo's default"),
     };

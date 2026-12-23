@@ -355,7 +355,11 @@ pub fn follow(app: &mut App, client: u64, req: u64, agent: Option<String>, under
 /// Whether process `pid` runs under a coding agent luneo knows (any ancestor, through wrappers like
 /// `timeout` or `env`): its `luneo events` must ask for read access. Unknown: treated as under one.
 pub fn under_agent(pid: i32) -> bool {
-    let names: Vec<&str> = crate::agents::Agent::ALL.iter().map(|a| a.command()).collect();
+    let names: Vec<&str> = crate::optional::Agent::all().map(|a| a.command()).collect();
+    // No list, no way to tell.
+    if names.is_empty() {
+        return true;
+    }
     let mut p = pid;
     for _ in 0..64 {
         if p <= 1 {

@@ -120,9 +120,6 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
     if old.desktop.fast_links != app.core.config.desktop.fast_links {
         crate::browser::links::sync(app);
     }
-    if old.agents.preview != app.core.config.agents.preview {
-        crate::pip::test_sync(app);
-    }
     if old.theme.name != app.core.config.theme.name {
         watch_theme(app);
     }
@@ -423,7 +420,10 @@ pub fn run() -> Result<(), String> {
     if let Err(e) = watch_config(&mut app) {
         eprintln!("luneod: config not watched: {e}");
     }
-    crate::agents::start(&mut app);
+    // A guest never touches the user's real Claude Code settings.
+    if !crate::guest() {
+        crate::agents::claude::drop_permission_hook();
+    }
     crate::crash::start(&mut app);
     crate::tray::start(&mut app);
     crate::setup_system::welcome(&mut app);

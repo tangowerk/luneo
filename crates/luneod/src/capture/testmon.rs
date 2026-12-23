@@ -24,9 +24,9 @@ pub const TOOL: &str = "test_monitor";
 /// Name prefix of the headless outputs.
 pub const PREFIX: &str = "LUNEO-TEST";
 /// At most this many test monitors (one per agent connection).
-/// Test monitors agents may have at once (`[agents] max_test_monitors`, 1–16).
+/// Test monitors agents may have at once (setting `max_test_monitors` of Desktop access, 1–16).
 pub(super) fn max(app: &App) -> usize {
-    app.core.config.agents.max_test_monitors.clamp(1, 16) as usize
+    crate::optional::number(app, "access", "max_test_monitors").unwrap_or(4).clamp(1, 16) as usize
 }
 /// A closed connection's monitor waits this long for its agent to come back.
 const GRACE: Duration = Duration::from_secs(60);
@@ -143,7 +143,7 @@ pub fn remove(app: &mut App, name: &str) -> Result<(), String> {
         pids = m.pids;
     }
     super::testwm::remove_output(app, name);
-    crate::agents::thumb::sync(app);
+    crate::agents::tell(app);
     // Start scripts lead their process groups: a group whose script ended may still run the program.
     // SAFETY: kill(2) with signal 0 only checks that the group exists.
     pids.retain(|p| std::path::Path::new(&format!("/proc/{p}")).exists() || unsafe { libc::kill(-(*p as i32), 0) } == 0);

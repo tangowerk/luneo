@@ -64,6 +64,8 @@ pub struct State {
     pub(super) running: HashSet<&'static str>,
     /// The settings an app's service was told last.
     pub(super) settings: HashMap<&'static str, Json>,
+    /// The lasting connections to services.
+    pub(super) links: HashMap<&'static str, super::link::Link>,
 }
 
 pub(super) fn toast(app: &mut App, m: &'static Manifest, t: Toast) {
@@ -188,6 +190,12 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             screenshot(app, move |app, r| {
                 crate::ipc::reply(app, client, id, r.map(|p| json!({ "path": p })).map_err(failed));
             });
+            return None;
+        }
+        // {monitor, w, h} → {path, w, h}: an agent's test monitor, for the window of the sessions
+        "app.picture" => {
+            let size = |k: &str| p[k].as_u64().unwrap_or(0) as u32;
+            crate::agents::picture::take(app, &text("monitor"), size("w"), size("h"), move |app, r| crate::ipc::reply(app, client, id, r.map_err(failed)));
             return None;
         }
         // {params}: shows the window

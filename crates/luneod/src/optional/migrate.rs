@@ -27,6 +27,10 @@ pub(super) struct Was {
     part_of: Option<String>,
 }
 
+fn is_off(doc: &DocumentMut, id: &str) -> bool {
+    doc.get("app").and_then(|a| a.get(id)).and_then(|a| a.get("on")).and_then(Item::as_bool) == Some(false)
+}
+
 fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
     let mut doc: DocumentMut = text.parse().ok()?;
     let mut any = false;
@@ -43,6 +47,10 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
                 let app = doc.entry("app").or_insert_with(implicit).as_table_like_mut()?;
                 app.entry(&m.id).or_insert_with(|| Item::Table(Table::new())).as_table_like_mut()?.entry(k).or_insert(v);
                 any = true;
+            }
+            // Nothing is left of it: luneo doesn't know the section any more.
+            if any && doc.get(&was.section).and_then(Item::as_table_like).is_some_and(|t| t.is_empty()) {
+                doc.remove(&was.section);
             }
             continue;
         }
@@ -95,7 +103,7 @@ fn fitted(v: Item, want: Option<&serde_json::Value>) -> Item {
     v
 }
 
-/// `on = true` for apps that were a part of luneo (`core`) and are new to this installation, whose user has luneo
+/// `on = true` (`false` with the app it was a part of) for apps that were a part of luneo (`core`) and are new to this installation, whose user has luneo
 /// already. One that was switched off or on before stays as it is.
 fn kept(text: &str, apps: &[Manifest], known: &[String]) -> Option<String> {
     let mut doc: DocumentMut = text.parse().ok()?;
@@ -104,13 +112,15 @@ fn kept(text: &str, apps: &[Manifest], known: &[String]) -> Option<String> {
         if doc.get("app").and_then(|a| a.get(&m.id)).and_then(|a| a.get("on")).is_some() {
             continue;
         }
+        // Split off from an app that is off.
+        let off = m.was.as_ref().and_then(|w| w.part_of.as_ref()).is_some_and(|id| is_off(&doc, id));
         let table = |implicit: bool| {
             let mut t = Table::new();
             t.set_implicit(implicit);
             Item::Table(t)
         };
         let app = doc.entry("app").or_insert_with(|| table(true)).as_table_like_mut()?;
-        app.entry(&m.id).or_insert_with(|| table(false)).as_table_like_mut()?.insert("on", toml_edit::value(true));
+        app.entry(&m.id).or_insert_with(|| table(false)).as_table_like_mut()?.insert("on", toml_edit::value(!off));
         any = true;
     }
     any.then(|| doc.to_string())
@@ -214,8 +224,25 @@ mod tests {
         let t = "api = 1\nid = \"x\"\nname = \"X\"\nabout = \"\"\nglyph = \"\"\nwindow = \"luneo-x\"\nwas = { section = \"old\", keys = [\"n\"] }";
         let apps = [toml::from_str::<Manifest>(t).unwrap()];
         assert_eq!(moved("[old]\nn = 3\nm = 4\n", &apps).unwrap(), "[old]\nm = 4\n\n[app.x]\nn = 3\n");
-        assert_eq!(moved("[old]\nn = 3\n[app.x]\nn = 5\n", &apps).unwrap(), "[old]\n[app.x]\nn = 5\n");
+        assert_eq!(moved("[old]\nn = 3\n[app.x]\nn = 5\n", &apps).unwrap(), "[app.x]\nn = 5\n", "an empty section goes");
         assert!(moved("[old]\nm = 4\n", &apps).is_none());
+    }
+
+    #[test]
+    fn agents_become_two_apps() {
+        let known: Vec<String> = all().iter().map(|m| m.id.clone()).filter(|id| id != "access").collect();
+        let new = |t: &str| -> toml::Table {
+            let t = moved(t, all()).unwrap_or(t.into());
+            let t = kept(&t, all(), &known).unwrap_or(t);
+            crate::config::Config::parse(&t).unwrap();
+            t.parse().unwrap()
+        };
+        let t = new("[agents]\nsound = false\nimage_px = 1024\nproject_root = \"~/src\"\n[app.agents]\non = true\n");
+        let (a, b) = (&t["app"]["agents"], &t["app"]["access"]);
+        assert!(!t.contains_key("agents") && a["on"].as_bool() == Some(true) && b["on"].as_bool() == Some(true), "{t:?}");
+        assert_eq!((a["sound"].as_bool(), a["project_root"].as_str(), b["image_px"].as_integer()), (Some(false), Some("~/src"), Some(1024)));
+        let t = new("[agents]\npreview = false\n[app.agents]\non = false\n");
+        assert_eq!(t["app"]["access"]["on"].as_bool(), Some(false), "it was off with Agents");
     }
 
     #[test]

@@ -225,43 +225,6 @@ impl Default for GamesCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct AgentsCfg {
-    /// Toast when a session needs you (a permission or an answer) and its window isn't focused.
-    pub toast_waiting: bool,
-    /// Toast when a session has finished its turn and its window isn't focused.
-    pub toast_done: bool,
-    /// Play luneo's notification sound with these toasts (not during do-not-disturb).
-    pub sound: bool,
-    /// Show where an agent works: the pointer glides to its target with the agent's name beside
-    /// it, keyboard input frames the window it goes to.
-    pub show_pointer: bool,
-    /// A picture-in-picture of each agent's test monitor once a window is there, on the monitor of the
-    /// agent's terminal (its status dot on it; × hides it, a closed mirror brings it back).
-    pub preview: bool,
-    /// Long edge in pixels of the screenshots agents get (screen:capture, screen:wait …); smaller
-    /// pictures cost an AI fewer tokens, screen:zoom still shows any part at full resolution.
-    pub image_px: u32,
-    /// Long edge of the screenshot an input call returns with `screenshot: true` (a check that the
-    /// click or key did what it should; smaller than `image_px` by default).
-    pub action_image_px: u32,
-    /// Coding agents found on this computer (Claude Code, opencode, agy, Codex, by their process)
-    /// may use their own test monitor without asking: create it, start and drive programs there,
-    /// nothing on the person's monitors (B-211). Anything more is still asked.
-    pub test_monitor_free: bool,
-    /// How many test monitors agents may have at once (1–16).
-    pub max_test_monitors: u32,
-    /// Folder whose direct subfolders are the projects a new agent session can start in; `~/` allowed.
-    pub project_root: String,
-}
-
-impl Default for AgentsCfg {
-    fn default() -> Self {
-        AgentsCfg { toast_waiting: true, toast_done: true, sound: true, show_pointer: true, preview: true, test_monitor_free: true, image_px: 1568, action_image_px: 1024, max_test_monitors: 4, project_root: "~/projects".into() }
-    }
-}
-
 impl Default for DesktopCfg {
     fn default() -> Self {
         DesktopCfg {

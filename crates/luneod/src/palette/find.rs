@@ -73,7 +73,7 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
 
     let words: Vec<&str> = qt.split_whitespace().collect();
     // `claude luneo`: a new agent session in a project (B-189).
-    if let Some(agent) = words.first().and_then(|w| crate::agents::Agent::parse(w)) {
+    if let Some(agent) = words.first().and_then(|w| crate::optional::Agent::parse(w)) {
         out.extend(new_session_entries(app, agent, &words[1..]));
     }
     if words.len() < 2 {
@@ -474,7 +474,7 @@ pub(super) fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
                 }
                 let dir = crate::wsdir::expand(&s.dir);
                 v.push(sub("Open its folder", Run::Call(Call { name: "file.open".into(), params: json!({ "path": dir, "folder": true }) })));
-                for a in crate::agents::Agent::ALL.into_iter().filter(|a| a.program().is_some()) {
+                for a in crate::optional::Agent::all().filter(|a| a.program().is_some()) {
                     let call = Call { name: "session.new".into(), params: json!({ "agent": a.command(), "dir": s.dir }) };
                     v.push(sub(&format!("New {} session here", a.label()), Run::Call(call)));
                 }

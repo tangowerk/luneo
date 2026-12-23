@@ -263,14 +263,12 @@ pub fn open(app: &mut App, output: Option<String>) {
     app.ui.menu_clear();
     app.ui.feed.scroll.set(0.0);
     app.ui.feed.target.set(0.0);
-    // Catches sessions whose process died without removing its file.
-    crate::agents::scan(app, false);
     app.ui.agent_sel = None;
     // Toasts give way to the card.
     ui::clear_toasts(app);
     app.ui.card.load.reset();
     app.ui.card.load.sample();
-    crate::agents::refresh_details(app);
+    crate::agents::card(app, true);
     start_ticks(app);
     if let Some(s) = &mut app.core.sysbus {
         s.refresh_wifi();
@@ -390,6 +388,7 @@ pub fn closed(app: &mut App, last: Box<Palette>) {
             app.ui.card.phase = Phase::Leaving(app.anim_start());
         frame(app);
     }
+    crate::agents::card(app, false);
     ipc::broadcast(app, "panel", json!({ "open": false }));
     crate::browser::keys::sync(app);
 }
@@ -458,7 +457,7 @@ fn start_ticks(app: &mut App) {
     stop_ticks(app);
     let (clock, sec) = clock_now();
     app.ui.card.clock = clock;
-    // The panel shows no meters: the 1 s tick only keeps agent details live.
+    // The panel shows no meters: the 1 s tick only keeps the agents' times right.
     if app.ui.card.big && app.core.agents.list.is_empty() {
         return;
     }
@@ -466,7 +465,6 @@ fn start_ticks(app: &mut App) {
         .handle()
         .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
             app.ui.card.load.sample();
-            crate::agents::refresh_details(app);
             refresh(app);
             TimeoutAction::ToDuration(LOAD_TICK)
         })
@@ -562,8 +560,6 @@ pub fn refresh(app: &mut App) -> bool {
 pub fn paint_page(app: &mut App) -> bool {
     let host = crate::pages::host(app);
     let drew = app.surface_logical(&host).is_some_and(|(w, h)| w > 0 && h > 0) && is_open(app) && paint_now(app, 1.0);
-    // The Agents app's live picture goes where the preview painted its place.
-    crate::agents::thumb::live_sync(app);
     drew
 }
 
@@ -652,7 +648,6 @@ fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
 fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, vis: f32) -> Hits {
     let mut hits = Hits::default();
     // Set again below only where the agents column shows; a stale one caught the wheel in other modes.
-    app.ui.agent_rect.set([0.0; 4]);
     app.ui.feed_rect.set([0.0; 4]);
     panel::enter(c, t, vis);
     let start = c.mark();
@@ -852,7 +847,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
                 FHit::MusicPrev => ("music:previous".into(), "Music: previous track".into(), ""),
                 FHit::MusicNext => ("music:next".into(), "Music: next track".into(), ""),
-                FHit::Agents => ("agents".into(), "Agent sessions (dots): opens the Agents app".into(), ""),
+                FHit::Agents => ("agents".into(), "Agent sessions (dots): opens their window".into(), ""),
                 FHit::Question => ("question".into(), "Questions waiting: shows them now".into(), ""),
                 FHit::App(id) => match place(*id) {
                     Some(n) => (format!("app:{n}"), format!("{} (place {n})", name(*id)), "click: show it here; shift+click: beside the focused app"),
@@ -948,12 +943,6 @@ fn card_rows(app: &App) -> Vec<Json> {
             Hit::Agent(pid) => {
                 if let Some(s) = agent(*pid) {
                     push(format!("panel:agent:{}", s.name), s.name.clone(), "Agents", json!({ "dir": s.dir }));
-                }
-            }
-            Hit::AgentBtn(pid, b) => {
-                if let Some(s) = agent(*pid) {
-                    let l = b.label();
-                    push(format!("panel:agent:{}:{}", s.name, l.to_lowercase().replace(' ', "-")), format!("{l} ({})", s.name), "Agents", json!({}));
                 }
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
@@ -1113,7 +1102,6 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::Row(i)) => palette::click_row(app, i),
         Some(Hit::AiLine(i)) => palette::click_ai_line(app, i),
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
-        Some(Hit::AgentBtn(pid, b)) => crate::agents::press(app, pid, b),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -1302,7 +1290,6 @@ fn feed_follow(app: &mut App) {
 
 /// Selects the top of the right column: the first waiting agent, else the first feed row.
 pub fn first_feed(app: &mut App) {
-    app.ui.agent_btn = 0;
     app.ui.agent_sel = front::waiting_at(app).first().copied();
     app.ui.sel = (app.ui.agent_sel.is_none() && ui::feed_len(app) > 0).then_some(0);
 }
@@ -1328,7 +1315,7 @@ fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
         }
         Keysym::Return | Keysym::KP_Enter => {
             if let Some(pid) = list.get(at).and_then(|i| app.core.agents.list.get(*i)).map(|s| s.pid) {
-                crate::agents::press(app, pid, crate::agents::Btn::Jump);
+                crate::agents::jump(app, pid);
             }
         }
         Keysym::Escape => close(app),
@@ -1364,9 +1351,9 @@ fn area_key(app: &mut App, area: Area, k: &KeyIn) -> bool {
                     set(app, Area::Right);
                     app.ui.sel = Some(n - 1);
                 }
-                Keysym::Up if !app.core.agents.list.is_empty() => {
+                Keysym::Up if !front::waiting_at(app).is_empty() => {
                     set(app, Area::Right);
-                    app.ui.agent_sel = Some(app.core.agents.list.len() - 1);
+                    app.ui.agent_sel = front::waiting_at(app).last().copied();
                 }
                 Keysym::Up => {}
                 // Like a click: a switch switches, a chip opens its view; Space its quick action.
@@ -1447,26 +1434,6 @@ pub fn scroll(app: &mut App, dy: f32) {
         let f = &app.ui.feed;
         f.target.set((f.target.get() + dy * FEED_WHEEL_PX).clamp(0.0, f.max.get().max(0.0)));
         feed_animate(app);
-        return;
-    }
-    // Over the agents column: it scrolls by whole sessions.
-    let r = app.ui.agent_rect.get();
-    if let Some(p) = app.pointer_at.as_ref().filter(|p| p.role == host)
-        && (p.x as f32) >= r[0]
-        && (p.x as f32) < r[0] + r[2]
-        && (p.y as f32) >= r[1]
-        && (p.y as f32) < r[1] + r[3]
-    {
-        let Some(pal) = app.ui.pal.open.as_mut() else { return };
-        pal.wheel += dy;
-        let steps = (pal.wheel / 15.0).trunc() as i64;
-        if steps == 0 {
-            return;
-        }
-        pal.wheel -= steps as f32 * 15.0;
-        crate::agents::scroll(app, steps);
-        app.ui.agent_sel = None;
-        refresh(app);
         return;
     }
     // Audio view: the wheel over a volume bar changes that volume, one step per notch (over the
@@ -1552,7 +1519,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     let (clock, _) = clock_now();
     app.ui.card.clock = clock;
     app.ui.card.load.sample();
-    crate::agents::refresh_details(app);
     load_lookup(app);
     let t = app.theme;
     let name = t.name.as_str().to_string();

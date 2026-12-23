@@ -1,0 +1,53 @@
+# What luneo knows of this app (docs/apps.md). Its code is a part of luneod (crates/luneod/src/ai/mcp.rs, capture/control.rs):
+# luneo's own AI works through the same. `agent.stop` isn't listed: it stops that AI too.
+api = 1
+id = "access"
+name = "Desktop access"
+about = "Lets coding agents see and use this desktop, after you agreed (MCP)"
+words = "mcp agents agent access grant permission test monitor screenshots zugriff freigabe agenten testmonitor"
+glyph = "\U000F0379"
+core = true
+private = true
+was = { section = "agents", keys = ["show_pointer", "preview", "test_monitor_free", "image_px", "action_image_px", "max_test_monitors"], part_of = "agents" }
+
+[inside]
+actions = ["access."]
+
+[[setting]]
+key = "show_pointer"
+label = "Show where an agent works"
+about = "the pointer glides to its target with the agent's name; typing frames the window"
+default = true
+
+[[setting]]
+key = "preview"
+label = "Show what agents do on their test monitors"
+about = "a picture-in-picture once an app is there, with the agent's status dot; a click opens it larger"
+default = true
+
+[[setting]]
+key = "test_monitor_free"
+label = "Their test monitor without asking"
+about = "coding agents on this computer: their own test monitor only, more is still asked"
+default = true
+
+[[setting]]
+key = "max_test_monitors"
+label = "Test monitors at once"
+about = "for all agents together"
+default = 4
+choices = [[1, "1"], [2, "2"], [3, "3"], [4, "4"], [6, "6"], [8, "8"], [12, "12"], [16, "16"]]
+
+[[setting]]
+key = "image_px"
+label = "Screenshot size"
+about = "long edge; smaller pictures cost an AI fewer tokens"
+default = 1568
+choices = [[512, "512 px · ~220 tokens"], [768, "768 px · ~490 tokens"], [1024, "1024 px · ~870 tokens"], [1280, "1280 px · ~1370 tokens"], [1568, "1568 px · ~2050 tokens"]]
+
+[[setting]]
+key = "action_image_px"
+label = "Screenshot size after a click or key"
+about = "the check picture of input calls"
+default = 1024
+choices = [[512, "512 px · ~220 tokens"], [768, "768 px · ~490 tokens"], [1024, "1024 px · ~870 tokens"], [1280, "1280 px · ~1370 tokens"], [1568, "1568 px · ~2050 tokens"]]
