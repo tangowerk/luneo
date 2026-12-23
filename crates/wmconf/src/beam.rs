@@ -26,11 +26,11 @@ pub struct BeamGeometry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Flicker {
+    #[default]
     Off,
     /// Half the flicker, sharper.
     Light,
     /// Both fields are equally bright: a thin line doesn't flicker at all.
-    #[default]
     Strong,
 }
 

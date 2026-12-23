@@ -833,7 +833,7 @@ pub const ACTIONS: &[Def] = &[
     Def {
         name: "wm.beam",
         class: Class::Reversible,
-        summary: "The flicker filter of a TV set ([[beam]] in luneo.toml, by its name): \"off\", \"light\" or \"strong\", null: the default (strong). It mixes neighbouring lines in interlaced modes, never in fullscreen games. Changes at once",
+        summary: "The flicker filter of a TV set ([[beam]] in luneo.toml, by its name): \"off\", \"light\" or \"strong\", null: the default (off). It mixes neighbouring lines in interlaced modes, never in fullscreen games. Changes at once",
         schema: schema::<WmBeamParams>,
         run: wm_beam,
     },
