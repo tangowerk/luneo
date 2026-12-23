@@ -50,6 +50,10 @@ use wayland_client::{
     protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface::WlSubsurface, wl_surface::WlSurface},
 };
 use wayland_protocols::wp::{
+    presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
     content_type::v1::client::{wp_content_type_manager_v1::WpContentTypeManagerV1, wp_content_type_v1},
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
@@ -235,6 +239,10 @@ struct Lag {
     error: Option<String>,
     /// `--record`: the reduced camera frames of every round of aiming and every change, one JSON line each.
     record: Option<std::io::BufWriter<std::fs::File>>,
+    presentation: Option<WpPresentation>,
+    /// From each change until the compositor put it out, ms (its own clock is CLOCK_MONOTONIC), and changes it never showed.
+    out: [Vec<f64>; 2],
+    dropped: [u32; 2],
 }
 
 impl Lag {
@@ -264,7 +272,10 @@ impl Lag {
             s.damage_buffer(0, 0, 1, 1);
         }
         let at = now();
-        for pane in &self.panes {
+        for (i, pane) in self.panes.iter().enumerate() {
+            if let Some(p) = &self.presentation {
+                p.feedback(&pane.patch.surface, &self.qh, Sent(i, at));
+            }
             pane.patch.surface.commit();
         }
         let _ = self.conn.flush();
@@ -552,6 +563,22 @@ impl Text {
 
 struct Nothing;
 
+/// A change on one screen, sent at this time: the compositor says when it went out to the screen.
+struct Sent(usize, i64);
+
+impl Dispatch2<WpPresentationFeedback, Lag> for Sent {
+    fn event(&self, lag: &mut Lag, _: &WpPresentationFeedback, e: wp_presentation_feedback::Event, _: &Connection, _: &QueueHandle<Lag>) {
+        match e {
+            wp_presentation_feedback::Event::Presented { tv_sec_hi, tv_sec_lo, tv_nsec, .. } => {
+                let at = (((tv_sec_hi as i64) << 32) | tv_sec_lo as i64) * 1_000_000 + tv_nsec as i64 / 1000;
+                lag.out[self.0].push((at - self.1) as f64 / 1000.0);
+            }
+            wp_presentation_feedback::Event::Discarded => lag.dropped[self.0] += 1,
+            _ => {}
+        }
+    }
+}
+
 macro_rules! ignore_events {
     ($($t:ty),* $(,)?) => {$(
         impl Dispatch2<$t, Lag> for Nothing {
@@ -560,7 +587,7 @@ macro_rules! ignore_events {
     )*};
 }
 
-ignore_events!(WpViewporter, WpViewport, WpContentTypeManagerV1, wp_content_type_v1::WpContentTypeV1);
+ignore_events!(WpPresentation, WpViewporter, WpViewport, WpContentTypeManagerV1, wp_content_type_v1::WpContentTypeV1);
 
 impl WindowHandler for Lag {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
@@ -757,6 +784,9 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         exit: false,
         error: None,
         record,
+        presentation: globals.bind(&qh, 1..=1, Nothing).ok(),
+        out: Default::default(),
+        dropped: [0; 2],
     };
     queue.roundtrip(&mut lag).map_err(|e| s(&e))?;
     queue.roundtrip(&mut lag).map_err(|e| s(&e))?;
@@ -800,6 +830,14 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let end = seconds.map(|s| now() + s as i64 * 1_000_000);
     while !lag.exit && end.is_none_or(|e| now() < e) {
         events.dispatch(Some(Duration::from_millis(500)), &mut lag).map_err(|e| s(&e))?;
+    }
+    for (name, (out, dropped)) in [&other, &tv].into_iter().zip(lag.out.iter().zip(lag.dropped)) {
+        let mut v = out.clone();
+        v.sort_unstable_by(f64::total_cmp);
+        let Some(last) = v.len().checked_sub(1) else { continue };
+        let part = |p: usize| v[last * p / 100];
+        println!("{name}: {} changes went out after {:.1} ms (middle; {:.1} to {:.1}, 90 % within {:.1}), {dropped} never shown", v.len(), part(50), v[0], v[last], part(90));
+        eprintln!("luneo-games: {name} in order: {}", out.iter().map(|v| format!("{v:.0}")).collect::<Vec<_>>().join(" "));
     }
     if let Some(r) = lag.results.summary().filter(|r| r.count >= 5) {
         println!("{tv} is {:.1} ms later than {other} (± {:.1}, {} changes, {:.0} to {:.0}); until the light about {:.0} and {:.0} ms", r.lag, r.within, r.count, r.least, r.most, r.total[1], r.total[0]);

@@ -31,7 +31,8 @@ with luneod inside. The nested (winit) backend stays for development and the wm 
 - Flights render one frame per vblank of the active output (the camera moves at each vblank);
   windows other outputs show get their frame callbacks from those outputs.
 - `LUNEO_WM_STATS=1` logs per output every 10 s with frames: frames, longest gap between two
-  back-to-back frames, frames later than 1.5 refreshes, VRR state. `LUNEO_WM_DEBUG=1` logs every
+  back-to-back frames, frames later than 1.5 refreshes (`late`: only back to back; `slow`: also single ones, from the
+  render's begin to the page flip, the first five of each 10 s as `slow frame` lines), VRR state. `LUNEO_WM_DEBUG=1` logs every
   render.
 
 ## Several outputs: one archipelago, a camera per output

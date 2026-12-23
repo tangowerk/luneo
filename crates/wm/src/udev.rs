@@ -242,6 +242,8 @@ struct Head<S: Stack> {
     global: Option<GlobalId>,
     /// A frame is queued: the next render waits for its vblank.
     queued: bool,
+    /// When the queued frame's render began and how long it took (LUNEO_WM_STATS: frames that went out late).
+    queued_at: Option<(Instant, Duration)>,
     /// Something changed while a frame was queued.
     dirty: bool,
     /// Frame callbacks for an empty frame wait for this timer.
@@ -280,6 +282,9 @@ struct FrameStats {
     frames: u64,
     max_gap: Duration,
     late: u64,
+    /// Frames that went out more than one and a half refreshes after their render began, alone or not, and the slowest.
+    slow: u64,
+    slow_max: Duration,
     /// Queued frames whose primary plane shows a client buffer (direct scanout, nothing composed).
     scanout: u64,
     /// Queued frames luneo-wm composed into its swapchain.
@@ -1022,6 +1027,7 @@ fn head_added_s<S: Stack>(wm: &mut Wm, info: connector::Info, crtc: crtc::Handle
         drm,
         global,
         queued: false,
+        queued_at: None,
         dirty: true,
         frames_timer: false,
         vrr,
@@ -1267,6 +1273,23 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
             late = true;
         }
     }
+    if let Some((at, render)) = h.queued_at.take().filter(|_| stats_log()) {
+        let took = now - at;
+        if took > h.refresh + h.refresh / 2 {
+            // The first few of each ten seconds one by one: what else happened then?
+            if h.stats.slow < 5 {
+                eprintln!(
+                    "luneo-wm: slow frame {}: out {:.1} ms after its render began, which took {:.1} ms (chained {})",
+                    h.output.name(),
+                    took.as_secs_f64() * 1000.0,
+                    render.as_secs_f64() * 1000.0,
+                    h.chained
+                );
+            }
+            h.stats.slow += 1;
+            h.stats.slow_max = h.stats.slow_max.max(took);
+        }
+    }
     // B-197: always counted (latency.rs), the hardware's time of the flip.
     wm.lat.frame(late);
     if let Some(a) = h.answer.take() {
@@ -1283,12 +1306,14 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
     if stats_log() && h.stats_since.elapsed() >= Duration::from_secs(10) {
         let s = std::mem::take(&mut h.stats);
         eprintln!(
-            "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} refresh_ms={:.2} vrr={} scanout={} composed={} \
+            "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} slow={} slow_max_ms={:.1} refresh_ms={:.2} vrr={} scanout={} composed={} \
              tear={} render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}]",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
             s.late,
+            s.slow,
+            s.slow_max.as_secs_f64() * 1000.0,
             h.refresh.as_secs_f64() * 1000.0,
             h.vrr_on,
             s.scanout,
@@ -1487,6 +1512,7 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         crate::audit::output_frame(queued);
     }
     h.queued = queued;
+    h.queued_at = queued.then(|| (started, started.elapsed()));
     if queued && h.answer.is_none() {
         // An answered input rides on this frame to its page flip (latency.rs).
         h.answer = wm.lat.take_answered();

@@ -52,6 +52,7 @@
 - Flat screen: the brightness of the first frame tells the time within it. Tube: the centre of the light of its first field. Good to about 2 ms after 60 changes.
   The monitor's patch gets darker when it dazzles the camera. The times "until the light" have the camera's own delay in them, the difference doesn't.
 - `--simulate 15,32` makes up a camera and two screens with these latencies in ms (checks without hardware). `--record FILE` keeps the
-  reduced camera frames as JSON lines (what `find` and `rise` got), `--seconds N` ends by itself; every step is told on stderr.
+  reduced camera frames as JSON lines (what `find` and `rise` got), `--seconds N` ends by itself; every step is told on stderr. At the end it also says when the compositor
+  put each change out (presentation-time): what comes before that is the computer, after it the screen.
 - A lost frame is told by the driver's frame number, not by the time stamps: the USB camera stamps in steps of 4 ms (4, 4, 4, 8 at 200 pictures per
   second), so `rise` puts the times on a straight line first.
