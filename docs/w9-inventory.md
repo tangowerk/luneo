@@ -145,7 +145,7 @@ replaces it; **users first** = what must be migrated before the cut; **risk**.
 | `scripts/guest-isles.sh` | 82 | `hyprctl clients/dispatch` in the Hyprland guest | delete; `wm-isles.sh` is the twin |
 | `scripts/wm-guest.sh` | 262 | **host** is KC's Hyprland: headless output, `hl.window_rule`, `hl.dsp.exec_cmd`, `HYPRLAND_INSTANCE_SIGNATURE` save/restore | rewrite for a luneo-wm host (section 5) — **blocker** |
 | `scripts/guest-setup-pages.sh` | 20 | `wm|hypr` kinds | drop `hypr` |
-| `scripts/worktree.sh` | 153 | opens worker terminals with `hyprctl dispatch hl.dsp.exec_cmd`, detects Hyprland guests | `luneo app run`/`luneo-wm msg exec` (or luneod `app.run`); guest column only wm |
+| `scripts/work.sh` | 153 | opens worker terminals with `hyprctl dispatch hl.dsp.exec_cmd`, detects Hyprland guests | `luneo app run`/`luneo-wm msg exec` (or luneod `app.run`); guest column only wm |
 | `scripts/switch-apptheme.sh` | 72 | links `hypr/luneo/theme.lua` | drop the Hyprland line |
 | `scripts/install-user.sh` | 259 | header/texts ("generates the Hyprland config", "back to Hyprland") | texts; enable `luneo-wm` units as the session (no longer "probe") |
 | `contrib/session/luneo-session` | 51 | unsets `HYPRLAND_INSTANCE_SIGNATURE`, comment | keep (harmless), reword |
