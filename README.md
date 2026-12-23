@@ -111,6 +111,9 @@ socket.
 
 ## Development
 
+`scripts/work.sh new NAME` opens a feature's own checkout with its own test desktop, `scripts/work.sh land`
+brings it into main: rebase, build, all tests, install. Several run side by side.
+
 Needs Rust (2024 edition), `shaderc`, `clang`, `opus` and the PipeWire, libudev, libdbus and
 libxkbcommon headers.
 
