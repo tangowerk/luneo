@@ -731,6 +731,8 @@ impl Store {
         let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
         self.row("SELECT id, from_me, ts FROM msgs WHERE chat = ?1 AND ts > ?2 ORDER BY ts, id LIMIT 1", params![chat, todo], row)
             .or_else(|| self.row("SELECT id, from_me, ts FROM msgs WHERE chat = ?1 ORDER BY ts DESC, id DESC LIMIT 1", [chat], row))
+            // Before the oldest one there is nothing of ours.
+            .filter(|a: &(String, bool, i64)| self.oldest(chat).is_some_and(|o| o.0 != a.0))
     }
 
     /// The phone sent messages back to `from` again (None: it has no more).
@@ -835,6 +837,9 @@ mod tests {
         assert_eq!(s.quotes_todo(c).unwrap().0, "m9", "none after them: the newest");
         s.quotes_checked(c, None);
         assert_eq!(s.quotes_todo(c), None);
+        s.put("one", "x", 5, false, c, &text("x"), None, 0, false);
+        s.exec("UPDATE chats SET q_todo = 5 WHERE id = 'one'", []);
+        assert_eq!(s.quotes_todo("one"), None, "a single message: nothing before it");
     }
 
     #[test]
