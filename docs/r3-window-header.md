@@ -59,5 +59,5 @@ a workspace goes to the focused window's folder.
   bars.
 
 ## The window pill is gone
-KC (2026-12-16): the bar replaces the window pill (B-114) entirely: winpill.rs, its card
+The author (2026-12-16): the bar replaces the window pill (B-114) entirely: winpill.rs, its card
 (Super+I, `window.info`) and `[desktop] window_pill` (retired key) were removed.

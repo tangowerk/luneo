@@ -135,7 +135,7 @@ pub struct Buf {
 }
 
 /// 4th-order high-pass at `HP_HZ` (two RBJ Butterworth biquads). Laptop microphones hum and carry a
-/// DC offset: on KC's X13 the room noise was -20 dBFS below 150 Hz but -40 to -45 dBFS in the
+/// DC offset: on the author's X13 the room noise was -20 dBFS below 150 Hz but -40 to -45 dBFS in the
 /// speech band, so an unfiltered level hid quiet speech in the hum.
 #[derive(Default)]
 struct HighPass {

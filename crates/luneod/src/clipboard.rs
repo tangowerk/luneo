@@ -127,6 +127,8 @@ pub struct Clip {
     /// What the clipboard holds now (the frame's card, B-218) and since when (unix s).
     pub current: Current,
     pub current_at: u64,
+    /// The window that had the keyboard when `current` was copied (0: none).
+    from: u32,
     /// Running read of a file list (text/uri-list) for `current`.
     files_read: Option<(RegistrationToken, RegistrationToken)>,
 }
@@ -539,6 +541,7 @@ fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
     }
     set_current(app, Current::None);
     let Some(offer) = offer else { return };
+    app.clip.from = app.core.wm.focus.0;
     let mimes = offer_mimes(&offer);
     app.clip.selection = Some(offer.clone());
     if !app.core.config.clipboard.history {
@@ -583,6 +586,35 @@ fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
             }
         }),
     );
+}
+
+/// A window closed (before it leaves the list): when it is the one that copied and its program ends, what it copied
+/// is gone with it, and nothing says so (luneo-wm sends no event): luneo offers the entry on (os-tester 0.8.0 AI5).
+pub fn window_closed(app: &mut App, id: u32) {
+    let Current::Entry { id: entry, .. } = app.clip.current else { return };
+    let pid = app.core.wm.windows.iter().find(|w| w.id == id).map_or(0, |w| w.pid);
+    if id != app.clip.from || pid <= 0 {
+        return;
+    }
+    app.clip.from = 0;
+    keep_on(app, entry, pid as u32, app.clip.current_at, &[300, 700, 2000]);
+}
+
+/// Looks after each of `waits` (ms) whether program `pid` ended; one that lives on still offers its copy itself.
+fn keep_on(app: &mut App, entry: u64, pid: u32, at: u64, waits: &'static [u64]) {
+    let Some((ms, rest)) = waits.split_first() else { return };
+    let _ = crate::capture::control::later(app, Duration::from_millis(*ms), move |app| {
+        let same = matches!(app.clip.current, Current::Entry { id, .. } if id == entry) && app.clip.current_at == at;
+        if !same {
+            return;
+        }
+        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            return keep_on(app, entry, pid, at, rest);
+        }
+        if app.clip.get(entry).is_some() && let Err(e) = use_entry(app, entry, false) {
+            eprintln!("luneod: clipboard: {e}");
+        }
+    });
 }
 
 /// Browsers copy some images only as `text/html` with an `<img>` (B-069): the image behind its

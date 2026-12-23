@@ -436,6 +436,9 @@ pub(super) fn config_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     let slot = p.slot.filter(|_| undoing());
     // An undo's value is the file's own: never unquoted.
     let value = if slot.is_some() { p.value } else { unquote(p.value) };
+    if slot.is_none() {
+        config::check_choice(&p.key, &value).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    }
     config_change(app, &p.key, Some(&value), slot.as_ref(), dry)
 }
 

@@ -369,7 +369,7 @@ pub(super) fn setting_entries(app: &App) -> Vec<Entry> {
 pub(super) fn undo_entry(app: &mut App) -> Option<Entry> {
     app.core.journal.last()?;
     let effect = actions::undo(app, true).map(|r| r.effect).unwrap_or_else(|e| e.message);
-    Some(Entry::new(Kind::Undo, "undo", format!("Undo: {effect}"), "undo last change", Run::Undo).hay(format!("undo revert {effect}")))
+    Some(Entry::new(Kind::Undo, "undo", format!("Undo: {effect}"), "undo last change", Run::Undo).hay("undo revert last change".to_string()))
 }
 
 pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
@@ -418,6 +418,8 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         v.push(Entry::new(Kind::System, format!("mode:{mode}"), title, detail, call("panel.show", json!({ "mode": mode }))).hay(hay));
     }
     v.extend(dirs::palette_entries(app));
+    // The apps before the Setup pages: "AI" is the window first.
+    v.extend(optional_entries());
     // Every Setup page by its name ("Keyboard layout", "Default apps"): a name typed in the
     // search must reach the page, not an action with a similar summary.
     let mut i = 0;
@@ -428,7 +430,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
                 .hay(format!("{label} setup settings einstellungen")),
         );
     }
-    v.extend(optional_entries());
     v.extend(page_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
@@ -468,10 +469,18 @@ pub(super) fn key_entries(app: &App, all: bool) -> Vec<Entry> {
 /// Search results arrived or the player started / stopped: refresh an open music mode.
 /// The optional apps that are on, and what they publish for the search.
 pub(super) fn optional_entries() -> Vec<Entry> {
-    // One that is only offered elsewhere (the editor) has no row.
-    let opens = crate::optional::on().filter_map(|m| Some((m, m.actions.iter().find(|a| a.opens())?)));
-    let apps = opens.map(|(m, a)| {
-        let open = call(&format!("{}.{}", m.id, a.name), json!({}));
+    let apps = crate::optional::on().filter_map(|m| {
+        let open = match (m.actions.iter().find(|a| a.opens()), &m.window, m.has_service()) {
+            (Some(a), ..) => call(&format!("{}.{}", m.id, a.name), json!({})),
+            (None, Some(_), true) => call("panel.show", json!({ "mode": m.id })),
+            // A window that needs something to show (the editor) is offered elsewhere.
+            (None, Some(_), false) => return None,
+            // No window: where it is set up.
+            (None, None, _) => call("panel.show", json!({ "mode": "setup", "page": "optional" })),
+        };
+        Some((m, open))
+    });
+    let apps = apps.map(|(m, open)| {
         let mut e = Entry::new(Kind::System, format!("app:{}", m.id), m.name.clone(), m.about.clone(), open).hay(format!("{} {}", m.name, m.words));
         e.glyph = Some(&m.glyph);
         e

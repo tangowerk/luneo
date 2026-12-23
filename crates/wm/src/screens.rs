@@ -270,6 +270,12 @@ pub fn pointer_moved(wm: &mut Wm, delta: Point<f64, Logical>, time: u32) {
     pointer_to_global(wm, p, time);
 }
 
+/// The room windows have on the active output (without the frame).
+pub fn room(wm: &Wm) -> Option<smithay::utils::Size<i32, Logical>> {
+    let output = wm.output.as_ref()?;
+    Some(layer_map_for_output(output).non_exclusive_zone().size).filter(|s| s.w > 0 && s.h > 0)
+}
+
 /// Top-left of an output in the world for a camera view (zoom 1), as `Wm::apply_camera`.
 fn world_loc(output: &Output, v: View) -> Point<i32, Logical> {
     let z = layer_map_for_output(output).non_exclusive_zone();

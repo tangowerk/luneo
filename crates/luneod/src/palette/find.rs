@@ -104,6 +104,7 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     // `<setting words> <value>`: the best matching config key.
     let head = words[..words.len() - 1].join(" ");
     let val = luneo_proto::value(words[words.len() - 1]);
+    let val_is_text = val.is_string();
     let mut best: Option<(u32, String)> = None;
     let mut keys: Vec<String> = config_keys(app).into_iter().map(|(k, _)| k).collect();
     keys.push("theme.name".into());
@@ -124,7 +125,9 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         let e = checked(app, Kind::Setting, &format!("set:{key}"), &format!("{key} = {}", words[words.len() - 1]), Ok(call));
         // A guessed key the value doesn't fit is noise ("log out" → look.gap = out, os-tester 0.5.0
         // F2); named exactly, its error helps.
-        if !e.warn || names_key(&head, &key) {
+        // A free text takes any word: only when its key is named (os-tester 0.8.0 S1: "desktop access").
+        let free = val_is_text && !crate::config::has_choices(&key);
+        if names_key(&head, &key) || !e.warn && !free {
             out.push(e);
         }
     }

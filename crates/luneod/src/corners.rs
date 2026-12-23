@@ -229,7 +229,7 @@ mod tests {
 
     #[test]
     fn corners_on_shared_edges_are_skipped() {
-        // KC's layout: DP-2 3440x1440 on top, eDP-1 (1280x800 logical) below at x 1080.
+        // The author's layout: DP-2 3440x1440 on top, eDP-1 (1280x800 logical) below at x 1080.
         let all = [mon("DP-2", 0, 0, 3440, 1440, 1.0), mon("eDP-1", 1080, 1440, 1920, 1200, 1.5)];
         let f = |m: usize, i: usize| free(&all[m], i, &all);
         assert!(f(0, 0) && f(0, 1) && f(0, 2) && f(0, 3));

@@ -239,7 +239,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         _ if p.secret.is_some() => {
             let label = p.secret.as_ref().map(Secret::label).unwrap_or_default();
             let lw = c.text(tx, cy, &label, qf, t.muted);
-            let dots: String = if matches!(p.secret, Some(Secret::Model(_) | Secret::Line(_))) {
+            let dots: String = if matches!(p.secret, Some(Secret::Model(_) | Secret::Address(_) | Secret::Line(_))) {
                 p.query.clone()
             } else {
                 "•".repeat(p.query.chars().count().min(40))
@@ -464,8 +464,14 @@ pub fn footer(p: &Palette, area: Area) -> (String, Option<(String, bool)>, Strin
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
-                    Mode::All if p.query.is_empty() => "type to search · tab ask luneo · ↑↓→ the apps and notifications · F1 keys · esc close".to_string(),
-                    Mode::All => "enter run · → actions · tab ask luneo · esc clear".to_string(),
+                    Mode::All => {
+                        let ask = if crate::optional::part("ai") { " · tab ask luneo" } else { "" };
+                        if p.query.is_empty() {
+                            format!("type to search{ask} · ↑↓→ the apps and notifications · F1 keys · esc close")
+                        } else {
+                            format!("enter run · → actions{ask} · esc clear")
+                        }
+                    }
                 }
             }
         },

@@ -1,6 +1,6 @@
 //! Folder names (B-159, SPEC 2026-12-16): a workspace bound to a folder by hand (workspace.dir)
 //! has that folder's name in `~` form ("~/projects/luneo", "~" for Home). luneo places no window
-//! by its folder any more (R2, KC 2026-12-16); other names stay possible, a workspace without one
+//! by its folder any more (R2, 2026-12-16); other names stay possible, a workspace without one
 //! has an empty name.
 //!
 //! The folder of a working directory: the root of its git repository (a worktree or submodule

@@ -84,7 +84,7 @@ fn ytdlp(args: &[&str]) -> Result<String, String> {
     let prog = std::env::var("LUNEO_MUSIC_YTDLP").unwrap_or_else(|_| "yt-dlp".into());
     let mut c = luneo_proto::spawn::command(prog);
     let out = c.args(args).stdin(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| match e.kind() {
-        std::io::ErrorKind::NotFound => "yt-dlp isn't installed".to_string(),
+        std::io::ErrorKind::NotFound => "yt-dlp isn't installed: sudo pacman -S yt-dlp mpv".to_string(),
         _ => format!("yt-dlp: {e}"),
     })?;
     if !out.status.success() {

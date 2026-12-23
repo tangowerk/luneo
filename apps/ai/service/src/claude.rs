@@ -101,7 +101,7 @@ pub fn find_command(name: &str) -> PathBuf {
     dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
 }
 
-/// A started Claude Code that waits for the first message of the next conversation (the AI stays warm: KC 2026-12-05).
+/// A started Claude Code that waits for the first message of the next conversation (the AI stays warm: 2026-12-05).
 /// Its session id is reserved when it starts.
 pub struct Spare {
     run: Run,

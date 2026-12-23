@@ -30,9 +30,9 @@ not in the matrix are marked **new**.
      `[focus]` key from the structs makes luneod reject every existing luneo.toml that still has
      one ("config invalid, using defaults"): the user loses *all* settings, not only the dead
      ones. Dead keys must stay accepted (ignored, reported) for at least one release.
-- **Test bed:** `scripts/wm-guest.sh` hosts luneo-wm on a headless output **of KC's Hyprland**
+- **Test bed:** `scripts/wm-guest.sh` hosts luneo-wm on a headless output **of the author's Hyprland**
   (`hyprctl output create headless`, `hl.window_rule`, `hl.dsp.exec_cmd`), and the MCP test monitor
-  (`capture/testmon.rs`) is Hyprland-only. Once KC lives on luneo-wm, neither works. luneo-wm needs
+  (`capture/testmon.rs`) is Hyprland-only. Once the author lives on luneo-wm, neither works. luneo-wm needs
   a host-side replacement (section 5) before the Hyprland guest scripts go.
 - Real parity gaps that still exist today (section 4) are mostly small; the ones that need a
   decision before the cut: autostart/env (`[[hypr.exec]]`, `[hypr.env]` do nothing on luneo-wm),
@@ -143,7 +143,7 @@ replaces it; **users first** = what must be migrated before the cut; **risk**.
 |---|---|---|---|
 | `scripts/guest.sh` | 233 | nested Hyprland guest | delete (after section 5) |
 | `scripts/guest-isles.sh` | 82 | `hyprctl clients/dispatch` in the Hyprland guest | delete; `wm-isles.sh` is the twin |
-| `scripts/wm-guest.sh` | 262 | **host** is KC's Hyprland: headless output, `hl.window_rule`, `hl.dsp.exec_cmd`, `HYPRLAND_INSTANCE_SIGNATURE` save/restore | rewrite for a luneo-wm host (section 5) — **blocker** |
+| `scripts/wm-guest.sh` | 262 | **host** is the author's Hyprland: headless output, `hl.window_rule`, `hl.dsp.exec_cmd`, `HYPRLAND_INSTANCE_SIGNATURE` save/restore | rewrite for a luneo-wm host (section 5) — **blocker** |
 | `scripts/guest-setup-pages.sh` | 20 | `wm|hypr` kinds | drop `hypr` |
 | `scripts/work.sh` | 153 | opens worker terminals with `hyprctl dispatch hl.dsp.exec_cmd`, detects Hyprland guests | `luneo app run`/`luneo-wm msg exec` (or luneod `app.run`); guest column only wm |
 | `scripts/switch-apptheme.sh` | 72 | links `hypr/luneo/theme.lua` | drop the Hyprland line |
@@ -191,9 +191,9 @@ These change nothing for the user on either compositor and make the deletion mec
   running for users who skip a version: wmmigrate and its tests stay unchanged through W9.
 - **pre-w9 migration** (new, W9-0.3/0.4): `[[hypr.bind]]` → `[[bind]]`, `[[hypr.exec]]` →
   `[[autostart]]`, `[hypr.env]` → `[env]`. Report in introspect `.wmconf` and doctor like pre-w8.
-- KC's file (structure only, read 2026-12-14): `[hypr]` holds monitors, input, general,
+- The author's file (structure only, read 2026-12-14): `[hypr]` holds monitors, input, general,
   decoration, motion, animations and 4 window rules — all already taken over by pre-w8; no own
-  binds, exec or env. So for KC the cut is safe once W9-0 is in; the pre-w9 one-shot will find
+  binds, exec or env. So for the author the cut is safe once W9-0 is in; the pre-w9 one-shot will find
   nothing to move.
 
 ### 3.2 Config keys that become dead
@@ -250,12 +250,12 @@ These change nothing for the user on either compositor and make the deletion mec
 
 ## 5. Test bed after Hyprland
 
-Today every UI test (both guests, MCP `test_monitor`, worker terminals) needs KC's Hyprland as
-host. After W9 KC's session is luneo-wm, so before deleting guest.sh:
+Today every UI test (both guests, MCP `test_monitor`, worker terminals) needs the author's Hyprland as
+host. After W9 the author's session is luneo-wm, so before deleting guest.sh:
 
-- **luneo-wm as host for wm-guest.sh**: a virtual output KC doesn't see (the Hyprland headless
+- **luneo-wm as host for wm-guest.sh**: a virtual output the author doesn't see (the Hyprland headless
   output's role), a rule that places a window by app_id on it (exists: `[[window_rule]] output`,
-  but it must not touch KC's luneo.toml — a runtime-only rule or a luneod request), and exec on
+  but it must not touch the author's luneo.toml — a runtime-only rule or a luneod request), and exec on
   it. Smallest path: luneo_wm_v1 `create_virtual_output(name, w, h)` / `remove` (luneod-only,
   test switch for `msg`), the same object the MCP `test_monitor` needs. Alternative: a headless
   backend for luneo-wm (`luneo-wm --headless WxH`, offscreen render, no host window at all;
@@ -265,15 +265,15 @@ host. After W9 KC's session is luneo-wm, so before deleting guest.sh:
   in a debug test guest; ends with its client). New windows of claimed processes (and their
   children; app_id filter optional) live on the output, outside the world; captures of it show
   them. `scripts/wm-guest.sh` uses it when `LUNEO_WM` is set (unit `luneo-wm-guest[-N]-out` runs
-  `luneo-wm msg virtual-output … --exec run.sh`: the output claims its luneo-wm child). Still open: on KC's release
+  `luneo-wm msg virtual-output … --exec run.sh`: the output claims its luneo-wm child). Still open: on the author's release
   luneo-wm only luneod may create one, so the script needs a luneod path (`luneo` CLI/IPC → v10)
   and `shot` needs luneod's capture; the MCP `test_monitor` needs the same plus input (below).
   (Both done since B-11, see the note below.)
-- **Until then KC can't host guests while on luneo-wm**: the probe session (w8-probe.md) and
+- **Until then the author can't host guests while on luneo-wm**: the probe session (w8-probe.md) and
   worker guests need Hyprland running. Keep Hyprland installed (but unused by luneo) until the
   host replacement exists; delete guest.sh/guest-isles.sh only then.
-  (Overtaken 2026-12-14: KC moved to luneo-wm and Hyprland was uninstalled; guest.sh no longer
-  runs. wm-guest.sh on KC's release luneo-wm works through `luneo test-output` (B-11): checked
+  (Overtaken 2026-12-14: The author moved to luneo-wm and Hyprland was uninstalled; guest.sh no longer
+  runs. wm-guest.sh on the author's release luneo-wm works through `luneo test-output` (B-11): checked
   2026-12-14, panel in the guest, `shot` via the host's luneod.)
 - worktree.sh: start worker terminals through `luneo app run …` instead of `hyprctl dispatch`.
 
@@ -298,7 +298,7 @@ Each step is its own small commit (or two); none changes behaviour on luneo-wm u
 9. luneo-wm virtual output (protocol commit first, A↔B interface rule), luneod testmon on
    luneo-wm, wm-guest.sh with a luneo-wm host (section 5).
 
-**W9-1 the cut (after 0.1.3 is tagged and KC lives on luneo-wm):**
+**W9-1 the cut (after 0.1.3 is tagged and the author lives on luneo-wm):**
 10. `main.rs`: luneod on Hyprland exits with a clear message; doctor session row (3.3). From here
     `core.hypr` is always None, so every later deletion is dead code — no behaviour change.
 11. Generated Hyprland config: hyprconf writer/loader/sync/Lua, `assets/hypr/*.lua`,
@@ -332,7 +332,7 @@ Each step is its own small commit (or two); none changes behaviour on luneo-wm u
 **W9-2 one release later:** drop restore.rs's Hyprland part, doctor `wmconf*` rows fold into
 "Config", (optionally) pre-w8 migration when no supported version predates it.
 Done 2026-12-17 (B-141 step 1): restore.rs without Hyprland, doctor rows → one "Config" row
-(migrations shown only at the start that ran them); pre-w8/pre-w9 migrations stay (KC: upgrades
+(migrations shown only at the start that ran them); pre-w8/pre-w9 migrations stay (the author: upgrades
 from 0.1.x); `config::RETIRED` stays (its keys are from the 2026-12-16 islands change, not W9-1).
 
 ## 7. Biggest risks
@@ -340,12 +340,12 @@ from 0.1.x); `config::RETIRED` stays (its keys are from the 2026-12-16 islands c
 1. **Config rejection** (seam 3): one forgotten dead field in a `deny_unknown_fields` struct and
    every user's luneo.toml falls back to defaults — monitors, keyboard, AI providers, WhatsApp
    settings all "gone" at once. Mitigation: W9-0.8 before any struct field is removed, plus a test
-   with a real pre-W9 file (KC's structure) that must parse with all non-legacy values intact.
+   with a real pre-W9 file (the author's structure) that must parse with all non-legacy values intact.
 2. **Binds vanish on luneo-wm** (seam 1): luneo-wm's binds, the lookup, the cheatsheet and Setup
    → Keys all come from `[[hypr.bind]]` via hyprconf. Deleting hyprconf or defaults.toml before
-   W9-0.3/0.5 leaves KC without Super+Return, volume keys or the lock key binding (and without
+   W9-0.3/0.5 leaves the author without Super+Return, volume keys or the lock key binding (and without
    the shortcut-inhibit guarantee, which requires a `lock` bind flagged always).
-3. **Test bed loss**: wm-guest.sh and MCP `test_monitor` need KC's Hyprland as host. Once KC is
+3. **Test bed loss**: wm-guest.sh and MCP `test_monitor` need the author's Hyprland as host. Once the author is
    on luneo-wm, workers can't run guests and "test it yourself in the guest" stops working.
    Mitigation: W9-0.9 (virtual output) before guest.sh goes; keep Hyprland installed meanwhile.
 4. **Silent feature loss for users**: autostart/env do nothing on luneo-wm today; focus effects,

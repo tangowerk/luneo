@@ -974,7 +974,11 @@ impl<A: App> WindowHandler for Win<A> {
         let size = match cfg.new_size {
             (Some(w), Some(h)) => (w.get(), h.get()),
             _ if self.cx.logical.0 > 0 => self.cx.logical,
-            _ => self.app.first_size(self.cx.scale()),
+            _ => {
+                let (w, h) = self.app.first_size(self.cx.scale());
+                // Not larger than the compositor has room for.
+                cfg.suggested_bounds.map_or((w, h), |(bw, bh)| (w.min(bw.max(1)), h.min(bh.max(1))))
+            }
         };
         if size != self.cx.logical || !self.cx.configured {
             self.cx.logical = size;

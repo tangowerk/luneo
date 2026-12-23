@@ -38,7 +38,7 @@ pub fn last_app(app: &App) -> Option<(String, String)> {
     let named = app.ui.pal.apps.for_class(&w.app_id).map(|e| e.name.clone()).filter(|n| !n.is_empty());
     let label = match named {
         Some(n) => n,
-        None if w.app_id.is_empty() || w.app_id.starts_with("chrome-") => w.title.clone(),
+        None if w.app_id.is_empty() || w.app_id.starts_with("chrome-") || w.app_id.starts_with(crate::pages::APP_ID_PREFIX) => w.title.clone(),
         None => w.app_id.clone(),
     };
     Some((crate::wmc::addr(w.id), label))

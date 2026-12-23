@@ -1,6 +1,6 @@
-# M12f – Desktop behaviour (from KC's old Hyprland Lua)
+# M12f – Desktop behaviour (from the author's old Hyprland Lua)
 
-Decisions: SPEC 2026-12-05 (M12f grilling, KC): everything configurable in setup; KC's wishes are
+Decisions: SPEC 2026-12-05 (M12f grilling, the author): everything configurable in setup; the author's wishes are
 configuration, not hardcoded. All settings live in `[desktop]` (Setup → Desktop, new nav entry in the
 luneo block).
 
@@ -26,7 +26,7 @@ Since 2026-12-08 this split is the `shared` mode; the default is real per-monito
   workspace, Space/Enter/click gives it to the row's monitor; the first change writes the full
   split for the connected monitors (entries of unplugged monitors are kept). Delete returns to the
   even split.
-- KC's configuration: 1–5 eDP-1 (Lenovo), 6–0 DP-2 (iiyama). KC's arrangement has the iiyama at
+- The author's configuration: 1–5 eDP-1 (Lenovo), 6–0 DP-2 (iiyama). The author's arrangement has the iiyama at
   x = 0 above the laptop, so the even split would have given the iiyama 1–5.
 
 ## Lid (`desktop::lid`, action `desktop.lid`)
@@ -48,15 +48,15 @@ Since 2026-12-08 this split is the `shared` mode; the default is real per-monito
 
 ## Popped windows (removed 2026-12-06)
 Re-centring a window tagged `pop` on another monitor was built here, but nothing tags windows
-`pop` any more (KC dropped the pop bind on 2026-12-03): the setting, the event handler and the
+`pop` any more (the author dropped the pop bind on 2026-12-03): the setting, the event handler and the
 `pop-rounding` rule were removed.
 
 ## Quake console
-Removed on KC's request (2026-12-05): no binds, no `special:qconsole` rule, no settings. The
+Removed on the author's request (2026-12-05): no binds, no `special:qconsole` rule, no settings. The
 slide animations of special workspaces went with it (Super+S now follows the workspaces setting).
 
 ## As built (2026-12-05)
-- Live on KC's desktop: workspace 2 (with windows) moved to eDP-1, DP-2 switched to 6; workspace 7
+- Live on the author's desktop: workspace 2 (with windows) moved to eDP-1, DP-2 switched to 6; workspace 7
   opened on DP-2 while eDP-1 had focus; rules visible in `hyprctl workspacerules`; zoom in/reset.
 - Unit tests: even and configured splits (unplugged owner, unknown third monitor), labels.
-- Open for KC: closing the lid (docked and alone), Super+C/V in a browser and a terminal (ok 2026-12-06), unplug/replug the iiyama.
+- Open for the author: closing the lid (docked and alone), Super+C/V in a browser and a terminal (ok 2026-12-06), unplug/replug the iiyama.

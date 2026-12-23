@@ -9,11 +9,11 @@ its service `luneo-ear` records, finds the pauses and has a transcription server
 | Trigger | What happens |
 |---|---|
 | Hold **Menu** (the key between right Alt and right Ctrl on full keyboards) | Push-to-talk: records while held; no modifier is down, so the text is typed while you speak. |
-| Tap **Menu** (shorter than `tap_ms`) | Nothing is recorded ("Hold the key while you speak"): the keys are push-to-talk only since 2026-12-10 (KC: tapped dictations ended on wrong pauses). `tap = true` brings back "until a pause". |
+| Tap **Menu** (shorter than `tap_ms`) | Nothing is recorded ("Hold the key while you speak"): the keys are push-to-talk only since 2026-12-10 (the author: tapped dictations ended on wrong pauses). `tap = true` brings back "until a pause". |
 | Hold **Super+<** (laptops without a Menu key; the key left of Y/Z on ISO keyboards) | Push-to-talk: records while `<` is held. Let go of Super and keep only `<` held: the text is typed while you speak. With Super still held it waits and appears on release. |
 | Tap **Super+<** | Like Menu: nothing, unless `tap = true`. |
 | The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the panel becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. When the whole dictation is in (`send`, default on): an AI request is sent at once, an `@session` reply too when the name matches exactly one session, a notification reply after a 2 s countdown shown in its field (any key stops it, closing the panel too); searches are never sent (Enter would run their first result). |
-| Hold **Ctrl+Menu** or **Super+Ctrl+<** | A spoken **AI command** (2026-12-10, KC): "verschiebe das aktuelle Fenster auf Workspace zwei". Records while Menu / `<` is held (Ctrl and Super may be let go); nothing is typed. When every part is recognised, the text goes to luneo's AI as a new conversation (`ai::ask`, like `< …` in the panel) and the panel stays closed. The OSD shows "Speak your command", the words, then each step as it runs ("move kitty: workspace 1 → 2"), then the answer for 4 s (no answer: the last step). The panel opens on the AI view only when the panel was open already, the AI asks for a confirmation (log out, restart, shut down) or the answer is longer than one OSD line (90 characters); `<` in the panel shows the conversation later. |
+| Hold **Ctrl+Menu** or **Super+Ctrl+<** | A spoken **AI command** (2026-12-10, the author): "verschiebe das aktuelle Fenster auf Workspace zwei". Records while Menu / `<` is held (Ctrl and Super may be let go); nothing is typed. When every part is recognised, the text goes to luneo's AI as a new conversation (`ai::ask`, like `< …` in the panel) and the panel stays closed. The OSD shows "Speak your command", the words, then each step as it runs ("move kitty: workspace 1 → 2"), then the answer for 4 s (no answer: the last step). The panel opens on the AI view only when the panel was open already, the AI asks for a confirmation (log out, restart, shut down) or the answer is longer than one OSD line (90 characters); `<` in the panel shows the conversation later. |
 | `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` is what the bind runs (a held key ends it, so from a shell it stops at once); `ai` records an AI command (without KEYSYM until a pause). Action `dictate.start` with `ai = true`. |
 
 Where the text goes, decided when recording starts:
@@ -67,12 +67,12 @@ max_s = 120            # longest recording
 replace = "Bild = Build, cloud code = Claude Code"   # whole words, any case (FastFlowLM ignores Whisper's prompt)
 ```
 
-Why Menu (KC, 2026-12-09: one key instead of a combo): a single key leaves no modifier held, so
+Why Menu (2026-12-09: one key instead of a combo): a single key leaves no modifier held, so
 typing can go on during push-to-talk; Linux desktops barely use it (some apps open a context menu,
 also reachable by right click or Shift+F10). The Fn key never reaches the computer. Guest check:
 held Menu types each part while held. While any key is held, Hyprland read the first key after
 a new keymap of luneo's virtual keyboard with the old one: the first character of each typed part
-was lost ("eute", and on KC's real keyboard every joining space: "Test.mit"). The virtual keyboard
+was lost ("eute", and on the author's real keyboard every joining space: "Test.mit"). The virtual keyboard
 now taps Shift after a keymap change (Shift in any keymap); guest: three runs of typing around a
 held key and a held-Menu dictation complete.
 
@@ -84,7 +84,7 @@ Setup → Keys. A different held key needs its keysym in the command (`dictate s
 Default: FastFlowLM on an AMD Ryzen AI NPU, `luneo-stt.service` (user unit, always running:
 `flm serve -a whisper-v3:turbo --port 52625`, ~1 GB reserved).
 
-Measured on KC's X13 (2026-12-09, Ryzen AI NPU, flm 1.0.14): server up ~1 s after start; idle
+Measured on the author's X13 (2026-12-09, Ryzen AI NPU, flm 1.0.14): server up ~1 s after start; idle
 0 context switches and 0 CPU over 30 s; PSS 1.0 GB fresh, 2.4 GB after the first recognition
 (Shmem, NPU buffers). Recognition: the first after a start ~1.5–1.9 s, then 0.7–1.2 s for
 0.5–15 s of audio (language set; without one auto-detection adds ~0.3 s). `warm` (default on)
@@ -118,13 +118,13 @@ Service (`apps/dictation/service`: `main.rs` recordings, parts, previews; `mic.r
   invents text on silence). After: known silence phrases ("Untertitel im Auftrag des ZDF", "Thanks
   for watching" …) and repetition loops are dropped, then the replacements.
 - Speech detection: a chunk is speech when it is `speech_margin_db` above the noise floor (the
-  quietest 100 ms block of the last 2.5 s) and above `speech_dbfs`. A fixed level failed on KC's
+  quietest 100 ms block of the last 2.5 s) and above `speech_dbfs`. A fixed level failed on the author's
   X13: its digital microphone rests at about -28 dBFS, so every chunk was "speech", no pause was
   ever found and a 17 s dictation went as one part. The journal logs per recording: recorded and
   speech ms, the floor, the parts.
   The level is measured after a 4th-order high-pass at 200 Hz (the audio sent stays as recorded):
   the X13's room noise was -20 dBFS below 150 Hz plus a DC offset of about -30 dBFS, but only -40
-  to -45 dBFS between 300 and 3000 Hz. Unfiltered, the floor read -30 dBFS and KC's speech often
+  to -45 dBFS between 300 and 3000 Hz. Unfiltered, the floor read -30 dBFS and the author's speech often
   stayed under floor + 10 dB: several spoken dictations counted 0 ms of speech and were dropped.
 - Typing while Super is held is not possible: luneo's virtual keyboard would trigger Super binds
   (Hyprland merges modifiers of all keyboards), and Hyprland's send_shortcut (bypasses binds)
@@ -141,11 +141,11 @@ Service (`apps/dictation/service`: `main.rs` recordings, parts, previews; `mic.r
   the recording runs, afterwards at most 3 s.
 - One worker thread (ureq) sends parts and previews in order, one request at a time, started on
   first use: FastFlowLM handles overlapping requests badly (with a separate preview thread a part
-  arriving during a preview made both take 9–10 s instead of ~1 s each; seen in KC's test
-  2026-12-09). After that KC's runs took 0.76–1.0 s for 1.3–4.1 s of audio.
+  arriving during a preview made both take 9–10 s instead of ~1 s each; seen in the author's test
+  2026-12-09). After that the author's runs took 0.76–1.0 s for 1.3–4.1 s of audio.
 - Speed (2026-12-10, test speech, 3 runs each): ~0.75 s fixed per request (Whisper's 30 s window)
   plus ~0.06 s per second of audio (1.5 s → 0.8–1.0, 6 s → 1.1, 11.8 s → 1.5). `flm --pmode turbo`
-  gains only 1–3 % (not used). A part appears ~1–1.2 s after a pause. KC kept `segment_ms` = 600
+  gains only 1–3 % (not used). A part appears ~1–1.2 s after a pause. The author kept `segment_ms` = 600
   (400 would be 0.2 s quicker with more mid-sentence cuts). Re-measure with flm 1.0.15 (Arch still
   ships 1.0.14).
 - The journal logs each delivery ("N characters to DEST while recording") and waits for the
@@ -164,7 +164,7 @@ Service (`apps/dictation/service`: `main.rs` recordings, parts, previews; `mic.r
   types part 1 at 5.2 s while part 2 is spoken, each part 0.7–0.9 s after its cut; held
   Super+< (guest MCP `keyboard press super+less hold_ms 14000`; wtype's held keys are invisible
   to `hl.is_key_down`) keeps all three parts waiting and types them on release; preview off:
-  ~1 s per part. Same speech over pink noise at -28 dBFS (KC's mic): three parts (the fixed
+  ~1 s per part. Same speech over pink noise at -28 dBFS (the author's mic): three parts (the fixed
   threshold found none). `keyboard down "super less"`, `up "super"`, 13 s later `up "less"`: each
   sentence typed while `<` is still held. A panel left open in the guest takes the text (dest panel): close it first.
 - AI command (2026-12-10, guest, real flm, espeak-ng speech, mock Anthropic provider answering

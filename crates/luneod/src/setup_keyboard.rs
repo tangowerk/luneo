@@ -1,4 +1,4 @@
-//! Setup → Keyboard layout (B-122, KC review 2026-12-11): the layouts by name with their
+//! Setup → Keyboard layout (B-122, the author review 2026-12-11): the layouts by name with their
 //! variant, more than one, and the key that switches between them. Stored as Hyprland's
 //! `input:kb_layout`, `kb_variant` and the `grp:` part of `kb_options` in luneo.toml, written in
 //! one journaled step (`keyboard.layout`).

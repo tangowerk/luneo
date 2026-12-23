@@ -3,7 +3,7 @@
 //! policy (SPEC 2026-12-16):
 //!
 //! - nothing about where a window goes: luneo-wm opens it on the active workspace or where a
-//!   `[[window_rule]]` says (R2, KC 2026-12-16: no placing by folder any more);
+//!   `[[window_rule]]` says (R2, 2026-12-16: no placing by folder any more);
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
 //!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
 //!   Hyprland dispatchers (`dsp = …`) those that mean something on luneo-wm (close, workspace
@@ -191,6 +191,11 @@ fn focused(st: &mut State, window: u32, ws: u32) {
         st.recent.retain(|w| *w != window);
         st.recent.insert(0, window);
     }
+}
+
+/// A background app's menu opened or closed: Escape is its key meanwhile.
+pub fn tray_menu(app: &mut App) {
+    binds::sync_binds(app);
 }
 
 /// Focuses a window on luneo-wm (its monitor shows its workspace).
@@ -788,6 +793,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::WindowClosed { id } => {
+                crate::clipboard::window_closed(app, id);
+                let st = &mut app.core.wm;
                 if st.windows.iter().any(|w| w.id == id && w.minimized) {
                     st.minimized_changed = true;
                 }
@@ -796,7 +803,11 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.windows_changed = true;
             }
             ev::Event::Focus { window, workspace } => {
+                let other = st.focus.0 != window;
                 focused(st, window, workspace);
+                if other && app.ui.tray.has_menu() {
+                    crate::tray::close_menu(app);
+                }
             }
             ev::Event::MapState { open } => {
                 if st.map != (open != 0) {

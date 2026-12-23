@@ -1,6 +1,6 @@
 # M11c – Network and audio quick settings
 
-Decisions: SPEC 2026-12-05 (M11c network + audio, Claude's call while KC worked elsewhere).
+Decisions: SPEC 2026-12-05 (M11c network + audio, Claude's call while the author worked elsewhere).
 Same pattern as Bluetooth (docs/m11c-bluetooth.md); no separate mockup.
 
 ## Quick settings tiles
@@ -78,9 +78,9 @@ Same pattern as Bluetooth (docs/m11c-bluetooth.md); no separate mockup.
     - Wi-Fi off/on through luneo with undo, and through nmcli; the tile follows.
     - Enter on a secured network opens the masked password field; Esc cancels.
     - Listening only while the mode is open.
-- Not tested (needs KC):
+- Not tested (needs the author):
   - Joining a real secured Wi-Fi with its password, including a wrong password → toast + connection deleted.
-  - Forget: an irreversible action, which KC confirms on screen.
+  - Forget: an irreversible action, which the author confirms on screen.
   - VPN rows (none configured).
 - Measured after a restart:
   - luneod Pss_Anon 6.5 MB (Bluetooth: 6.9).

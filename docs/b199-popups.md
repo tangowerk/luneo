@@ -10,9 +10,9 @@
   keyboard; a click beside it closes it). Setup lost both rows.
 
 ## No wallpaper
-- KC 2026-12-19: there is no classic background any more; the space shows apps, luneo apps and
+- 2026-12-19: there is no classic background any more; the space shows apps, luneo apps and
   the panel. Themes stay (looked at again later).
-- `background.rs` draws one luneo surface per output, flat in the frame's colour (KC: the luneo
+- `background.rs` draws one luneo surface per output, flat in the frame's colour (the author: the luneo
   frame covers the whole screen, apps have their place inside it; a first gradient with an accent
   glow still read as a wallpaper). A theme switch crossfades (`[background] fade_ms`, default
   400); otherwise nothing is committed.

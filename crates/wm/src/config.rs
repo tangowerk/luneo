@@ -51,6 +51,10 @@ impl Config {
     }
 
     fn error(&mut self, msg: String) {
+        // Before the first setting is saved there is no file: nothing to report.
+        if !self.path.exists() && self.last_error.is_none() {
+            return;
+        }
         if self.last_error.as_deref() != Some(&msg) {
             eprintln!("luneo-wm: {msg} (keeping the last good config)");
             self.last_error = Some(msg);

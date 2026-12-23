@@ -433,6 +433,10 @@ struct View {
 }
 
 fn cap_first(s: &str) -> String {
+    // The name of a setting stays as it is written (palette.web_search).
+    if s.split([' ', ':']).next().is_some_and(|w| w.contains('.')) {
+        return s.to_string();
+    }
     let mut c = s.chars();
     c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
@@ -555,7 +559,7 @@ fn ai_view(app: &App, count: Option<String>) -> View {
         Some(v) => (
             format!("{}?", cap_first(&v.effect)),
             vec![("Request".to_string(), format!("“{}”", v.ask.trim()))],
-            Some(format!("action {} · can't be undone", v.action)),
+            Some(format!("action {} · {}", v.action, if v.undoable { "can be undone" } else { "can't be undone" })),
         ),
         None => ("Run the AI's step?".into(), Vec::new(), None),
     };

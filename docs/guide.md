@@ -440,7 +440,10 @@ gone too.
 
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
 question) stops and disables luneod and undoes what luneo changed in your home (theme includes,
-GTK, the Claude Code hook, the browser extension's files and host files, the clipboard history;
-for users of older versions also a `hyprland.lua` luneo replaced with Hyprland, and the
-notification, polkit and lock plugins of the Omarchy setup).
-Binaries, luneo.toml and backups stay; `systemctl --user enable --now luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).
+GTK, the Claude Code hook, the browser extension's files and host files, the clipboard history).
+Only if you once ran an older luneo inside Hyprland: your own `hyprland.lua` comes back too, and the desktop plugins
+(notifications, polkit, lock) that luneo had switched off there.
+luneo.toml, backups and your data (`~/.local/state/luneo`: AI conversations, chats, podcasts, notes, paired devices) stay;
+`luneo uninstall --delete-data` deletes the data too. Not undone: packages that came along (`seatd`, the font) and, if you set
+up printing, the `hosts` line in `/etc/nsswitch.conf` (the old file is `/etc/nsswitch.conf.pre-luneo`).
+Later `systemctl --user enable --now luneod` brings luneod back (from a source checkout also `scripts/install-user.sh`).

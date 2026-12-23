@@ -142,7 +142,11 @@ pub(super) fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Out
         }
     }
     let n = ids.len();
-    Ok(Outcome { effect: format!("close all {n} windows"), inverse: None, key: None, state: json!({ "windows": n }) })
+    // Browser tabs are windows of their own here: say so, the app list shows fewer apps.
+    let tabs = ids.iter().filter(|id| crate::browser::tab_of(app, **id).is_some()).count();
+    let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
+    let what = if tabs > 1 { format!("close everything: {} and {tabs} browser tabs", count(n - tabs, "window")) } else { format!("close all {}", count(n, "window")) };
+    Ok(Outcome { effect: what, inverse: None, key: None, state: json!({ "windows": n }) })
 }
 
 /// On luneo-wm (B-133) a window's address is `0x<its luneo-wm id>`.

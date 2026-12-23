@@ -1,5 +1,5 @@
 //! luneo's development tools (the guest desktop of scripts/wm-guest.sh, script-held test
-//! outputs, `luneo mcp --guest`) are for work on luneo itself (B-211, KC 2026-12-20). A coding
+//! outputs, `luneo mcp --guest`) are for work on luneo itself (B-211, 2026-12-20). A coding
 //! agent of another project uses its own test monitor instead (MCP test_monitor, no grant needed):
 //! enforced here, not left to a CLAUDE.md rule.
 //!

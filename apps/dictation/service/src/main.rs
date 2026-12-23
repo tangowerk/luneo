@@ -27,6 +27,8 @@ const NAME: &str = "luneo-ear";
 const TICK: Duration = Duration::from_millis(66);
 /// How long the warm-up waits for a local server to come up (it starts with the session).
 const WARM_WAIT: Duration = Duration::from_secs(120);
+/// While no recognizer answers it is looked for this often.
+const LOOK_EVERY: Duration = Duration::from_secs(30);
 /// Live words: the current part is recognised again this often while recording.
 const PREVIEW_EVERY: Duration = Duration::from_millis(900);
 /// Silence kept in front of the next part after a cut (ms).
@@ -149,6 +151,8 @@ struct Ear {
     promote: Option<(u64, usize)>,
     /// The last recognition worked (None: none yet), and how long it took.
     last: Option<Result<(u64, u64), ()>>,
+    /// The endpoint asked last, when, and whether something answers there.
+    looked: Option<(String, Instant, bool)>,
     published: Value,
 }
 
@@ -239,7 +243,10 @@ impl Ear {
         let test = std::env::var_os(TEST_FILE);
         let made = (|| {
             let s = self.set.as_ref().ok_or("no settings yet")?;
-            speech::reachable(&s.endpoint).map_err(|e| format!("Speech recognition is not running ({e}); see luneo doctor"))?;
+            speech::reachable(&s.endpoint).map_err(|e| {
+                eprintln!("{NAME}: speech recognizer: {e}");
+                "No speech recognizer is running".to_string()
+            })?;
             let pcm = match &test {
                 Some(p) => speech::wav_samples(&std::fs::read(p).map_err(|e| format!("test file: {e}"))?)?,
                 None if std::env::var_os("LUNEO_GUEST").is_some_and(|g| !g.is_empty() && g != "0") => return Err("no microphone in a test guest".into()),
@@ -473,7 +480,15 @@ impl Ear {
     /// The line Setup → Apps and `luneo doctor` show.
     fn publish(&mut self) {
         let Some(s) = &self.set else { return };
+        // Until something was recognised: whether anything is there to do it (asked again now and then, it may start later).
+        if !matches!(self.last, Some(Ok(_))) && self.looked.as_ref().is_none_or(|(e, at, _)| *e != s.endpoint || at.elapsed() >= LOOK_EVERY) {
+            self.looked = Some((s.endpoint.clone(), Instant::now(), speech::reachable(&s.endpoint).is_ok()));
+        }
+        let there = self.looked.as_ref().is_none_or(|(_, _, there)| *there);
         let (status, warn) = match self.last {
+            _ if !there && !matches!(self.last, Some(Ok(_))) => {
+                (format!("No speech recognizer answers at {}: install one (guide: Dictation) or set its address below", s.endpoint), true)
+            }
             Some(Err(())) => ("The speech recognizer failed; luneo doctor shows more".to_string(), true),
             Some(Ok((a, t))) if t > 0 => (format!("{} · last: {:.1} s of speech in {:.1} s", s.model, a as f32 / 1000.0, t as f32 / 1000.0), false),
             _ => (format!("Hold the key while you speak · {}", s.model), false),
@@ -567,7 +582,7 @@ fn serve() -> Result<(), String> {
     });
     let mut e = Ear {
         jobs: worker(tx.clone()), tx, clients: HashMap::new(), next: 0, set: None, warmed: None, rec: None, open: HashMap::new(),
-        preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, published: Value::Null,
+        preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, looked: None, published: Value::Null,
     };
     let mut due = Instant::now();
     loop {
@@ -582,7 +597,12 @@ fn serve() -> Result<(), String> {
             rx.recv_timeout(left)
         } else {
             due = Instant::now() + TICK;
-            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            // It may start later: Setup shows then that all is well.
+            if e.looked.as_ref().is_some_and(|l| !l.2) {
+                rx.recv_timeout(LOOK_EVERY)
+            } else {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            }
         };
         match ev {
             Ok(Ev::Client(s)) => e.client(s),
@@ -661,7 +681,7 @@ mod tests {
         };
         let e = Ear {
             tx, jobs, clients: HashMap::from([(1, a)]), next: 1, set: Some(set), warmed: None, rec: None, open: HashMap::new(),
-            preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, published: Value::Null,
+            preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, looked: None, published: Value::Null,
         };
         (e, BufReader::new(b), rx)
     }

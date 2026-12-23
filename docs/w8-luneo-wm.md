@@ -361,7 +361,7 @@ flights reach 21–28 ms on both builds).
   `gap_out` to the edge of the view. Each at most 200 px (wmconf; more is a config error), and a
   tile never gets smaller than 1 px. Island cells keep their own spacing (GAP, INFO, SPACE_X/Y are
   layout, not look). With luneo's default (0/0) the tiles touch, as on Hyprland with luneo's
-  defaults; KC's migrated config says 5/5. (Proposal for the master: no minimum; a grid that
+  defaults; the author's migrated config says 5/5. (Proposal for the master: no minimum; a grid that
   needs air gets it from `gap`.)
 - `rounding`: window corners in px (logical, scaled per output). `dim_modal`/`dim_strength`: a
   window whose modal dialog is open (xdg-dialog-v1 `set_modal`, which GTK 4 sends; luneo-wm now
@@ -430,8 +430,8 @@ Config: LUNEO-2 at 0x0, LUNEO-1 at 800x0, layout de, gaps 5, rounding 15, dim, f
 | `[input]` reload de → us dvorak → unknown → de | new keymap in a new client (xkbcli dump-keymap-wayland), unknown layout logged and old kept; wtype types right before and after a keymap change |
 | Idle 20 s, look on vs off | the same (see `[look]`) |
 
-Not tested here: DRM mode/scale/VRR changes and EDID matching on real monitors (KC's hardware
-check: the `desc:` of KC's `[[output]]` entries must equal what luneo-wm logs for the connector,
+Not tested here: DRM mode/scale/VRR changes and EDID matching on real monitors (the author's hardware
+check: the `desc:` of the author's `[[output]]` entries must equal what luneo-wm logs for the connector,
 `output DP-2 (<make> <model> <serial>)`), WoW itself.
 
 ### Input on virtual outputs: test seats (A-14, luneo_wm_v1 v11, `tseat.rs`)
@@ -748,7 +748,7 @@ at start) and acts on luneo-wm only (Hyprland keeps its switch bind and `desktop
   queue is driven by the event loop); luneo-wm's privileged check goes by the process, so it
   counts as luneod's. Waiting is capped at 300 ms; without a token the program still starts.
   Hyprland: no tokens (unchanged). With uwsm the token reaches the app only when uwsm keeps the
-  environment (prüfen: uwsm is not installed on KC's system).
+  environment (prüfen: uwsm is not installed on the author's system).
 - Notifications: an invoked action sends `ActivationToken` (spec 1.2) right before
   `ActionInvoked`, so the app can present its window with it (luneo-wm only; the default action
   still focuses the sender's window from luneod as before).

@@ -438,6 +438,27 @@ fn link_target(path: &Path) -> Result<PathBuf, String> {
     Err(format!("{}: too many levels of symlinks", path.display()))
 }
 
+/// Settings that take one of a few names. Checked when one is set, not when the file is read: a wrong
+/// name from before must not make the whole file invalid.
+const CHOICES: &[(&str, &[&str])] = &[
+    ("desktop.lid_docked", &["display-off", "lock", "nothing"]),
+    ("desktop.pip_corner", &["top-left", "top-right", "bottom-left", "bottom-right"]),
+    ("notify.click", &["open", "open_remove"]),
+    ("notify.right_click", &["dismiss", "menu", "nothing"]),
+];
+
+pub fn check_choice(key: &str, value: &serde_json::Value) -> Result<(), String> {
+    match CHOICES.iter().find(|(k, _)| *k == key) {
+        Some((_, names)) if !value.as_str().is_some_and(|v| names.contains(&v)) => Err(format!("{key}: expected {}", names.join(", "))),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `key` is a free text the search must not fill from a loose match.
+pub fn has_choices(key: &str) -> bool {
+    CHOICES.iter().any(|(k, _)| *k == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

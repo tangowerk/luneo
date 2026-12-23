@@ -24,6 +24,11 @@ fn main() {
         return;
     }
     if let Err(e) = luneod::daemon::run() {
+        // The compositor went first (logout, `luneo restart-wm`): that is no failure.
+        if !wayland_answers(&runtime) {
+            eprintln!("luneod: the session ended ({e})");
+            return;
+        }
         eprintln!("luneod: {e}");
         std::process::exit(1);
     }

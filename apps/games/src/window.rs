@@ -749,6 +749,10 @@ impl Games {
                 k.y += 40.0;
                 let folder = format!("They belong into {}. Drop files here, or a folder with your collection to search in.", self.conf.folder);
                 lines(c, t, k, "No games yet", &folder);
+                if self.engine.ready && self.engine.version.is_none() {
+                    k.y += 10.0;
+                    lines(c, t, k, "RetroArch isn't installed", "It runs the games: Settings installs it.");
+                }
             }
             return;
         }

@@ -8,3 +8,6 @@ words = "screenshot annotate arrow markup pixelate crop bearbeiten"
 glyph = "\U000F03EB"
 window = "luneo-edit"
 core = true
+
+[inside]
+actions = ["capture.edit"]

@@ -114,7 +114,7 @@ fn texts(r: Row) -> (&'static str, &'static str) {
     }
 }
 
-/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows`.
 pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
     rows(app)

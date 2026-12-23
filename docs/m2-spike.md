@@ -29,11 +29,11 @@ Notes:
 - Slint with a fontique collection restricted to 3 files read into the heap was *worse* (11.8 MB);
   its default system scan mmaps lazily. Slint's extra ~3 MB is framework (anon +1.6, binary +1.7).
 - The GPU floor maps libLLVM, libgallium, libdrm, X11/xcb into the process.
-- Glass blur: Hyprland ignores layer-rule blur while `decoration:blur:enabled = false` (KC's config).
+- Glass blur: Hyprland ignores layer-rule blur while `decoration:blur:enabled = false` (the author's config).
   With blur on at runtime, Glass looks like the mockup. Hyprland CPU with the Glass panel shown:
-  0.2–1.9 % blur off vs 2.3–2.4 % blur on, measured while KC was active (noisy, verify idle).
+  0.2–1.9 % blur off vs 2.3–2.4 % blur on, measured while the author was active (noisy, verify idle).
 
 ## Decision
 
-KC chose an **own GPU renderer on Vulkan** (details in SPEC.md, 2026-12-02). The real GPU cost
+The author chose an **own GPU renderer on Vulkan** (details in SPEC.md, 2026-12-02). The real GPU cost
 is validated in M2b; threshold 40 MB PSS visible and zero idle wakeups.

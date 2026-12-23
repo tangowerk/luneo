@@ -54,7 +54,7 @@ which Mesa's `libvulkan_radeon.so` now links (not luneo code; was not mapped in 
 verify); libcrypto/libssl add ~0.6 MB.
 
 - **Keyboard**: key repeat for all luneo surfaces (sctk `get_keyboard_with_repeat`, timer only
-  while a key is held); before M5b there was no repeat at all (KC's finding).
+  while a key is held); before M5b there was no repeat at all (the author's finding).
 
 ## Live results (Spark llm-fast, qwen3.6-35b-uncensored via the gateway)
 `scripts/ai-phrases.sh`: first run 6–7/10 (calls as text, one call per reply, no launch of a

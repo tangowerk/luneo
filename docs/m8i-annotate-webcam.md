@@ -42,7 +42,7 @@ writes `window.pam` (GPU) and `export.pam` (CPU).
 - luneod: W in the record overlay; the box sits in the frame that would be recorded (hovered window, dragged
   region, else the monitor); drag and wheel there. The pill gets a camera button when a camera exists. While
   paused the box is a small layer surface over the recorded area. Agents' recordings never get `--camera`.
-- Live picture in the box (KC, after first seeing a placeholder): luneod still never opens the camera.
+- Live picture in the box (the author, after first seeing a placeholder): luneod still never opens the camera.
   In the overlay it runs `luneo-rec --preview [--camera DEV]` (camera only, no Wayland); while paused the
   recorder itself. Both write 16:9 frames (≤ 480 px wide, ≤ 15/s) to `$XDG_RUNTIME_DIR/luneo-cam-<pid>.rgba`
   (atomic rename) and print `{"event":"preview","path","w","h"}`; luneod resamples to the box's exact pixel

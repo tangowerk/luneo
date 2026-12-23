@@ -1,4 +1,4 @@
-//! F1 inside the panel (KC 2026-12-11): the keys of the view it was pressed in come first in the
+//! F1 inside the panel (2026-12-11): the keys of the view it was pressed in come first in the
 //! Keys list, as their own group above the global binds. The footers show the common keys; this
 //! lists all of them, including the ones the footer leaves out (Ctrl+R, Ctrl+O, Ctrl+F …).
 

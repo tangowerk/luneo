@@ -378,7 +378,7 @@ pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String
             let i = n.strength.map_or(4, |s| ((s as usize + 12) / 25).clamp(1, 4));
             (I_WIFI[i], if n.name.is_empty() { "Wi-Fi".into() } else { n.name.clone() }, false, vpn)
         }
-        (true, NetKind::Wired) => (I_ETHERNET, "Ethernet".into(), false, vpn),
+        (true, NetKind::Wired) => (I_ETHERNET, "LAN".into(), false, vpn),
         (true, _) => (I_ETHERNET, if n.name.is_empty() { "Connected".into() } else { n.name.clone() }, false, vpn),
         (false, _) if n.unknown() => (I_LAN_OFF, "…".into(), false, false),
         (false, _) if wifi_off => (I_WIFI_OFF, "Offline · Wi-Fi off".into(), true, false),

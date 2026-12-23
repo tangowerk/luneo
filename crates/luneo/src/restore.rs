@@ -187,7 +187,10 @@ fn plan() -> (Vec<Step>, Vec<String>) {
             run: Box::new(|| {
                 let _ = systemctl_user(&["stop", "luneod-dev.service"]);
                 let r = systemctl_user(&["disable", "--now", "luneod.service"]);
-                let _ = systemctl_user(&["stop", "luneo-wa.service"]);
+                // The apps' services too (they outlive luneod).
+                for s in ["luneo-wa", "luneo-ear", "luneo-lookout", "luneo-pod", "luneo-tunes"] {
+                    let _ = systemctl_user(&["stop", &format!("{s}.service")]);
+                }
                 r
             }),
         });
@@ -408,8 +411,25 @@ fn claude_step() -> Option<Step> {
     })
 }
 
-pub fn run(dry_run: bool, yes: bool) -> ExitCode {
-    let (steps, notes) = plan();
+fn size(p: &Path) -> u64 {
+    let Ok(m) = std::fs::symlink_metadata(p) else { return 0 };
+    if !m.is_dir() {
+        return m.len();
+    }
+    std::fs::read_dir(p).map_or(0, |d| d.flatten().map(|e| size(&e.path())).sum())
+}
+
+pub fn run(dry_run: bool, yes: bool, delete_data: bool) -> ExitCode {
+    let (mut steps, notes) = plan();
+    let state = state_dir().join("luneo");
+    let mb = size(&state) as f64 / 1e6;
+    if delete_data && state.is_dir() {
+        let dir = state.clone();
+        steps.push(Step {
+            what: format!("delete {} ({mb:.0} MB): AI conversations, chats, podcasts, clipboard history, notes, paired devices", state.display()),
+            run: Box::new(move || std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())),
+        });
+    }
     if steps.is_empty() {
         println!("Nothing to undo: luneo changed nothing outside its own files here.");
     } else {
@@ -424,7 +444,11 @@ pub fn run(dry_run: bool, yes: bool) -> ExitCode {
     if steps.is_empty() {
         return ExitCode::SUCCESS;
     }
-    println!("luneo.toml, luneo's other state and the backups stay.");
+    println!("These stay: {} and the backups beside the files above.", config_dir().join("luneo/luneo.toml").display());
+    if !delete_data && state.is_dir() {
+        println!("Your data stays too: {} ({mb:.0} MB): AI conversations, chats, podcasts, clipboard history, notes, paired devices.", state.display());
+        println!("`luneo uninstall --delete-data` deletes it as well.");
+    }
     if dry_run {
         println!("(dry run: nothing changed; afterwards: {})", back_line(source_checkout(std::env::current_exe().ok().as_deref()).as_deref()).trim_start_matches("Done. "));
         return ExitCode::SUCCESS;

@@ -14,7 +14,7 @@ list only while it is open.
 - Esc at the page's top level closes it (a theme or background preview is put back first);
   Esc inside a sub list, a search or F1's key list goes back as before.
 - The system menu (`menu`, Super+Esc) is the panel with its System box.
-- Several pages can be open at once (KC 2026-12-19); each keeps its own state (search, selection,
+- Several pages can be open at once (2026-12-19); each keeps its own state (search, selection,
   scroll) while hidden. Visible pages stay live (levels, devices, messages).
 
 ## Mechanics (crates/luneod/src/pages.rs)

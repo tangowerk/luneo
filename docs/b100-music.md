@@ -17,7 +17,7 @@ The rest is the log of how it came about, when it was a page of the panel.
 
 ## 2026-12-05: a player in the panel
 
-KC: a minimal music player right in the panel, a simple search field, music from YouTube.
+The author: a minimal music player right in the panel, a simple search field, music from YouTube.
 
 - Panel mode `music` (search entry "Music", `luneo panel music`, hot corner choice "Music").
   Typing searches YouTube 500 ms after the last key (Enter at once): `yt-dlp --flat-playlist -J
@@ -30,7 +30,7 @@ KC: a minimal music player right in the panel, a simple search field, music from
   `music.play {tracks}`, `music.stop`.
 - Packages: yt-dlp, mpv, mpv-mpris (docs/system-requirements.md, optdepends).
 - Checked 2026-12-05: search via `music.search` + snapshot (15 results); mpv streams a YouTube
-  URL with `--ao=null`. Playing through the speakers: KC.
+  URL with `--ao=null`. Playing through the speakers: The author.
 
 ## Repeat and own scope (same day)
 
@@ -43,7 +43,7 @@ KC: a minimal music player right in the panel, a simple search field, music from
 
 ## Faster start (2026-12-10)
 
-KC: the music took too long to start. Measured from Enter to audio (guest, mpv `--ao=null` with
+The author: the music took too long to start. Measured from Enter to audio (guest, mpv `--ao=null` with
 a log file via `MPV_HOME`): 6.6–8.2 s. yt-dlp needs ~2 s, then mpv's ytdl hook logs "Waiting
 4.00 seconds for the stream to become available": yt-dlp reports `available_at` ≈ request +
 6–7 s on every format (no player client avoids it; `android_vr` only offers 360p format 18,

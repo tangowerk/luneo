@@ -96,6 +96,8 @@ pub struct Ai {
     told: Told,
     turns: Vec<Turn>,
     /// Turns laid out for a width; None: changed since.
+    /// The turn whose changes were undone here (its number and question).
+    undone: Option<(usize, String)>,
     laid: Vec<Option<Vec<Line>>>,
     laid_w: f32,
     /// luneod answers.
@@ -139,7 +141,7 @@ impl Ai {
         Ai {
             told: Told::default(), turns: Vec::new(), laid: Vec::new(), laid_w: 0.0, there: false, view: View::Talk, ask: Input::new(6), find: Input::new(1),
             filter: Input::new(1), finding: false, hit: 0, open: HashSet::new(), lines: Vec::new(), pick: None, dragging: false, up: 0.0, tall: 0.0, room: 0.0,
-            chats: None, models: Vec::new(), sel: 0, scroll: 0.0, follow: false, hits: Hits::default(), hover: None, note: None,
+            chats: None, models: Vec::new(), sel: 0, scroll: 0.0, follow: false, hits: Hits::default(), hover: None, undone: None, note: None,
         }
     }
 
@@ -331,7 +333,15 @@ impl Ai {
     fn undo(&mut self, cx: &mut C) {
         link::chat(cx, json!({ "do": "undo" }), |a, _, r| {
             a.note = Some(match r {
-                Ok(v) => (v["note"].as_str().unwrap_or("undone").to_string(), false),
+                Ok(v) => {
+                    if let Some(i) = a.turns.len().checked_sub(1) {
+                        a.undone = Some((i, a.turns[i].ask.clone()));
+                        if let Some(l) = a.laid.get_mut(i) {
+                            *l = None;
+                        }
+                    }
+                    (v["note"].as_str().unwrap_or("undone").to_string(), false)
+                }
                 Err(e) => (e, true),
             });
         });
@@ -449,7 +459,8 @@ impl Ai {
             let by = i == 0 || self.turns[i - 1].by != self.turns[i].by;
             let undo = i + 1 == n && self.told.undo && !self.told.busy;
             let turn = &self.turns[i];
-            let l = self.laid[i].get_or_insert_with(|| talk::lines(c, t, i, turn, by, undo, &self.open, w));
+            let undone = self.undone.as_ref().is_some_and(|(n, ask)| *n == i && *ask == turn.ask);
+            let l = self.laid[i].get_or_insert_with(|| talk::lines(c, t, i, turn, by, undo, undone, &self.open, w));
             y += if i > 0 { TURN_GAP } else { 0.0 };
             let mut card = false;
             for l in l.iter() {

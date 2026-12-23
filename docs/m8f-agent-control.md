@@ -1,6 +1,6 @@
 # M8f – Agent control
 
-Decisions: SPEC 2026-12-03 (capture/agent grilling, M8f spike results, KC's M8f picks). Code:
+Decisions: SPEC 2026-12-03 (capture/agent grilling, M8f spike results, the author's M8f picks). Code:
 `crates/luneod/src/capture/control.rs` (input tools, pill, ring, human priority, kill switch),
 `capture/agent.rs` (image maps, grants), `ai/mcp.rs` (routing, grant prompt).
 
@@ -62,10 +62,10 @@ relative to that window, `global: true` = global layout.
 - Keyboard: "Grüße 😀 ok\n", ctrl+a, shift+Tab, Down via the virtual keyboard; "Hallo Welt!
   @€ä?\n", ctrl+c, Escape, F5, alt+x into an unfocused window (focus unchanged); emoji refused there.
 - Human priority with wtype (refused twice, allowed after ~3 s); own input never paused itself.
-- Kill switch via CLI and via KC (Super+Ctrl+Esc), pill click by KC, confirmation no-go.
+- Kill switch via CLI and via the author (Super+Ctrl+Esc), pill click by the author, confirmation no-go.
 - Three real Claude Code tasks via `claude -p` with only luneo MCP tools (click + type, type
-  without focus, drag), then KC's on-screen rounds with the installed build (grant in the palette,
-  pill on both monitors, pause with KC's mouse, kill switch, pill click).
+  without focus, drag), then the author's on-screen rounds with the installed build (grant in the palette,
+  pill on both monitors, pause with the author's mouse, kill switch, pill click).
 - luneod 21.3 MB PSS fresh, 21.2 MB after agent sessions; own idle 0.03 wakeups/s (no grant: no
   idle notification, no timers).
 

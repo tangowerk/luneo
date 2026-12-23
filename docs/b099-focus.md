@@ -1,9 +1,9 @@
 # B-099 – focus effects (2026-12-05)
 
-KC: inactive windows black and white, the window that gets the focus flashes briefly; all
+The author: inactive windows black and white, the window that gets the focus flashes briefly; all
 configurable in luneo.
 
-- `[focus]`: `gray` and `dark` (percent), `flash`, `flash_pct`, `flash_ms`. Default (KC's choice,
+- `[focus]`: `gray` and `dark` (percent), `flash`, `flash_pct`, `flash_ms`. Default (the author's choice,
   2026-12-05): grey 100 %, not darker, flash on at 20 % for 100 ms. Setup → Desktop → Focus.
 - Grey / darker: Hyprland has no per-window colour filter, but loads
   `~/.config/hypr/shaders/surface.frag` instead of its built-in window shader — only on
@@ -19,13 +19,13 @@ configurable in luneo.
   overlay, no input) covers the window's rectangle at `flash_pct` white, unmapped after
   `flash_ms`; Hyprland fades it in and out (layer rule `luneo-flash`).
 - Checked live 2026-12-05: after `reloadshaders` inactive windows (kitty, a C64 emulator) turned
-  grey, the focused one kept its colours. The flash needs a real focus change (KC).
+  grey, the focused one kept its colours. The flash needs a real focus change (the author).
 
 ## On luneo-wm (B-152, 2026-12-16)
 
 luneo-wm draws all of it from `[focus]` (it reads `gray`, `dark`, `flash`, `flash_pct`, `flash_ms`;
 wmconf `Focus`, the section stays luneod's): one shader with the rounded corners (crates/wm look.rs).
-KC's choices: fullscreen windows keep their colours (videos, games, direct scanout), the change is
+The author's choices: fullscreen windows keep their colours (videos, games, direct scanout), the change is
 instant (no fade), the flash stays. In colour is the focused window, else the last focused one (the
 panel or another layer with the keyboard doesn't grey everything); giving the keyboard back to the same
 window doesn't flash. Setup → Effects: grey (0/25/50/75/100 %), darker (0–50 %), flash on/off; flash
@@ -35,7 +35,7 @@ and off afterwards, colours kept while the panel is open, no flash when it close
 
 ## Subtler focus (2026-12-18)
 
-KC: the flash goes (`flash` off by default), instead: a soft change, a frame, a top line and a
+The author: the flash goes (`flash` off by default), instead: a soft change, a frame, a top line and a
 lifted shadow (crates/wm focusfx.rs, GPU only, all on by default, each in Setup → Effects):
 - `fade_ms` (150): grey, darkening, frame, line and shadow ease out from the old focused window to
   the new one; 0 changes them at once.
@@ -49,6 +49,6 @@ lifted shadow (crates/wm focusfx.rs, GPU only, all on by default, each in Setup 
 
 ## No accent frame (2026-12-19)
 
-KC: the accent frame around the focused window goes. `border` and `top_line` are off by default
+The author: the accent frame around the focused window goes. `border` and `top_line` are off by default
 (still in Setup → Effects); the focused window stands out by colour (the others grey) and its
 lifted shadow.

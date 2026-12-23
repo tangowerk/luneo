@@ -1,6 +1,6 @@
 # B-096 – gauges in the panel's status line (2026-12-05)
 
-KC's choice from the mockup (`mockups/b096`): variant B, the status line, a bit taller (92 px).
+The author's choice from the mockup (`mockups/b096`): variant B, the status line, a bit taller (92 px).
 
 - Half-circle gauges right-aligned in the status line: CPU (cores), RAM (used / total GB), GPU
   (amdgpu `gpu_busy_percent`), then, behind a separator, Claude Code's subscription limits:
@@ -19,5 +19,5 @@ KC's choice from the mockup (`mockups/b096`): variant B, the status line, a bit 
   serde_json keeps key order now (`preserve_order`), so the settings file isn't re-sorted.
 - Without a fresh report (> 30 min) the AI gauges are greyed with "as of 14:02"; a window past its
   reset is left out.
-- Switched on for KC 2026-12-05 (backup `~/.claude/settings.json.luneo-bak-*`); first real values
+- Switched on for 2026-12-05 (backup `~/.claude/settings.json.luneo-bak-*`); first real values
   arrived within seconds (week 14 %, no 5-hour window reported at that moment).

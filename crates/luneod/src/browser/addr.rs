@@ -1,4 +1,4 @@
-//! A browser app's address popup (KC 2026-12-21, mockups/browser-popup variant B, compact): Ctrl+L,
+//! A browser app's address popup (2026-12-21, mockups/browser-popup variant B, compact): Ctrl+L,
 //! Ctrl+T and a click on the frame's address field open a small input right over that field
 //! instead of luneo's search, so the page and the rest of luneo stay in view.
 //!

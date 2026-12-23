@@ -58,5 +58,5 @@ toasts at the column's spot, and the marker in the top-right corner while someth
 - A PSI CPU trigger at 50 % fires during `cargo build --release` (correct, but frequent for a
   developer; the threshold is configurable).
 
-KC checked Super tap (and that Super+key combos don't open it), Super+N, hot corners, toasts,
+The author checked Super tap (and that Super+key combos don't open it), Super+N, hot corners, toasts,
 marker, keyboard and clicks, and the look in all three themes: accepted.

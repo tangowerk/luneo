@@ -1,5 +1,5 @@
 //! Wired network health (after the dock incident of 2026-12-05): a USB Ethernet adapter
-//! (RTL8153 in KC's dock) can come back from a replug "up" with carrier but receive nothing, so
+//! (RTL8153 in the author's dock) can come back from a replug "up" with carrier but receive nothing, so
 //! DHCP never answers and NetworkManager retries every 45 s forever. luneod notices a cable
 //! that has had no address for [`STUCK_AFTER`]: if the interface received (almost) nothing in
 //! that time and sits on USB, the toast offers a reset (the root helper, through pkexec and

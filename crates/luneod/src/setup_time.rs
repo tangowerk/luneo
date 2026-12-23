@@ -1,4 +1,4 @@
-//! Setup → Date & time (B-123, KC review 2026-12-11): time zone, automatic time (NTP) and a
+//! Setup → Date & time (B-123, the author review 2026-12-11): time zone, automatic time (NTP) and a
 //! time set by hand, through systemd-timedated.
 //!
 //! Every change runs `timedatectl` as a child: timedated asks polkit (admin password, luneo's own

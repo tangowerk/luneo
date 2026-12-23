@@ -276,7 +276,7 @@ void space() {
     vec2 lp = (gl_FragCoord.xy - (v_rect.xy + v_rect.zw * 0.5)) / s;
     vec2 cam = v_a.yz;
     float z = v_a.w;
-    // True black between the stars and clouds (KC 2026-12-13).
+    // True black between the stars and clouds (2026-12-13).
     vec3 col = vec3(0.0);
     if (nebula > 0.0) {
         float ln = 1.0 - (1.0 - z) * NEB_D * 3.0;
@@ -292,7 +292,7 @@ void space() {
         vec2 id = floor(sp / cell);
         vec2 f = sp - id * cell;
         float pr = h21(id + float(k) * 17.31);
-        // About one cell in five holds a star (was 86 %, then 40 %; KC 2026-12-13: fewer stars).
+        // About one cell in five holds a star (was 86 %, then 40 %; 2026-12-13: fewer stars).
         if (pr > 0.2) continue;
         vec2 at = (0.15 + 0.7 * vec2(h21(id * 1.37 + 3.1), h21(id * 0.71 + 8.4))) * cell;
         float r = mix(rmin, rmax, h21(id + 5.7)) * (0.85 + 0.15 * ls) * s;
@@ -322,7 +322,7 @@ void nebula_patch() {
     o_color = vec4(add * env * al, 0.0);
 }
 
-// An agent's glow (kind 11, KC 2026-12-14): light around the rounded box b fading out over
+// An agent's glow (kind 11, 2026-12-14): light around the rounded box b fading out over
 // `reach`, broken up by the nebula's noise so it reads as mist rather than a frame. Static: the
 // noise depends only on the position in the box and the seed.
 void glow() {

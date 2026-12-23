@@ -28,7 +28,7 @@ use std::time::Duration;
 use cosmic_text::{Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, Style, SwashCache, Weight, fontdb};
 use gpu::{Buf, Gpu, Grave, Push, Target, Tex};
 
-/// Largest logical font size drawn from the bitmap atlas (KC's blind A/B in M2b).
+/// Largest logical font size drawn from the bitmap atlas (the author's blind A/B in M2b).
 pub const ATLAS_MAX_PX: f32 = 14.0;
 
 /// [`ATLAS_MAX_PX`], or `LUNEO_ATLAS_MAX_PX` for text comparisons (0: all vector, 99: all bitmap).

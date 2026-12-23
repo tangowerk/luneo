@@ -5,7 +5,7 @@ Spike `spike/wa` (whatsapp-rust 0.8, MIT): links as a device, loads history, cou
 (dir 0700), QR as PNG next to it. SIGUSR1 prints stats, SIGUSR2 sends a test text to the account's
 own chat only, SIGTERM stops.
 
-## Results (KC's account, X13)
+## Results (the author's account, X13)
 - Linking: the first try asked for the full-sync device row (`PlatformType::UWP`,
   `require_full_sync`, `full_sync_days_limit`) with os "luneo" and without `on_demand_ready`:
   the phone said "couldn't link device, try again later" and the client saw no event at all.
@@ -75,7 +75,7 @@ below stay valid.
 - Action `whatsapp.status` (MCP `panel:whatsapp`): state and counts only. Agents get no access to
   chat contents in M17a; that is a decision for M17b (smart answers) with its own consent.
 
-## Reply suggestion (KC 2026-12-11)
+## Reply suggestion (2026-12-11)
 - In a chat, Tab or the "✦ suggest" chip asks the configured AI provider (`crate::ai::oneshot`, no tools)
   for the user's next message: the chat's last 40 messages (oldest first, "me" for the user, media as
   their preview line), the chat name, one-to-one or group, the current time. The answer goes into the
@@ -123,7 +123,7 @@ below stay valid.
   it read). `whatsapp.open` is not in any MCP group: agents can't open chats.
 
 ## Media viewer (2026-12-11)
-- KC: no outside viewers. Clicking a media bubble (or Ctrl+O: the newest media on screen) opens
+- The author: no outside viewers. Clicking a media bubble (or Ctrl+O: the newest media on screen) opens
   `chatview.rs` over the whole chats area: images and stickers fitted (images loader, `Fit::Contain`),
   videos and audio played by ffmpeg (`-re`, frames as raw RGBA at exactly the drawn physical size on
   a pipe → `put_image` under one key; sound via `-f pulse`; ffprobe first for size, duration, audio).
@@ -148,7 +148,7 @@ below stay valid.
   cursor); the input wraps and grows to six lines, Up/Down move between them.
 
 ## History sync settings (2026-12-11)
-- After KC's first link the store held only ~20 messages per active chat, no image thumbnails, and the
+- After the author's first link the store held only ~20 messages per active chat, no image thumbnails, and the
   phone never answered on-demand requests. The browser row of DeviceProps leaves the runtime fields of
   `HistorySyncConfig` unset; luneo-wa now sets `on_demand_ready`, `complete_on_demand_ready`,
   `recent_sync_days_limit = 90`, `thumbnail_sync_days_limit = 90`. DeviceProps travel with the pairing:
@@ -156,7 +156,7 @@ below stay valid.
   only) and on-demand requests to luneod's journal.
 
 ## Images without a thumbnail
-- Images from the history sync carry no `jpegThumbnail` (checked on KC's store: none of 23 had field 16,
+- Images from the history sync carry no `jpegThumbnail` (checked on the author's store: none of 23 had field 16,
   none a `thumbnailDirectPath`). luneod downloads such images of the open chat (newest 12, at most 6 at
   once, through luneo-wa's `media`) and shows the file scaled in the bubble; failures aren't retried in
   the session. Live images with a thumbnail keep using it. introspect `.whatsapp.previews`.
@@ -197,7 +197,7 @@ below stay valid.
   there, the input after a press into it or typing), then the other one, then pick or draft.
   Introspect `.whatsapp.text_selection {messages, chars, focus, dragging}` (counts only).
 - **Selecting text in the input:** Shift+←→ (Ctrl: by word), Shift+Home/End, Shift+↑↓,
-  Ctrl+A (messages are picked with Alt+↑↓, KC 2026-12-11); with the mouse: drag,
+  Ctrl+A (messages are picked with Alt+↑↓, 2026-12-11); with the mouse: drag,
   Shift+click extends, double click picks a word, triple click everything. Ctrl+C / Ctrl+Insert
   copy the selection, Ctrl+X / Shift+Delete cut it, Ctrl+V / Shift+Insert, typing, BackSpace and
   Delete replace it; ← → without Shift end it at its side, Esc drops it. Introspect
@@ -308,7 +308,7 @@ the same chat, prefixed `luneo:` (so its answers never trigger again). chatctl.r
   the guest bus otherwise D-Bus-activates the user's gnome-keyring (`--start`, times out after 5 s).
 
 ## Message actions: react, delete, forward, links (C1, 2026-12-17)
-Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
+Mockup `mockups/c1-chat-actions` (the author picked B, F, D, L).
 - **Menu**: right click on a message, or Enter with one message picked (click / Alt+↑↓) and an empty
   draft. Six quick reactions on top (1–6, click; the own one is outlined, the same one again takes it
   back), "+" / React… (E) opens the emoji picker in reaction mode, Forward… (F), Copy text (C), Delete
@@ -342,7 +342,7 @@ Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
 - Guest (demo, 2026-12-17): links in Familie (`f2b`) and Lena; link click → hook got the https URL;
   right-click menu, 1 = 👍, again 1 = removed; React… → picker → Enter reacts; Forward Mara's message →
   "le" → Enter → copy in Lena; Del → question → Enter (for everyone) → "deleted"; Del → M → gone.
-  Not tested against the real account (needs KC, own chat: `LUNEO_WA_SELF_ONLY`).
+  Not tested against the real account (needs the author, own chat: `LUNEO_WA_SELF_ONLY`).
 
 ## Tests
 - Encryption (2026-12-13, guest c): plain demo store → fake keyring locked (plain, warning) → unlocked
@@ -361,7 +361,7 @@ Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
   `luneo wait 'whatsapp.status == connected'`. Chats: `luneo panel show chats`,
   `panel.type 'keys="<down><enter>text<enter>"'`. Toast reply: `luneo --yes run notify.reply id=nN
   'text="…"'`. Snapshots `card-chats-*`, `card-setup-whatsapp{,-armed}-*`.
-- Real account: only `scripts/wa-selftest.py` (own chat, counts only), run by KC.
+- Real account: only `scripts/wa-selftest.py` (own chat, counts only), run by the author.
 
 ## Open
 - On-demand history for chats older than the initial sync (only chats with at least one stored
@@ -384,7 +384,7 @@ Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
 
 ## Reply drafts with confirmation (M17b, B-117)
 
-KC's decisions (2026-12-11):
+The author's decisions (2026-12-11):
 - The AI may draft a reply on its own, but a message only goes out after the user's click.
 - What the AI wrote is marked only with 🤖.
 - The model is chosen once for all chats: `[ai] chats`, Setup → AI.

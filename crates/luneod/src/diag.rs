@@ -1,6 +1,6 @@
 //! Diagnosis tools for coding agents (M13c, MCP group `debug`): process figures like
 //! scripts/measure-*.sh, the journal, core dumps, system health and the output of programs
-//! started with `app:exec`. All only read; KC decided they need no grant (SPEC 2026-12-05).
+//! started with `app:exec`. All only read; the author decided they need no grant (SPEC 2026-12-05).
 //!
 //! Everything runs on a helper thread (`capture::out::background`): /proc reads are cheap, but
 //! sampling waits and journalctl/coredumpctl may take a moment.

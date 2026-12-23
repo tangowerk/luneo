@@ -463,7 +463,7 @@ pub fn welcome(app: &mut App) {
         let _ = std::fs::create_dir_all(d);
     }
     let _ = std::fs::write(&marker, "");
-    // The system check runs at the first start too (KC 2026-12-11), off the loop: it asks
+    // The system check runs at the first start too (2026-12-11), off the loop: it asks
     // systemctl, pacman and D-Bus. The toast names what's missing.
     let daemon = doctor_input(crate::polkit::state(app), crate::apptheme::browser_on(app));
     crate::setup_ai::background(app, move || doctor::run(Some(&daemon)), |app, checks| {

@@ -58,6 +58,18 @@ pub fn ask_model(app: &mut App, provider: &str, current: &str) {
     draw(app);
 }
 
+/// Opens the panel's input for the address of an AI provider (Setup → AI, `u`).
+pub fn ask_address(app: &mut App, provider: &str, current: &str) {
+    if let Some(p) = app.ui.pal.open.as_mut() {
+        p.query = current.to_string();
+        p.cursor = p.query.len();
+        p.sub = None;
+        p.secret = Some(Secret::Address(provider.to_string()));
+        p.note = Some((format!("Type the address of {provider} (http://…/v1), Enter sets it"), false));
+    }
+    draw(app);
+}
+
 /// Opens the panel's input for a line an app's service asks for: `title` says what for, `label` stands before it.
 pub fn ask_line(app: &mut App, title: &str, label: &str) {
     if let Some(p) = app.ui.pal.open.as_mut() {
@@ -304,6 +316,13 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                     let m = key.trim().to_string();
                     if !m.is_empty() {
                         crate::setup_ai::typed_model(app, &provider, m);
+                    }
+                }
+                Secret::Address(provider) => {
+                    p.note = None;
+                    let url = key.trim().trim_end_matches('/').to_string();
+                    if !url.is_empty() {
+                        crate::setup_ai::typed_address(app, &provider, url);
                     }
                 }
                 Secret::Line(_) => {

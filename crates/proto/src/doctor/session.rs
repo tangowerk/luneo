@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(level(&rows, "wm-units").0, Level::Ok);
         assert_eq!(level(&rows, "wm-twice").1, "absent");
 
-        // KC ran the sudo lines.
+        // The author ran the sudo lines.
         write(&d.sys("usr/share/wayland-sessions/luneo.desktop"), &entry);
         write(&d.sys("usr/share/xdg-desktop-portal/portals/luneo.portal"), "[portal]\n");
         write(&d.sys("usr/share/xdg-desktop-portal/luneo-portals.conf"), "[preferred]\n");

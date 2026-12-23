@@ -1,7 +1,7 @@
 use super::*;
 use std::path::PathBuf;
 
-/// The shape of KC's `[hypr]` (SPEC 2026-12-13 W8), with placeholder values.
+/// The shape of the author's `[hypr]` (SPEC 2026-12-13 W8), with placeholder values.
 const HYPR: &str = r#"# my config
 [theme]
 name = "ember" # keep this comment
@@ -89,7 +89,7 @@ fn kc_shape() {
     assert_eq!(w.scale, Some(1.0));
     assert!(new.contains("scale = 1\n"), "integer stays integer:\n{new}");
     assert_eq!(c.input.kb_layout, "de");
-    // KC's 5 px look: 3 + 2 between windows, 5 to the edge.
+    // The author's 5 px look: 3 + 2 between windows, 5 to the edge.
     assert_eq!((c.look.gap, c.look.gap_out, c.look.rounding), (5, 5, 15));
     assert!(c.look.dim_modal);
     assert!(!c.look.fade, "motion style off: no fading");

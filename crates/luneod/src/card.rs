@@ -2,7 +2,7 @@
 //! with the search on top and the dashboard around the main area. Super+Space (CLI/MCP
 //! `panel`) is the only trigger; nothing of it is visible while closed.
 //!
-//! The card has the same size on every output, sized for the internal display (eDP-1, KC 2026-12-04):
+//! The card has the same size on every output, sized for the internal display (eDP-1, 2026-12-04):
 //! the search, a status line under it (clock + date, meters/network/battery), then two columns:
 //! the main area (workspace row + recent list, results, modes) and a side column
 //! (media, needs, notifications, quick settings at the bottom). A dimming catcher lies under the
@@ -591,7 +591,7 @@ fn paint_dim(app: &mut App) -> bool {
     })
 }
 
-/// The card appears and disappears at once (KC 2026-12-05: no effect, as fast as possible);
+/// The card appears and disappears at once (2026-12-05: no effect, as fast as possible);
 /// `phase` only tracks whether its first frame is still waiting for the configure.
 fn frame(app: &mut App) {
     if let Some(tk) = app.ui.card.anim.take() {

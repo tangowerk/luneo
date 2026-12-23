@@ -1,14 +1,14 @@
 # Window pill (B-114, 2026-12-08)
 
-> History: removed in R3 (2026-12-16, KC): the bar above each window (docs/r3-window-header.md)
+> History: removed in R3 (2026-12-16, the author): the bar above each window (docs/r3-window-header.md)
 > replaced the pill and its card (Super+I, `window.info`); `[desktop] window_pill` is retired.
 
-The title bar, rethought (mockup `mockups/window-pill`, KC chose variant A).
+The title bar, rethought (mockup `mockups/window-pill`, the author chose variant A).
 
-- Revised the same day (KC): every visible window carries its own pill, permanently, in its top
-  right corner (one line, 38 px high with 14 px text since KC asked for a bigger pill, layer
+- Revised the same day (the author): every visible window carries its own pill, permanently, in its top
+  right corner (one line, 38 px high with 14 px text since the author asked for a bigger pill, layer
   `top`, namespace `luneo-pill`, 8 px inset on both sides). Its corner radius is Hyprland's
-  `decoration:rounding` minus the inset, so its corner runs parallel to the window's (KC);
+  `decoration:rounding` minus the inset, so its corner runs parallel to the window's (the author);
   `rounding_power` isn't followed (luneo draws circular corners). The focused window
   shows its pill only for 3 s after it got the focus; instead it has a quiet accent frame:
   Hyprland's border (`[focus] border`, default on: `border_size = 2`, active border accent
@@ -34,7 +34,7 @@ The title bar, rethought (mockup `mockups/window-pill`, KC chose variant A).
   look at `j/clients` twice a second (only tiled: every 5 s, for mouse resizes), and at 30 Hz for
   a second after something moved. Content is recomputed on events; title changes only count for
   windows that show a pill (at most once a second); a moved pill only gets a new margin.
-  Measured on KC's session with two pills: 0.6–1.1 wakeups/s (before pills: 0.7);
+  Measured on the author's session with two pills: 0.6–1.1 wakeups/s (before pills: 0.7);
   `jq '.winpill | {looks, full_looks}'` counts the looks.
 - Off: `[desktop] window_pill = false`. State: `luneo --json introspect | jq .winpill`.
 

@@ -3,7 +3,7 @@
 > History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
 > own compositor, luneo-wm.
 
-Decisions: SPEC 2026-12-04 (M12 plan) and SPEC 2026-12-05 (M12e details, Claude's call: KC asked
+Decisions: SPEC 2026-12-04 (M12 plan) and SPEC 2026-12-05 (M12e details, Claude's call: The author asked
 for autonomous work, no mockup).
 
 ## List pages (Rules, Workspaces, Autostart, Environment)
@@ -31,7 +31,7 @@ One generic page (`setup_lists.rs`) for Hyprland's keyed lists:
 - Hyprland verifies the generated config; a rejected change is rolled back and its message shown.
 
 ## Animations
-Simplified on KC's request (2026-12-05): the first version (animation tree, per-leaf speed/curve/
+Simplified on the author's request (2026-12-05): the first version (animation tree, per-leaf speed/curve/
 style, Bézier curve editor) was too complex. `setup_anim.rs` now has seven rows in plain words:
 
 | Row | Choices | luneo.toml |

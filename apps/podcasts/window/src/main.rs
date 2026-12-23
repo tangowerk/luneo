@@ -154,6 +154,10 @@ impl Podcasts {
         self.pod.ask(json!({ "cmd": "lists" }), |a, cx, v| {
             if let Ok(l) = serde_json::from_value(v) {
                 a.lists = l;
+                // Nothing subscribed yet: what is typed is a search.
+                if !a.ready && a.lists.feeds.is_empty() && a.page == Page::New {
+                    a.finding = true;
+                }
                 a.ready = true;
                 cx.show();
             }

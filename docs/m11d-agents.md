@@ -12,7 +12,7 @@ Running Claude Code sessions in the panel, with toasts when they need the user o
   watch on the directory costs nothing idle. The `.key` files beside them are not read.
 - Rejected: terminal titles (Claude Code puts the session summary there, no state), the transcript
   JSONL (large, needs interpretation), hooks in `~/.claude/settings.json` (documented, but changes
-  KC's Claude configuration; KC chose the status files). The format is internal: unknown fields
+  the author's Claude configuration; the author chose the status files). The format is internal: unknown fields
   are ignored, a missing directory means no sessions.
 - No other agent (opencode, codex, gemini, aider …) is installed; they would get their own reader.
 

@@ -2,7 +2,7 @@
 
 Decisions: SPEC 2026-12-04 (M12 grilling: "Keys: grouped by the modifier scheme, conflicts marked,
 record a combo, action = luneo action / Hyprland dispatcher / command, optional description") and
-SPEC 2026-12-05 (M12d details, Claude's call: KC asked for autonomous work, no mockup).
+SPEC 2026-12-05 (M12d details, Claude's call: The author asked for autonomous work, no mockup).
 
 ## Page
 Setup → Keys lists every bind of the generated Hyprland config: luneo's defaults merged with the
@@ -16,7 +16,7 @@ user's `[[hypr.bind]]`.
   - Without Super
   - Mouse
 - **A row** shows the description (or the action), with key caps on the right.
-  - `code:N` keys show the symbol of the current keyboard layout: ß, ´, ^, 0 on KC's German layout.
+  - `code:N` keys show the symbol of the current keyboard layout: ß, ´, ^, 0 on the author's German layout.
   - A dot marks binds that differ from luneo's defaults.
   - Binds that are turned off are greyed out and marked "off".
   - "⚠ same keys" marks a conflict: the same physical keys written two ways (`code:20` and `ssharp`), or several binds on keys the user set. luneo's own double binds (Alt+Tab) are intended and not marked.
@@ -89,5 +89,5 @@ user's `[[hypr.bind]]`.
   - Unit tests: German layout labels (ß ´ ^ 0), the unshifted key for Shift+1, ß by code, `ssharp` = `code:20`.
 - Measured: luneod Pss_Anon 8.5 MB after opening setup (the same with or without the Keys page); idle 0.03 wakeups/s.
 - Snapshots: `card-setup-keys-<theme>.pam`, `card-setup-keys-edit-<theme>.pam`.
-- KC recorded a real Super combination on the physical keyboard (2026-12-05): ok.
+- The author recorded a real Super combination on the physical keyboard (2026-12-05): ok.
 - Still open: B-072. The F1 lookup reads `hyprctl binds`, so binds on `code:N` keys still show no key there. The Keys page shows them.

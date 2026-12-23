@@ -4,7 +4,7 @@
 daemon for everything around it, and AI agents that can see and use the desktop, always visibly
 and with a kill switch.
 
-![The panel (Super+Space): search, clock, switches, status chips, gauges, workspaces, notifications and agents](docs/screenshots/panel.png)
+![The panel (Super+Space): search, clock, switches, status chips, gauges, notifications and agents](docs/screenshots/panel.png)
 
 ## Highlights
 

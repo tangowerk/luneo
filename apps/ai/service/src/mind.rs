@@ -16,6 +16,8 @@ use crate::{Ev, chatlog, claude, emit, once, prompt};
 const CANNOT: &str = "cannot_do";
 /// The state goes to luneod at most this often.
 const STATE_EVERY: Duration = Duration::from_millis(40);
+/// How often an answer that is still coming goes to the disk.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// `[ai]` of luneo.toml (what of it matters here).
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -152,6 +154,11 @@ pub struct Mind {
     tools: Vec<Tool>,
     image_tools: Vec<Tool>,
     pub session: Option<Session>,
+    /// What `luneo ask` talked about last, while the window's conversation is the current one.
+    asked: Option<Session>,
+    /// `luneo ask` took the place of the window's conversation.
+    left_chat: bool,
+    saved_at: Instant,
     worker: Option<Worker>,
     /// The conversation's `claude -p`, and a warm one for the next conversation.
     pub claude: Option<claude::Run>,
@@ -198,7 +205,7 @@ impl Mind {
     pub fn new(tx: Sender<Ev>) -> Mind {
         Mind {
             tx, cfg: Cfg::default(), settings: String::new(), wm: String::new(), luneo: "luneo".into(), tools: Vec::new(), image_tools: Vec::new(),
-            session: None, worker: None, claude: None, spare: None, spare_failures: 0, spare_at: None, seq: 0, dirty: false, told_at: Instant::now(), told: (None, 0),
+            session: None, asked: None, left_chat: false, saved_at: Instant::now(), worker: None, claude: None, spare: None, spare_failures: 0, spare_at: None, seq: 0, dirty: false, told_at: Instant::now(), told: (None, 0),
         }
     }
 
@@ -346,6 +353,12 @@ impl Mind {
             return Err("busy: the AI conversation is running".into());
         }
         self.cancel("the user asked something else instead");
+        self.left_chat = headless && self.session.as_ref().is_some_and(|s| s.chat.is_some());
+        if headless && !new && self.asked.is_some() {
+            self.claude_kill();
+            self.session = self.asked.take();
+            self.told = (None, 0);
+        }
         if !headless && !new {
             self.restore();
         }
@@ -499,6 +512,11 @@ impl Mind {
                     t.first_output();
                     t.answer.push_str(&text);
                 }
+                // A crash loses no more than the last moment of the answer.
+                if self.saved_at.elapsed() >= SAVE_EVERY {
+                    self.saved_at = Instant::now();
+                    self.save();
+                }
                 self.changed();
             }
             Event::Done { seq, result } => {
@@ -631,6 +649,23 @@ impl Mind {
         self.changed();
         self.tell();
         emit(&json!({ "event": "done", "session": id, "headless": headless, "turn": n, "result": turn }));
+        if headless {
+            self.back_to_chat();
+        }
+    }
+
+    /// After `luneo ask` the window's conversation is the current one again; the asked one waits for a follow-up.
+    fn back_to_chat(&mut self) {
+        if !std::mem::take(&mut self.left_chat) {
+            return;
+        }
+        self.claude_kill();
+        self.asked = self.session.take();
+        self.restore();
+        if self.session.is_none() {
+            self.session = self.asked.take();
+        }
+        self.tell();
     }
 
     /// Ends what runs (its reply is dropped).

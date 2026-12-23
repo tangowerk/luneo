@@ -95,7 +95,7 @@ fn texts(app: &App, r: Row) -> (String, String) {
     (l, w)
 }
 
-/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows_of(app, nav)`.
 pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
     rows_of(app, nav).into_iter().enumerate().map(|(row, r)| {

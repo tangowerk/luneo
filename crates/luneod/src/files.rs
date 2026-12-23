@@ -1,4 +1,4 @@
-//! File search in the panel (B-126, KC review 2026-12-11). From three characters on, the full
+//! File search in the panel (B-126, the author review 2026-12-11). From three characters on, the full
 //! search also looks for files and folders by name under the configured roots (default: home) and
 //! shows the best ones as the group "Files": Enter opens with the default app, Ctrl+Enter shows
 //! it in its folder, Tab offers copying the path.

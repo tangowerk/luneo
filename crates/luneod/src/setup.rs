@@ -74,7 +74,7 @@ enum Edit {
 struct Nav {
     id: &'static str,
     label: &'static str,
-    /// Topic heading above the first page of a topic (KC 2026-12-11: sorted by topics).
+    /// Topic heading above the first page of a topic (2026-12-11: sorted by topics).
     topic: &'static str,
 }
 
@@ -1858,7 +1858,7 @@ pub fn lists_config_changed(app: &mut App) {
 pub fn query_changed(app: &mut App) {
     crate::setup_keys::query_changed(app);
     crate::setup_lists::query_changed(app);
-    // The search covers luneo's own pages row by row (KC 2026-12-11); rows() filters them.
+    // The search covers luneo's own pages row by row (2026-12-11); rows() filters them.
     let links = if query(app).is_empty() { Vec::new() } else { link_opts(app) };
     let s = &mut app.ui.setup;
     s.opts.retain(|o| !matches!(o.kind, Kind::Link(_)));

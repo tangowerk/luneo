@@ -65,7 +65,7 @@ fn headline(steps: &[Step]) -> String {
 
 /// The lines of turn `n` in a room `w` wide. `by`: say who answered; `open`: unfolded outputs (turn, step).
 #[allow(clippy::too_many_arguments)]
-pub fn lines(c: &mut Canvas, t: &Theme, n: usize, turn: &Turn, by: bool, undo: bool, open: &HashSet<(usize, usize)>, w: f32) -> Vec<Line> {
+pub fn lines(c: &mut Canvas, t: &Theme, n: usize, turn: &Turn, by: bool, undo: bool, undone: bool, open: &HashSet<(usize, usize)>, w: f32) -> Vec<Line> {
     let (bf, sf, nf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), Font { family: t.font_num, size: t.fs_small, weight: 400 });
     let mut out: Vec<Line> = Vec::new();
     let mut put = |text: &str, font: Font, color: Rgba, indent: f32, card: bool, kind: Kind| {
@@ -76,7 +76,7 @@ pub fn lines(c: &mut Canvas, t: &Theme, n: usize, turn: &Turn, by: bool, undo: b
     };
     put(turn.ask.trim(), ui(t, t.fs_body, true), t.text, 0.0, false, Kind::Plain);
     if !turn.steps.is_empty() {
-        put(&headline(&turn.steps), nf, t.faint, 16.0, true, Kind::Plain);
+        put(&if undone { "UNDONE".to_string() } else { headline(&turn.steps) }, nf, t.faint, 16.0, true, Kind::Plain);
     }
     for (i, s) in turn.steps.iter().enumerate() {
         let (mark, color) = match (s.ok, s.irreversible) {

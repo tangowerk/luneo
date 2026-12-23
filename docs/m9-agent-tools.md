@@ -1,7 +1,7 @@
 # M9 – MCP polish, agent test tools, virtual test monitor
 
 Decisions: SPEC 2026-12-03 (M9 grilling) and 2026-12-04 (M9c, provisional). Built in one session (M9a–c) while
-KC was away; Claude tested everything live against a debug luneod with `LUNEO_AGENT_AUTOGRANT=1` and the real grant
+The author was away; Claude tested everything live against a debug luneod with `LUNEO_AGENT_AUTOGRANT=1` and the real grant
 flow with the release build (up to declining).
 
 Code: `capture/launch.rs` (exec, window_wait, app_launch window), `capture/clip.rs` (clipboard tools),
@@ -42,7 +42,7 @@ output of the coordinates, the palette's output, the active window's monitor, el
 Spike findings (2026-12-04):
 - Hyprland's command socket takes `output create headless NAME` / `output remove NAME` at runtime; the output
   starts as 1920x1080 at scale 2 and is configured with `hl.monitor({ output, mode, position, scale })` (`eval`).
-- Placed directly beside DP-2, KC's pointer left the right edge into it and DP-2's right hot corners turned off.
+- Placed directly beside DP-2, the author's pointer left the right edge into it and DP-2's right hot corners turned off.
   With a gap (x = right edge of the layout + 2000) the user's pointer can't reach it, while the virtual pointer
   still can (motion to a point "on no monitor" is refused).
 - Capture, `send_shortcut` to its windows, and the virtual pointer work there. One seat: a click moves the
@@ -82,7 +82,7 @@ Build:
   screen_wait text + stable (returned after the load ended, 3.8 s), key + mouse hold and auto-release on disconnect,
   umlauts, Ctrl+C, screen_save/compare, clipboard set/read and the sensitive refusal; a real `claude -p` task.
 - M9c: create/exec/type/OCR/remove; foot probe with SGR mouse reports received click, held drag, drag and wheel at
-  the right cells while KC's pointer (960,2040) and focus stayed unchanged after every step; keys to the test
+  the right cells while the author's pointer (960,2040) and focus stayed unchanged after every step; keys to the test
   window went through during a simulated user input while mouse_move was refused; disconnect removed the monitor
   and closed its windows; a leftover was removed at start. `claude -p` task: python in foot on the test monitor,
   typed `6*7` by address, read 42, focus never touched (its OCR found nothing → `--psm 11` fallback added).
@@ -92,9 +92,9 @@ Build:
 
 Measured (release, installed unit, after start): luneod 22.6–23.8 MB PSS (two runs), 0.0–0.4 idle wakeups/s, 0 % CPU.
 
-## Deviations from the grilling (for KC)
+## Deviations from the grilling (for the author)
 
-- `palette_show submit` with a `>` shell command needs the agent grant (KC wanted `>` doable by agents; without
+- `palette_show submit` with a `>` shell command needs the agent grant (the author wanted `>` doable by agents; without
   the grant any MCP client could run shell commands). Other queries (power entries, confirmations) still return an
   error pointing to `key_press Return`.
 - `exec` output goes to a log file under `$XDG_RUNTIME_DIR/luneo-agent/` (path in the reply; the tail comes back
@@ -102,7 +102,7 @@ Measured (release, installed unit, after start): luneod 22.6–23.8 MB PSS (two 
 - Screenshots include the cursor (no `cursor: false` option yet).
 - `window_set` undo entries coalesce per window (`window.set:<addr>`): several sets in a row undo in one step.
 - `capture_ask` images include the agent pill (it is on every user output while a grant exists).
-- M9c had no grilling (KC away): the defaults above are Claude's; see SPEC open questions.
+- M9c had no grilling (the author away): the defaults above are Claude's; see SPEC open questions.
 
 ## M9d – agent principle (2026-12-04)
 
@@ -129,14 +129,14 @@ Decisions: SPEC 2026-12-04 (agent principle). Code: `ai/mcp.rs` (gate), `ai/mod.
   `$XDG_RUNTIME_DIR/luneo-exec-pids`, so a restart's leftover cleanup closes them too) and floats other windows
   onto the user's focused workspace. On `configreloaded` (requery) luneod re-applies each monitor's rule.
 - Preview: xdg toplevel (`app_id` luneo-preview, title "LUNEO-TEST-n · agent"), runtime window rule per title
-  (float, pin – follows the open workspace, KC –, no_initial_focus, 480 px wide at the monitor's aspect, bottom right, stacked upwards). Picture from a
+  (float, pin – follows the open workspace, the author –, no_initial_focus, 480 px wide at the monitor's aspect, bottom right, stacked upwards). Picture from a
   persistent ext-image-copy-capture session: the compositor delivers the next frame only after the test monitor
   changed, at most every 200 ms; the full-size frame is kept and scaled on the CPU in one step to the window's
   physical size (area-weighted when shrinking, linear when enlarging; `agent::resample`, also used by `fit`) and
   uploaded as a pinned texture. Closing the window hides it and stops the stream; the pill then shows a "show test monitor" button
   (click there reopens, anywhere else stops).
 
-Tests (live, debug build with autogrant; KC at the desk): read tools without grant; pill action text
+Tests (live, debug build with autogrant; the author at the desk): read tools without grant; pill action text
 ("m9-test · audio volume"); test monitor + exec foot + typing seen live in the preview (0 frames over 5 s while
 still); same agent adopted LUNEO-TEST-1 within the grace time, a second agent got LUNEO-TEST-2 (x 8720), previews
 stacked; grace removal after 60 s closed exec windows and floated a foreign one to the user's workspace;
@@ -148,8 +148,8 @@ Found: a toplevel has no output before it maps, so no preferred scale arrives an
 focused output's scale); a new headless output reaches luneod's registry after Hyprland answers (stream start
 retries ≤ 3 s); Hyprland sizes a floating toplevel without a buffer at its min size (size comes from the rule).
 
-Accepted by KC on screen (2026-12-04, release build): real grant prompt, preview with live typing, closing it →
-pill button → reopened, pill click stops. KC found the resized preview capped and blurry: frames were first shrunk
+Accepted by the author on screen (2026-12-04, release build): real grant prompt, preview with live typing, closing it →
+pill button → reopened, pill click stops. The author found the resized preview capped and blurry: frames were first shrunk
 to 1280 px and box-filtered again with overlapping boxes → kept at full size and resampled once (fills any window
 size, sharper).
 
@@ -175,4 +175,4 @@ From a demo-recording project (agents recording luneo with `screen:record`):
 - `sequence` steps take `"as": "name"` (first window address of the result) and use `$name` in
   later string parameters.
 - Open: the test monitor's frame rate (reported 35–60 Hz on the real session, steady 60 in the
-  guest): measure on KC's session.
+  guest): measure on the author's session.

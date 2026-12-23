@@ -1,6 +1,6 @@
 # Omarchy shell (quickshell) inventory
 
-State on 2026-12-02 (Omarchy 4.5, KC's machine). quickshell runs as
+State on 2026-12-02 (Omarchy 4.5, the author's machine). quickshell runs as
 `quickshell -n -p /usr/share/omarchy/shell`, launched and respawned by `omarchy-launch-shell`
 (default `autostart.lua`). Every Omarchy script reaches it through `omarchy-shell` (socket or
 `qs ipc`): without a shell it exits 1, or 0 silently with `-q`.
@@ -30,7 +30,7 @@ State on 2026-12-02 (Omarchy 4.5, KC's machine). quickshell runs as
 | Dictation panel | `superwhisper.panel` | panel | gone (dictation itself unaffected) | later |
 | Effects | `kc.glitch` (shader on workspace switch) | always on | gone | later (effects module idea) |
 | Window info | `kc.wininfo` (process/dir of focused window) | always on | gone | later (window identity) |
-| Dock | `omarchy.dock` (floating workspaces, pinned apps) | SUPER+ALT+SPACE unbound by KC | gone | dropped |
+| Dock | `omarchy.dock` (floating workspaces, pinned apps) | SUPER+ALT+SPACE unbound by the author | gone | dropped |
 | Reminders | `omarchy.reminders` (setup flow) | SUPER+CTRL+R, SUPER+CTRL+ALT+R | setup gone; set reminders still fire via notifications | later |
 | `kc.barline`, dev-gallery | not loaded | — | — | — |
 

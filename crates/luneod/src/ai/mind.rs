@@ -313,6 +313,10 @@ fn send(app: &mut App, v: Json) {
 
 /// Sends `v` and calls `done` with the answer.
 pub(super) fn request(app: &mut App, mut v: Json, done: impl FnOnce(&mut App, Result<Json, String>) + 'static) -> Result<u64, String> {
+    // Crashed a moment ago: who asks doesn't wait for the next try.
+    if app.core.ai.child.is_none() && crate::optional::part(ID) && !app.core.config.ai.providers.is_empty() {
+        spawn(app)?;
+    }
     if app.core.ai.child.is_none() {
         return Err(if app.core.config.ai.providers.is_empty() { "no AI provider configured" } else { "the AI service isn't running" }.into());
     }
@@ -783,6 +787,8 @@ pub struct PendingView {
     pub action: String,
     /// The request of the turn it belongs to.
     pub ask: String,
+    /// `luneo undo` can take it back.
+    pub undoable: bool,
     /// Confirmations queued after it.
     pub more: usize,
 }
@@ -791,7 +797,8 @@ pub fn pending_view(app: &App) -> Option<PendingView> {
     let s = app.core.ai.session.as_ref()?;
     let p = s.pending.as_ref()?;
     let ask = s.turns.last().map(|t| t.ask.clone()).unwrap_or_default();
-    Some(PendingView { effect: p.effect.clone(), action: p.call.name.clone(), ask, more: s.queue.len() })
+    let undoable = crate::actions::find(&p.call.name).is_some_and(|d| d.class == luneo_proto::Class::Reversible);
+    Some(PendingView { effect: p.effect.clone(), action: p.call.name.clone(), ask, undoable, more: s.queue.len() })
 }
 
 fn take_pending(app: &mut App) -> Option<Pending> {

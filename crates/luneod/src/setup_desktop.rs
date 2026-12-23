@@ -208,7 +208,7 @@ impl Page {
     }
 }
 
-/// The Setup pages this module draws (KC 2026-12-11: the old Desktop page split by topic).
+/// The Setup pages this module draws (2026-12-11: the old Desktop page split by topic).
 pub const PAGES: [&str; 5] = ["desktop", "effects", "power", "session", "games"];
 
 /// Rows of the open page.

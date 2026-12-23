@@ -103,6 +103,16 @@ pub fn typed_model(app: &mut App, provider: &str, model: String) {
     crate::card::refresh(app);
 }
 
+/// A provider's address typed in the panel (`u`): its model list is another one then.
+pub fn typed_address(app: &mut App, provider: &str, url: String) {
+    if set(app, &format!("ai.providers.{provider}.url"), json!(url)) {
+        app.ui.setup.ai.tests.remove(provider);
+        app.ui.setup.ai.models.remove(provider);
+        want_models(app, provider);
+    }
+    crate::card::refresh(app);
+}
+
 fn providers(app: &App) -> Vec<(String, ProviderCfg)> {
     app.core.config.ai.providers.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
@@ -130,7 +140,7 @@ fn texts(app: &App, r: &Row) -> (String, String) {
     }
 }
 
-/// Setup search (KC 2026-12-11): each row's label and short description as painted, with its
+/// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows`.
 pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
     rows(app).iter().enumerate().map(|(row, r)| {
@@ -392,6 +402,14 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
             let cur = app.core.config.ai.providers.get(n).map(|p| p.model.clone()).unwrap_or_default();
             crate::palette::ask_model(app, n, &cur);
         }
+        (Row::Provider(n), Keysym::u) => {
+            let cur = app.core.config.ai.providers.get(n).map(|p| (p.kind.clone(), p.url.clone())).unwrap_or_default();
+            if cur.0 == "claude-code" {
+                note(app, "Claude Code runs on this computer, it has no address", false);
+            } else {
+                crate::palette::ask_address(app, n, &cur.1);
+            }
+        }
         (Row::Provider(n), Keysym::space | Keysym::d) => {
             set(app, "ai.provider", json!(n));
         }
@@ -460,7 +478,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         Keysym::Escape if app.ui.setup.ai.armed.is_some() => app.ui.setup.ai.armed = None,
         Keysym::Escape if app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = false,
-        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m => {
+        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m | Keysym::u => {
             act(app, &list[sel], k.sym)
         }
         _ => return false,
@@ -506,7 +524,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.ai.sel) {
         Some(Row::Provider(n)) if app.ui.setup.ai.armed.as_deref() == Some(n) => "delete again: remove it · esc cancel",
-        Some(Row::Provider(_)) => "enter test · ← → model · m type a model · space default · k API key · del remove",
+        Some(Row::Provider(_)) => "enter test · ← → model · m type a model · u address · space default · k API key · del remove",
         Some(Row::Add) => "← → choose · enter add · tab sections",
         Some(Row::Use(_)) => "← → provider · tab sections",
         Some(Row::Warm) => "enter switches · tab sections",
@@ -665,7 +683,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 } else if url.is_empty() {
                     "runs the claude CLI you are signed in to".to_string()
                 } else {
-                    format!("no key · {url}")
+                    format!("no key · {url} · u changes the address after adding")
                 };
                 meaning(c, &m, t.faint);
             }

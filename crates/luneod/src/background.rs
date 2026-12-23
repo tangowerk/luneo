@@ -1,4 +1,4 @@
-//! The luneo surface (B-199, KC 2026-12-19: no wallpaper any more): one layer surface per output on
+//! The luneo surface (B-199, 2026-12-19: no wallpaper any more): one layer surface per output on
 //! the background layer in the frame's colour, so the frame covers the whole screen and the apps
 //! lie inside it. A theme switch crossfades from the old colour; otherwise nothing is committed.
 
@@ -34,7 +34,7 @@ pub struct Bg {
     anim: Option<RegistrationToken>,
 }
 
-/// The surface's colours for a theme: flat, the frame's colour (KC 2026-12-19: the luneo frame
+/// The surface's colours for a theme: flat, the frame's colour (2026-12-19: the luneo frame
 /// covers the whole screen, apps have their place inside it; no picture, no gradient).
 pub fn procedural(t: &Theme) -> Proc {
     let base = Rgba(t.surface.0, t.surface.1, t.surface.2, 255);

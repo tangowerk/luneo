@@ -283,6 +283,10 @@ impl Action {
 }
 
 impl Manifest {
+    pub fn has_service(&self) -> bool {
+        self.service.is_some()
+    }
+
     fn dir(&self) -> std::path::PathBuf {
         shared::dir(self.data.as_deref().unwrap_or(&self.id))
     }
@@ -936,6 +940,11 @@ pub fn sync(app: &mut App) {
             // A window on its way out may have started it once more.
             let end = move || {
                 let all = || m.service.iter().chain(&m.programs).for_each(|p| shared::stop(p));
+                // The window goes first: it would start its service again.
+                std::thread::sleep(Duration::from_millis(500));
+                if is_on(&m.id) {
+                    return;
+                }
                 all();
                 std::thread::sleep(Duration::from_secs(4));
                 if !is_on(&m.id) {

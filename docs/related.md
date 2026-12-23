@@ -57,14 +57,14 @@ https://github.com/mornepousse/alpheus is a Rust shell (bar, launcher, notificat
 **Action/undo model**
 - None of the four has undo. hypruse relies on client approval, dry-run and a journal, and `then:` observations. luneo should combine the best of these: each action declares `reversible` plus a **risk/read-only class**. Read-only actions run freely. Irreversible ones need palette confirmation unless the policy allows them. Support `dry_run` (returns the planned effect and the inverse), a **journal** (JSONL in `$XDG_STATE_HOME`, rotated, like hypruse's 8 MiB cap), and `undo` popping the inverse from the journal.
 - Have the action result carry `inverse` + a short `observation` (hypruse `then`), so the agent does not need a second round-trip.
-- Config-writing actions should follow the **apply/undo pair** pattern (Noctalia/Bioma templates). Write overrides to a separate file (`settings.toml`/`override.json`), never into KC's hand-written TOML.
+- Config-writing actions should follow the **apply/undo pair** pattern (Noctalia/Bioma templates). Write overrides to a separate file (`settings.toml`/`override.json`), never into the author's hand-written TOML.
 - Refuse input-like actions while locked (`hyprctl locked`, hypruse). Show agent activity visibly (an info panel marker, hypruse beacon) and add a panic action/bind.
 - Treat window titles and notification text as untrusted input to the AI (prompt injection, hypruse).
 
 **Event bus (Hyprland)**
 - Copy Genoma's **triage**: `activewindowv2`, `windowtitlev2` and `urgent` patch state in place. Ignore duplicate v1 events. Structural events trigger one coalesced `j/` re-query (several events in one loop iteration = one query). Don't re-fetch on every line (amane).
 - Include `openlayer`/`closelayer` (reserved zones), `configreloaded` and `monitoradded/removedv2`. Reconnect with backoff when socket2 hits EOF (amane just returns).
-- Hyprland ≥ 0.55/0.56 with **Lua config** rejects classic dispatch strings. Try `hl.dsp.*` first and fall back to classic (Genoma). Omarchy 4.5 runs Hyprland 0.56 (verify which config form KC's install uses).
+- Hyprland ≥ 0.55/0.56 with **Lua config** rejects classic dispatch strings. Try `hl.dsp.*` first and fall back to classic (Genoma). Omarchy 4.5 runs Hyprland 0.56 (verify which config form the author's install uses).
 - Keep the socket2 reader as a calloop fd source on the main thread (luneo's SPEC). amane and Genoma use threads, but only luneo targets 0 idle wakeups with a single thread.
 
 **MCP exposure**

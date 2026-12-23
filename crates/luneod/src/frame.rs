@@ -86,7 +86,7 @@ pub struct State {
     bottoms: HashMap<String, f32>,
     /// The app entry under the pointer per output (its close control shows).
     hover: HashMap<String, u32>,
-    /// While an agent waits for the user its dots blink (KC): the timer and the phase.
+    /// While an agent waits for the user its dots blink (the author): the timer and the phase.
     blink: Option<RegistrationToken>,
     blink_off: bool,
 }
@@ -292,7 +292,7 @@ struct TopView {
     clip: Option<crate::clipcard::View>,
 }
 
-/// Outputs that get a frame: KC's monitors (no agent test monitors) without a fullscreen window
+/// Outputs that get a frame: The author's monitors (no agent test monitors) without a fullscreen window
 /// (a real fullscreen app gets the whole monitor, Q7).
 fn outputs(app: &App) -> Vec<String> {
     app.user_output_names().into_iter().filter(|o| !crate::wmc::fullscreen_on(&app.core.wm, o)).collect()
@@ -521,7 +521,7 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
     let mut used = 0.0;
     if v.small {
-        // Two fixed rows on a narrow column (KC): levels (audio, battery, a download) on top,
+        // Two fixed rows on a narrow column (the author): levels (audio, battery, a download) on top,
         // connections and notifications below; each row split evenly.
         let first = |k: &str| matches!(k, "audio" | "battery" | "download" | "menu");
         rows = [true, false]
@@ -998,7 +998,7 @@ fn blend(a: Rgba, b: Rgba, k: f32) -> Rgba {
     Rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), 255)
 }
 
-/// luneo's own mark for a coding agent (B-189, KC: stylised, fitting the theme, no copy of a logo):
+/// luneo's own mark for a coding agent (B-189, the author: stylised, fitting the theme, no copy of a logo):
 /// a tile tinted with the agent's hue on the theme's surface, a simple line symbol on it.
 pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f32, a: &crate::optional::Agent) {
     let hue = match a.command() {
@@ -1091,7 +1091,7 @@ impl Dot {
     }
 }
 
-/// An agent's dot colour (KC 2026-12-20): green idle / ready / finished, red working, red blinking
+/// An agent's dot colour (2026-12-20): green idle / ready / finished, red working, red blinking
 /// when it asks the user, green blinking when done with a background job still running (`dim`:
 /// the blink's dark phase).
 fn dot_colour(t: &Theme, d: Dot, dim: bool) -> Rgba {
@@ -1214,7 +1214,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             let ty = y + (ROW_H - TILE) / 2.0;
             tile(app, c, t, tx, ty, TILE, a.icon.as_deref(), &a.name);
             // A coding agent's state: a small dot on the tile's corner, ringed in the column's
-            // colour (KC: green idle, red busy, red blinking = it asks the user).
+            // colour (the author: green idle, red busy, red blinking = it asks the user).
             if let Some(d) = a.agent {
                 let col = dot_colour(t, d, a.dim);
                 let (dx, dy, r) = (tx + TILE - 4.0, ty + TILE - 4.0, 4.5);

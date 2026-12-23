@@ -29,4 +29,4 @@ null buffer, layer surface and images kept; freed after 60 s hidden; Vulkan cont
 - Text memory for all three themes and all OSD kinds: atlas 27 glyphs / 3.2 KB, vector data 16 KB,
   GPU text buffers 2 × 64 KB (minimum size).
 - Freeing after 60 s did not change PSS measurably (images are small and GPU memory is not in PSS).
-- KC checked the tour (all kinds × 3 themes) on eDP-1: accepted.
+- The author checked the tour (all kinds × 3 themes) on eDP-1: accepted.

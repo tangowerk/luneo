@@ -2,7 +2,7 @@
 //! the two apps. Dragging it moves the split (it snaps to 50:50, 60:40 and 70:30 either way), a
 //! double click puts it back to 50:50. Each monitor keeps its split (stage.rs `ratios`, saved by
 //! world.rs). luneod shows the ratio while it changes (it reads it from the tiles' places).
-//! The dual view ends with the mouse (KC 2026-12-19): an × below the grip under the pointer leaves
+//! The dual view ends with the mouse (2026-12-19): an × below the grip under the pointer leaves
 //! the app focused last alone; the divider pushed past an edge hides the half it squeezed (that
 //! half darkens with an × while letting go would do so).
 

@@ -65,6 +65,6 @@ clock = true
   `Default`, so `[idle.battery]` needs its own deserializer (`battery_times`).
 
 ## Open
-- Lock-screen saver on the real GPU (drm-syncobj path) not seen by Claude; KC uses it.
+- Lock-screen saver on the real GPU (drm-syncobj path) not seen by Claude; the author uses it.
 - Measurement on DP-2 (3440×1440 @ 100 Hz) and eDP-1; PSR: the saver commits on every output it
   covers (it is meant to).

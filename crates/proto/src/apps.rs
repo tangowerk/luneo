@@ -49,6 +49,8 @@ pub fn start(service: &str, keep: bool) -> Result<(), String> {
     c.args(["--user", "--quiet", "--collect"]).arg(format!("--description={service}")).arg(format!("--unit={}", instance(service)));
     // What an app keeps is the user's alone, and never goes into a core dump.
     c.args(["-p", "UMask=0077", "-p", "LimitCORE=0"]);
+    // It ends with the session, not only with the user manager (which another login, a keyring … keep alive).
+    c.args(["-p", "PartOf=graphical-session.target"]);
     if keep {
         c.args(["-p", "Restart=on-failure", "-p", "RestartSec=2"]);
     }

@@ -4,7 +4,7 @@
 //! Comments, order and everything else stay. The first time it changes something it keeps the
 //! file as it was in `luneo.toml.pre-r1`. A file without old keys is not touched.
 //!
-//! R2 (KC 2026-12-16): luneo places no window by its folder any more. `[[workspace.rule]]`
+//! R2 (2026-12-16): luneo places no window by its folder any more. `[[workspace.rule]]`
 //! entries become `[[window_rule]]`s with the same app/title and `workspace` (the rule's dir as a
 //! name) and `output` (its monitor); "focused" rules and layouts go. `[workspace]` goes when empty.
 //! Backup `luneo.toml.pre-r2` (once).

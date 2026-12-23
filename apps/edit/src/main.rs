@@ -1111,7 +1111,7 @@ impl luneo_kit::App for Editor {
 
     fn close(&mut self, cx: &mut Cx<Self>) -> bool {
         // Closing the window keeps nothing (like Esc twice); changes were visible on screen.
-        // An image from the clipboard goes back there changed (KC 2026-12-21: closing the editor
+        // An image from the clipboard goes back there changed (2026-12-21: closing the editor
         // lost the edit).
         if !(self.clipboard && self.changed()) {
             return true;

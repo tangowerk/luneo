@@ -318,7 +318,7 @@ impl Stage {
             self.places_dirty = true;
         } else if !key.is_empty() && !self.places.iter().any(|k| k == key) {
             // After every open app's remembered place: a new app takes the end of the list, the
-            // others keep theirs (KC 2026-12-20, Take 10 #86).
+            // others keep theirs (2026-12-20, Take 10 #86).
             let at = self.apps.iter().filter(|a| a.win != win && !a.key.is_empty()).filter_map(|a| self.places.iter().position(|k| *k == a.key)).max().map_or(0, |p| p + 1);
             self.places.insert(at.min(self.places.len()), key.to_string());
             self.places_dirty = true;
@@ -418,7 +418,7 @@ impl Stage {
 
     /// An empty view shows the most recently used hidden app that was shown on its monitor last
     /// (not `but`); with none such, any hidden app unless `own_only` (an app fetched to another
-    /// monitor: KC 2026-12-19, nothing rotates through the monitors, the view stays empty and
+    /// monitor: 2026-12-19, nothing rotates through the monitors, the view stays empty and
     /// shows the start page). One with the start page stays empty.
     fn fill(&mut self, vid: u32, but: Option<u32>, own_only: bool) {
         let Some(v) = self.view(vid).filter(|v| v.tiles.is_empty() && v.start.is_none()) else { return };

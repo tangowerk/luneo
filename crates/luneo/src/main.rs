@@ -84,7 +84,7 @@ usage: luneo [--json] <command>   (luneo --version)
                          texts or titles). For Claude Code's Monitor tool
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
-  uninstall [--dry-run] [--yes]
+  uninstall [--dry-run] [--yes] [--delete-data]
                          undo what luneo changed outside its own files (theme includes, GTK,
                          Claude Code hook, an old Hyprland loader …); TTY-safe
   claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
@@ -478,11 +478,11 @@ fn main() -> ExitCode {
     }
     if args[0] == "uninstall" {
         // `--restore` was required before 2026-12-06; still accepted.
-        if args[1..].iter().any(|a| a != "--restore") {
-            eprintln!("usage: luneo uninstall [--dry-run] [--yes]");
+        if args[1..].iter().any(|a| a != "--restore" && a != "--delete-data") {
+            eprintln!("usage: luneo uninstall [--dry-run] [--yes] [--delete-data]");
             return ExitCode::from(2);
         }
-        return restore::run(dry_run, yes);
+        return restore::run(dry_run, yes, args.iter().any(|a| a == "--delete-data"));
     }
     if args[0] == "wait" {
         return wait(&args[1..], raw_json);

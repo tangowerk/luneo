@@ -30,7 +30,7 @@ pub enum Phase {
     NeedsYou,
     Done,
     /// Its turn is over but a background job it started still runs: ready for the next prompt like Done; the frame
-    /// blinks its dot green (KC 2026-12-20).
+    /// blinks its dot green (2026-12-20).
     Background,
     #[serde(other)]
     Other,

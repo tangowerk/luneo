@@ -106,6 +106,12 @@ pub fn scoped(line: &str, id: Option<&str>, on: bool) -> String {
     format!("{} --unit={unit} -- sh -c {quoted}", systemd_run_scope().join(" "))
 }
 
+/// argv of a shell line in a scope of its own whatever `app_scopes` says (uwsm's, else systemd's):
+/// what the user started must outlive a luneod restart, with its unsaved work.
+pub fn own_scope(line: &str) -> Vec<String> {
+    if uwsm() { session_argv(&["sh".into(), "-c".into(), line.into()]) } else { vec!["sh".into(), "-c".into(), scoped(line, None, true)] }
+}
+
 /// Terminals tried when `xdg-terminal-exec` is missing, with the words that come before a command.
 const TERMINALS: &[(&str, &[&str])] = &[
     ("kitty", &[]),

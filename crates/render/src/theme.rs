@@ -107,8 +107,8 @@ const fn white(a: f32) -> Rgba {
     Rgba(255, 255, 255, (a * 255.0) as u8)
 }
 
-/// Ember: its own colours on Glass's shapes (font, radii, spacing, shadow, motion; KC 2026-12-16). Black
-/// with warm greys, the selection glows a little (KC 2026-12-22).
+/// Ember: its own colours on Glass's shapes (font, radii, spacing, shadow, motion; 2026-12-16). Black
+/// with warm greys, the selection glows a little (2026-12-22).
 pub const EMBER: Theme = Theme {
     name: ThemeName::Ember,
     font_ui: "Adwaita Sans",

@@ -37,6 +37,8 @@ pub(super) enum Cmd {
     Grow(i32, i32),
     /// The focused window to the monitor in a direction (l r u d), the focus along (B-194).
     ToMonitor(String),
+    /// Escape while a background app's menu is open in the frame.
+    TrayClose,
     /// A pointer binding luneo-wm runs itself (nothing to run here).
     Mouse,
 }
@@ -238,6 +240,9 @@ pub fn run_combo(app: &mut App, combo: &str) -> bool {
     }
 }
 
+/// Id of [`Cmd::TrayClose`], far above the list's.
+const TRAY_ESC: u32 = 1 << 20;
+
 /// Registers luneo's binds that run a luneo command or a program.
 pub(super) fn sync_binds(app: &mut App) {
     let Some(wm) = app.core.wm.wm.clone() else { return };
@@ -293,6 +298,12 @@ pub(super) fn sync_binds(app: &mut App) {
                 }
             }
         }
+    }
+    if app.ui.tray.has_menu()
+        && let Some((mods, sym, code)) = parse_keys("Escape")
+    {
+        wm.bind(TRAY_ESC, mods, sym, code);
+        next.insert(TRAY_ESC, Cmd::TrayClose);
     }
     for id in app.core.wm.binds.keys() {
         if !next.contains_key(id) {
@@ -363,7 +374,7 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
             }
         }
         Cmd::Exec(line) => {
-            if let Err(e) = crate::spawn::spawn_launch(app, &["sh".into(), "-c".into(), line.clone()], None) {
+            if let Err(e) = crate::spawn::spawn_launch(app, &crate::spawn::own_scope(&line), None) {
                 eprintln!("luneod: bind {line:?}: {e}");
             }
         }
@@ -375,6 +386,7 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
             }
         }
         Cmd::Mouse => {}
+        Cmd::TrayClose => crate::tray::close_menu(app),
         Cmd::Go(t) => wm.go(t),
         Cmd::Float(state) if wm.version() >= 2 => wm.set_floating(0, state),
         Cmd::Fullscreen(state) if wm.version() >= 2 => wm.set_fullscreen(0, state),

@@ -12,7 +12,7 @@
 - **Dialog**: `luneo-lock --polkit` (same binary as the lock, own short-lived process: the
   password never enters luneod). Request as one JSON line on stdin (cookie, user names, message,
   action id, program, output). It connects to `/run/polkit/agent-helper.socket` (polkit ≥ 126,
-  socket-activated root helper; setuid exec only as a fallback, not available on KC's machine),
+  socket-activated root helper; setuid exec only as a fallback, not available on the author's machine),
   writes user name and cookie, then relays PAM: `PAM_TEXT_INFO` / `PAM_ERROR_MSG` lines show in
   the status area, `PAM_PROMPT_ECHO_OFF` enables the field. polkitd learns the result from the
   helper; luneod answers polkitd's call when the dialog exits (`ok` → return, else `Cancelled`).
@@ -47,7 +47,7 @@ and `/usr/share/omarchy/bin` comes first in the PATH of the shell and its script
 (`contrib/omarchy/luneo.lock`, installed to `~/.local/share/luneo/omarchy/`) serves the shell IPC
 target `lock` with `luneo lock`, like `kc.osd` serves `osd`; `omarchy.lock` gets disabled.
 
-## Switch (after KC's acceptance; manual, backup first)
+## Switch (after the author's acceptance; manual, backup first)
 
 ```sh
 ts=$(date +%Y%m%d-%H%M%S)
@@ -65,7 +65,7 @@ luneo --json introspect | jq .polkit
 each step only if still needed, overview + confirmation, works from a TTY (`hyprctl --instance 0`).
 Edits `shell.json` and `autostart.lua` as text (the rest stays byte for byte, validated as JSON
 before writing, previous file saved as `*.luneo-restore-<time>`); idle timers come from the oldest
-`shell.json.luneo-bak-*`. Dry run on KC's machine (2026-12-02): luneod off; plugins
+`shell.json.luneo-bak-*`. Dry run on the author's machine (2026-12-02): luneod off; plugins
 omarchy.notifications on; idle.lock 1200 s, screensaver 900 s; hypridle back in autostart.lua;
 omarchy-sleep-lock on; start hypridle; reload Hyprland + restart the shell.
 

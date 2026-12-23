@@ -12,7 +12,7 @@ On every monitor add/remove/reload (`desktop::layout_changed`, before `wsmap::re
   (lock).
 - No monitor is on at all and an internal panel is disabled (e.g. by a rule) → enabled at runtime.
 
-Unit-tested decision (`recover`); the real unplug needs KC.
+Unit-tested decision (`recover`); the real unplug needs the author.
 
 ## B-052 – power profile (`power.rs`, `[power]`)
 
@@ -42,7 +42,7 @@ the panel search) unmounts and powers off. Internal disks (HintSystem) are never
 
 Tests: `cargo test -p luneod drives -- --ignored` reads the real bus (root filesystem found with
 its mount point, filtered out of the normal list). A loop device can't be set up from Claude's
-shell (polkit asks for authentication): the plug test needs KC with a USB stick or SD card.
+shell (polkit asks for authentication): the plug test needs the author with a USB stick or SD card.
 
 ## B-083 – nightlight without hyprsunset (`ctm.rs`)
 
@@ -53,11 +53,11 @@ output, again for outputs that appear later. Off = destroy the manager, which re
 to identity (also when luneod dies). If another client holds the CTM (`blocked`), luneo falls back
 to a hyprsunset child as before. `luneo --json introspect | jq .display` (backend ctm/hyprsunset).
 Tested: on/off via `display.nightlight`, no protocol error; `grim` doesn't show the matrix, so the
-colour itself needs KC's eyes.
+colour itself needs the author's eyes.
 
 ## Wired network health and adapter reset (`wired.rs`, 2026-12-05)
 
-Background: unplugging KC's USB-C dock and plugging it back left its RTL8153 Ethernet with
+Background: unplugging the author's USB-C dock and plugging it back left its RTL8153 Ethernet with
 carrier but receiving nothing (rx_packets stuck at 18): DHCP never answered, NetworkManager
 retried every 45 s. A USB de-/re-authorize fixed it at once.
 

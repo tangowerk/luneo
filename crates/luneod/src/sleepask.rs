@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn decided_keeps_todays_behaviour() {
-        // Explicit config (KC's or an answer) or a delay in sleep.conf: use the value.
+        // Explicit config (the author's or an answer) or a delay in sleep.conf: use the value.
         assert_eq!(plan(7200, true, None, true, yes), Plan::Use(7200));
         assert_eq!(plan(7200, false, Some(7200), true, yes), Plan::Use(7200));
         assert_eq!(plan(7200, false, Some(3600), false, || None), Plan::Use(7200));

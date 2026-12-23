@@ -3,7 +3,7 @@
 //! frame's app list into the app area: the half it would take shows as a drop zone, letting go
 //! puts it there (beside the shown app, or in place of the half under the pointer). A shown half
 //! dragged back onto the list leaves the other alone; a double click on an app in the list shows
-//! it alone (KC 2026-12-19: ending the dual view with the mouse; the divider's × is luneo-wm's).
+//! it alone (2026-12-19: ending the dual view with the mouse; the divider's × is luneo-wm's).
 //! A website app dropped on another in the list joins it as tabs; a tab row dragged out of the
 //! frame (crate::tabdrag) lands here as an app of its own (B-217 step 2).
 

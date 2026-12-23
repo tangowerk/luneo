@@ -1,7 +1,7 @@
 //! luneo.toml `[look]` (W8): gaps between tiles (wspaces.rs), rounded window corners, a window
 //! darkened behind its modal dialog, windows fading in and out; `[focus]` (B-152): windows without
 //! the focus grey and/or darker (fullscreen ones keep their colours), the window that gets the
-//! focus lights up for `flash_ms`. The change is instant (KC 2026-12-16).
+//! focus lights up for `flash_ms`. The change is instant (2026-12-16).
 //!
 //! Corners, dimming, grey and the flash are one texture shader over a window's surfaces (`Clip`):
 //! it cuts the surfaces to the window geometry with rounded corners and recolours them. A window

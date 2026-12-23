@@ -36,7 +36,7 @@ follows in M5b.
 - **Keyboard input** now carries the xkb text and modifiers (`KeyIn`).
 
 ## Measurements
-`WHAT=palette scripts/measure-panel.sh <pid>`, 81 apps indexed, KC's desktop.
+`WHAT=palette scripts/measure-panel.sh <pid>`, 81 apps indexed, the author's desktop.
 
 | | PSS | wakeups/s | CPU |
 |---|---|---|---|

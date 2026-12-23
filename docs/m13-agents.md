@@ -1,6 +1,6 @@
 # M13 – agents and MCP
 
-Built 2026-12-05 in one autonomous session (KC away). Decisions in SPEC (2026-12-05, M13).
+Built 2026-12-05 in one autonomous session (the author away). Decisions in SPEC (2026-12-05, M13).
 
 ## M13a – tool surface
 
@@ -31,7 +31,7 @@ each takes `op` plus that op's parameters (`crates/luneod/src/ai/surface.rs`):
 | `test_monitor` | (one tool) |
 
 `group:op` names one op in descriptions and replies (`screen:capture`, `ui:tree`). The old names
-are gone (hard rename, KC). Internally each op still is the old per-action tool: `surface::resolve`
+are gone (hard rename, the author). Internally each op still is the old per-action tool: `surface::resolve`
 maps a grouped call back to it before anything else in `mcp::call`, so grants, undo groups,
 confirmations and the pill work as before.
 
@@ -60,7 +60,7 @@ everything else changing needs the grant.
 ### Lean outputs
 `desktop_state` lists audio as lines (devices with node name, description, percent, default `*`;
 streams) instead of JSON, and settings only where they differ from luneo's defaults
-(`settings: true` for all). 4.3 KB → 2.4 KB on KC's desktop.
+(`settings: true` for all). 4.3 KB → 2.4 KB on the author's desktop.
 
 ### Numbers
 | | before | after |
@@ -76,7 +76,7 @@ and installed image editors) used the grouped tools without trouble.
 ## M13b – panel AI speed
 
 ### Warm Claude Code process
-KC: permanently warm (SPEC 2026-12-05). luneod keeps one `claude -p` (stream-json in and out)
+The author: permanently warm (SPEC 2026-12-05). luneod keeps one `claude -p` (stream-json in and out)
 started and idle while the provider is claude-code (`ai::claude::Spare`, started at luneod start,
 after every finished turn if missing, replaced when provider/model/effort/command change). It
 reserves the session id of the next conversation (its `LUNEO_SESSION`), so a new conversation
@@ -105,7 +105,7 @@ shows them after the provider ("claude · opus · first 1.0 s · 2.8 s"); `ai.do
 The dry-run prompt asked to "answer as if the actions were done": the AI view then said "Ich habe
 … gesetzt" although nothing changed. Now it asks for the conditional ("Würde …").
 
-### Numbers (KC's desktop, Opus, `luneo ask`)
+### Numbers (the author's desktop, Opus, `luneo ask`)
 | | before (M5c design) | after |
 |---|---|---|
 | context per request | ~66k tokens | ~17k tokens |
@@ -118,7 +118,7 @@ child ~140 MB PSS.
 
 ## M13c – diagnosis tools for coding agents
 
-New MCP group `debug` (`crates/luneod/src/diag.rs`), free without the grant (KC: they only read):
+New MCP group `debug` (`crates/luneod/src/diag.rs`), free without the grant (the author: they only read):
 - `process`: by `pid` or `name` (comm or exe basename, ≤ 20): PSS / Pss_Anon / Pss_File / RSS /
   swap from smaps_rollup, threads, fds, CPU time, state, age, command line; `sample` (≤ 30 s)
   adds CPU % and wakeups/s (context switches of all threads, like scripts/measure-*.sh);
@@ -159,7 +159,7 @@ or explain in that language what the picture shows. Also in the panel search ("E
 region", "Translate screen region") and `luneo capture explain|translate [select|monitor|window]`.
 
 The language: `[ai] language` ("German", "de" …), default `auto` = the keyboard layout's language
-unless it is English, else the locale. First built from the locale only: KC's system locale is
+unless it is English, else the locale. First built from the locale only: The author's system locale is
 en_US with a German keyboard, so translate answered "already English" (fixed 2026-12-06).
 
 ### AI view: picking lines, folded tool output (B-035)

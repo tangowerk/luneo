@@ -1,4 +1,4 @@
-//! Links through luneo (Setup → Default apps, `desktop.fast_links`, default on; KC 2026-12-21):
+//! Links through luneo (Setup → Default apps, `desktop.fast_links`, default on; 2026-12-21):
 //! with Chrome as the web browser, http and https links from other apps go to `luneo url`, which
 //! hands them to luneo's extension (page on screen ~65 ms after the click instead of ~145 ms for
 //! a new `google-chrome-stable` process); without luneod or the extension it starts Chrome itself.

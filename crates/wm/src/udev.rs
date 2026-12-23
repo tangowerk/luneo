@@ -1236,8 +1236,14 @@ fn resume_s<S: Stack>(wm: &mut Wm) {
 fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
     let active_output = wm.output.clone();
     let flying = wm.camera.flying();
-    crate::look::tick(wm);
+    // Asked before the tick: a fade that ends here needs one more frame, without it (else its last faint
+    // step stayed on screen until something else drew, os-tester 0.8.0 G1).
     let fading = crate::look::animating(wm);
+    crate::look::tick(wm);
+    if fading && !crate::look::animating(wm) {
+        // The other outputs may show it too.
+        wm.schedule_redraw();
+    }
     let Some(gpu) = wm.udev.as_mut().and_then(|u| S::gpu(u)) else { return };
     let Some(h) = gpu.heads.iter_mut().find(|h| h.crtc == crtc) else { return };
     // The frame is on screen: its surfaces hear when (the vblank's time and sequence).

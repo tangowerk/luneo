@@ -130,7 +130,7 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
             if mine(a) {
                 return None;
             }
-            // The entry's edges place the tab as an app of its own before or after it (KC
+            // The entry's edges place the tab as an app of its own before or after it (the author
             // 2026-12-21: drop it anywhere); its middle joins a website app.
             let apps = entries(hits);
             let r = apps.iter().find(|(w, _)| *w == a).map(|(_, r)| *r)?;

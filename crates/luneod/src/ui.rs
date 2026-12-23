@@ -814,7 +814,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
     }
     match k.sym {
         Keysym::Escape => app.ui.reply = None,
-        // Shift+Enter is a new line everywhere in luneo (KC 2026-12-11).
+        // Shift+Enter is a new line everywhere in luneo (2026-12-11).
         Keysym::Return | Keysym::KP_Enter if k.shift => app.ui.reply = Some((id, text + "\n")),
         Keysym::Return | Keysym::KP_Enter if !text.trim().is_empty() => {
             app.ui.reply = None;

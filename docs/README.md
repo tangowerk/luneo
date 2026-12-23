@@ -50,7 +50,7 @@ item (`b*`). Older notes describe the state of their day; the guide describes to
 - [M12c – Monitors in setup](m12c-monitors.md)
 - [M12d – Key binds in setup](m12d-keys.md)
 - [M12e – Rules, workspaces, animations, autostart, env in setup](m12e-lists-animations.md)
-- [M12f – Desktop behaviour (from KC's old Hyprland Lua)](m12f-desktop.md)
+- [M12f – Desktop behaviour (from the author's old Hyprland Lua)](m12f-desktop.md)
 - [M7a: lock screen and idle chain](m7a-lock.md)
 - [M7b: polkit agent and the way back to Omarchy](m7b-polkit.md)
 - [M8a – background, theme model, pickers](m8a-background.md)

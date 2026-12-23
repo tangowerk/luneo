@@ -120,7 +120,7 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
                     v.head = "Image".into();
                     let fmt = if e.mime == "image/jpeg" { "JPEG" } else { "PNG" };
                     let key = app.images.file_fit(&app.clip.path(&e), crate::images::Fit::Cover);
-                    v.image = Some((key, format!("{w} × {h}"), format!("{fmt} · {}", crate::capture::convert::size_text(e.bytes))));
+                    v.image = Some((key, format!("{w}×{h}"), format!("{fmt} · {}", crate::capture::convert::size_text(e.bytes))));
                     v.button = Some(Btn::Ocr);
                 }
                 EKind::Text => {
@@ -204,6 +204,10 @@ fn looks_like_code(s: &str) -> bool {
     let n = s.chars().count().max(1) as f32;
     let sym = s.chars().filter(|c| "{}[]();=<>$|&\\_/:-".contains(*c)).count() as f32;
     let words = s.split_whitespace().count() as f32;
+    // A sentence, whatever it quotes.
+    if !s.contains('\n') && words >= 4.0 && s.ends_with(['.', '!', '?']) && !s.contains(['{', ';']) {
+        return false;
+    }
     indented || sym / n > 0.12 || (s.lines().count() == 1 && words <= 12.0 && sym / n > 0.06)
 }
 
@@ -307,7 +311,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
         return;
     }
     if let Some((key, size, meta)) = &v.image {
-        let tw = 74.0;
+        // A narrow frame: the picture gives way to its size, and the format is left out.
+        let need = c.measure(size, panel::ui(t, 12.0, false));
+        let tw = (w - 27.0 - need).clamp(44.0, 74.0);
         if !c.image(x + 9.0, by, tw, THUMB_H, 5.0, *key) {
             c.rrect(x + 9.0, by, tw, THUMB_H, 5.0, t.surface_hi);
         }
@@ -316,7 +322,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: f32, hits: 
         let mw = x + w - 9.0 - mx;
         let s = panel::fit(c, size, panel::ui(t, 12.0, false), mw);
         c.text(mx, cy - 8.0, &s, panel::ui(t, 12.0, false), t.text);
-        let s = panel::fit(c, meta, panel::ui(t, t.fs_label, false), mw);
+        let lf = panel::ui(t, t.fs_label, false);
+        let meta = if c.measure(meta, lf) > mw { meta.rsplit(" · ").next().unwrap_or(meta) } else { meta };
+        let s = panel::fit(c, meta, lf, mw);
         c.text(mx, cy + 8.0, &s, panel::ui(t, t.fs_label, false), t.muted);
         return;
     }
@@ -486,6 +494,7 @@ mod tests {
         assert_eq!(colour("#fff"), Some((255, 255, 255)));
         assert_eq!(classify("cargo test --release -p luneod tabdrag", 1).0, Kind::Code);
         assert_eq!(classify("fn main() {\n    println!(\"hi\");\n}", 3).0, Kind::Code);
+        assert_eq!(classify("The gap between windows is 12 px now (it was 8).", 1).1, "Text · 1 line");
         assert_eq!(classify("Hi Sam, thanks for the notes from Tuesday.", 1).0, Kind::Text);
         assert_eq!(classify("Hi Sam, thanks for the notes from Tuesday.", 1).1, "Text · 1 line");
         assert_eq!(classify("/", 1).0, Kind::Path);

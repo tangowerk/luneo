@@ -8,7 +8,7 @@ One surface replaces the palette, the info panel (strip + column), the side colu
 corners: the panel on Super+Space (`luneo panel`). Hidden, luneo shows nothing but OSD, toasts and pills.
 
 - `card.rs`: card state, geometry, open/close fade (alpha + offset), the dim catcher, the dashboard paint, areas
-  and keys, snapshots. Size: fixed 1216×736 logical px on every output (eDP-1 as reference, KC 2026-12-04;
+  and keys, snapshots. Size: fixed 1216×736 logical px on every output (eDP-1 as reference, 2026-12-04;
   clipped to W−64 × H−64 on smaller outputs): search, status line under it, main area + side column 400
   (feed, quick settings at the bottom). The three-column wide layout of M11a is gone.
 - `palette.rs` is now the search and the modes of the panel: all, themes, backgrounds, clipboard, emoji, menu and
@@ -30,7 +30,7 @@ corners: the panel on Super+Space (`luneo panel`). Hidden, luneo shows nothing b
 ## Rename (hard, no aliases)
 CLI `luneo palette …` → `luneo panel [toggle|show|hide] [MODE] [QUERY…]`; actions `palette.*` → `panel.show`,
 `panel.toggle`, `panel.hide`, `panel.type`, `panel.snapshot`; MCP `palette_show` → `panel_show`.
-`desktop_state` reports `ui.panel` and `ui.search` (mode, query, cursor, area, results). KC's
+`desktop_state` reports `ui.panel` and `ui.search` (mode, query, cursor, area, results). The author's
 `~/.config/hypr/luneo/bindings/utilities.lua` (backup `*.luneo-bak-20261204-174149`) and `scripts/dev-binds.sh`
 switched.
 

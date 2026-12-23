@@ -98,7 +98,7 @@ workers were building) updated the card; the repeat and every window after the p
 ² The guest luneod's own wakeups come from the nested session and other sources and vary between
 runs of the same mode; commits stay 0, i.e. nothing is drawn while idle on any path.
 ³ dmabuf in the nested Hyprland waits for wl_buffer.release under implicit sync (the known
-`ImagePool` 100 ms pitfall at bursts); on KC's Hyprland with explicit sync that wait doesn't occur.
+`ImagePool` 100 ms pitfall at bursts); on the author's Hyprland with explicit sync that wait doesn't occur.
 The shm path never waits for a release (it grows the pool instead), so typing looks faster here.
 
 - shm on the GPU costs ~3 MB more PSS (readback buffers and shared files per image, ~5.8 MB per
@@ -122,8 +122,8 @@ os-tester VM `cachyos-plasma` (CachyOS, KDE Plasma Wayland, mesa 26.3.2, `Virtio
   Venus answers "not exportable":
   `luneod: render path: shm on Virtio-GPU Venus (AMD Radeon 860M Graphics (RADV KRACKAN1)); no dmabuf: Virtio-GPU Venus (…) lacks exportable timeline semaphores (opaque fd), copy per frame`.
   The OSD and the lock screen render (paint avg 2.4 ms for the OSD); no crash.
-- radv on KC's machine passes the check: dmabuf + explicit sync as before (`luneo-lock --snapshot`
-  on KC's display, no surface: `render path: dmabuf on AMD Radeon 860M Graphics (RADV KRACKAN1), explicit sync`).
+- radv on the author's machine passes the check: dmabuf + explicit sync as before (`luneo-lock --snapshot`
+  on the author's display, no surface: `render path: dmabuf on AMD Radeon 860M Graphics (RADV KRACKAN1), explicit sync`).
 
 ## Open
 

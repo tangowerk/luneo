@@ -38,9 +38,9 @@ Closes the binds and features lost with the switch from Omarchy (SPEC 2026-12-04
   terminal itself in `/`, its shell keeps DIR.
 - Keyboard backlight: first `/sys/class/leds/*kbd_backlight*`, levels of the device, set via
   logind `SetBrightness("leds", …)`. `LUNEO_LEDS_DIR` (test) writes the file directly.
-  KC's X13 has none; tested against a fake directory.
+  the author's X13 has none; tested against a fake directory.
 
-## KC's config (backups `*.luneo-bak-20261204-150416`)
+## The author's config (backups `*.luneo-bak-20261204-150416`)
 - `helpers.lua`: terminal and "File manager (cwd)" through `luneo launch --here`; binds with
   `focus` (Obsidian, Music TUI, WhatsApp, Google Messages/Photos/Maps) through
   `luneo launch --focus` (Chrome app windows match `^chrome-<host>__`, TUIs `^TUI\.<name>$`).

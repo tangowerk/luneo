@@ -1,4 +1,4 @@
-//! The folder each window works in (R3, KC 2026-12-16), only for its header: luneo places no
+//! The folder each window works in (R3, 2026-12-16), only for its header: luneo places no
 //! window by it. Picked by hand (Folder ›, `window.folder`) first, else found: the Claude Code
 //! session in the window, the working directory of a terminal's newest process, a path in the
 //! title, the folder most of its open files lie in. A folder is shown as its root (crate::wsdir::

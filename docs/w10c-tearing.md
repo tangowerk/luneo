@@ -40,8 +40,8 @@ Presentation feedback of async frames: `HwClock | HwCompletion | ZeroCopy`, no `
   wmconf `[games]` with luneod's keys and the rule key.
 - Guest (winit, no DRM): Setup row on/off/default writes `[games] tearing`, luneo-wm reloads it; rule
   form Tearing row saves `tearing = false`, luneo-wm reloads it.
-- KC's laptop (Radeon 860M, Linux 7.3): `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` = 1.
-- Not yet: the async path on real hardware (needs KC's `luneo restart-wm`). Check with
+- The author's laptop (Radeon 860M, Linux 7.3): `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` = 1.
+- Not yet: the async path on real hardware (needs the author's `luneo restart-wm`). Check with
   `scripts/install-user.sh --wm-stats`: the `stats` line counts `tear=` per 10 s; the log says
   `async page flips (tearing) supported` at start and `tearing DP-2: …` on a refused commit.
   Test game: `vkcube --present_mode 0` fullscreen (IMMEDIATE), or a Proton game with vsync off.

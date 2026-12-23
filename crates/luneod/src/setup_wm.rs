@@ -60,7 +60,7 @@ const LABELS: [&str; ROWS] = [
 
 fn what_of(row: usize) -> &'static str {
     match row {
-        R_SINGLE => "a window alone on its workspace stays centred in this shape instead of filling an ultrawide",
+        R_SINGLE => "an app shown alone stays centred in this shape instead of filling an ultrawide",
         R_SINGLE_ASPECT => "screens at least this much wider than high count as wide (21:9 = 2.39, 16:9 = 1.78)",
         R_SINGLE_MARGIN => "space above and below that window",
         R_GAP => "space between two tiles",

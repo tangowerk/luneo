@@ -146,7 +146,7 @@ fn flush(app: &mut App) {
         st.last.insert(c.clone(), now);
     }
     st.shown += 1;
-    // Plain words first (KC 2026-12-11); the technical part folds out with "Details".
+    // Plain words first (2026-12-11); the technical part folds out with "Details".
     let name = |c: &str| app.ui.pal.apps.for_class(c).map(|a| a.name.clone()).unwrap_or_else(|| c.to_string());
     let (title, body, details, then) = match progs.as_slice() {
         [(c, pid)] => (

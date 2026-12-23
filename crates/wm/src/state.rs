@@ -606,6 +606,11 @@ impl Wm {
         self.place_new(id);
         self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
         let Some(toplevel) = window.toplevel().cloned() else { return };
+        // A floating window picks its size itself: at most what there is (os-tester 0.8.0 E1).
+        if self.win(id).is_some_and(|w| w.floating) {
+            let room = crate::screens::room(self);
+            toplevel.with_pending_state(|s| s.bounds = room);
+        }
         let initial_sent = with_states(toplevel.wl_surface(), |states| {
             states.data_map.get::<XdgToplevelSurfaceData>().map(|d| d.lock().unwrap().initial_configure_sent)
         });

@@ -772,8 +772,8 @@ fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, act
 fn toast_done(app: &mut App, path: &Path, info: &Json, preview: Option<Shot>) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let secs = info["duration"].as_f64().unwrap_or(0.0);
-    let mb = info["bytes"].as_f64().unwrap_or(0.0) / 1e6;
-    let mut body = format!("{name}\n{} · {mb:.1} MB", clock(Duration::from_secs_f64(secs)));
+    let size = super::convert::size_text(info["bytes"].as_u64().unwrap_or(0));
+    let mut body = format!("{name}\n{} · {size}", clock(Duration::from_secs_f64(secs)));
     if let Some(c) = info["crashed"].as_str() {
         body = format!("{name}\nended early: {c}");
     }

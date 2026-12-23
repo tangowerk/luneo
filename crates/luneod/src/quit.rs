@@ -42,7 +42,12 @@ fn name(w: &Window) -> String {
 pub fn asked(app: &mut App, id: u32) {
     let windows = &app.core.wm.windows;
     let Some(w) = windows.iter().find(|w| w.id == id && w.pid > 1) else { return };
-    if app.core.quit.0.iter().any(|a| a.window == id) {
+    if let Some(a) = app.core.quit.0.iter_mut().find(|a| a.window == id) {
+        // Asked again, the toast is long gone from the screen: [`check`] shows a new one within a second.
+        let old = std::mem::take(&mut a.nid);
+        if old != 0 {
+            crate::notify::close(app, old, crate::notify::DISMISSED);
+        }
         return;
     }
     let before = windows.iter().filter(|x| x.pid == w.pid).map(|x| x.id).collect();

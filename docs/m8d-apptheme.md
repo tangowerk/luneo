@@ -10,7 +10,7 @@ luneo switches app colours itself (no `omarchy-theme-set`). Decisions: SPEC 2026
   colours `color0`…`color15` (also by name: `red`, `bright_red`, `purple` …). Optional `browser`.
 - Built-in palettes: Ember = Omarchy's matte-black colours.toml exactly (rendered foot.ini and
   btop.theme are byte-identical to Omarchy's apart from comments); Lunar = "cool, stronger"
-  (mockups/m8d, variant C); Glass = "neon" (variant B). KC picked both.
+  (mockups/m8d, variant C); Glass = "neon" (variant B). The author picked both.
 - A palette is: base theme's built-in palette → UI accent (so an accent override follows into
   the apps) → `[palette]` from a user theme.toml.
 
@@ -39,7 +39,7 @@ luneo switches app colours itself (no `omarchy-theme-set`). Decisions: SPEC 2026
   `config.set`/`config.unset` refuse `template*` (AI/MCP could otherwise add commands).
 - `luneo --json introspect | jq .apptheme`: templates, written files, hooks, errors, time.
 
-## Switch on KC's machine (2026-12-03)
+## Switch on the author's machine (2026-12-03)
 
 `scripts/switch-apptheme.sh` (backups `*.luneo-bak-20261203-200…`):
 `~/.config/hypr/luneo/theme.lua`, `~/.config/btop/themes/current.theme` and
@@ -48,7 +48,7 @@ foot.ini, alacritty.toml, kitty.conf and ghostty/config points there. `luneo uni
 links/imports them back to Omarchy's files (GTK settings stay as they are). GTK accent was
 `blue` before; Ember sets `orange`.
 
-## Results (Claude tested, KC away)
+## Results (Claude tested, the author away)
 
 - Ember → Lunar → Glass → Ember via `luneo theme`: Hyprland active/inactive border (getoption),
   running nvim (`--remote-expr`, Normal fg/bg), btop and running foot windows recoloured
@@ -58,8 +58,8 @@ links/imports them back to Omarchy's files (GTK settings stay as they are). GTK 
   written when unchanged.
 - Own `[[template]]`: rendered and reload command ran on each change; `luneo set template.…`
   refused.
-- Neovim with KC's LazyVim config loads `luneo` (headless check).
-- Not tested: browser colour (helper needs sudo, KC installs it), light mode (no light theme).
+- Neovim with the author's LazyVim config loads `luneo` (headless check).
+- Not tested: browser colour (helper needs sudo, the author installs it), light mode (no light theme).
 - luneod after install: 21.4 MB PSS, 0.07 idle wakeups/s, 5 threads (scripts/measure-luneod.sh), unchanged by M8d.
 
 ## Known limits

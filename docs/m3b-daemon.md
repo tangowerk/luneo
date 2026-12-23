@@ -54,5 +54,5 @@ Hyprland event socket, the PipeWire loop fd, a udev monitor, the config inotify 
   type to every listener, so unused events (`activelayout`, `screencast` …) still wake the loop.
 - Key-repeat test (12 steps up and down, 30 ms apart): OSD values strictly monotonic after the
   pending fix.
-- KC checked the media keys (temporary binds via `scripts/dev-binds.sh`): accepted after the
+- The author checked the media keys (temporary binds via `scripts/dev-binds.sh`): accepted after the
   pending fix.

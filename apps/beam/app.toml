@@ -7,3 +7,6 @@ about = "A TV set as a screen, over the network (a Raspberry Pi with luneo-beam)
 words = "tv fernseher crt scart raspberry receiver röhre"
 glyph = "\U000F0502"
 used_by = "beam"
+
+[inside]
+actions = ["wm.beam"]

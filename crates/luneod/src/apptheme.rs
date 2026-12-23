@@ -29,7 +29,7 @@ use crate::theme::{Theme, ThemeName};
 
 /// Largest template read.
 const MAX_TEMPLATE: u64 = 256 * 1024;
-/// Root helper that writes the Chrome theme colour policy (installed by KC with sudo).
+/// Root helper that writes the Chrome theme colour policy (installed by the author with sudo).
 /// Root helper for the browser colour (`luneo_proto::helper`).
 fn browser_helper() -> std::path::PathBuf {
     luneo_proto::helper("browser-color")

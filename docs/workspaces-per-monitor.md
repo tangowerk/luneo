@@ -3,10 +3,10 @@
 > History: this describes a Hyprland path that was removed in W9 (2026-12); luneo now runs on its
 > own compositor, luneo-wm.
 
-KC wanted Super+1, Super+2 … on every monitor instead of ten workspaces split across the
+The author wanted Super+1, Super+2 … on every monitor instead of ten workspaces split across the
 monitors (M12f). Both modes stay: `[desktop] workspace_mode = "monitor"` (default) or `"shared"`
 (the M12f split, `[[desktop.workspaces]]`), switchable in Setup → Desktop. Code: `wsmap.rs`,
-`assets/hypr/workspaces.lua`. Modelled on KC's old `monitor-workspaces.lua` (reinstall backup,
+`assets/hypr/workspaces.lua`. Modelled on the author's old `monitor-workspaces.lua` (reinstall backup,
 `.config/hypr/luneo/`), Niri-like.
 
 ## Numbers
@@ -17,7 +17,7 @@ monitors (M12f). Both modes stay: `[desktop] workspace_mode = "monitor"` (defaul
   ` #2` by connector order), kept in `$XDG_STATE_HOME/luneo/workspace-blocks.json`. The internal
   panel is sorted first, so a laptop keeps 1–10; a monitor seen for the first time takes the
   lowest free block.
-- `monitor_workspaces` (1–10, default 10; KC 5): how many keys a monitor calls its own. The keys
+- `monitor_workspaces` (1–10, default 10; the author 5): how many keys a monitor calls its own. The keys
   after them take an unplugged monitor's workspaces.
 
 ## Binds
@@ -56,4 +56,4 @@ monitors (M12f). Both modes stay: `[desktop] workspace_mode = "monitor"` (defaul
 - Workspace moved to the other monitor by hand: 2 → 13 (slot 2 taken there).
 - Mode switch both ways; runtime rules 1–10 / 11–20 resp. the shared split; overview keys.
 - Unit tests: blocks (internal first, twins, kept across plugs), append slots.
-- Open for KC: real dock unplug/replug, the keys by hand.
+- Open for the author: real dock unplug/replug, the keys by hand.

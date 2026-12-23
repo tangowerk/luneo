@@ -1,4 +1,4 @@
-//! Setup → Default apps (B-121, KC review 2026-12-11): which app opens web links, mail, folders,
+//! Setup → Default apps (B-121, the author review 2026-12-11): which app opens web links, mail, folders,
 //! text, images, video, music, PDFs and archives, and which terminal luneo starts.
 //!
 //! The file types go into `[Default Applications]` of `$XDG_CONFIG_HOME/mimeapps.list` (and of

@@ -82,6 +82,12 @@ pub struct Ui {
     all: bool,
 }
 
+impl Ui {
+    pub fn has_menu(&self) -> bool {
+        self.menu.is_some()
+    }
+}
+
 struct Menu {
     out: String,
     uid: u32,
@@ -288,6 +294,7 @@ fn gone(app: &mut App, keep: impl Fn(&Item) -> bool) {
         signal(app, "StatusNotifierItemUnregistered", Some(&format!("{}{}", i.service, i.path)));
         if app.ui.tray.menu.as_ref().is_some_and(|m| m.uid == i.uid) {
             app.ui.tray.menu = None;
+            crate::wmc::tray_menu(app);
         }
     }
     remember(app);
@@ -846,6 +853,7 @@ pub fn close_menu(app: &mut App) {
     if let Some(m) = app.ui.tray.menu.take() {
         event(app, m.uid, 0, "closed");
         crate::frame::touch(app);
+        crate::wmc::tray_menu(app);
     }
 }
 
@@ -878,6 +886,7 @@ pub fn open_menu(app: &mut App, out: &str, uid: u32) {
     app.ui.tray.menu = Some(Menu { out: out.to_string(), uid, path: Vec::new(), root, scroll: 0.0 });
     about_to_show(app, uid, 0);
     crate::frame::touch(app);
+    crate::wmc::tray_menu(app);
 }
 
 /// A click on something of ours.

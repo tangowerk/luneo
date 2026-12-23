@@ -7,7 +7,7 @@ Decisions: SPEC 2026-12-04 (setup in the panel, M12 grilling, M12 defaults, M12 
 
 luneo generates the whole Hyprland config. Sources, merged in this order:
 
-1. `assets/hypr/defaults.toml` (compiled into luneod): luneo's shipped defaults, made from KC's old frozen
+1. `assets/hypr/defaults.toml` (compiled into luneod): luneo's shipped defaults, made from the author's old frozen
    config (backup `.config__hypr`) without monitor rules and Omarchy leftovers.
 2. `[hypr]` in luneo.toml: only the user's deviations.
 
@@ -90,7 +90,7 @@ Reserved keys: `monitor`, `bind`, `window_rule`, `layer_rule`, `workspace_rule`,
   `[hypr]` changes; a rejected config keeps the previous one (`luneo --json introspect | jq .hyprconf`).
   `luneo run hypr.preview` prints the Lua that would be generated.
 - `assets/hypr/defaults.toml` (compiled in): 52 options, 112 binds, 52 window rules, 4 layer rules, 5 curves,
-  17 animations, 12 env, 1 exec; made from KC's old config (Claude's conversion; judgment calls: the three
+  17 animations, 12 env, 1 exec; made from the author's old config (Claude's conversion; judgment calls: the three
   floating-window rules merged, monitor-move binds use `workspace.move`/`window.move { monitor = "l" }`
   untested, captive-portal rules dropped with the Omarchy ones). The trailing `# M12f:` comment lists what
   waits for M12f (per-monitor workspaces, universal copy/paste, zoom, lid, quake sizing, pop).
@@ -102,7 +102,7 @@ Reserved keys: `monitor`, `bind`, `window_rule`, `layer_rule`, `workspace_rule`,
   its own paths; the installed one writes `~/.local/bin/luneo` back on its next start.
 - `scripts/dev-binds.sh` and the unit's ExecStartPost/ExecStopPost are gone.
 
-KC's machine (2026-12-05 00:17): migrated; `[hypr]` holds eDP-1 (scale 1.5, left) + iiyama (99.98 Hz,
+The author's machine (2026-12-05 00:17): migrated; `[hypr]` holds eDP-1 (scale 1.5, left) + iiyama (99.98 Hz,
 right), the WoW rule (monitor serial stays out of the repo) and the imported `kb_layout = "de"`.
 `hyprctl configerrors` empty, 112 binds. Live change and rejection tested (`misc:anr_missed_pings`).
 

@@ -40,5 +40,5 @@ agent can use.
 - Time to first output 1.0–1.7 s (`LUNEO_AI_DEBUG=1` logs it).
 - luneod after requests: 19.2 MB PSS, 4 threads, no children left, 0 context switches over
   15 s idle.
-- KC on screen: permission deny/allow, irreversible window close, undo, follow-up, Esc
+- The author on screen: permission deny/allow, irreversible window close, undo, follow-up, Esc
   cancel, external agent confirmation, scrolling and search all fine.

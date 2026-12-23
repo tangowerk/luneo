@@ -1,6 +1,6 @@
 # Notification triage and digest (B-060, 2026-12-08)
 
-Decision (mockup `mockups/notify-digest`, KC left the choice to Claude): B + C + A.
+Decision (mockup `mockups/notify-digest`, the author left the choice to Claude): B + C + A.
 
 - **B, always sorted by rules** (`notify/triage.rs`): every notification is *need* (people writing:
   `im.*`/`call.*` categories and messengers; failures in the summary: fail/error/crash/fehler …;

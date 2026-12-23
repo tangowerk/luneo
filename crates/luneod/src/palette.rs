@@ -336,6 +336,8 @@ enum Secret {
     Wifi(crate::network::Wifi),
     /// A model name typed by hand (Setup → AI, when the provider gives no list). Shown in clear.
     Model(String),
+    /// The address of an AI provider (Setup → AI). Shown in clear.
+    Address(String),
     /// A line an app's service asks for (its label), such as the PIN a pairing device shows. Shown in clear.
     Line(String),
 }
@@ -346,6 +348,7 @@ impl Secret {
             Secret::ApiKey(p) => format!("API key for {p}: "),
             Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
             Secret::Model(p) => format!("Model for {p}: "),
+            Secret::Address(p) => format!("Address of {p}: "),
             Secret::Line(l) => l.clone(),
         }
     }
@@ -1021,6 +1024,11 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             }
             // A capture from the panel must not show the panel: close it first.
             if matches!(c.name.as_str(), "capture.start" | "capture.edit") {
+                // What can't be done is said while the panel is there to say it.
+                if let Err(e) = actions::run(app, c.clone(), true, true, true) {
+                    set_note(app, e.message, true);
+                    return false;
+                }
                 close(app);
             }
             actions::run(app, c, false, true, true).map(|_| true).map_err(|e| e.message)
@@ -1225,7 +1233,7 @@ pub fn key(app: &mut App, k: KeyIn) {
             let live = p.mode.live();
             let mode_before = p.mode;
             // Ctrl+Enter: the entry's alternative (copy instead of paste, run in the background …);
-            // Shift+Enter means only "new line" in luneo (KC 2026-12-11).
+            // Shift+Enter means only "new line" in luneo (2026-12-11).
             if run(app, &e, k.ctrl) {
                 // The entry switched the mode (Music, Setup …): stay in it.
                 if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != mode_before) {
@@ -1414,6 +1422,7 @@ pub fn state(app: &App) -> Json {
                 Secret::ApiKey(p) => format!("api key {p}"),
                 Secret::Wifi(w) => format!("wifi password {}", w.ssid),
                 Secret::Model(p) => format!("model {p}"),
+                Secret::Address(p) => format!("address {p}"),
                 Secret::Line(l) => format!("line {l}"),
             }),
         }),

@@ -322,7 +322,7 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
         "closed" => {
             if let Some(id) = msg["tab"].as_i64() {
                 let gone = st.tabs.remove(&id);
-                // Its popups close with it (KC, step 4 grill); its tabs stay (B-217).
+                // Its popups close with it (the author, step 4 grill); its tabs stay (B-217).
                 let kids: Vec<i64> = st.tabs.iter().filter(|(_, t)| t.opener == Some(id) && !t.tabbed).map(|(k, _)| *k).collect();
                 for k in kids {
                     crate::ipc::broadcast(app, "browser.cmd", json!({ "cmd": "close", "tab": k }));

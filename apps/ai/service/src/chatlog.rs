@@ -32,6 +32,9 @@ pub struct StoredTurn {
     /// Unix seconds.
     #[serde(default)]
     pub at: u64,
+    /// Written while the answer was still coming.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
     /// Who answered ("provider · model"; empty in chats from before 2026-12-21).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
@@ -179,6 +182,7 @@ pub fn turns_of(s: &Session, old: &[StoredTurn]) -> Vec<StoredTurn> {
             answer: t.answer.clone(),
             steps: t.steps.iter().map(|x| StoredStep { effect: x.effect.clone(), ok: x.ok, irreversible: x.irreversible }).collect(),
             error: t.error.clone(),
+            open: !t.done,
             at: old.get(i).map_or_else(unix_now, |o| o.at),
             by: t.by.clone(),
         })
@@ -193,7 +197,7 @@ pub fn display_turns(chat: &Chat) -> Vec<Turn> {
             ask: t.ask.clone(),
             answer: t.answer.clone(),
             steps: t.steps.iter().map(|x| Step { effect: x.effect.clone(), ok: x.ok, irreversible: x.irreversible, output: None }).collect(),
-            error: t.error.clone(),
+            error: t.error.clone().or_else(|| t.open.then(|| "the AI service ended before the answer was complete".to_string())),
             done: true,
             by: t.by.clone(),
             ..Turn::default()

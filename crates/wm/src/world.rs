@@ -71,7 +71,7 @@ pub struct Win {
 /// A window whose place changes keeps its old picture (place, frame) until every client that got
 /// a new size in the same change has committed it: the old buffer at the new place, with a frame
 /// of its old size, showed for a frame or two (Super+F, then every tiling change: frame audit
-/// B-195, KC 2026-12-19). All of them change in one frame instead, a new window appears in it;
+/// B-195, 2026-12-19). All of them change in one frame instead, a new window appears in it;
 /// clients that don't answer are let go after `hold_time`.
 #[derive(Clone, Copy, Debug)]
 pub struct Held {
@@ -87,7 +87,7 @@ pub struct Held {
 /// wl-copy and wl-paste: only luneod has data control (clipctl.rs), so they open an invisible 1x1 window
 /// and take the keyboard for a moment to reach the clipboard. As an app of its own that window
 /// took the focused half of a dual view and left the other half alone (Claude Code copies its
-/// selection with wl-copy; KC 2026-12-22): it counts as a dialog of the focused window instead.
+/// selection with wl-copy; 2026-12-22): it counts as a dialog of the focused window instead.
 fn clipboard_helper(app_id: &str) -> bool {
     matches!(app_id, "io.github.bugaevc.wl-clipboard" | "wl-clipboard")
 }
@@ -1316,7 +1316,7 @@ impl Wm {
     /// (luneod's start page takes it); off, they come back and the front one gets the keyboard.
     pub fn set_start(&mut self, output: Option<&str>, state: u32) {
         // A named monitor's own view: `active_ws` may still be the monitor active before (a start
-        // page left on there, KC 2026-12-19). Turning one off leaves the active monitor as it is.
+        // page left on there, 2026-12-19). Turning one off leaves the active monitor as it is.
         let named = match output.filter(|n| !n.is_empty()) {
             Some(name) => {
                 let Some(i) = self.screens.iter().position(|s| s.output.name() == name) else { return };

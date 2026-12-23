@@ -18,7 +18,7 @@ needs almost nothing new: it already spoke these protocols to Hyprland.
   then no X server runs (no memory, no wakeups for sessions without X apps). The satellite stays
   up after the last X client closes (it has no idle exit); if it exits, luneo-wm listens again,
   and after three exits within 10 s it gives X up for the session (logged).
-- Why not at session start: most of KC's apps are Wayland; an always-running Xwayland costs
+- Why not at session start: most of the author's apps are Wayland; an always-running Xwayland costs
   memory and a process for nothing. The first X window takes ~0.3 s longer to appear.
 - `LUNEO_WM_XWAYLAND=0`, or no `xwayland-satellite` in PATH: no X display, DISPLAY unset.
 - X windows are xdg toplevels of the satellite, so they follow the island rules like Wayland

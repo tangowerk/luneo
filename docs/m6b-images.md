@@ -20,7 +20,7 @@ App icons and notification images for the info panel, the toasts and the palette
 - **Icon theme**: freedesktop lookup over the theme chain (gsettings `icon-theme`, else GTK
   settings.ini, else hicolor; `theme.icon_theme` overrides), closest directory size with
   enlarging penalised, then `/usr/share/pixmaps`. Re-read when `~/.config/dconf/user` changed
-  (checked on palette open). KC's machine: Yaru-red → Yaru → hicolor.
+  (checked on palette open). The author's machine: Yaru-red → Yaru → hicolor.
 - **Notifications**: app icon from `app_icon` (name, path, file:// URI), else the
   `desktop-entry` hint's or the app name's desktop file `Icon=`, else a letter monogram.
   Content image from `image-data` / `image_data` / `image-path` / `image_path` / `icon_data`:
@@ -35,7 +35,7 @@ App icons and notification images for the info panel, the toasts and the palette
   `panel.snapshot query=…` also renders the palette list offscreen; 15 image cases in
   `scripts/notify-matrix.sh` (51/51).
 
-## Measurements (installed release build, KC's two monitors)
+## Measurements (installed release build, the author's two monitors)
 | | value |
 |---|---|
 | PSS, palette + panel open with images (Hyprland connected) | 22.7 MB |
