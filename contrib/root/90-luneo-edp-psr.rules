@@ -1,0 +1,2 @@
+# A monitor was plugged in or out: luneo-edp-psr.service looks again (only where it is enabled and running).
+ACTION=="change", SUBSYSTEM=="drm", ENV{HOTPLUG}=="1", RUN+="/usr/bin/systemctl --no-block try-reload-or-restart luneo-edp-psr.service"

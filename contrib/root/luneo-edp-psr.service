@@ -1,0 +1,17 @@
+[Unit]
+Description=Laptop panel's self refresh (PSR) off while another monitor is connected
+Documentation=https://github.com/tangowerk/luneo
+After=sys-kernel-debug.mount
+Wants=sys-kernel-debug.mount
+# Hotplug comes in bursts.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/luneo/edp-psr
+ExecReload=/usr/local/lib/luneo/edp-psr
+ExecStop=/usr/local/lib/luneo/edp-psr allow
+
+[Install]
+WantedBy=multi-user.target

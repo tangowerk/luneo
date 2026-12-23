@@ -1,0 +1,25 @@
+#!/bin/sh
+# Panel Self Refresh of an AMD laptop panel, off while another monitor is connected: waking the panel from it
+# holds back the frames of every monitor for 1-3 refreshes (docs/system-requirements.md). Run as root by
+# luneo-edp-psr.service at boot and on monitor hotplug.
+#   edp-psr         off with another monitor connected, else allowed
+#   edp-psr allow   allowed again (service stopped)
+set -eu
+drm=${LUNEO_TEST_DRM:-/sys/class/drm}
+dri=${LUNEO_TEST_DRI:-/sys/kernel/debug/dri}
+
+off=0
+if [ "${1:-}" != allow ]; then
+  for s in "$drm"/card*-*/status; do
+    case $s in */card*-eDP-*|*/card*-LVDS-*|*/card*-DSI-*|*/card*-Writeback-*) continue ;; esac
+    [ -r "$s" ] && [ "$(cat "$s")" = connected ] && off=1
+  done
+fi
+found=
+for f in "$dri"/*/eDP-*/disallow_edp_enter_psr; do
+  [ -e "$f" ] || continue
+  found=1
+  echo $off > "$f"
+done
+[ -n "$found" ] || { echo "no AMD laptop panel with a PSR switch in $dri: nothing to do"; exit 0; }
+[ $off = 1 ] && echo "PSR off (another monitor is connected)" || echo "PSR allowed"
