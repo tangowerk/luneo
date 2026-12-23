@@ -637,10 +637,10 @@ impl Audio {
         Ok(())
     }
 
-    /// Where the visualizer listens: the `object.serial` of a stream made by process `pid` (or a
+    /// Where what a player plays can be heard: the `object.serial` of a stream made by process `pid` (or a
     /// child of it: Chrome plays through its audio service); without a pid one of an app named
     /// like `name`; failing that the default sink's monitor. The bool says "capture a sink" (`stream.capture.sink`).
-    pub fn viz_target(&self, pid: Option<u32>, name: &str) -> Option<(String, bool)> {
+    pub fn stream_of(&self, pid: Option<u32>, name: &str) -> Option<(String, bool)> {
         let s = self.shared.borrow();
         let linked = |id: u32| s.links.values().any(|(o, _)| *o == id);
         let streams = || s.nodes.iter().filter(|(_, n)| n.class == Class::Stream && n.serial.is_some());
@@ -929,7 +929,6 @@ pub fn start(app: &mut App) {
             let Some(a) = &app.core.audio else { return Ok(PostAction::Remove) };
             a.iterate();
             poll(app);
-            crate::viz::after_audio(app);
             Ok(PostAction::Continue)
         })
         .ok();

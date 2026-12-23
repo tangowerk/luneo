@@ -1,4 +1,21 @@
-# B-100 – music player in the panel (2026-12-05)
+# B-100 – Music
+
+Since 2026-12-23 Music is an optional app with programs of its own (`apps/music`, `docs/apps.md`); luneod keeps only
+what concerns every player (MPRIS, the player in the frame, media keys).
+
+- `luneo-tunes` (`service`): search and streams with yt-dlp, the queue, one mpv per play, followed over its JSON
+  socket. Transient user unit; it ends 20 s after the last window when nothing plays, and lives through a restart of
+  luneod. `publish.json` says what plays (mpv's pid, title, artist, cover).
+- `luneo-music` (`window`): what plays (any player), the queue, the search, the visualizer. What plays comes from
+  luneod's `media` event (subscribe to `media`: at once, on every change and each second while something plays; not sent
+  to those who follow all events). Buttons, seeking and volume are `media.*` actions.
+- The visualizer captures in the window's process, and only while its frames are shown. `luneo_kit::App::over` draws it
+  over the kept window.
+- Tests: `LUNEO_MUSIC_AO=null` (never the real speakers), `LUNEO_MUSIC_YTDLP=PROGRAM` (a fake yt-dlp).
+
+The rest is the log of how it came about, when it was a page of the panel.
+
+## 2026-12-05: a player in the panel
 
 KC: a minimal music player right in the panel, a simple search field, music from YouTube.
 

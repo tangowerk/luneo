@@ -36,7 +36,7 @@ pub struct State {
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
-        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Themes | Mode::Keys | Mode::Agents
+        Mode::Setup | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Themes | Mode::Keys | Mode::Agents
     )
 }
 
@@ -46,7 +46,6 @@ pub fn name(mode: Mode) -> &'static str {
         Mode::Bluetooth => "bluetooth",
         Mode::Audio => "audio",
         Mode::Network => "network",
-        Mode::Music => "music",
         Mode::Themes => "themes",
         Mode::Keys => "keys",
         Mode::Agents => "agents",
@@ -64,7 +63,6 @@ pub fn title(mode: Mode) -> &'static str {
         Mode::Bluetooth => "Bluetooth",
         Mode::Audio => "Audio",
         Mode::Network => "Network",
-        Mode::Music => "Music",
         Mode::Themes => "Themes",
         Mode::Keys => "Keys",
         Mode::Agents => "Agents",
@@ -79,7 +77,6 @@ fn icon(mode: Mode) -> &'static str {
         Mode::Bluetooth => "bluetooth",
         Mode::Audio => "audio-volume-high",
         Mode::Network => "network-wireless",
-        Mode::Music => "multimedia-player",
         Mode::Themes => "preferences-desktop-theme",
         Mode::Agents => "utilities-terminal",
         _ => "preferences-desktop-keyboard-shortcuts",
@@ -201,7 +198,6 @@ fn app_id(mode: Mode) -> &'static str {
         Mode::Bluetooth => "luneo-page-bluetooth",
         Mode::Audio => "luneo-page-audio",
         Mode::Network => "luneo-page-network",
-        Mode::Music => "luneo-page-music",
         Mode::Themes => "luneo-page-themes",
         Mode::Agents => "luneo-page-agents",
         _ => "luneo-page-keys",
@@ -222,7 +218,6 @@ pub fn closed(app: &mut App, mode: Mode) {
     app.destroy(&role(mode));
     match mode {
         Mode::Agents => crate::agents::thumb::sync(app),
-        Mode::Music => crate::viz::sync(app),
         _ => {}
     }
     crate::ipc::broadcast(app, "page", serde_json::json!({ "closed": name(mode) }));
@@ -303,8 +298,6 @@ pub fn output(app: &App, mode: Mode) -> Option<String> {
 
 /// luneo-wm's views changed: pages that missed a repaint while hidden and show now paint.
 pub fn wm_changed(app: &mut App) {
-    // The visualizer runs only while the Music page shows.
-    crate::viz::sync(app);
     if app.ui.pages.stale.is_empty() {
         return;
     }

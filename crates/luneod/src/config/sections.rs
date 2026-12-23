@@ -631,9 +631,6 @@ pub struct PanelCfg {
     pub toast_ms: u32,
     /// Toasts shown at once.
     pub toast_max: u8,
-    /// A synthwave horizon in the Music app that moves with the music (only while the app shows and
-    /// music plays).
-    pub visualizer: bool,
     /// The panel shows the files used last before anything is typed (their names are visible to
     /// everybody who sees the screen, recordings included).
     pub recent_files: bool,
@@ -649,7 +646,6 @@ impl Default for PanelCfg {
             psi_cpu_pct: 80,
             psi_memory_pct: 10,
             vpn_devices: Vec::new(),
-            visualizer: true,
             recent_files: true,
             background_apps: true,
             toast_ms: 4000,

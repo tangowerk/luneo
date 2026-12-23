@@ -46,9 +46,6 @@ const SEARCH_H: f32 = 56.0;
 const FOOT_H: f32 = 34.0;
 const TILE_H: f32 = 52.0;
 
-/// The Music page kept for visualizer frames: everything under the scene, hits, surface size.
-type VizKept = (luneo_render::Kept, Hits, Option<(u32, u32)>);
-
 /// Card state that outlives one opening, plus the open card's surface state.
 #[derive(Default)]
 pub struct State {
@@ -60,11 +57,6 @@ pub struct State {
     clock_timer: Option<RegistrationToken>,
     /// A coalesced repaint is scheduled (refresh_soon).
     soon: bool,
-    /// Where the visualizer draws in the Music page (set while painting).
-    pub(crate) viz_geo: std::cell::Cell<Option<panel::VizGeo>>,
-    /// The last full frame without the visualizer: its frames draw only the scene over it (layout and
-    /// text of the whole page cost ~1 ms).
-    viz_kept: Option<VizKept>,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
     /// The card's content while it fades out (the palette state is gone by then).
@@ -547,29 +539,6 @@ pub fn refresh_soon(app: &mut App) {
     });
 }
 
-/// Visualizer tick (inside the Music page): draws only the scene over the kept frame; a full paint
-/// when there is none (or it no longer fits).
-pub fn refresh_viz(app: &mut App) -> bool {
-    let host = crate::pages::host(app);
-    let (Some((kept, hits, size)), Some(geo)) = (app.ui.card.viz_kept.take(), app.ui.card.viz_geo.get()) else {
-        return refresh(app);
-    };
-    if app.surface_logical(&host) != size {
-        return refresh(app);
-    }
-    let t = app.theme;
-    let drew = app.present_with(&host, Some((&kept, &[])), |app, c, _, _| {
-        panel::viz_scene(c, &t, &geo, &crate::viz::view(app));
-        hits.clone()
-    });
-    if drew {
-        app.ui.card.viz_kept = Some((kept, hits, size));
-        true
-    } else {
-        refresh(app)
-    }
-}
-
 /// Content changed: a settled card repaints now, an animating one on its next frame.
 /// Returns whether it drew.
 #[track_caller]
@@ -609,31 +578,13 @@ fn paint_now(app: &mut App, v: f32) -> bool {
         }
     }
     let view = View::of(app);
-    let mut kept = None;
-    // The kept frame is the Music page's: other paints leave it alone.
-    let music = crate::pages::hosting(app) == Some(palette::Mode::Music);
-    if music {
-        app.ui.card.viz_geo.set(None);
-    }
     let drew = app.present(&host, |app, c, _, _| {
         let p = app.ui.pal.open.as_deref().or(app.ui.card.fading.as_deref());
-        let hits = match p {
+        match p {
             Some(p) => paint(c, &t, &g, p, &view, app, v),
             None => Hits::default(),
-        };
-        // The visualizer goes last, unclipped: everything else is kept for its next frames.
-        if let Some(geo) = app.ui.card.viz_geo.get().filter(|_| music) {
-            c.unclip();
-            let mark = c.mark();
-            panel::viz_scene(c, &t, &geo, &crate::viz::view(app));
-            kept = Some((c.keep(mark), hits.clone()));
         }
-        hits
     });
-    let size = app.surface_logical(&host);
-    if music {
-        app.ui.card.viz_kept = if drew { kept.map(|(k, h)| (k, h, size)) } else { None };
-    }
     if drew
         && !g.page
         && let Some(t0) = app.ui.card.opened.take()
@@ -750,11 +701,7 @@ fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, s
     palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
     search_hits(app, g, gap, &mut hits);
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
-    let mut by = g.y + SEARCH_H + t.border;
-    // The music page: "Now playing" above its list.
-    if p.mode == palette::Mode::Music && !palette::in_sub(p) && palette::music::shows(app) {
-        by += palette::music::paint_now(c, t, app, g.x, by, g.w, g.h >= 700.0, &mut hits);
-    }
+    let by = g.y + SEARCH_H + t.border;
     let fy = g.y + g.h - FOOT_H;
     palette::paint_main(c, t, p, ai, g.x + gap, by + gap, g.w - 2.0 * gap, fy - by - 2.0 * gap, &mut hits);
     c.rect(g.x, fy, g.w, t.border, t.line);
@@ -901,7 +848,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
             let (key, title, note) = match f {
                 FHit::Clock => ("clock".to_string(), "Clock: opens the panel".to_string(), ""),
                 FHit::Chip(c) => (format!("chip:{c}"), format!("Status chip {c}: opens its view"), ""),
-                FHit::Music => ("music".into(), "Music: opens the Music app".into(), ""),
+                FHit::Music => ("music".into(), "Music: opens what plays".into(), ""),
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
                 FHit::MusicPrev => ("music:previous".into(), "Music: previous track".into(), ""),
                 FHit::MusicNext => ("music:next".into(), "Music: next track".into(), ""),
@@ -1052,15 +999,6 @@ fn card_rows(app: &App) -> Vec<Json> {
             }
             Hit::Power(call) => push(format!("panel:power:{call}"), format!("System: {call}"), "System", json!({})),
             Hit::NewChat => push("panel:newchat".into(), "New chat".into(), "Chat", json!({})),
-            Hit::Media(cmd) => {
-                let n = format!("{cmd:?}").to_lowercase();
-                push(format!("panel:media:{n}"), n, "Media", json!({}));
-            }
-            Hit::MediaBar(kind, ..) => {
-                let n = format!("{kind:?}").to_lowercase();
-                let note = "a click at the centre goes to 50 %; ref panel:mediabar:<seek|volume>@N clicks at N %";
-                push(format!("panel:mediabar:{n}"), format!("{n} bar"), "Media", json!({ "note": note }));
-            }
             Hit::Item(id) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
             Hit::Dismiss(id) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
             Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
@@ -1116,7 +1054,7 @@ fn settle_poll<T: 'static>(
 
 pub fn ref_point(app: &App, r: &str) -> Result<(f64, f64), String> {
     let (base, pct) = match r.rsplit_once('@') {
-        Some((b, n)) if r.starts_with("panel:level:") || r.starts_with("panel:mediabar:") => {
+        Some((b, n)) if r.starts_with("panel:level:") => {
             (b, Some(n.trim_end_matches('%').parse::<f64>().map_err(|_| format!("{r}: @ takes a percentage"))?.clamp(0.0, 100.0)))
         }
         _ => (r, None),
@@ -1185,7 +1123,6 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, false);
         }
         Some(Hit::Level(i, bx, bw)) => palette::level_press(app, i, x, bx, bw),
-        Some(Hit::MediaBar(kind, bx, bw)) => palette::music::bar_click(app, kind, x, bx, bw),
         Some(Hit::QuickMenu(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -1630,7 +1567,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("menu".into(), palette::Mode::Menu, String::new(), (ow, oh)),
         ("bluetooth".into(), palette::Mode::Bluetooth, String::new(), (ow, oh)),
         ("audio".into(), palette::Mode::Audio, String::new(), (ow, oh)),
-        ("music".into(), palette::Mode::Music, String::new(), (ow, oh)),
         ("network".into(), palette::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), palette::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), palette::Mode::Setup, String::new(), (ow, oh)),

@@ -2243,6 +2243,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-music"
+version = "0.7.1"
+dependencies = [
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
+ "pipewire",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-pod"
 version = "0.7.1"
 dependencies = [
@@ -2320,6 +2332,17 @@ dependencies = [
  "rusty_enet",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "luneo-tunes"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-proto",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]

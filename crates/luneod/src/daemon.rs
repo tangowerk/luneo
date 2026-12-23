@@ -50,7 +50,6 @@ pub struct Core {
     pub tailscale: crate::tailscale::State,
     pub media: Option<crate::media::Media>,
     /// Visualizer in the panel's player line.
-    pub viz: crate::viz::State,
     pub system: crate::system::State,
     pub apptheme: crate::apptheme::State,
     /// W8: what the last start took over from `[hypr]` into luneo-wm's sections.
@@ -170,9 +169,6 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
         crate::browser::theme::sync(app);
     }
     let hypr_changed = old.hypr != app.core.config.hypr || old.bind != app.core.config.bind;
-    if old.panel.visualizer != app.core.config.panel.visualizer {
-        crate::viz::sync(app);
-    }
     if old.power != app.core.config.power {
         crate::power::config_changed(app);
     }
@@ -340,7 +336,6 @@ pub fn introspect(app: &App) -> Json {
         "drives": crate::drives::state(app),
         "corners": crate::corners::state(app),
         "focus": crate::focusfx::state(app),
-        "music": crate::music::state(app),
         "items": c.items.all(),
         "system": c.sysbus.as_ref().map(|s| &s.state),
         "load_triggers": c.psi.is_some(),
@@ -380,7 +375,6 @@ pub fn introspect(app: &App) -> Json {
     v["wmconf"] = app.core.wmconf.json();
     v["files"] = crate::files::state(app);
     v["state_events"] = crate::state::introspect(app);
-    v["viz"] = crate::viz::state(app);
     v["render"] = app.render_path().into();
     v["dictation"] = crate::dictate::state_json(app);
     v["apps"] = crate::optional::state();
@@ -456,7 +450,6 @@ pub fn run() -> Result<(), String> {
     crate::bluetooth::start(&mut app);
     crate::network::start(&mut app);
     crate::wired::check(&mut app);
-    crate::music::restore(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);

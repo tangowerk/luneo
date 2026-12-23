@@ -229,36 +229,6 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if action.is_none() && !agent_tool_ && p.tool != READ_NOTES && p.tool != Scope::ACCESS_TOOL {
         return text(format!("unknown tool {}", p.tool), true);
     }
-    // A search answers with its tracks once yt-dlp is done (for the palette's own session too:
-    // the plain action only starts the search and returns nothing to play).
-    if let Some(info) = &action
-        && info.name == "music.search"
-    {
-        if guest_blocked("music.search") {
-            return text("not on a guest desktop: music.search reaches the real system", true);
-        }
-        let q = args["query"].as_str().unwrap_or("").to_string();
-        let asked = q.clone();
-        crate::music::search_then(
-            app,
-            &asked,
-            Box::new(move |app: &mut App, r| {
-                let v = match r {
-                    Ok(tracks) => json!({
-                        "text": format!(
-                            "{} results for {q:?} (play: media:play with tracks = some of these objects, the first plays now):\n{}",
-                            tracks.len(),
-                            serde_json::to_string(&tracks).unwrap_or_default()
-                        ),
-                        "is_error": false
-                    }),
-                    Err(e) => json!({ "text": format!("error: {e}"), "is_error": true }),
-                };
-                crate::ipc::reply(app, client, req, Ok(v));
-            }),
-        );
-        return None;
-    }
     // The palette's own claude-code request: submitting it was the user's permission.
     if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
@@ -284,12 +254,15 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
             });
             return None;
         }
-        let r = actions::run(app, Call { name: info.name.clone(), params: args }, false, false, true);
-        return match r {
-            Ok(r) if !r.state.is_null() => text(format!("{}\n{}", r.effect, r.state), false),
-            Ok(r) => text(r.effect, false),
-            Err(e) => text(format!("error: {}", e.message), true),
+        let say = |r: Result<luneo_proto::RunResult, luneo_proto::Error>| match r {
+            Ok(r) if !r.state.is_null() => json!({ "text": format!("{}\n{}", r.effect, r.state), "is_error": false }),
+            Ok(r) => json!({ "text": r.effect, "is_error": false }),
+            Err(e) => json!({ "text": format!("error: {}", e.message), "is_error": true }),
         };
+        // An app's program answers later (a search).
+        let later = move |app: &mut App, r| crate::ipc::reply(app, client, req, Ok(say(r)));
+        let now = crate::optional::run_for(app, Call { name: info.name.clone(), params: args }, false, false, later);
+        return now.map(|r| Ok(say(r)));
     }
     // access:request (B-187): without scope it tells the current access; a scope the grant
     // already covers needs no question.
@@ -618,7 +591,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     {
         let irreversible = info.class == Class::Irreversible;
         let started = std::time::Instant::now();
-        let wait = if app.ui.music.player.is_some() { STREAM_WAIT_MUSIC } else { STREAM_WAIT };
+        let wait = if crate::optional::playing() { STREAM_WAIT_MUSIC } else { STREAM_WAIT };
         let mut pending = Some((call, agent));
         let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(200));
         let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {

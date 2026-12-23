@@ -69,13 +69,6 @@ const EMOJI: &[(&str, &str)] = &[
     ("esc", "back"),
 ];
 
-const MUSIC: &[(&str, &str)] = &[
-    ("type", "search YouTube"),
-    ("enter", "play the track and the ones after it"),
-    ("media keys", "pause, next, previous"),
-    ("esc", "back"),
-];
-
 const AUDIO: &[(&str, &str)] = &[
     ("← →", "volume (shift: 1 % steps)"),
     ("enter", "make default / mute"),
@@ -142,7 +135,6 @@ pub fn current(mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
         (Mode::All, _) => ("Search", SEARCH),
         (Mode::Clipboard, _) => ("Clipboard", CLIPBOARD),
         (Mode::Emoji, _) => ("Emoji", EMOJI),
-        (Mode::Music, _) => ("Music", MUSIC),
         (Mode::Audio, _) => ("Sound", AUDIO),
         (Mode::Network, _) => ("Network", NETWORK),
         (Mode::Bluetooth, _) => ("Bluetooth", BLUETOOTH),

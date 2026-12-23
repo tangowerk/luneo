@@ -12,7 +12,7 @@ use crate::palette::Mode;
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Inside {
-    /// Actions: a name, a prefix ("music."), or a name with a parameter ("capture.start mode=record").
+    /// Actions: a name, a prefix ("session."), or a name with a parameter ("capture.start mode=record").
     #[serde(default)]
     actions: Vec<String>,
     /// Views (`panel.show mode=…`).
@@ -151,9 +151,6 @@ pub(super) fn switched(app: &mut App, m: &'static Manifest, on: bool) {
     }
     match (&*m.id, on) {
         ("agents", _) => crate::agents::switched(app, on),
-        ("music", false) => {
-            crate::music::stop(app);
-        }
         ("dictation", false) => {
             crate::dictate::cancel(app);
         }
@@ -176,22 +173,21 @@ mod tests {
 
     #[test]
     fn owns_calls() {
-        let (ai, video, agents, music) = (inside("ai"), inside("video"), inside("agents"), inside("music"));
+        let (ai, video, agents) = (inside("ai"), inside("video"), inside("agents"));
         assert!(ai.call("panel.ask", &Json::Null) && !ai.call("panel.show", &json!({})));
         assert!(ai.call("dictate.start", &json!({ "ai": true })) && !ai.call("dictate.start", &json!({})));
         assert!(ai.call("panel.show", &json!({ "mode": "setup", "page": "ai" })));
         assert!(video.call("capture.start", &json!({ "mode": "video" })) && !video.call("capture.start", &json!({ "mode": "screenshot" })));
         assert!(!video.action("capture.start"), "screenshots stay");
         assert!(agents.call("session.new", &json!({})) && !agents.call("agent.stop", &Json::Null));
-        assert!(music.call("panel.toggle", &json!({ "mode": "yt" })) && !music.call("media.control", &json!({})));
     }
 
     #[test]
     fn owns_binds() {
-        let (ai, dictation, video, music) = (inside("ai"), inside("dictation"), inside("video"), inside("music"));
+        let (ai, dictation, video, agents) = (inside("ai"), inside("dictation"), inside("video"), inside("agents"));
         assert!(ai.command("dictate ai Menu") && ai.command("run panel.ask") && !ai.command("dictate start Menu"));
         assert!(dictation.command("dictate start less") && video.command("record pause") && !video.command("capture"));
-        assert!(music.command("panel music") && music.command("panel show music") && !music.command("panel"));
+        assert!(agents.command("panel agents") && agents.command("panel show agents") && !agents.command("panel"));
     }
 
     #[test]

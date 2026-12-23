@@ -406,7 +406,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Bluetooth => return bt_entries(app),
         Mode::Audio => return audio_entries(app),
         Mode::Network => return net_entries(app, true),
-        Mode::Music => return music_entries(app),
         Mode::Folder => return dirs::entries(app),
         Mode::Agents => {
             crate::agents::refresh_details(app);
@@ -415,10 +414,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         }
     }
     let mut v = windows(app);
-    v.push(
-        Entry::new(Kind::System, "menu:music", "Music", "search YouTube and play", call("panel.show", json!({ "mode": "music" })))
-            .hay("music musik youtube player song lied"),
-    );
     // The panel's own views, findable by name (they were only reachable by tile or key).
     for (mode, title, detail, hay) in [
         ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),

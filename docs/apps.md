@@ -30,18 +30,19 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `core` | It was a part of luneo before it became an app (above) |
 | `was` | `{ section, renamed, on, keys }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays |
 | `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
-| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` it answers, below) |
+| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` a `send` or `run` action answers, below) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
+| `[find]` | `words`, `label`, `action`, `param`: one of the words and a text in the panel's search (`music moebius`) is a row that runs the action with the text as `param` |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## Parts of luneod that can be switched off
-Music, Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
+Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
 yet: their code is in luneod, and `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
 Everybody else in luneod asks `optional::part("ID")`.
 
 | Key | Meaning |
 |---|---|
-| `actions` | A name, a prefix (`"music."`), or a name with a parameter (`"capture.start mode=record"`): refused and unlisted |
+| `actions` | A name, a prefix (`"dictate."`), or a name with a parameter (`"capture.start mode=record"`): refused and unlisted |
 | `modes`, `pages` | Views (`panel.show mode=…`) and Setup pages: closed, no entry |
 | `commands` | Beginnings of `luneo …` commands: default key binds with them are gone (the user's own stay and are refused) |
 | `sections` | Sections of luneo.toml whose settings the search leaves out |
@@ -86,7 +87,8 @@ called it (CLI, agent, another program) waits for that line; `undo` makes a `rev
 { "ok": true, "effect": "Office is the default printer", "state": {}, "undo": { "action": "set", "params": { "name": "Lab", "default": true }, "key": "default" } }
 ```
 `{ "ok": false, "error": "…" }` otherwise. `key`: changes with the same one within two seconds are one step.
-`apps/printers` is an app of one program without a service.
+A `send` action with `answers = true` gets the same from the service: its reply carries `effect`, `state` and `undo` (within a
+minute). `apps/printers` is an app of one program without a service, `apps/music` answers through its service.
 
 ## What luneod does for an app
 Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with `app: ID`; an app that is off gets nothing.
@@ -103,3 +105,7 @@ Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with 
 | `app.open` `{params}`, `app.setup` | The app's window; Setup → Apps |
 
 Actions of luneod itself run with `action.run`, as for the CLI.
+
+The event `media` says what plays, whatever plays it, at every change and every second while it plays. It goes only to
+clients that subscribed to exactly this name: `title`, `artist`, `player`, `playing`, `cover` (a file), `repeat`,
+`position`, `length`, `volume`, `can_seek`, `stream` (where PipeWire can listen to it); null: no player.

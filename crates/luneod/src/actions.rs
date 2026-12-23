@@ -23,7 +23,6 @@ mod settings;
 mod dictate;
 mod display;
 mod media;
-mod music;
 mod network;
 mod notify;
 mod panel;
@@ -109,7 +108,6 @@ const AREAS: &[&[Def]] = &[
     dictate::ACTIONS,
     display::ACTIONS,
     media::ACTIONS,
-    music::ACTIONS,
     network::ACTIONS,
     notify::ACTIONS,
     panel::ACTIONS,
@@ -326,10 +324,6 @@ struct PanelParams {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct EmptyMusicParams {}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
 struct NotifyDndParams {
     /// true/false; absent toggles.
     on: Option<bool>,
@@ -510,8 +504,8 @@ mod tests {
 
     #[test]
     fn real_system_areas_are_never_guest_safe() {
-        const AREAS: [&str; 11] =
-            ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents.", "dictate.", "idle."];
+        const AREAS: [&str; 10] =
+            ["audio.", "bluetooth.", "network.", "drive.", "media.", "system.", "session.", "agents.", "dictate.", "idle."];
         const NAMES: [&str; 4] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default"];
         for d in all().filter(|d| d.guest) {
             assert!(!AREAS.iter().any(|a| d.name.starts_with(a)) && !NAMES.contains(&d.name), "{} reaches the real system", d.name);

@@ -60,7 +60,7 @@ item (`b*`). Older notes describe the state of their day; the guide describes to
 - [B-096 – gauges in the panel's status line (2026-12-05)](b096-gauges.md)
 - [B-098 – hot corners (2026-12-05)](b098-corners.md)
 - [B-099 – focus effects (2026-12-05)](b099-focus.md)
-- [B-100 – music player in the panel (2026-12-05)](b100-music.md)
+- [B-100 – Music](b100-music.md)
 - [Window pill (B-114, 2026-12-08)](b114-window-pill.md)
 - [Notification triage and digest (B-060, 2026-12-08)](b060-notify-triage.md)
 - [File chooser (B-173, 2026-12-16)](file-chooser.md)

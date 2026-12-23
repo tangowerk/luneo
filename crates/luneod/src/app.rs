@@ -1080,17 +1080,6 @@ impl App {
 
     /// Paints and commits one frame of `role` (if configured). Returns whether it drew.
     pub fn present(&mut self, role: &Role, paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits) -> bool {
-        self.present_with(role, None, paint)
-    }
-
-    /// As [`App::present`], starting from `kept` content (drawn again without layout); false
-    /// without drawing when it no longer fits (scale changed, an image trimmed).
-    pub fn present_with(
-        &mut self,
-        role: &Role,
-        kept: Option<(&luneo_render::Kept, &[&luneo_render::Kept])>,
-        paint: impl FnOnce(&App, &mut Canvas, f32, f32) -> Hits,
-    ) -> bool {
         let Some(i) = self.idx(role) else { return false };
         let s = &self.surfs[i];
         if !s.configured || s.logical.0 == 0 || s.logical.1 == 0 {
@@ -1129,14 +1118,7 @@ impl App {
         let t0 = Instant::now();
         let mut r = self.renderer.take().expect("renderer");
         let hits = {
-            let c = match kept {
-                Some((k, tails)) => r.canvas_from(k, tails, scale as f32),
-                None => Some(r.canvas(scale as f32)),
-            };
-            let Some(mut c) = c else {
-                self.renderer = Some(r);
-                return false;
-            };
+            let mut c = r.canvas(scale as f32);
             paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32)
         };
         let built = t0.elapsed().as_micros() as u64;
@@ -1925,7 +1907,6 @@ impl Dispatch2<wayland_client::protocol::wl_callback::WlCallback, App> for Frame
         if let wayland_client::protocol::wl_callback::Event::Done { .. } = event {
             match &self.0 {
                 Role::Saver(name) => crate::saver::frame_done(app, name),
-                Role::Page(_) => crate::viz::frame_done(app),
                 _ => {}
             }
         }

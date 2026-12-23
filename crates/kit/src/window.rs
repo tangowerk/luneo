@@ -10,7 +10,7 @@ use calloop::channel::{Event as ChannelEvent, Sender, channel};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{EventLoop, LoopHandle, RegistrationToken};
 use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
-use luneo_render::{Canvas, DRM_FORMAT_ARGB8888, ImageKey, ImagePool, NewBuffer, Present, RenderError, Renderer};
+use luneo_render::{Canvas, Kept, DRM_FORMAT_ARGB8888, ImageKey, ImagePool, NewBuffer, Present, RenderError, Renderer};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::{
@@ -107,6 +107,12 @@ pub trait App: Sized + 'static {
     fn prepare(&mut self, cx: &mut Cx<Self>) {}
     /// Draws the whole window (`w`×`h` logical pixels).
     fn paint(&mut self, cx: &mut Cx<Self>, c: &mut Canvas, w: f32, h: f32);
+    /// Whether something in the window moves by itself: then [`App::over`] draws it, and the rest is kept.
+    fn moving(&self) -> bool {
+        false
+    }
+    /// Draws what moves over the painted window: after each whole frame, and alone when only [`Cx::animate`] asked.
+    fn over(&mut self, cx: &mut Cx<Self>, c: &mut Canvas) {}
     /// A key press; `repeat`: held down.
     fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, repeat: bool) {}
     fn key_up(&mut self, cx: &mut Cx<Self>, e: &KeyEvent) {}
@@ -224,6 +230,13 @@ pub struct Cx<A: App> {
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     frame_pending: bool,
     dirty: bool,
+    /// The next frame of what moves is wanted, not before `pace`.
+    animate: bool,
+    pace: Option<Instant>,
+    /// Refresh rate of the output the window is on.
+    hz: f64,
+    /// The last whole frame without what moves, and its size.
+    kept: Option<(Kept, (u32, u32))>,
     /// No new frame until then ([`Cx::hold`]).
     held: Option<Instant>,
     image_budget: usize,
@@ -350,6 +363,12 @@ impl<A: App> Cx<A> {
     /// Draws a new frame as soon as the screen takes one (also from inside `paint`: an animation).
     pub fn redraw(&mut self) {
         self.dirty = true;
+    }
+
+    /// Draws only [`App::over`] again, on a whole fraction of the screen's refreshes (at most ~60 a second). To be
+    /// asked for again in each frame.
+    pub fn animate(&mut self) {
+        self.animate = true;
     }
 
     /// Keeps the frame on screen until [`Cx::show`], at most for `max`: what comes next is on its way, and a
@@ -697,20 +716,51 @@ pub struct Win<A: App> {
 
 impl<A: App> Win<A> {
     fn paint(&mut self) {
-        self.cx.dirty = false;
+        let whole = std::mem::take(&mut self.cx.dirty);
+        self.cx.animate = false;
+        self.cx.pace = None;
+        if !whole && self.paint_over() {
+            return;
+        }
         self.app.prepare(&mut self.cx);
         // The canvas borrows the renderer, the app gets both.
         let Some(mut r) = self.cx.renderer.take() else { return };
         let (w, h) = self.cx.size();
         let mut c = r.canvas(self.cx.scale());
         self.app.paint(&mut self.cx, &mut c, w, h);
+        self.cx.kept = None;
+        if self.app.moving() {
+            c.unclip();
+            self.cx.kept = Some((c.keep(c.mark()), self.cx.logical));
+            self.app.over(&mut self.cx, &mut c);
+        }
         drop(c);
         self.cx.renderer = Some(r);
     }
 
+    /// Draws what moves over the kept frame. False: that doesn't fit any more.
+    fn paint_over(&mut self) -> bool {
+        let Some((kept, size)) = self.cx.kept.take() else { return false };
+        if size != self.cx.logical || !self.app.moving() {
+            return false;
+        }
+        let Some(mut r) = self.cx.renderer.take() else { return false };
+        let drawn = match r.canvas_from(&kept, &[], self.cx.scale()) {
+            Some(mut c) => {
+                self.app.over(&mut self.cx, &mut c);
+                true
+            }
+            None => false,
+        };
+        self.cx.renderer = Some(r);
+        self.cx.kept = drawn.then_some((kept, size));
+        drawn
+    }
+
     /// Draws the frame that is due, if the screen takes one.
     fn flush(&mut self) {
-        if !self.cx.dirty || self.cx.frame_pending || !self.cx.configured || self.cx.renderer.is_none() || self.cx.exit {
+        let still = !self.cx.animate || self.cx.pace.is_some_and(|t| Instant::now() < t);
+        if (!self.cx.dirty && still) || self.cx.frame_pending || !self.cx.configured || self.cx.renderer.is_none() || self.cx.exit {
             return;
         }
         if self.cx.held.is_some_and(|t| Instant::now() < t) {
@@ -779,6 +829,10 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         buffers: HashMap::new(),
         frame_pending: false,
         dirty: true,
+        animate: false,
+        pace: None,
+        hz: 60.0,
+        kept: None,
         held: None,
         image_budget: o.image_budget,
         data_mgr: DataDeviceManagerState::bind(&globals, &qh).ok(),
@@ -1115,8 +1169,21 @@ impl<A: App> CompositorHandler for Win<A> {
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {
         self.cx.frame_pending = false;
+        if self.cx.animate {
+            // Committed now it shows at the next refresh: wait out the ones to skip, with a little margin.
+            let skip = (self.cx.hz / 61.0).ceil().max(1.0);
+            let wait = (skip - 1.0) / self.cx.hz - 0.002;
+            if wait > 0.0 {
+                let d = Duration::from_secs_f64(wait);
+                self.cx.pace = Some(Instant::now() + d);
+                self.cx.after(d, |_, _| {});
+            }
+        }
     }
-    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, o: &wl_output::WlOutput) {
+        let mode = self.output_state.info(o).and_then(|i| i.modes.into_iter().find(|m| m.current));
+        self.cx.hz = mode.map(|m| m.refresh_rate as f64 / 1000.0).filter(|r| *r > 1.0).unwrap_or(60.0);
+    }
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
 

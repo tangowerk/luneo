@@ -42,5 +42,5 @@ list only while it is open.
   frame's status line?).
 
 ## Not yet
-- The music visualizer runs in the Music app, only while that shows and music plays.
+- Music is a window of its own since 2026-12-23 (`docs/b100-music.md`), like Printers.
 - Pages open at a default size of 1200×800 until luneo-wm's configure (stage: the app area).

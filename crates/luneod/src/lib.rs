@@ -54,8 +54,6 @@ pub mod setup_updates;
 pub mod setup_stream;
 pub mod state;
 pub mod tailscale;
-pub mod music;
-pub mod viz;
 pub mod wired;
 pub mod setup_lists;
 pub mod setup_wm;

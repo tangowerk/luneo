@@ -28,7 +28,6 @@ use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
 pub mod chatctx;
-pub mod music;
 mod chatpick;
 pub mod idle;
 mod dirs;
@@ -230,8 +229,6 @@ pub enum Mode {
     Audio,
     /// Wi-Fi, wired and VPN connections (M11c, crate::network).
     Network,
-    /// YouTube music search and player (B-100, crate::music).
-    Music,
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
@@ -246,7 +243,7 @@ pub enum Mode {
 impl Mode {
     /// Modes whose rows show live state: Enter keeps them open.
     fn live(self) -> bool {
-        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents)
+        matches!(self, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Agents)
     }
 
     pub fn parse(s: &str) -> Option<Mode> {
@@ -261,7 +258,6 @@ impl Mode {
             "bluetooth" | "bt" => Some(Mode::Bluetooth),
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
-            "music" | "musik" | "youtube" | "yt" => Some(Mode::Music),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
             "agents" | "agent" | "agenten" | "sessions" => Some(Mode::Agents),
             "history" | "chathistory" | "verlauf" => Some(Mode::History),
@@ -1007,11 +1003,6 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
     let run = if alt && e.kind == Kind::Shell { e.alt.clone().unwrap_or(e.run.clone()) } else { e.run.clone() };
     let result: Result<bool, String> = match run {
         Run::None => {
-            // Music: Enter searches at once instead of waiting for the pause.
-            if let Some(q) = app.ui.pal.open.as_ref().filter(|p| p.mode == Mode::Music).map(|p| p.query.clone()) {
-                crate::music::search_now(app, &q);
-                music_changed(app);
-            }
             Ok(false)
         }
         Run::Clip(id) => crate::clipboard::use_entry(app, id, !alt).map(|_| true),
@@ -1242,12 +1233,6 @@ fn move_sel(app: &mut App, d: i64) {
     follow(sel, scroll, rows);
     p.confirm = None;
     p.note = None;
-    // Music: resolve the selected track's stream while it is looked at (Enter then plays at once).
-    if p.mode == Mode::Music
-        && let Some(id) = selected(p).and_then(|e| e.key.strip_prefix("music:")).map(str::to_string)
-    {
-        crate::music::prefetch_id(app, &id);
-    }
 }
 
 /// Keeps `sel` inside the `rows` shown from `scroll`.
@@ -1329,15 +1314,6 @@ pub fn key(app: &mut App, k: KeyIn) {
         }
         Keysym::Left if k.ctrl => edit_at(app, |q, c| *c = word_start(q, *c)),
         Keysym::Right if k.ctrl => edit_at(app, |q, c| *c = word_end(q, *c)),
-        Keysym::Left | Keysym::Right if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
-            let by = if k.sym == Keysym::Left { -music::SEEK_STEP } else { music::SEEK_STEP };
-            if let Err(e) = crate::media::seek_by(app, by)
-                && let Some(p) = app.ui.pal.open.as_mut()
-            {
-                p.note = Some((e, true));
-            }
-            draw(app);
-        }
         Keysym::Left => edit_at(app, |q, c| *c = prev_char(q, *c)),
         Keysym::Right => edit_at(app, |q, c| *c = next_char(q, *c)),
         // An empty input: the first or last row (Take 10 #89); with text, the cursor.
@@ -1395,12 +1371,6 @@ pub fn key(app: &mut App, k: KeyIn) {
                         p.sub = None;
                         p.confirm = None;
                         p.note = None;
-                        // A result plays: the page shows the queue it started (typing brings the
-                        // results back).
-                        if p.mode == Mode::Music && e.key.starts_with("music:") && music::queue_index(&e.key).is_none() && !in_sub {
-                            p.query.clear();
-                            p.cursor = 0;
-                        }
                     }
                     mode_changed(app);
                     draw(app);
@@ -1461,26 +1431,6 @@ pub fn key(app: &mut App, k: KeyIn) {
                     p.scroll = sc;
                 }
             }
-        }
-        Keysym::Delete if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
-            if let Some(i) = selected(p).and_then(|e| music::queue_index(&e.key)) {
-                match crate::music::remove(app, i) {
-                    Ok(m) | Err(m) => {
-                        if let Some(p) = app.ui.pal.open.as_mut() {
-                            p.note = Some((m, false));
-                        }
-                    }
-                }
-                draw(app);
-            }
-        }
-        Keysym::space if p.mode == Mode::Music && !in_sub && p.query.is_empty() => {
-            if let Err(e) = crate::media::command(app, crate::media::Cmd::PlayPause, false) {
-                if let Some(p) = app.ui.pal.open.as_mut() {
-                    p.note = Some((e, true));
-                }
-            }
-            draw(app);
         }
         Keysym::Delete if k.ctrl => edit_at(app, |q, c| {
             let e = word_end(q, *c);

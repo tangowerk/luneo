@@ -1,12 +1,73 @@
-# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/music.rs).
+# What luneo knows of this app (docs/apps.md).
 api = 1
 id = "music"
 name = "Music"
-about = "Search YouTube and play, sound only"
-words = "youtube player song musik lied"
+about = "Plays YouTube music, controls any player"
+words = "music musik youtube yt song player playlist"
 glyph = "\U000F075A"
+window = "luneo-music"
+service = "luneo-tunes"
+mode = "yt"
 core = true
+was = { section = "panel", keys = ["visualizer"] }
 
-[inside]
-actions = ["music."]
-modes = ["music"]
+[[action]]
+name = "open"
+summary = "Open the Music window (with a YouTube search for query)"
+window = true
+params.query = { about = "What to look for", type = "text" }
+
+[[action]]
+name = "play"
+class = "reversible"
+summary = "Play YouTube tracks (audio only, with mpv; the first one now, the others after it); undo stops"
+send = "play"
+answers = true
+guest = false
+params.tracks = { about = "Tracks as search returns them (id, title, channel, duration); the first plays now", type = "json", required = true }
+params.volume = "Start at this volume (percent, 0..100: mpv's own level, from the first sound on, without changing the app's level in the audio mixer); omitted: full"
+
+[[action]]
+name = "search"
+summary = "Search YouTube for music: returns the results (id, title, channel, duration in s) for play. A hit with duration 0 is a channel (id UC…: play plays its 25 newest videos) or a live stream (runs until stopped)"
+send = "search"
+answers = true
+guest = false
+params.query = { about = "What to look for", type = "text", required = true }
+
+[[action]]
+name = "stop"
+class = "reversible"
+summary = "Stop the music luneo plays"
+send = "stop"
+answers = true
+guest = false
+
+[[action]]
+name = "jump"
+summary = "Play entry `index` (0 = first) of luneo's music queue now"
+send = "jump"
+answers = true
+guest = false
+params.index = { about = "Place in the queue", type = "number", required = true }
+
+[[action]]
+name = "remove"
+summary = "Take entry `index` out of luneo's music queue"
+send = "remove"
+answers = true
+guest = false
+params.index = { about = "Place in the queue", type = "number", required = true }
+
+[[setting]]
+key = "visualizer"
+label = "Visualizer"
+about = "a synthwave horizon: the sun breathes with the bass, mountains follow the sound"
+default = true
+
+# `music moebius` in the panel's search.
+[find]
+words = ["music", "musik", "play", "yt", "youtube"]
+label = "Search music"
+action = "open"
+param = "query"

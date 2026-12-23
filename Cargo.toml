@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/wm", "crates/cast", "crates/wmconf", "crates/stream", "apps/beam/crates/intro", "apps/beam/crates/proto", "apps/beam/crates/tool", "apps/beam/crates/update", "apps/chats/service", "apps/chats/window", "apps/edit", "apps/games", "apps/podcasts/service", "apps/podcasts/window", "apps/printers"]
+members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/wm", "crates/cast", "crates/wmconf", "crates/stream", "apps/beam/crates/intro", "apps/beam/crates/proto", "apps/beam/crates/tool", "apps/beam/crates/update", "apps/chats/service", "apps/chats/window", "apps/edit", "apps/games", "apps/music/service", "apps/music/window", "apps/podcasts/service", "apps/podcasts/window", "apps/printers"]
 exclude = ["spike", "apps/beam/crates/kernel"]
 
 [workspace.package]

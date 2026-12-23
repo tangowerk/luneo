@@ -322,32 +322,6 @@ pub(super) fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
     v
 }
 
-/// Music rows: what plays (Enter stops it), the search state, then the results (Enter plays from
-/// there on). The rows above the results never come and go (a result under the pointer stays
-/// under it, B-demo #8): the player row is always there, and a search running over shown
-/// results is told in their group title.
-pub(super) fn music_entries(app: &App) -> Vec<Entry> {
-    music::entries(app)
-}
-
-pub fn music_changed(app: &mut App) {
-    crate::pages::also(app, Mode::Music, music_changed_here);
-    music_changed_here(app);
-}
-
-/// The player's position moved (a tick a second while playing): an open music page follows.
-pub fn music_progress(app: &mut App) {
-    crate::pages::also(app, Mode::Music, music_changed_here);
-    music_changed_here(app);
-}
-
-pub(super) fn music_changed_here(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Music) {
-        mode_changed(app);
-        crate::card::refresh_soon(app);
-    }
-}
-
 /// Audio changed (PipeWire): refresh an open audio mode or the card's tile.
 pub fn audio_changed(app: &mut App) {
     crate::pages::also(app, Mode::Audio, audio_changed_here);
@@ -406,7 +380,6 @@ pub(super) fn mode_changed(app: &mut App) {
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
-        skip_idle(p);
     }
 }
 

@@ -80,17 +80,13 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
         return out;
     }
     let rest = &words[1..];
-    // `music <words>` / `play <words>`: the music mode, searching YouTube for them.
-    if matches!(words[0], "music" | "musik" | "play" | "yt" | "youtube") {
+    // `music <words>`: an app that is on searches for them.
+    for (m, f) in crate::optional::finders(words[0]) {
         let q = rest.join(" ");
-        let mut e = Entry::new(
-            Kind::System,
-            "music:go",
-            format!("Search music: {q}"),
-            "enter opens the music mode with these results",
-            call("panel.show", json!({ "mode": "music", "query": q })),
-        );
+        let c = call(&format!("{}.{}", m.id, f.action), json!({ f.param.as_str(): q }));
+        let mut e = Entry::new(Kind::System, format!("find:{}", m.id), format!("{}: {q}", f.label), format!("enter opens {} with these results", m.name), c);
         e.order = 0;
+        e.glyph = Some(&m.glyph);
         out.push(e);
     }
     // Shortcuts shared with the CLI.
@@ -169,9 +165,6 @@ pub(super) fn search(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let q = p.query.clone();
     let all = p.mode == Mode::All;
-    if p.mode == Mode::Music {
-        crate::music::query_changed(app, &q);
-    }
     crate::files::query_changed(app, if all { &q } else { "" });
     let Some(p) = app.ui.pal.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
@@ -201,7 +194,7 @@ pub(super) fn search(app: &mut App) {
     let mut scored: Vec<(f32, usize)> = Vec::new();
     if prefixed {
         // Only the prefix entry.
-    } else if picker && (q.trim().is_empty() || p.mode == Mode::Music) {
+    } else if picker && q.trim().is_empty() {
         // Emoji: recently used first.
         let recent = |e: &Entry| if p.mode == Mode::Emoji || dirs::recent(p.mode) { fr.map_or(0.0, |f| f.score(&e.key)) } else { 0.0 };
         scored = p.base.iter().enumerate().map(|(i, e)| (recent(e) * 1e6 - i as f32, i)).collect();
@@ -313,7 +306,6 @@ pub(super) fn search(app: &mut App) {
     p.results = results;
     p.sel = sel;
     p.scroll = 0;
-    skip_idle(p);
 }
 
 /// Opens the panel in its AI view (Super+I, `panel.ask`). Over a focused app that app's chip is on.
@@ -424,16 +416,6 @@ pub fn files_ready(app: &mut App) {
         p.sel = i;
     }
     draw(app);
-}
-
-/// Music mode: the "Nothing playing" row is never the selection while results follow it (Enter
-/// after typing plays the first result).
-pub(super) fn skip_idle(p: &mut Palette) {
-    if p.results.get(p.sel).is_some_and(|e| e.key == "music:idle")
-        && let Some(i) = p.results.iter().position(|e| e.tag == Some("youtube"))
-    {
-        p.sel = i;
-    }
 }
 
 /// Search results of the full palette under group headings (Apps, Windows, Keys …): groups in the

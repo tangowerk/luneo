@@ -1,10 +1,12 @@
-//! Actions whose program answers (`answers = true` in app.toml): it gets the parameters as JSON on stdin and prints one
-//! line with what it did, data for the caller and how to undo it. It may take seconds: who waits for it hears it later.
+//! Actions that answer (`answers = true` in app.toml) with what they did, data for the caller and how to undo it: a
+//! program that runs once gets the parameters as JSON on stdin and prints one line, the service says it in its reply.
+//! It may take seconds: who waits for it hears it later.
 
 use std::cell::RefCell;
 use std::io::Write;
 use std::process::Stdio;
 use std::rc::Rc;
+use std::time::Duration;
 
 use luneo_proto::{Call, Class, Error, RunResult, apps as shared, code};
 use serde::Deserialize;
@@ -12,6 +14,9 @@ use serde_json::Value as Json;
 
 use super::{Action, Manifest, Params, action, complain};
 use crate::app::App;
+
+/// The longest a service may take (a search on the internet).
+const WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -61,7 +66,6 @@ pub fn run_for(
 /// Starts the action's program. Without somebody who waits an error becomes a notification.
 pub(super) fn start(app: &mut App, m: &'static Manifest, a: &'static Action, params: Params) -> Result<(), Error> {
     let failed = |e: String| Error::new(code::FAILED, e);
-    let (Some(program), Some(args)) = (m.program(), &a.run) else { return Err(failed("no program".into())) };
     let input = Json::Object(params);
     let call = Call { name: format!("{}.{}", m.id, a.name), params: input.clone() };
     // An undo isn't a new step.
@@ -92,7 +96,15 @@ pub(super) fn start(app: &mut App, m: &'static Manifest, a: &'static Action, par
         }
     });
     src.map_err(|e| failed(e.to_string()))?;
-    let work = move || drop(tx.send(ask(program, args, &input)));
+    let command = a.send.as_ref().and_then(|c| Some(super::command(c, input.as_object()?)));
+    let work = move || {
+        let r = match (command, m.program(), &a.run) {
+            (Some(c), ..) => super::ask_service(m, &c, WAIT).and_then(|v| serde_json::from_value(v).map_err(|e| e.to_string())),
+            (None, Some(p), Some(args)) => ask(p, args, &input),
+            _ => Err("no program".into()),
+        };
+        let _ = tx.send(r);
+    };
     std::thread::Builder::new().name("app-ask".into()).spawn(work).map_err(|e| failed(e.to_string()))?;
     // The answer comes through the loop, so not before this.
     *later.borrow_mut() = WAITS.with(|w| w.borrow_mut().take());

@@ -49,8 +49,6 @@ enum Row {
     Focus(usize),
     /// luneo-wm's GPU effects (`[look]`, B-141): see [`FX_KEYS`].
     Fx(usize),
-    /// `[panel] visualizer`: spectrum in the player line.
-    PanelViz,
     /// `[panel] recent_files`.
     PanelRecent,
     PanelTray,
@@ -262,7 +260,6 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::CornerFull,
             Row::PanelRecent,
             Row::PanelTray,
-            Row::PanelViz,
             Row::Notif(0),
             Row::Notif(1),
             Row::Notif(2),
@@ -302,7 +299,6 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelRecent => app.core.config.panel.recent_files != crate::config::PanelCfg::default().recent_files,
         Row::PanelTray => !app.core.config.panel.background_apps,
-        Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
         Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
@@ -352,7 +348,6 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelRecent => s("Recent files in the panel", "the files and folders used last, before you type; privacy, zuletzt benutzte Dateien"),
         Row::PanelTray => s("Background apps under the app list", "programs that run without a window but with a tray icon (Steam, messengers); Infobereich, Tray, Hintergrund"),
-        Row::PanelViz => s("Music visualizer", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
         Row::Notif(1) => s("Right click on a notification", "in the panel"),
         Row::Notif(_) => s("Keep notifications when their time runs out", "only the toast goes; ×, right click or Clear all remove them"),
@@ -475,10 +470,6 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::PanelRecent => {
             let v = !app.core.config.panel.recent_files;
             set(app, "panel.recent_files", (v != crate::config::PanelCfg::default().recent_files).then_some(json!(v)));
-        }
-        Row::PanelViz => {
-            let v = !app.core.config.panel.visualizer;
-            set(app, "panel.visualizer", (v != crate::config::PanelCfg::default().visualizer).then_some(json!(v)));
         }
         Row::Notif(2) => {
             let v = !app.core.config.notify.keep_expired;
@@ -603,11 +594,6 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
-        Row::PanelViz => {
-            set(app, "panel.visualizer", None);
-            note(app, "back to luneo's default", false);
-            return;
-        }
         Row::Notif(i) => {
             set(app, ["notify.click", "notify.right_click", "notify.keep_expired"][i], None);
             note(app, "back to luneo's default", false);
@@ -687,7 +673,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -723,7 +709,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
@@ -1041,11 +1027,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what_wide(c, "the panel shows the files and folders used last before you type");
                 toggle(c, t, vx, ly, app.core.config.panel.recent_files);
             }
-            Row::PanelViz => {
-                c.text(lx + 36.0, ly, "Music visualizer", label_f, t.text);
-                what_wide(c, "a synthwave horizon in the Music app that moves with what plays");
-                toggle(c, t, vx, ly, app.core.config.panel.visualizer);
-            }
             Row::Crash => {
                 c.text(lx + 36.0, ly, "Tell me when a program crashes", label_f, t.text);
                 what_wide(c, "a toast with the program's name; test binaries and build artefacts stay quiet");
@@ -1121,10 +1102,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         Some(Row::PanelRecent) => (
             "On: Super shows the files and folders you used last (from luneo and other apps). Their names are visible to everybody who sees the screen, recordings and shared screens included.",
-            "space on/off · del: luneo's default (on)",
-        ),
-        Some(Row::PanelViz) => (
-            "On: while music plays and the Music app shows, a synthwave horizon under the player listens to it: the sun's stripes breathe with the bass, mountains follow the spectrum, the neon floor runs toward you with a push on every kick, the cover flickers like a worn tape. Nothing runs while the app is closed or hidden; paused, the scene comes to rest and stops.",
             "space on/off · del: luneo's default (on)",
         ),
         Some(Row::Notif(_)) => (

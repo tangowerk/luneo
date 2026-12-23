@@ -275,7 +275,6 @@ pub(super) fn mode_label(m: Mode) -> &'static str {
         Mode::Bluetooth => "Bluetooth",
         Mode::Audio => "Audio",
         Mode::Network => "Network",
-        Mode::Music => "Music",
         Mode::Folder => "Folder",
         Mode::Agents => "Agents",
     }
@@ -331,7 +330,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Bluetooth => "\u{f00af}",
         Mode::Audio => "\u{f04c3}",
         Mode::Network => "\u{f05a9}",
-        Mode::Music => "\u{f075a}",
         Mode::Folder => "\u{f024b}",
         Mode::Agents => "\u{f06a9}",
         Mode::All => "\u{f002}",
@@ -380,7 +378,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Bluetooth => "Devices: connect, pair, forget",
                 Mode::Audio => "Outputs, inputs, apps",
                 Mode::Network => "Wi-Fi, wired, VPN",
-                Mode::Music => "Search YouTube",
                 Mode::Folder => p.dir_hint.as_str(),
                 Mode::Agents => "Filter sessions · claude <project> opens a new one",
             };
@@ -484,7 +481,7 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Agents | Mode::Models)
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Agents | Mode::Models)
             || (p.mode == Mode::Keys && p.help_from.is_some())
             || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
@@ -510,7 +507,6 @@ pub fn paint_main(
         | Mode::Bluetooth
         | Mode::Audio
         | Mode::Network
-        | Mode::Music
         | Mode::Folder
         | Mode::History
         | Mode::Models => w.min(LIST_MAX),
@@ -535,7 +531,7 @@ pub fn paint_main(
         cy += ROW_H;
     }
     let mut live = None;
-    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Music | Mode::Folder) {
+    if !matches!(p.mode, Mode::All | Mode::Menu | Mode::Keys | Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Folder) {
         if let Some((pv, sw)) = items.get(sel).and_then(|e| e.preview.as_ref()) {
             c.rect(x + lw, list_top, t.border, y + h - list_top - 8.0, t.line);
             let rect = Cell::new(None);
@@ -609,7 +605,6 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Bluetooth => format!("enter connect / disconnect / pair · tab actions · type to filter · {back}"),
                     Mode::Audio if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Audio => format!("←→ volume (shift: 1 %) · enter default / mute · tab actions · {back}"),
-                    Mode::Music => format!("type to search YouTube · enter plays · space pause · ←→ seek 10 s · del removes from the queue · {back}"),
                     Mode::Network if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::Network => format!("enter connect / disconnect · tab actions · type to filter · {back}"),
                     Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),

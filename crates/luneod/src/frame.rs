@@ -1830,7 +1830,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
         FHit::Question => crate::approve::recall(app),
         FHit::Clock | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
         FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
-        FHit::Music => crate::palette::open_mode(app, Some(out.to_string()), mode("music")),
+        FHit::Music => crate::media::open_player(app),
     }
 }
 

@@ -61,6 +61,9 @@ pub struct Manifest {
     /// The name `panel.show`, the hot corners and key binds knew its view by, when that isn't the id.
     #[serde(default)]
     mode: Option<String>,
+    /// Words that search in it from the panel (`music moebius`).
+    #[serde(default)]
+    find: Option<Finder>,
     /// Its code is still a part of luneod: what of luneod belongs to it.
     #[serde(default)]
     inside: Option<inside::Inside>,
@@ -87,6 +90,16 @@ pub struct Manifest {
     timers: Vec<AppTimer>,
 }
 
+/// `WORD some text` in the panel's search offers `action` with the text as `param`.
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Finder {
+    words: Vec<String>,
+    pub label: String,
+    pub action: String,
+    pub param: String,
+}
+
 /// Exactly one of `window`, `send` and `run` says what it does.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
@@ -105,7 +118,7 @@ pub struct Action {
     /// Runs the service's program (without one the window's) once with these arguments; it prints toasts.
     #[serde(default)]
     run: Option<Vec<String>>,
-    /// With `run`: the program answers (answer.rs) instead.
+    /// The program that runs, or the service, answers (answer.rs).
     #[serde(default)]
     answers: bool,
     #[serde(default)]
@@ -245,8 +258,14 @@ impl Manifest {
         }
         for a in &self.actions {
             let kinds = a.window as u8 + a.send.is_some() as u8 + a.run.is_some() as u8;
-            if !word(&a.name) || kinds != 1 || (a.window && self.window.is_none()) || (a.send.is_some() && self.service.is_none()) || (a.run.is_some() && self.program().is_none()) || (a.answers && a.run.is_none()) || !a.params.keys().all(|k| word(k)) {
+            if !word(&a.name) || kinds != 1 || (a.window && self.window.is_none()) || (a.send.is_some() && self.service.is_none()) || (a.run.is_some() && self.program().is_none()) || (a.answers && a.window) || !a.params.keys().all(|k| word(k)) {
                 return Err(format!("action {:?}", a.name));
+            }
+        }
+        if let Some(f) = &self.find {
+            let fits = |a: &&Action| a.name == f.action && a.params.get(&f.param).is_some_and(|p| p.parts().1 == ParamKind::Text);
+            if !self.actions.iter().any(|a| fits(&a)) || f.words.is_empty() {
+                return Err(format!("find: {:?} {:?}", f.action, f.param));
             }
         }
         for s in &self.settings {
@@ -516,6 +535,16 @@ pub fn entries() -> Vec<(&'static Manifest, Entry)> {
     v
 }
 
+/// The apps that are on and search for what follows `word`.
+pub fn finders(word: &str) -> impl Iterator<Item = (&'static Manifest, &'static Finder)> {
+    on().filter_map(move |m| m.find.as_ref().filter(|f| f.words.iter().any(|w| w == word)).map(|f| (m, f)))
+}
+
+/// Whether an app plays something.
+pub fn playing() -> bool {
+    on().any(|m| published(m).playing.is_some())
+}
+
 /// The app that plays through process `pid`, and what.
 pub fn plays(pid: Option<u32>) -> Option<(&'static Manifest, Playing)> {
     let pid = pid?;
@@ -591,12 +620,6 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
         }
         return Ok(format!("{} opened", m.name));
     }
-    if let Some(cmd) = &a.send {
-        if !dry {
-            tell(app, m, command(cmd, &params));
-        }
-        return Ok(format!("{}: {}", m.name, a.name));
-    }
     if a.answers {
         let one = |(k, v): (&String, &Json)| format!(" {k}={}", v.as_str().map_or_else(|| v.to_string(), String::from));
         let what: String = params.iter().filter(|(k, _)| *k != "was").map(one).collect();
@@ -604,6 +627,12 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
             answer::start(app, m, a, params)?;
         }
         return Ok(format!("{}: {}{what}", m.name, a.name));
+    }
+    if let Some(cmd) = &a.send {
+        if !dry {
+            tell(app, m, command(cmd, &params));
+        }
+        return Ok(format!("{}: {}", m.name, a.name));
     }
     let runs = dry || run_once(app, m, a);
     Ok(format!("{}: {}", m.name, if runs { a.name.as_str() } else { "nothing to do, or it runs already" }))
@@ -660,35 +689,40 @@ fn complain(app: &mut App, m: &'static Manifest, e: &str) {
     crate::notify::notify(app, crate::notify::Request { app: m.name.clone(), summary: m.name.clone(), body: crate::notify::markup::escape(e), ..Default::default() });
 }
 
+/// One command for the service and its answer; blocks. Starts the service when it isn't there.
+fn ask_service(m: &'static Manifest, v: &Json, wait: Duration) -> Result<Json, String> {
+    let service = m.service.as_deref().ok_or("no service")?;
+    let sock = shared::socket(service)?;
+    let mut s = UnixStream::connect(&sock);
+    if s.is_err() {
+        shared::start(service, m.always)?;
+        for _ in 0..100 {
+            s = UnixStream::connect(&sock);
+            if s.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+    let e = |e: std::io::Error| e.to_string();
+    let mut s = s.map_err(e)?;
+    s.set_read_timeout(Some(wait)).map_err(e)?;
+    writeln!(s, "{v}").map_err(e)?;
+    // Until the answer: the service shouldn't think nobody is there.
+    for l in BufReader::new(s).lines() {
+        let r: Json = serde_json::from_str(&l.map_err(e)?).unwrap_or_default();
+        if r["ev"] == "reply" {
+            return if r["ok"] == true { Ok(r) } else { Err(r["error"].as_str().unwrap_or("no answer").into()) };
+        }
+    }
+    Err("no answer".into())
+}
+
 /// Sends the service a command, starting it when it isn't there. Off the loop; an error is shown.
 fn tell(app: &mut App, m: &'static Manifest, v: Json) {
-    let Some(service) = &m.service else { return };
-    let run = move || -> Result<(), String> {
-        let sock = shared::socket(service)?;
-        let mut s = UnixStream::connect(&sock);
-        if s.is_err() {
-            shared::start(service, m.always)?;
-            for _ in 0..100 {
-                s = UnixStream::connect(&sock);
-                if s.is_ok() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(30));
-            }
-        }
-        let e = |e: std::io::Error| e.to_string();
-        let mut s = s.map_err(e)?;
-        s.set_read_timeout(Some(Duration::from_secs(8))).map_err(e)?;
-        writeln!(s, "{v}").map_err(e)?;
-        // Until the answer: the service shouldn't think nobody is there.
-        for l in BufReader::new(s).lines() {
-            let r: Json = serde_json::from_str(&l.map_err(e)?).unwrap_or_default();
-            if r["ev"] == "reply" {
-                return if r["ok"] == true { Ok(()) } else { Err(r["error"].as_str().unwrap_or("no answer").into()) };
-            }
-        }
-        Err("no answer".into())
-    };
+    if m.service.is_none() {
+        return;
+    }
     let (tx, rx) = calloop::channel::channel::<String>();
     let src = app.handle().insert_source(rx, move |ev, _, app: &mut App| {
         if let calloop::channel::Event::Msg(e) = ev {
@@ -699,7 +733,7 @@ fn tell(app: &mut App, m: &'static Manifest, v: Json) {
         return;
     }
     let _ = std::thread::Builder::new().name("app-tell".into()).spawn(move || {
-        if let Err(e) = run() {
+        if let Err(e) = ask_service(m, &v, Duration::from_secs(8)) {
             let _ = tx.send(e);
         }
     });
@@ -871,6 +905,8 @@ mod tests {
         assert!(m("run = [\"--do\"]\nanswers = true").is_ok());
         assert!(m("window = true\nanswers = true").is_err());
         assert!(m("send = \"x\"").is_err(), "no service");
+        assert!(m("window = true\n[find]\nwords = [\"x\"]\nlabel = \"\"\naction = \"a\"\nparam = \"q\"").is_err(), "no such parameter");
+        assert!(answers("music.search") && action("music.play").is_some_and(|d| !d.2.guest), "a guest never plays on the real speakers");
         assert!(answers("printers.set") && !answers("printers.open") && !answers("podcasts.check"));
     }
 

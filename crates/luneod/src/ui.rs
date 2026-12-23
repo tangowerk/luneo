@@ -43,7 +43,6 @@ struct Toast {
 #[derive(Default)]
 pub struct Ui {
     /// Music search and player (B-100).
-    pub music: crate::music::State,
     /// Chats mode (B-116).
     /// Screensaver (B-059).
     pub saver: crate::saver::State,
@@ -486,15 +485,15 @@ fn remove_toast(app: &mut App, id: &str) {
 /// The active media player or its track changed: the card's media row follows.
 pub fn media_changed(app: &mut App) {
     crate::frame::touch(app);
-    crate::viz::sync(app);
+    crate::media::tell(app);
     card::refresh(app);
 }
 
 /// The active player's position or volume moved (a tick a second while playing): the frame's
-/// progress line and an open music page follow.
+/// progress line and a music window follow.
 pub fn media_progress(app: &mut App) {
     crate::frame::touch(app);
-    crate::palette::music_progress(app);
+    crate::media::tell(app);
 }
 
 pub fn status_changed(app: &mut App) {
@@ -633,11 +632,6 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             activate_and_close(app, &id);
         }
         Hit::Dismiss(id) => dismiss(app, &id),
-        Hit::Media(cmd) => {
-            if let Err(e) = crate::media::command(app, cmd, false) {
-                eprintln!("luneod: media: {e}");
-            }
-        }
         Hit::ClearAll => {
             crate::notify::note_clear_all(app);
             if app.core.items.clear() > 0 {
@@ -666,7 +660,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
             }
             run_menu(app);
         }
-        Hit::Frame(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) | Hit::MediaBar(..) => {}
+        Hit::Frame(_) | Hit::Agent(_) | Hit::AgentBtn(..) | Hit::Open | Hit::Power(_) | Hit::NewChat | Hit::AskField | Hit::ChatModels | Hit::ChatHistory | Hit::AiDeny | Hit::AiUndo | Hit::ChatChip(_) | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::AiLine(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
         Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}

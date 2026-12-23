@@ -99,6 +99,8 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `apps/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |
+| `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
+| `apps/music/service` | `luneo-tunes` | Music service: YouTube search and playback with yt-dlp and mpv; runs only while needed |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |
 | `apps/podcasts/service` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |
 | `crates/kit` | | App kit: window, input, clipboard, drags, images and text fields of luneo's own apps |

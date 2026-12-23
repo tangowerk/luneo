@@ -38,7 +38,7 @@ pub struct Player {
     pub name: String,
     /// Unique name of its owner (signals come from it).
     owner: String,
-    /// Process id of the bus name's owner (finds its PipeWire stream for the visualizer).
+    /// Process id of the bus name's owner (finds its PipeWire stream).
     pub pid: Option<u32>,
     pub status: String,
     pub title: String,
@@ -114,7 +114,7 @@ pub struct Media {
     ticking: bool,
 }
 
-/// Where the active player is in its track, for the music page and the frame's progress line.
+/// Where the active player is in its track, for a music window and the frame's progress line.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Progress {
     /// Seconds.
@@ -376,7 +376,7 @@ fn handle(app: &mut App, msg: Message) {
     }
     let after = view_of(m);
     if after.is_some()
-        && let Some(art) = app.core.media.as_ref().and_then(active).map(|p| art_of(app, p))
+        && let Some(art) = app.core.media.as_ref().and_then(active).map(art_of)
     {
         fetch_cover(app, &art);
     }
@@ -448,46 +448,20 @@ fn tick(app: &mut App) {
     });
 }
 
-/// The queue track luneo's mpv plays, when `p` is that mpv.
-fn luneo_track<'a>(app: &'a App, p: &Player) -> Option<&'a crate::music::Track> {
-    let (pid, tracks) = app.ui.music.player.as_ref()?;
-    if p.pid != Some(*pid) {
-        return None;
-    }
-    crate::music::current(app).and_then(|i| tracks.get(i))
-}
-
-/// The player's cover URL, else YouTube's thumbnail of luneo's track (mpv gives none).
-fn art_of(app: &App, p: &Player) -> String {
+/// The player's cover URL.
+fn art_of(p: &Player) -> String {
     if let Some((_, e)) = crate::optional::plays(p.pid) {
         return if e.cover.is_empty() { String::new() } else { format!("file://{}", e.cover) };
     }
-    if !p.art.is_empty() {
-        return p.art.clone();
-    }
-    luneo_track(app, p).filter(|t| !t.id.is_empty() && !t.is_channel()).map_or(String::new(), |t| format!("https://i.ytimg.com/vi/{}/mqdefault.jpg", t.id))
-}
-
-/// The title player process `pid` shows (luneo's mpv).
-pub fn title_of_pid(app: &App, pid: u32) -> Option<String> {
-    app.core.media.as_ref()?.players.iter().find(|p| p.pid == Some(pid)).map(|p| p.title.clone())
-}
-
-/// Whether the active player is luneo's own mpv.
-pub fn active_is_luneo(app: &App) -> bool {
-    let Some((pid, _)) = app.ui.music.player.as_ref() else { return false };
-    app.core.media.as_ref().and_then(active).is_some_and(|p| p.pid == Some(*pid))
+    p.art.clone()
 }
 
 /// The active player's progress.
 pub fn progress(app: &App) -> Option<Progress> {
     let p = active(app.core.media.as_ref()?)?;
-    // Right after a track change mpv knows no length yet: luneo's queue does.
-    let known = luneo_track(app, p).map_or(0.0, |t| t.duration as f64);
-    let length = if p.length > 0 { p.length as f64 / 1e6 } else { known };
     Some(Progress {
         position: p.position() as f64 / 1e6,
-        length,
+        length: p.length as f64 / 1e6,
         playing: p.playing(),
         volume: p.volume,
         can_seek: p.can_seek && p.length > 0,
@@ -558,46 +532,51 @@ fn view_of(m: &Media) -> Option<(String, String, String, bool)> {
     active(m).map(|p| (p.title.clone(), p.artist.clone(), p.art.clone(), p.playing()))
 }
 
-/// Process id and short name of the active player while it plays (the visualizer listens to it).
-pub fn playing_pid(app: &App) -> Option<(Option<u32>, String)> {
-    active(app.core.media.as_ref()?).filter(|p| p.playing()).map(|p| (p.pid, p.short().to_string()))
+/// The `media` event for a window that shows what plays: only clients that asked for just this get it, it comes every
+/// second while something plays.
+pub fn tell(app: &mut App) {
+    if crate::ipc::wants_only(app, "media") {
+        let v = shown(app);
+        crate::ipc::tell_only(app, "media", v);
+    }
 }
 
-/// Which track the active player is on (player, title, artist): the visualizer's landscape
-/// starts afresh when it changes.
-pub fn track_key(app: &App) -> Option<String> {
-    active(app.core.media.as_ref()?).map(|p| format!("{}\u{1f}{}\u{1f}{}", p.name, p.title, p.artist))
+/// What plays, whatever plays it (null: no player). `stream` is where it can be listened to: a PipeWire serial or
+/// name, and whether that is a sink.
+fn shown(app: &App) -> Json {
+    let (Some(v), Some(p)) = (view(app), app.core.media.as_ref().and_then(active)) else { return Json::Null };
+    let pr = progress(app).unwrap_or_default();
+    let stream = app.core.audio.as_ref().filter(|_| v.playing).and_then(|a| a.stream_of(p.pid, p.short()));
+    json!({
+        "title": v.title, "artist": v.artist, "player": v.player, "playing": v.playing, "cover": cover_file(p), "repeat": v.repeat,
+        "position": pr.position, "length": pr.length, "volume": pr.volume, "can_seek": pr.can_seek, "stream": stream,
+    })
+}
+
+/// The window behind the player in the frame: the app that plays, else the one for music.
+pub fn open_player(app: &mut App) {
+    let pid = app.core.media.as_ref().and_then(active).and_then(|p| p.pid);
+    let m = crate::optional::plays(pid).map(|(m, _)| m).or_else(|| crate::optional::by_mode("music"));
+    if let Some(m) = m.filter(|m| crate::optional::is_on(&m.id)) {
+        let _ = crate::optional::show(app, m, false, false);
+    }
+}
+
+/// The cover as a file: the player's own, or the fetched one.
+fn cover_file(p: &Player) -> Option<std::path::PathBuf> {
+    let art = art_of(p);
+    if let Some(f) = art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
+        return Some(percent_decode(f).into());
+    }
+    Some(cover_path(&art)).filter(|c| (is_remote(&art) || is_data(&art)) && c.is_file())
 }
 
 /// The active player for display (None: no player).
 pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;
-    let art = art_of(app, p);
     let ours = crate::optional::plays(p.pid);
-    let cover = match art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
-        Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
-        None => Some(cover_path(&art))
-            .filter(|c| (is_remote(&art) || is_data(&art)) && c.is_file())
-            .map(|c| app.images.file_fit(&c, crate::images::Fit::Cover)),
-    };
-    // luneo's mpv names a YouTube track by its URL (watch?v=…) until yt-dlp has resolved it:
-    // the search result already knows the title.
+    let cover = cover_file(p).map(|f| app.images.file_fit(&f, crate::images::Fit::Cover));
     let (mut title, mut artist) = (p.title.clone(), p.artist.clone());
-    if (title.is_empty() || title.contains("watch?v=") || title.starts_with("http"))
-        && let Some((_, tracks)) = &app.ui.music.player
-        && let Some(t) = tracks.iter().find(|t| !t.id.is_empty() && (title.contains(&t.id) || p.title.is_empty() && tracks.len() == 1))
-    {
-        title = t.title.clone();
-        if artist.is_empty() {
-            artist = t.channel.clone();
-        }
-    }
-    // mpv names no artist for a YouTube track: luneo's queue knows the channel.
-    if artist.is_empty()
-        && let Some(t) = luneo_track(app, p)
-    {
-        artist = t.channel.clone();
-    }
     let mut player = p.short().to_string();
     if let Some((m, e)) = ours {
         (title, artist, player) = (e.title, e.artist, m.name.clone());

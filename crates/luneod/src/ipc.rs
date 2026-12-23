@@ -355,6 +355,24 @@ pub fn subscribe_to(app: &mut App, client: u64, prefix: &str) {
     crate::state::subs_changed(app);
 }
 
+/// Clients that subscribed to `event` by its name, not to everything.
+fn only(app: &App, event: &str) -> Vec<u64> {
+    let Some(ipc) = &app.core.ipc else { return Vec::new() };
+    ipc.clients.iter().filter(|(_, c)| c.subscribed.as_ref().is_some_and(|f| f.iter().any(|p| p == event))).map(|(id, _)| *id).collect()
+}
+
+pub fn wants_only(app: &App, event: &str) -> bool {
+    !only(app, event).is_empty()
+}
+
+/// An event that comes too often for those who follow everything.
+pub fn tell_only(app: &mut App, event: &str, data: Json) {
+    let ev = Event { event: event.into(), data };
+    for id in only(app, event) {
+        send(app, id, &ev);
+    }
+}
+
 /// Sends an event to every subscribed client whose filter matches.
 pub fn broadcast(app: &mut App, event: &str, data: Json) {
     // The curated state follows these (state/1).
@@ -581,6 +599,7 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
                 c.subscribed = Some(s.events.clone());
             }
             crate::state::subs_changed(app);
+            crate::media::tell(app);
             Ok(json!({ "subscribed": s.events }))
         }
         method::MCP_TOOLS => crate::ai::mcp::tools(&req.params).map(|t| json!(t)),
