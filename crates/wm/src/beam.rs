@@ -5,9 +5,11 @@
 //!   when a frame must begin to be there just before the next vsync: as late as possible, for little input lag.
 //! - Then the screen's windows get their frame callbacks. A fullscreen window (a game) answers with a commit, which is
 //!   drawn and sent at once; otherwise what there is goes out at the tick. Nothing changed: nothing is sent.
+//! - The receiver's report names the picture it shows: then the windows drawn in it hear when they were presented.
 //! - Encoding and sending are another thread's work. Lost packets aren't sent again; a report of missing lines makes the
 //!   next tick send the whole picture.
 
+use std::collections::VecDeque;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,11 +24,14 @@ use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
 use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
+use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
 use smithay::reexports::calloop::channel::{Event, Sender, channel};
+use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Physical, Rectangle, Size, Transform};
+use smithay::utils::{Clock, Monotonic, Physical, Rectangle, Size, Time, Transform};
+use smithay::wayland::presentation::Refresh;
 
 use crate::state::Wm;
 
@@ -38,6 +43,9 @@ const GONE: Duration = Duration::from_secs(2);
 const ASK: Duration = Duration::from_millis(300);
 /// Over a fullscreen window the pointer is only drawn this long after it was moved: nobody at the TV set moves it out of the way.
 const POINTER_REST: Duration = Duration::from_secs(2);
+
+/// Pictures on their way at most; normally one or two.
+const UNSEEN: usize = 16;
 
 #[derive(Default)]
 pub struct Beams {
@@ -64,6 +72,9 @@ struct Screen {
     waiting: Option<Tick>,
     /// Since when a fullscreen window covers it.
     game: Option<Instant>,
+    /// The windows drawn in pictures on their way, by `Frame::id`: they hear when the receiver shows them.
+    unseen: VecDeque<(u64, OutputPresentationFeedback)>,
+    drawn: u64,
 }
 
 /// What the threads share.
@@ -77,6 +88,8 @@ pub struct Link {
     /// The frame begun after this vsync was sent; the application had it ready this many us after its start.
     sent: Mutex<Option<(u32, u32)>>,
     stats: Mutex<Stats>,
+    /// Pictures sent and not shown yet: the number the receiver knows, `Frame::id`.
+    on_way: Mutex<VecDeque<(u32, u64)>>,
 }
 
 #[derive(Clone, Copy)]
@@ -86,6 +99,7 @@ struct Tick {
 }
 
 struct Frame {
+    id: u64,
     tick: Tick,
     /// From the tick until the application was ready, us.
     app: u32,
@@ -105,6 +119,8 @@ enum Msg {
     Tick(Tick),
     /// Lines got lost: send everything again.
     Again,
+    /// Picture `id` (and what the ones before it had) is on the screen since `at`.
+    Shown { id: u64, at: Duration, period: Duration, seq: u32 },
     Down,
 }
 
@@ -150,6 +166,10 @@ fn geometry_of(b: &luneo_wmconf::Beam) -> BeamGeometry {
     b.geometry.get(&b.mode).copied().unwrap_or_default()
 }
 
+pub fn is_screen(wm: &Wm, output: &Output) -> bool {
+    wm.beams.list.iter().any(|b| b.screen.as_ref().is_some_and(|s| &s.output == output))
+}
+
 /// Every width in logical pixels a TV set's screen can have, for its place in the layout; the other outputs: none.
 pub fn widths(wm: &Wm, output: &Output) -> Vec<i32> {
     let Some(b) = wm.beams.list.iter().find(|b| b.screen.as_ref().is_some_and(|s| &s.output == output)) else { return Vec::new() };
@@ -174,7 +194,8 @@ pub fn config_changed(wm: &mut Wm) {
             let b = wm.beams.list.remove(i);
             b.link.stop.store(true, Ordering::Relaxed);
             wm.handle.remove(b.source);
-            if let Some(s) = b.screen {
+            if let Some(mut s) = b.screen {
+                s.unseen.iter_mut().for_each(|u| u.1.discarded());
                 crate::netout::remove_own(wm, &s.output);
             }
         }
@@ -209,7 +230,7 @@ pub fn config_changed(wm: &mut Wm) {
 fn start(wm: &mut Wm, conf: luneo_wmconf::Beam, mode: Mode) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(crate::priority::high);
-    let link = Arc::new(Link { stop: false.into(), up: false.into(), played: Mutex::new(None), mode: Mutex::new(mode), sent: Mutex::new(None), stats: Mutex::default() });
+    let link = Arc::new(Link { stop: false.into(), up: false.into(), played: Mutex::new(None), mode: Mutex::new(mode), sent: Mutex::new(None), stats: Mutex::default(), on_way: Mutex::default() });
     let (tx, rx) = channel();
     let name = conf.name.clone();
     let source = wm.handle.insert_source(rx, move |ev, _, wm| {
@@ -257,12 +278,22 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
                 fs_bg: Id::new(),
                 waiting: None,
                 game: None,
+                unseen: VecDeque::new(),
+                drawn: 0,
             });
         }
         Msg::Down => down(wm, i),
         Msg::Again => {
             if let Some(s) = &mut wm.beams.list[i].screen {
                 s.damage = None;
+            }
+        }
+        Msg::Shown { id, at, period, seq } => {
+            let Some(s) = &mut wm.beams.list[i].screen else { return };
+            // A picture left out because a newer one was there: what it had new is in the newer one.
+            while s.unseen.front().is_some_and(|u| u.0 <= id) {
+                let Some((_, mut fb)) = s.unseen.pop_front() else { break };
+                fb.presented(Time::<Monotonic>::from(at), Refresh::fixed(period), seq as u64, Kind::Vsync);
             }
         }
         Msg::Tick(tick) => {
@@ -278,7 +309,8 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
 }
 
 fn down(wm: &mut Wm, i: usize) {
-    if let Some(s) = wm.beams.list[i].screen.take() {
+    if let Some(mut s) = wm.beams.list[i].screen.take() {
+        s.unseen.iter_mut().for_each(|u| u.1.discarded());
         crate::netout::remove_own(wm, &s.output);
     }
 }
@@ -351,11 +383,11 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let elems = crate::capture::elements(wm, renderer, &crate::capture::Src::Output(name), cursor, fs_bg);
     let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
     let damage = s.damage.get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
-    match damage.damage_output(1, &elems) {
-        Ok((Some(d), _)) if !d.is_empty() => {}
+    let states = match damage.damage_output(1, &elems) {
+        Ok((Some(d), states)) if !d.is_empty() => states,
         Ok(_) => return Ok(false),
         Err(e) => return Err(e.to_string()),
-    }
+    };
     let bsize = Size::from((size.w, size.h));
     if s.texture.is_none() {
         s.texture = Some(renderer.create_buffer(Fourcc::Abgr8888, bsize).map_err(|e| e.to_string())?);
@@ -369,11 +401,21 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).map_err(|e| e.to_string())?;
     drop(fb);
     let pixels = renderer.map_texture(&mapping).map_err(|e| e.to_string())?.to_vec();
-    let b = &wm.beams.list[i];
+    let feedback = crate::present::take(wm, &output, &states);
+    let b = &mut wm.beams.list[i];
+    let id = b.screen.as_mut().map_or(0, |s| {
+        s.drawn += 1;
+        s.unseen.push_back((s.drawn, feedback));
+        // The receiver is silent, or all of them got lost.
+        while s.unseen.len() > UNSEEN {
+            s.unseen.pop_front().iter_mut().for_each(|u| u.1.discarded());
+        }
+        s.drawn
+    });
     let raster = b.screen.as_ref().map_or((size.w as usize, size.h as usize), |s| s.raster);
     let interlaced = b.link.mode.lock().unwrap().timing().interlaced;
     let flicker = if interlaced && !real_game { b.conf.flicker_filter } else { Flicker::Off };
-    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf), flicker };
+    let frame = Frame { id, tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf), flicker };
     if stats_on() {
         let mut st = b.link.stats.lock().unwrap();
         st.app.push((drawn - tick.at).as_micros() as u32);
@@ -438,6 +480,8 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
     let mut up: Option<Mode> = None;
     let (mut heard, mut asked, mut told) = (Instant::now(), None::<Instant>, Instant::now());
     let mut last: Option<Vsync> = None;
+    // This computer's clock minus the receiver's, us.
+    let mut offset: Option<i64> = None;
     while !link.stop.load(Ordering::Relaxed) {
         let mode = *link.mode.lock().unwrap();
         if asked.is_none_or(|a| a.elapsed() >= ASK) || (up.is_some_and(|m| m != mode) && asked.is_none_or(|a| a.elapsed() >= Duration::from_millis(20))) {
@@ -460,6 +504,14 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
             }
             pacer.report(&v, now());
             note(link, &v, last.as_ref());
+            // The report that took the shortest way tells best how the clocks lie; they may drift apart.
+            let clock = Duration::from(Clock::<Monotonic>::new().now()).as_micros() as i64;
+            let ahead = clock - v.time_us as i64;
+            offset = Some(offset.filter(|o| (ahead - o).abs() < 1_000_000).map_or(ahead, |o| ahead.min(o + 1)));
+            if let Some(id) = shown(&mut link.on_way.lock().unwrap(), v.shown_frame) {
+                let at = Duration::from_micros((v.time_us as i64 + offset.unwrap_or(ahead)).max(0) as u64);
+                let _ = tx.send(Msg::Shown { id, at, period: Duration::from_nanos(v.period_ns as u64), seq: v.seq });
+            }
             *link.played.lock().unwrap() = v.audio.map(|a| (a.position, heard));
             if v.missing_lines > 0 {
                 let _ = tx.send(Msg::Again);
@@ -508,6 +560,12 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
     }
 }
 
+/// The picture the receiver calls `number`, if it is new on the screen; it and the ones before it are no longer on their way.
+fn shown(on_way: &mut VecDeque<(u32, u64)>, number: u32) -> Option<u64> {
+    let at = on_way.iter().position(|w| w.0 == number)?;
+    on_way.drain(..=at).next_back().map(|w| w.1)
+}
+
 /// Encodes and sends frames; of several waiting only the newest.
 fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver<Frame>) {
     let _precedence = crate::priority::realtime();
@@ -522,6 +580,14 @@ fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver
         number = number.wrapping_add(1);
         rgb.clear();
         picture(&f, &mut rgb);
+        {
+            // Before it is sent: the report may come at once.
+            let mut way = link.on_way.lock().unwrap();
+            way.push_back((number, f.id));
+            while way.len() > UNSEEN {
+                way.pop_front();
+            }
+        }
         let (width, height) = f.raster;
         for (i, block) in rgb.chunks(LINES * width * 3).enumerate() {
             let small = Some(lz4_flex::block::compress(block)).filter(|c| c.len() < block.len());
@@ -718,7 +784,7 @@ mod tests {
             let [_, _, w, h] = geometry.area_in(720, 480);
             // Red counts the columns, green the lines.
             let pixels = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x % 251) as u8, (y % 251) as u8, 200, 255])).collect();
-            let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: w, height: h, raster: (720, 480), geometry, flicker: Flicker::Off };
+            let f = Frame { id: 0, tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: w, height: h, raster: (720, 480), geometry, flicker: Flicker::Off };
             let mut rgb = Vec::new();
             picture(&f, &mut rgb);
             assert_eq!(rgb.len(), 720 * 480 * 3);
@@ -738,6 +804,16 @@ mod tests {
         let mut to = vec![[0u8; 3]; 660];
         stretch(&line, &mut to, 0.0, 660.0);
         assert!(to.iter().zip(&line).all(|(t, p)| t[..] == p[..3]));
+    }
+
+    #[test]
+    fn shown_pictures_leave_the_way() {
+        let mut way = VecDeque::from([(7, 10), (8, 12), (9, 13)]);
+        assert_eq!(shown(&mut way, 6), None);
+        // 7 was never shown: it goes with 8.
+        assert_eq!(shown(&mut way, 8), Some(12));
+        assert_eq!(way, [(9, 13)]);
+        assert_eq!(shown(&mut way, 8), None);
     }
 
     #[test]
@@ -767,7 +843,7 @@ mod tests {
         let geometry = BeamGeometry { area: [20, 12, 680, 552], pincushion: 6.0, ..Default::default() };
         // No two pixels alike: the filter's worst case.
         let pixels: Vec<u8> = (0..680 * 552 * 4u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
-        let mut f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: 680, height: 552, raster: (720, 576), geometry, flicker: Flicker::Off };
+        let mut f = Frame { id: 0, tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: 680, height: 552, raster: (720, 576), geometry, flicker: Flicker::Off };
         for flicker in [Flicker::Off, Flicker::Strong] {
             f.flicker = flicker;
             let (mut rgb, start) = (Vec::new(), Instant::now());

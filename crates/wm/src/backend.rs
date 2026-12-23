@@ -400,7 +400,11 @@ pub fn render(wm: &mut Wm) {
 /// surfaces it drew hear "presented" now (no vsync, no hardware clock; A-10, present.rs).
 fn presented(wm: &mut Wm, states: &smithay::backend::renderer::element::RenderElementStates) {
     use smithay::reexports::wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind;
-    let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).collect();
+    // A TV set's receiver says itself when it shows a picture (beam.rs).
+    if wm.output.as_ref().is_some_and(|o| crate::beam::is_screen(wm, o)) {
+        return; // `states` is the active output's
+    }
+    let outputs: Vec<Output> = wm.screens.iter().map(|s| s.output.clone()).filter(|o| !crate::beam::is_screen(wm, o)).collect();
     wm.present_seq += 1;
     let now = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now();
     for o in &outputs {
