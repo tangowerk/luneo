@@ -1,0 +1,17 @@
+[package]
+name = "luneo-beam-tool"
+description = "Makes, signs and sends updates for luneo-beam receivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "beam-update"
+path = "src/main.rs"
+
+[dependencies]
+luneo-beam-proto = { path = "../proto" }
+luneo-beam-update = { path = "../update" }

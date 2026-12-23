@@ -1,0 +1,32 @@
+[package]
+name = "luneo-beam-kernel"
+description = "Bare metal luneo-beam receiver for the Raspberry Pi 4"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+embedded-sdmmc = { version = "0.10.0", default-features = false }
+luneo-beam-intro = { path = "../intro" }
+luneo-beam-proto = { path = "../proto" }
+luneo-beam-update = { path = "../update" }
+smoltcp = { version = "0.14", default-features = false, features = [
+    "medium-ethernet", "proto-ipv4", "proto-dhcpv4", "socket-udp", "socket-tcp", "socket-dhcpv4", "auto-icmp-echo-reply",
+] }
+
+[features]
+# Reads an unmapped address after boot, to test the exception report.
+fault-test = []
+# The SD card where QEMU has it.
+qemu-card = []
+# A trial without a network fails after 3 s, not 60 s, to test the way back.
+short-trial = []
+
+[[bin]]
+name = "luneo-beam-kernel"
+path = "src/main.rs"
+test = false
+bench = false
