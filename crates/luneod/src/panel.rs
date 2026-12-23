@@ -572,7 +572,11 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     let tw = x + w - tx - pad;
     let (cl, cr) = close_glyph(c, t, x + w - pad, top + 9.0);
     let mf = ui(t, t.fs_label, false);
-    let meta = label(t, &format!("{} · {}", fit(c, &it.source, mf, 120.0), items::age(it.created)));
+    let mut meta = label(t, &format!("{} · {}", fit(c, &it.source, mf, 120.0), items::age(it.created)));
+    // In a narrow column the title matters more than where it came from.
+    if tw < 220.0 && c.measure(&it.title, ui(t, t.fs_body, true)) > cl - 16.0 - c.measure(&meta, mf) - tx {
+        meta = label(t, &items::age(it.created));
+    }
     let mw = c.measure(&meta, mf);
     c.text(cl - 8.0 - mw, top + 9.0, &meta, mf, t.muted);
     let tf = ui(t, t.fs_body, true);
@@ -905,11 +909,16 @@ pub fn paint_feed(
     head(c, cy, "Notifications", notices.len() + folded);
     if !notices.is_empty() || folded > 0 {
         let sf = ui(t, t.fs_small, false);
-        let caw = c.measure("Clear all", sf);
-        c.text(x + w - pad - caw, cy, "Clear all", sf, t.muted);
+        // A narrow column: "Clear", and "Summarize" only where the heading leaves room.
+        let summarize = ru.can_summarize && notices.len() + folded >= 2;
+        let title_w = c.measure(&label(t, "Notifications"), lf) + 8.0 + c.measure(&(notices.len() + folded).to_string(), cf) + 12.0;
+        let sw = c.measure("Summarize", sf);
+        let room = w - 2.0 * pad - title_w;
+        let clear = if c.measure("Clear all", sf) + if summarize { 16.0 + sw } else { 0.0 } <= room { "Clear all" } else { "Clear" };
+        let caw = c.measure(clear, sf);
+        c.text(x + w - pad - caw, cy, clear, sf, t.muted);
         hits.push(x + w - pad - caw - 6.0, cy - 10.0, caw + 12.0, 20.0, Hit::ClearAll);
-        if ru.can_summarize && notices.len() + folded >= 2 {
-            let sw = c.measure("Summarize", sf);
+        if summarize && caw + 16.0 + sw <= room {
             let sx = x + w - pad - caw - 16.0 - sw;
             c.text(sx, cy, "Summarize", sf, t.accent);
             hits.push(sx - 6.0, cy - 10.0, sw + 12.0, 20.0, Hit::Summarize);

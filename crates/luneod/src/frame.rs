@@ -1417,9 +1417,16 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
         // The accent is for what wants a look: notifications and downloads.
         (if matches!(ch.key, "notify" | "download") { t.accent } else { t.muted }, t.text)
     };
-    let gx = x + 9.0;
-    let gw = c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol).max(GLYPH_W);
     let tf = panel::ui(t, t.fs_small, false);
+    let gw = c.measure(&ch.glyph, panel::icon(14.0)).max(GLYPH_W);
+    // No room for the text (the small frame's three in a row): the glyph alone, not "…".
+    let room = w - 8.0 - (9.0 + gw + 6.0);
+    if c.measure(&ch.text, tf) > room && room < 24.0 {
+        c.text(x + (w - gw) / 2.0, cy, &ch.glyph, panel::icon(14.0), gcol);
+        return;
+    }
+    let gx = x + 9.0;
+    c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
     fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
 }
 

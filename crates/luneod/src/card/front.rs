@@ -18,6 +18,8 @@ const TILE_H: f32 = 84.0;
 const TILE_GAP: f32 = 10.0;
 const FILE_H: f32 = 40.0;
 const AGENT_H: f32 = 50.0;
+/// Columns narrower than this list the apps in rows (a TV set, a small window of a test).
+const NARROW: f32 = 300.0;
 /// The actions beside the hits, where there is room for them.
 const ACTIONS_W: f32 = 340.0;
 
@@ -197,6 +199,12 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
     let n = if files { 3.0 } else { 2.0 };
     let gap = 32.0;
     let cw = ((w - gap * (n - 1.0)) / n).floor();
+    // Four tiles in a column this narrow would only show the start of each name: rows then.
+    let narrow = cw < NARROW;
+    id.narrow.set(narrow);
+    id.no_files.set(!files);
+    // The rows need less than half; the notifications take the rest.
+    let cw = if narrow { (cw * 0.85).floor() } else { cw };
     let sel = (p.area == Area::Main).then_some(id.sel);
     let r = (t.radius * 0.8).min(12.0);
     // Often used apps.
@@ -204,7 +212,25 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
     let top = y + 26.0;
     let tw = (cw - TILE_GAP * (palette::idle::COLS as f32 - 1.0)) / palette::idle::COLS as f32;
     let f = panel::ui(t, t.fs_small, false);
-    for (i, e) in id.list[..id.apps].iter().enumerate() {
+    let row_h = ((h - 26.0) / id.apps.max(1) as f32).clamp(28.0, FILE_H);
+    for (i, e) in id.list[..id.apps].iter().enumerate().filter(|_| narrow) {
+        let ry = top + i as f32 * row_h;
+        if ry + row_h > y + h + 4.0 {
+            break;
+        }
+        let on = sel == Some(i);
+        if on {
+            c.rrect(x - 10.0, ry, cw + 20.0, row_h, r, t.surface_hi);
+        }
+        let (my, size) = (ry + row_h / 2.0, 22.0);
+        if !e.icon.is_some_and(|k| c.image(x, my - size / 2.0, size, size, 5.0, k)) {
+            crate::frame::tile(app, c, t, x, my - size / 2.0, size, None, &e.title);
+        }
+        let s = panel::fit(c, &e.title, f, cw - size - 10.0);
+        c.text(x + size + 10.0, my, &s, f, if on { t.text } else { t.muted });
+        hits.push(x - 10.0, ry, cw + 20.0, row_h, Hit::Idle(i));
+    }
+    for (i, e) in id.list[..id.apps].iter().enumerate().filter(|_| !narrow) {
         let tx = x + (i % palette::idle::COLS) as f32 * (tw + TILE_GAP);
         let ty = top + (i / palette::idle::COLS) as f32 * (TILE_H + TILE_GAP);
         let on = sel == Some(i);
@@ -249,7 +275,7 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
         cx += cw + gap;
     }
     c.rect(cx - gap / 2.0, y, 1.0, h, t.line);
-    incoming(c, t, app, p, v, cx, y, cw, h, hits);
+    incoming(c, t, app, p, v, cx, y, x + w - cx, h, hits);
 }
 
 /// What needs the user (waiting agents) above the notifications.
@@ -320,7 +346,10 @@ fn conversation(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: 
         Some(v) => palette::paint_main(c, t, p, Some(v), x, top, w.min(1100.0), bottom - top, hits),
         None => {
             let line = "Ask about the app below, or anything: luneo knows your desktop and can change it.";
-            c.text(x, top + 24.0, line, light(t, 19.0), t.muted);
+            let f = light(t, 19.0);
+            for (i, l) in palette::wrap(c, line, f, w).iter().enumerate() {
+                c.text(x, top + 24.0 + i as f32 * 28.0, l, f, t.muted);
+            }
         }
     }
 }
@@ -383,6 +412,10 @@ fn chat_head(c: &mut Canvas, t: &Theme, app: &App, conv: bool, x: f32, y: f32, w
     let model = format!("{}  ▾", who.to_uppercase());
     let ww = c.text(x + 16.0, my, &model, f, t.muted);
     hits.push(x - 6.0, y, ww + 28.0, H, Hit::ChatModels);
+    // Without room for them the buttons go without their keys.
+    let (new, history) = ("NEW CHAT · CTRL+N", "HISTORY · CTRL+H");
+    let wide = c.measure(new, f) + c.measure(history, f) + 28.0 + 16.0 + ww + 40.0 <= w;
+    let short = |s: &'static str| if wide { s } else { s.split(" · ").next().unwrap_or(s) };
     // Right: History, and New chat while a conversation runs.
     let mut bx = x + w;
     let mut button = |c: &mut Canvas, label: &str, hit: Hit, hits: &mut Hits| {
@@ -393,9 +426,9 @@ fn chat_head(c: &mut Canvas, t: &Theme, app: &App, conv: bool, x: f32, y: f32, w
         bx -= 28.0;
     };
     if conv {
-        button(c, "NEW CHAT · CTRL+N", Hit::NewChat, hits);
+        button(c, short(new), Hit::NewChat, hits);
     }
-    button(c, "HISTORY · CTRL+H", Hit::ChatHistory, hits);
+    button(c, short(history), Hit::ChatHistory, hits);
     let lx = x + 16.0 + ww + 20.0;
     if bx - lx > 40.0 {
         c.rect(lx, my, bx - lx, 1.0, t.line);

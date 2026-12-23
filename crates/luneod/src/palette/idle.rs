@@ -2,12 +2,14 @@
 //! tiles and the files used last. The files come from a thread (their paths may lie on a slow or
 //! dead mount); the last answer shows until then.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 
 use super::{Entry, Kind, Mode, Palette, call};
 use crate::app::App;
 use serde_json::json;
 
+/// Tiles in a row; a narrow panel has one column of rows instead.
 pub const COLS: usize = 4;
 const APPS: usize = 8;
 const FILES: usize = 6;
@@ -21,6 +23,9 @@ pub struct Idle {
     pub list: Vec<Entry>,
     pub apps: usize,
     pub sel: usize,
+    /// How the last paint laid it out: one app per row, and no room for the files.
+    pub narrow: Cell<bool>,
+    pub no_files: Cell<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,19 +43,21 @@ impl Idle {
 
     /// Where an arrow leads (None: nowhere in here).
     fn next(&self, step: Step) -> Option<usize> {
-        let (i, apps, n) = (self.sel, self.apps, self.list.len());
+        let (i, apps) = (self.sel, self.apps);
+        let n = if self.no_files.get() { apps } else { self.list.len() };
+        let cols = if self.narrow.get() { 1 } else { COLS };
         let to = if i < apps {
             match step {
-                Step::Left => (i % COLS > 0).then(|| i - 1),
-                Step::Right if i % COLS + 1 < COLS && i + 1 < apps => Some(i + 1),
+                Step::Left => (i % cols > 0).then(|| i - 1),
+                Step::Right if i % cols + 1 < cols && i + 1 < apps => Some(i + 1),
                 // Past the last tile: the files, about as high as the tile (a tile is two rows).
-                Step::Right => (apps < n).then(|| (apps + i / COLS * 2).min(n - 1)),
-                Step::Up => i.checked_sub(COLS),
-                Step::Down => (i + COLS < apps).then_some(i + COLS),
+                Step::Right => (apps < n).then(|| (apps + i / cols * 2).min(n - 1)),
+                Step::Up => i.checked_sub(cols),
+                Step::Down => (i + cols < apps).then_some(i + cols),
             }
         } else {
             match step {
-                Step::Left => (apps > 0).then(|| ((i - apps) / 2 * COLS + COLS - 1).min(apps - 1)),
+                Step::Left => (apps > 0).then(|| ((i - apps) / 2 * cols + cols - 1).min(apps - 1)),
                 Step::Right => None,
                 Step::Up => (i > apps).then(|| i - 1),
                 Step::Down => Some(i + 1),
@@ -129,7 +136,8 @@ fn fill(app: &mut App) {
     }
     if let Some(p) = app.ui.pal.open.as_mut() {
         let sel = p.idle.sel.min(list.len().saturating_sub(1));
-        p.idle = Idle { list, apps: n, sel };
+        let (narrow, no_files) = (p.idle.narrow.clone(), p.idle.no_files.clone());
+        p.idle = Idle { list, apps: n, sel, narrow, no_files };
     }
 }
 
@@ -157,7 +165,7 @@ mod tests {
 
     fn idle(apps: usize, files: usize, sel: usize) -> Idle {
         let e = || Entry::new(Kind::App, "app:x", "x", "", Run::None);
-        Idle { list: (0..apps + files).map(|_| e()).collect(), apps, sel }
+        Idle { list: (0..apps + files).map(|_| e()).collect(), apps, sel, ..Idle::default() }
     }
 
     #[test]
@@ -176,5 +184,23 @@ mod tests {
         assert_eq!(idle(8, 0, 3).next(Right), None);
         assert_eq!(idle(0, 2, 0).next(Left), None);
         assert_eq!(idle(0, 0, 0).next(Down), None);
+    }
+
+    #[test]
+    fn arrows_in_a_narrow_panel() {
+        use Step::*;
+        let narrow = |sel| {
+            let i = idle(8, 6, sel);
+            i.narrow.set(true);
+            i.no_files.set(true);
+            i
+        };
+        assert_eq!(narrow(0).next(Down), Some(1));
+        assert_eq!(narrow(1).next(Up), Some(0));
+        assert_eq!(narrow(0).next(Up), None);
+        // Files that aren't shown can't be selected.
+        assert_eq!(narrow(7).next(Down), None);
+        assert_eq!(narrow(7).next(Right), None);
+        assert_eq!(narrow(3).next(Left), None);
     }
 }

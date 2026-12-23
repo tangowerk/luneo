@@ -5143,7 +5143,10 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 Mode::Folder => p.dir_hint.as_str(),
                 Mode::Agents => "Filter sessions · claude <project> opens a new one",
             };
-            let hw = c.text(tx + 8.0, cy, hint, qf, t.faint);
+            // A narrow panel (a TV set's 720 pixels): the short form.
+            let room = x + w - 8.0 - (tx + 8.0);
+            let hint = if p.mode == Mode::All && c.measure(hint, qf) > room { hint.split([' ', ',']).next().unwrap_or(hint).to_string() + " …" } else { fit(c, hint, qf, room) };
+            let hw = c.text(tx + 8.0, cy, &hint, qf, t.faint);
             // The prefixes (= > ? < @) are listed under F1; each one names itself once typed.
             if p.mode == Mode::All {
                 let pre = "F1 keys";
