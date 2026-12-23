@@ -1058,6 +1058,7 @@ fn card_rows(app: &App) -> Vec<Json> {
             Hit::ClearAll => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
             Hit::QuietFold => push("panel:quiet".into(), "Quiet notifications (fold)".into(), "Notifications", json!({})),
             Hit::Summarize => push("panel:summarize".into(), "Summarize".into(), "Notifications", json!({})),
+            Hit::SetupBack => push("panel:setup:back".into(), "All settings".into(), "Setup", json!({})),
             Hit::SetupNav(i) => {
                 if let Some((id, label)) = crate::setup::nav_info(*i) {
                     push(format!("panel:setup:{id}"), label.into(), "Setup", json!({}));
@@ -1211,7 +1212,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
             refresh(app);
         }
         Some(h @ (Hit::Search | Hit::AskField)) => palette::focus_field(app, h == Hit::AskField),
-        Some(h @ (Hit::SetupNav(_) | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
+        Some(h @ (Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);
         }

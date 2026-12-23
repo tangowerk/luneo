@@ -125,6 +125,8 @@ pub enum Hit {
     MediaBar(crate::palette::music::BarKind, f32, f32),
     /// Setup: navigation entry, option row, a toggle, an entry of the open choice list.
     SetupNav(usize),
+    /// Back to the list of pages (Setup on a narrow screen).
+    SetupBack,
     SetupRow(usize),
     SetupToggle(usize),
     SetupMenu(usize),

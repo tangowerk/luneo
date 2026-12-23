@@ -292,10 +292,15 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let nf = num_font(t, t.fs_body);
-    let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
+    let vx = if lw < 700.0 { crate::setup::value_x(lx, lw) } else { (lx + lw - 260.0).max(lx + 36.0 + 420.0) };
     // Eleven rows and three headings: a bit tighter than the Look page.
     let row_h = ROW_H + 10.0;
-    let mut ry = y + 6.0;
+    // A low screen scrolls to keep the selected row in view.
+    let bottom = y + h - DETAIL_H;
+    let heads = [R_TAP, R_NATURAL, R_RATE].iter().filter(|r| **r <= sel).count() as f32;
+    let start = hits.len();
+    c.clip(lx, y, lw, bottom - y);
+    let mut ry = y + 6.0 - crate::setup::follow_px(y + 6.0 + heads * SUB_H + (sel + 1) as f32 * row_h, bottom - 4.0);
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
             R_TAP => Some("Touchpad"),
@@ -318,7 +323,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }
         c.text(lx + 36.0, ly, label, ui(t, t.fs_body, is_sel), t.text);
-        c.text(lx + 36.0, dy, what_of(row), sf, t.faint);
+        let what = fit(c, what_of(row), sf, vx - lx - 50.0);
+        c.text(lx + 36.0, dy, &what, sf, t.faint);
         if is_toggle(row) {
             crate::setup_idle::toggle(c, t, vx, cy, value(i, row).as_bool() == Some(true));
         } else {
@@ -334,6 +340,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         }
         ry += row_h;
     }
+    c.unclip();
+    hits.clip_from(start, [lx, y, lw, bottom - y]);
     // Detail strip.
     let dy = y + h - DETAIL_H;
     c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);

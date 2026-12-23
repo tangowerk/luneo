@@ -494,14 +494,25 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ty += SUB_H + 4.0;
         let wrap = (rw - 72.0).min(820.0);
         let lh = (t.fs_body * 1.5).round();
+        let bottom = y + h - DETAIL_H - 4.0;
         for (head, body) in [
             ("Unofficial.", "luneo speaks WhatsApp's protocol like WhatsApp Web does, but WhatsApp neither makes nor supports it. WhatsApp may log this desktop out or restrict your account; nobody can rule that out."),
             ("Your account only.", "Link the account that belongs to you. luneo shows its chats, notifies you and sends what you write; it never answers on its own."),
             ("Stays here.", "Your recent chats are loaded once and kept on this computer, readable only by you. Unlinking logs the desktop out and deletes luneo's copy."),
         ] {
+            if ty + 2.0 * lh > bottom {
+                break;
+            }
             c.text(lx + 36.0, ty + lh / 2.0, head, ui(t, t.fs_body, true), t.text);
-            let (_, used) = c.text_at(lx + 36.0, ty + lh, body, bf, t.muted, Some(wrap), lh);
-            ty += lh + used.max(lh) + 10.0;
+            ty += lh;
+            for l in crate::palette::wrap(c, body, bf, wrap) {
+                if ty + lh > bottom {
+                    break;
+                }
+                c.text(lx + 36.0, ty + lh / 2.0, &l, bf, t.muted);
+                ty += lh;
+            }
+            ty += 10.0;
         }
     }
     if let Some(q) = qr {

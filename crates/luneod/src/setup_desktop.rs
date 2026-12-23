@@ -814,7 +814,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(lx + 36.0, dy, &s, sf, t.faint);
         };
         let meaning = |c: &mut Canvas, s: &str| {
-            c.text(vx, dy, s, sf, t.faint);
+            let s = fit(c, s, sf, lx + lw - 16.0 - vx);
+            c.text(vx, dy, &s, sf, t.faint);
         };
         // Nothing stands under a switch: its explanation may run on.
         let what_wide = |c: &mut Canvas, s: &str| {

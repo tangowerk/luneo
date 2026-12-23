@@ -18,6 +18,10 @@ use crate::theme::Theme;
 
 const NAV_W: f32 = 232.0;
 const NAV_ROW: f32 = 25.0;
+/// Below this width (a TV set) Setup shows the list of pages or one page, not both.
+const TWO_PANES: f32 = 760.0;
+/// The way back to the list of pages above a page on a narrow screen.
+const BACK_H: f32 = 30.0;
 /// Height of a topic heading in the navigation.
 const TOPIC_H: f32 = 22.0;
 pub(crate) const ROW_H: f32 = 30.0;
@@ -531,7 +535,9 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
     c.text(x + 20.0, y + 16.0, &upper(t, "Arrangement"), lf, if s.focus == Focus::Arrange { t.accent } else { t.faint });
     let hint = "drag · arrows dock · shift+arrows slide · space next · enter settings";
     let hw = c.measure(hint, sf);
-    c.text(x + w - 20.0 - hw, y + 16.0, hint, sf, t.faint);
+    if hw < w - 160.0 {
+        c.text(x + w - 20.0 - hw, y + 16.0, hint, sf, t.faint);
+    }
     let pl = placed(s);
     let rest: Vec<usize> = (0..s.mons.len()).filter(|i| !pl.contains(i)).collect();
     let area_h = h - 44.0 - if rest.is_empty() { 0.0 } else { 26.0 };
@@ -606,16 +612,13 @@ pub fn preselect(app: &mut App, nav: &str) {
         s.nav = i;
         s.sel = 0;
         s.focus = Focus::List;
+        // Setup may be open already: `enter` doesn't run then.
+        load_page(app, NAV[i].id);
     }
 }
 
-/// Entering setup (the panel switched to the mode).
-pub fn enter(app: &mut App) {
-    crate::setup_keys::closed(app);
-    crate::setup_lists::closed(app);
-    crate::setup_wm::closed(app);
-    load(app);
-    let id = NAV[app.ui.setup.nav].id;
+/// Reads what page `id` shows.
+fn load_page(app: &mut App, id: &'static str) {
     crate::setup_lists::load(app, id);
     crate::setup_system::load(app, id);
     crate::setup_device::load(app, id);
@@ -625,6 +628,16 @@ pub fn enter(app: &mut App) {
     crate::setup_printers::load(app, id);
     crate::setup_updates::load(app, id);
     crate::setup_stream::load(app, id);
+}
+
+/// Entering setup (the panel switched to the mode).
+pub fn enter(app: &mut App) {
+    crate::setup_keys::closed(app);
+    crate::setup_lists::closed(app);
+    crate::setup_wm::closed(app);
+    load(app);
+    let id = NAV[app.ui.setup.nav].id;
+    load_page(app, id);
     let s = &mut app.ui.setup;
     s.edit = None;
     s.focus = Focus::List;
@@ -762,14 +775,7 @@ fn open_page(app: &mut App, i: usize) {
         p.query.clear();
         p.cursor = 0;
     }
-    crate::setup_system::load(app, NAV[i].id);
-    crate::setup_device::load(app, NAV[i].id);
-    crate::setup_apps::load(app, NAV[i].id);
-    crate::setup_keyboard::load(app, NAV[i].id);
-    crate::setup_time::load(app, NAV[i].id);
-    crate::setup_printers::load(app, NAV[i].id);
-    crate::setup_updates::load(app, NAV[i].id);
-    crate::setup_stream::load(app, NAV[i].id);
+    load_page(app, NAV[i].id);
 }
 
 /// Indices of the shown options.
@@ -1122,15 +1128,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 s.sel = 0;
                 s.scroll.set(0);
                 let id = NAV[i as usize].id;
-                crate::setup_lists::load(app, id);
-                crate::setup_system::load(app, id);
-                crate::setup_device::load(app, id);
-                crate::setup_apps::load(app, id);
-                crate::setup_keyboard::load(app, id);
-                crate::setup_time::load(app, id);
-                crate::setup_printers::load(app, id);
-                crate::setup_updates::load(app, id);
-                crate::setup_stream::load(app, id);
+                load_page(app, id);
                 return true;
             }
         }
@@ -1337,6 +1335,10 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
             }
         }
         Hit::SetupNav(i) if i < NAV.len() => open_page(app, i),
+        Hit::SetupBack => {
+            app.ui.setup.edit = None;
+            app.ui.setup.focus = Focus::Nav;
+        }
         Hit::SetupRow(r) => {
             let s = &mut app.ui.setup;
             let again = s.sel == r && s.focus == Focus::List;
@@ -1533,8 +1535,14 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
     };
-    // Navigation.
-    c.rect(x + NAV_W, y, t.border.max(1.0), h, t.line);
+    // Navigation: beside the page, or on a narrow screen instead of it.
+    let narrow = w < TWO_PANES;
+    let show_nav = !narrow || (s.focus == Focus::Nav && !searching);
+    let split = if narrow { nav_split() } else { NAV.len() };
+    let nav_w = if narrow { (w / 2.0).floor() } else { NAV_W };
+    if show_nav {
+        c.rect(x + nav_w, y, t.border.max(1.0), h, t.line);
+    }
     let lf = ui(t, t.fs_label, false);
     let bf = ui(t, t.fs_body, false);
     let mut ny = y + 10.0;
@@ -1554,37 +1562,57 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         _ => s.opts.iter().filter(|o| o.nav == id).count(),
     };
     // Rows and topic headings shrink together when the card is too low for every entry.
-    let topics = NAV.iter().filter(|n| !n.topic.is_empty()).count() as f32;
-    let entries = NAV.len() as f32;
-    let shrink = ((h - 16.0) / (entries * NAV_ROW + topics * TOPIC_H)).min(1.0);
+    let shrink = ((h - 16.0) / nav_height(&NAV[..split]).max(nav_height(&NAV[split..]))).min(1.0);
     let nav_row = (NAV_ROW * shrink).max(16.0);
     let topic_h = (TOPIC_H * shrink).max(12.0);
-    for (i, n) in NAV.iter().enumerate() {
+    let page_x = x;
+    let mut x = x;
+    for (i, n) in NAV.iter().enumerate().filter(|_| show_nav) {
+        if i == split {
+            x += nav_w;
+            ny = y + 10.0;
+        }
         if !n.topic.is_empty() {
             c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
             ny += topic_h;
         }
         let on = i == s.nav && !searching;
         if on {
-            if s.focus == Focus::Nav { selection(c, t, x, ny, NAV_W, nav_row) } else { c.rect(x, ny, NAV_W, nav_row, t.surface_2) }
+            if s.focus == Focus::Nav { selection(c, t, x, ny, nav_w, nav_row) } else { c.rect(x, ny, nav_w, nav_row, t.surface_2) }
         }
         let cy = ny + nav_row / 2.0;
         let found = searching && found_pages.contains(&i);
         let col = if on { t.text } else if found { t.accent } else { t.muted };
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
-        let right = x + NAV_W - 16.0;
+        let right = x + nav_w - 16.0;
         let ch = counts(n.id);
         let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
         let tw = c.measure(&txt, sf);
         c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
-        hits.push(x, ny, NAV_W, nav_row, Hit::SetupNav(i));
+        hits.push(x, ny, nav_w, nav_row, Hit::SetupNav(i));
         ny += nav_row;
     }
 
     // List (on the Monitors page under the arrangement).
-    let lx = x + NAV_W + 1.0;
-    let lw = w - NAV_W - 1.0;
+    if narrow && show_nav {
+        return;
+    }
+    let x = page_x;
+    let (lx, lw) = if narrow { (x, w) } else { (x + NAV_W + 1.0, w - NAV_W - 1.0) };
+    let (y, h) = if narrow && !searching {
+        let cy = y + BACK_H / 2.0;
+        let bw = c.text(x + 20.0, cy, "‹  All settings", bf, t.accent);
+        let title = NAV[s.nav].label;
+        let tf = ui(t, t.fs_body, true);
+        let tw = c.measure(title, tf);
+        c.text(x + w - 20.0 - tw, cy, title, tf, t.text);
+        c.rect(x, y + BACK_H, w, t.border.max(1.0), t.line);
+        hits.push(x, y, bw + 40.0, BACK_H, Hit::SetupBack);
+        (y + BACK_H + 1.0, h - BACK_H - 1.0)
+    } else {
+        (y, h)
+    };
     if keys_page(app) {
         crate::setup_keys::paint(c, t, app, lx, y, lw, h, hits);
         return;
@@ -1741,7 +1769,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     if let Some(&idx) = list.get(sel) {
         let o = &s.opts[idx];
         let user = changed(app, o);
-        let right_w = 260.0;
+        let right_w = if matches!(o.kind, Kind::Link(_) | Kind::Run) { 0.0 } else { (lw * 0.35).min(260.0) };
         let df = ui(t, t.fs_body, false);
         let mf = num_font(t, t.fs_small);
         let desc = fit(c, &o.desc, df, lw - 40.0 - right_w);
@@ -1778,7 +1806,25 @@ const PAGE_MAX: f32 = 1120.0;
 
 /// Where a page's values start: the names and their explanations get what the width allows.
 pub(crate) fn value_x(lx: f32, lw: f32) -> f32 {
+    if lw < TWO_PANES - NAV_W {
+        return lx + (lw * 0.58).floor();
+    }
     lx + 36.0 + (lw * 0.42).clamp(300.0, 440.0)
+}
+
+/// How far a page of fixed rows moves up so that the selected one, ending at `sel_end`, is above `bottom`.
+pub(crate) fn follow_px(sel_end: f32, bottom: f32) -> f32 {
+    (sel_end - bottom).max(0.0)
+}
+
+fn nav_height(n: &[Nav]) -> f32 {
+    n.len() as f32 * NAV_ROW + n.iter().filter(|n| !n.topic.is_empty()).count() as f32 * TOPIC_H
+}
+
+/// Where the list of pages breaks into two columns of about the same height: at a topic.
+fn nav_split() -> usize {
+    let higher = |i: &usize| nav_height(&NAV[..*i]).max(nav_height(&NAV[*i..])) as u32;
+    (1..NAV.len()).filter(|i| !NAV[*i].topic.is_empty()).min_by_key(higher).unwrap_or(NAV.len())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2131,6 +2177,14 @@ mod tests {
         };
         assert!(has("NET-tv", "luneo Network display beam-tv"));
         assert!(!has("NET-tablet", "luneo Network display d4932817ddae16d4") && !has("DP-2", "QHX GF005"));
+    }
+
+    #[test]
+    fn pages_split_at_a_topic() {
+        let i = nav_split();
+        assert!(!NAV[i].topic.is_empty());
+        let (a, b) = (nav_height(&NAV[..i]), nav_height(&NAV[i..]));
+        assert!((a - b).abs() < 5.0 * NAV_ROW, "{a} {b}");
     }
 
     #[test]

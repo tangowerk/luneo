@@ -383,11 +383,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
     let bf = ui(t, t.fs_body, false);
     let nf = num_font(t, t.fs_body);
     // Values right of the longest description.
-    let vx = (lx + lw - 260.0).max(lx + 36.0 + 420.0);
-    // Roomy rows where the page has the height, tighter ones on a small screen (no scrolling).
+    let vx = if lw < 700.0 { crate::setup::value_x(lx, lw) } else { (lx + lw - 260.0).max(lx + 36.0 + 420.0) };
+    // Roomy rows where the page has the height, tighter ones on a small screen.
     let room = (h - DETAIL_H - 12.0 - 5.0 * SUB_H) / ROWS as f32;
-    let row_h = room.clamp(ROW_H, ROW_H + 18.0);
-    let mut ry = y + 6.0;
+    let row_h = room.clamp(ROW_H + 10.0, ROW_H + 18.0);
+    // A low screen scrolls to keep the selected row in view.
+    let bottom = y + h - DETAIL_H;
+    let heads = [R_SINGLE, R_GAP, R_ROUNDING, R_FADE].iter().filter(|r| **r <= sel).count() as f32;
+    let start = hits.len();
+    c.clip(lx, y, lw, bottom - y);
+    let mut ry = y + 6.0 - crate::setup::follow_px(y + 6.0 + heads * SUB_H + (sel + 1) as f32 * row_h, bottom - 4.0);
     for (row, label) in LABELS.iter().enumerate() {
         let head = match row {
             R_SINGLE => Some("Apps"),
@@ -418,7 +423,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
             R_FADE_MS if grey => "no effect while fading is off",
             _ => what_of(row),
         };
-        c.text(lx + 36.0, dy, what, sf, t.faint);
+        let what = fit(c, what, sf, vx - lx - 50.0);
+        c.text(lx + 36.0, dy, &what, sf, t.faint);
         if is_toggle(row) {
             crate::setup_idle::toggle(c, t, vx, cy, value(l, row).as_bool() == Some(true));
         } else {
@@ -434,6 +440,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
         }
         ry += row_h;
     }
+    c.unclip();
+    hits.clip_from(start, [lx, y, lw, bottom - y]);
     // Detail strip.
     let dy = y + h - DETAIL_H;
     c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
