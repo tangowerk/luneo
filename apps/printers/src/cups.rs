@@ -1,17 +1,13 @@
-//! Printers through CUPS (B-125): what CUPS knows (added queues and the driverless printers it
-//! finds on the network), the user's default printer and options, the print queue, and the
-//! changes Setup → Printers, the palette and MCP make.
+//! CUPS through its own command line tools (`lpstat` takes about a second, a network printer's options several): what it
+//! knows (added queues and the driverless printers it finds on the network), the default printer, options and queue,
+//! and the changes. Everything here waits for the tools: the window calls it off its loop.
 //!
-//! Everything runs CUPS' own command line tools as children (`lpstat` alone takes about a second,
-//! a printer's options several): reads and changes never block the loop. Adding and removing a
-//! queue (`lpadmin`) needs CUPS' admin rights, which members of its SystemGroup (wheel on Arch)
-//! have over the local socket; the default printer and options are the user's own
-//! (`lpoptions`, ~/.cups/lpoptions). `LUNEO_CUPS_BIN` names a directory with fake tools (tests,
-//! guest); without it a guest only reads.
+//! Adding and removing a queue (`lpadmin`) needs CUPS' admin rights, which members of its SystemGroup (wheel on Arch)
+//! have over the local socket; the default printer and options are the user's own (`lpoptions`, ~/.cups/lpoptions).
+//! `LUNEO_CUPS_BIN` names a directory with fake tools (tests, guest); without it a guest only reads.
 
-use serde_json::{Value as Json, json};
-
-use crate::app::App;
+use luneo_proto::spawn::command;
+use serde_json::{Value, json};
 
 /// A printer CUPS can print to.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -48,25 +44,15 @@ pub struct Opt {
 pub const OPTION_KEYS: [(&str, &str); 4] =
     [("PageSize", "Paper"), ("Duplex", "Two-sided"), ("ColorModel", "Colour"), ("cupsPrintQuality", "Quality")];
 
-#[derive(Default)]
-pub struct State {
-    /// CUPS answered (scheduler running).
-    pub running: bool,
+/// What CUPS says.
+#[derive(Clone, Debug, Default)]
+pub struct Cups {
     /// lpstat exists.
     pub installed: bool,
+    /// The scheduler answered.
+    pub running: bool,
     pub printers: Vec<Printer>,
     pub jobs: Vec<Job>,
-    /// A read is running.
-    pub reading: bool,
-    /// Read at least once.
-    pub read_once: bool,
-    /// Options of one printer: (printer, options); None while not read.
-    pub opts: Option<(String, Vec<Opt>)>,
-    pub opts_reading: Option<String>,
-    /// A change runs: what it does.
-    pub busy: Option<String>,
-    /// The last change's outcome: (text, error).
-    pub last: Option<(String, bool)>,
 }
 
 /// The directory of the CUPS tools (fake ones from `LUNEO_CUPS_BIN`).
@@ -78,8 +64,26 @@ fn tool(name: &str) -> String {
     fake_dir().map_or_else(|| name.to_string(), |d| format!("{d}/{name}"))
 }
 
-pub fn installed() -> bool {
-    fake_dir().is_some() || crate::spawn::has("lpstat")
+/// A guest desktop without fake tools: the printers are the real ones.
+fn guest() -> bool {
+    std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+fn installed() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    fake_dir().is_some() || std::env::split_paths(&path).any(|d| d.join("lpstat").is_file())
+}
+
+/// Runs `argv`: whether it succeeded, and what it printed (errors last).
+fn output(argv: &[String]) -> Result<(Option<i32>, String), String> {
+    let (prog, args) = argv.split_first().ok_or("nothing to run")?;
+    let out = command(prog).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).output().map_err(|e| format!("{prog}: {e}"))?;
+    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    Ok((out.status.code(), text))
+}
+
+fn last_line(out: &str, none: &str) -> String {
+    out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(none).trim().to_string()
 }
 
 /// A printer's name as people read it: `Brother_MFC_L3740CDW_series` → `Brother MFC L3740CDW series`.
@@ -175,66 +179,6 @@ pub fn choice_label(key: &str, c: &str) -> String {
     }
 }
 
-/// Reads printers, default and queue again (in the background).
-pub fn refresh(app: &mut App) {
-    let s = &mut app.core.printers;
-    s.installed = installed();
-    if !s.installed || s.reading {
-        if !s.installed {
-            s.read_once = true;
-        }
-        return;
-    }
-    s.reading = true;
-    let l = tool("lpstat");
-    let script = format!("export LC_ALL=C; {l} -r; echo @@; {l} -l -e; echo @@; {l} -p; echo @@; {l} -d; echo @@; {l} -o");
-    let res = crate::fingerprint::run(
-        app,
-        &["sh", "-c", &script],
-        None,
-        Box::new(|app, _code, out| {
-            let (running, printers, jobs) = parse(&out);
-            let s = &mut app.core.printers;
-            s.reading = false;
-            s.read_once = true;
-            s.running = running;
-            s.printers = printers;
-            s.jobs = jobs;
-            crate::card::refresh(app);
-        }),
-    );
-    if res.is_err() {
-        app.core.printers.reading = false;
-    }
-}
-
-/// Reads one printer's options (in the background; several seconds for a network printer).
-pub fn read_opts(app: &mut App, name: &str) {
-    if app.core.printers.opts_reading.as_deref() == Some(name) {
-        return;
-    }
-    app.core.printers.opts_reading = Some(name.to_string());
-    let lpo = tool("lpoptions");
-    let n = name.to_string();
-    let res = crate::fingerprint::run(
-        app,
-        &["env", "LC_ALL=C", &lpo, "-p", name, "-l"],
-        None,
-        Box::new(move |app, _code, out| {
-            let s = &mut app.core.printers;
-            if s.opts_reading.as_deref() == Some(n.as_str()) {
-                s.opts_reading = None;
-            }
-            s.opts = Some((n, parse_opts(&out)));
-            crate::card::refresh(app);
-        }),
-    );
-    if let Err(e) = res {
-        app.core.printers.opts_reading = None;
-        app.core.printers.last = Some((e, true));
-    }
-}
-
 /// A change luneo makes in CUPS.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
@@ -281,136 +225,91 @@ impl Change {
             Change::Cancel(id) => format!("cancelling {id}"),
         }
     }
-
-    fn printer(&self) -> Option<&str> {
-        match self {
-            Change::Add(n) | Change::Remove(n) | Change::Default(n) | Change::Option(n, ..) | Change::TestPage(n) => Some(n),
-            Change::Cancel(_) => None,
-        }
-    }
 }
 
-/// Starts a change; the outcome lands in `last` (and the setup note), then everything is read again.
-pub fn change(app: &mut App, c: Change) -> Result<String, String> {
-    if crate::guest() && fake_dir().is_none() {
-        return Err("not on a guest desktop: the printers are the real ones".into());
-    }
+/// Reads printers, default and queue.
+pub fn read() -> Cups {
     if !installed() {
-        return Err("CUPS isn't installed: Setup → Printers sets printing up".into());
+        return Cups::default();
     }
-    if let Some(b) = &app.core.printers.busy {
-        return Err(format!("still busy: {b}"));
-    }
-    let p = c.printer().and_then(|n| app.core.printers.printers.iter().find(|p| p.name == n).cloned());
-    if let Some(n) = c.printer()
-        && p.is_none()
-    {
-        return Err(format!("no printer {n:?} (known: {})", names(app).join(", ")));
-    }
-    if let (Change::Remove(n), Some(p)) = (&c, &p)
-        && !p.added
-    {
-        return Err(format!("{} isn't added: it only shows while it is on the network", label(n)));
-    }
-    if let Change::Cancel(id) = &c
-        && !app.core.printers.jobs.iter().any(|j| &j.id == id)
-    {
-        return Err(format!("no print job {id}"));
-    }
-    let argv = c.argv(p.as_ref())?;
-    let what = c.describe();
-    let done = what.clone();
-    let opt = match &c {
-        Change::Option(n, k, v) => Some((n.clone(), k.clone(), v.clone())),
-        _ => None,
-    };
-    let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    crate::fingerprint::run(
-        app,
-        &refs,
-        None,
-        Box::new(move |app, code, out| {
-            app.core.printers.busy = None;
-            let last = if code == Some(0) {
-                if let (Some((n, k, v)), Some((on, opts))) = (&opt, app.core.printers.opts.as_mut())
-                    && on == n
-                    && let Some(o) = opts.iter_mut().find(|o| &o.key == k)
-                {
-                    o.current = v.clone();
-                }
-                (format!("{done}: done"), false)
-            } else {
-                let l = out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("failed").trim().to_string();
-                let l = if l.contains("Forbidden") || l.contains("not authorized") { "not allowed: CUPS wants an admin (group wheel or sys)".into() } else { l };
-                (format!("{done}: {l}"), true)
-            };
-            crate::setup::note(app, &last.0, last.1);
-            app.core.printers.last = Some(last);
-            refresh(app);
-        }),
-    )?;
-    app.core.printers.busy = Some(what.clone());
-    Ok(what)
+    let l = tool("lpstat");
+    let script = format!("{l} -r; echo @@; {l} -l -e; echo @@; {l} -p; echo @@; {l} -d; echo @@; {l} -o");
+    let out = output(&["sh".into(), "-c".into(), script]).map(|o| o.1).unwrap_or_default();
+    let (running, printers, jobs) = parse(&out);
+    Cups { installed: true, running, printers, jobs }
 }
 
-pub fn names(app: &App) -> Vec<String> {
-    app.core.printers.printers.iter().map(|p| p.name.clone()).collect()
+/// Reads one printer's options.
+pub fn options(name: &str) -> Result<Vec<Opt>, String> {
+    let (code, out) = output(&[tool("lpoptions"), "-p".into(), name.into(), "-l".into()])?;
+    if code == Some(0) { Ok(parse_opts(&out)) } else { Err(last_line(&out, "no options")) }
 }
 
-/// The printer state for introspection, MCP and the AI: names, states, jobs (no document names).
-pub fn state(app: &App) -> Json {
-    let s = &app.core.printers;
-    json!({
-        "installed": s.installed,
-        "running": s.running,
-        "read": s.read_once,
-        "reading": s.reading,
-        "printers": s.printers.iter().map(|p| json!({
-            "name": p.name, "label": label(&p.name), "added": p.added, "state": p.state, "default": p.default,
-            "jobs": s.jobs.iter().filter(|j| j.printer == p.name).count(),
-        })).collect::<Vec<_>>(),
-        "jobs": s.jobs.iter().map(|j| json!({ "id": j.id, "printer": j.printer, "bytes": j.bytes })).collect::<Vec<_>>(),
-        "options": s.opts.as_ref().map(|(n, o)| json!({
-            "printer": n,
-            "options": o.iter().map(|o| json!({ "key": o.key, "current": o.current, "choices": o.choices })).collect::<Vec<_>>(),
-        })),
-        "options_reading": s.opts_reading,
-        "busy": s.busy,
-        "last": s.last.as_ref().map(|(t, e)| json!({ "text": t, "error": e })),
-    })
+impl Cups {
+    pub fn printer(&self, name: &str) -> Result<&Printer, String> {
+        let known = || self.printers.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+        self.printers.iter().find(|p| p.name == name).ok_or_else(|| format!("no printer {name:?} (known: {})", known()))
+    }
+
+    pub fn jobs_of(&self, name: &str) -> usize {
+        self.jobs.iter().filter(|j| j.printer == name).count()
+    }
+
+    /// For agents: names, states, jobs (no document names).
+    pub fn state(&self) -> Value {
+        json!({
+            "installed": self.installed,
+            "running": self.running,
+            "printers": self.printers.iter().map(|p| json!({
+                "name": p.name, "label": label(&p.name), "added": p.added, "state": p.state, "default": p.default, "jobs": self.jobs_of(&p.name),
+            })).collect::<Vec<_>>(),
+            "jobs": self.jobs.iter().map(|j| json!({ "id": j.id, "printer": j.printer, "bytes": j.bytes })).collect::<Vec<_>>(),
+        })
+    }
+
+    /// Makes a change; the text says what was done.
+    pub fn change(&self, c: &Change) -> Result<String, String> {
+        if guest() && fake_dir().is_none() {
+            return Err("not on a guest desktop: the printers are the real ones".into());
+        }
+        if !installed() {
+            return Err("CUPS isn't installed: the Printers window sets printing up".into());
+        }
+        let p = match c {
+            Change::Cancel(id) if !self.jobs.iter().any(|j| j.id == *id) => return Err(format!("no print job {id}")),
+            Change::Cancel(_) | Change::Option(..) => None,
+            Change::Add(n) | Change::Remove(n) | Change::Default(n) | Change::TestPage(n) => Some(self.printer(n)?),
+        };
+        if let (Change::Remove(n), Some(p)) = (c, p)
+            && !p.added
+        {
+            return Err(format!("{} isn't added: it only shows while it is on the network", label(n)));
+        }
+        let (code, out) = output(&c.argv(p)?)?;
+        if code == Some(0) {
+            return Ok(c.describe());
+        }
+        let l = last_line(&out, "failed");
+        let denied = l.contains("Forbidden") || l.contains("not authorized");
+        Err(format!("{}: {}", c.describe(), if denied { "not allowed: CUPS wants an admin (group wheel or sys)" } else { &l }))
+    }
 }
 
 /// Sets printing up through the root helper (pkexec, admin password).
-pub fn setup(app: &mut App) -> Result<(), String> {
-    if crate::guest() {
+pub fn set_up() -> Result<String, String> {
+    if guest() {
         return Err("not on a guest desktop: this sets up the real machine".into());
     }
     let helper = luneo_proto::helper("printing-setup");
     if !helper.is_file() || luneo_proto::polkit_action("org.luneo.printing-setup").is_none() {
         return Err("run: sudo pacman -S cups avahi nss-mdns && sudo systemctl enable --now cups.socket avahi-daemon (and add mdns_minimal to /etc/nsswitch.conf)".into());
     }
-    if app.core.printers.busy.is_some() {
-        return Err("still busy".into());
+    let (code, out) = output(&["pkexec".into(), helper.to_string_lossy().into_owned()])?;
+    match code {
+        Some(0) => Ok("printing is set up".into()),
+        Some(126 | 127) => Err("not set up: the password dialog was cancelled".into()),
+        _ => Err(last_line(&out, "setup failed")),
     }
-    let h = helper.to_string_lossy().into_owned();
-    crate::fingerprint::run(
-        app,
-        &["pkexec", &h],
-        None,
-        Box::new(|app, code, out| {
-            app.core.printers.busy = None;
-            let last = match code {
-                Some(0) => ("printing is set up".to_string(), false),
-                Some(126 | 127) => ("not set up: the password dialog was cancelled".to_string(), true),
-                _ => (out.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("setup failed").trim().to_string(), true),
-            };
-            crate::setup::note(app, &last.0, last.1);
-            app.core.printers.last = Some(last);
-            refresh(app);
-        }),
-    )?;
-    app.core.printers.busy = Some("setting up printing".into());
-    Ok(())
 }
 
 #[cfg(test)]

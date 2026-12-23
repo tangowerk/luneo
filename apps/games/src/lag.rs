@@ -763,7 +763,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         keyboard: None,
         pointer: None,
         renderer: Renderer::new(None, &[], FONT_FILES)?,
-        theme: crate::window::theme().unwrap_or_default().theme(),
+        theme: luneo_kit::desk::theme().unwrap_or_default().theme(),
         panes: Vec::new(),
         preview: None,
         preview_shown: None,

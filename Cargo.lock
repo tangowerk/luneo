@@ -2217,6 +2217,7 @@ dependencies = [
  "luneo-render",
  "png",
  "resvg",
+ "serde_json",
  "smithay-client-toolkit 0.21.1",
  "unicode-segmentation",
  "wayland-client",
@@ -2262,6 +2263,16 @@ dependencies = [
  "luneo-proto",
  "luneo-render",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "luneo-printers"
+version = "0.7.1"
+dependencies = [
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
  "serde_json",
 ]
 

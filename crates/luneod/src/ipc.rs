@@ -463,6 +463,23 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
             Err(e) => Response::err(id, e),
         });
     }
+    if req.method == method::RUN && crate::optional::answers(req.params["name"].as_str().unwrap_or_default()) {
+        let r: RunParams = match serde_json::from_value(req.params) {
+            Ok(r) => r,
+            Err(e) => return Some(Response::err(id, Error::new(code::INVALID_PARAMS, e.to_string()))),
+        };
+        let prev = app.core.journal.origin().map(String::from);
+        if let Some(o) = r.origin.filter(|o| !o.is_empty()) {
+            app.core.journal.set_origin(Some(o));
+        }
+        let later = move |app: &mut App, r: Result<_, Error>| reply(app, client, id, r.map(|r| json!(r)));
+        let now = crate::optional::run_for(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, later);
+        app.core.journal.set_origin(prev);
+        return now.map(|r| match r {
+            Ok(r) => Response::ok(id, json!(r)),
+            Err(e) => Response::err(id, e),
+        });
+    }
     let run = (req.method == method::RUN).then(|| req.params["name"].as_str().unwrap_or_default().to_string());
     let r = handle(app, client, req);
     // Stage ops answer once luneo-wm shows the result, like their MCP tools (a script's next

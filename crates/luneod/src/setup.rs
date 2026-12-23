@@ -87,7 +87,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 27] = [
+const NAV: [Nav; 26] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
@@ -107,7 +107,6 @@ const NAV: [Nav; 27] = [
     nav("optional", "Apps", "Apps"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),
-    nav("printers", "Printers", ""),
     nav("session", "Programs & drives", ""),
     nav("privacy", "Privacy", ""),
     nav("autostart", "Autostart", ""),
@@ -160,8 +159,6 @@ pub struct State {
     pub keyboard: crate::setup_keyboard::Page,
     /// Date & time page (B-123).
     pub time: crate::setup_time::Page,
-    /// Printers page (B-125).
-    pub printers: crate::setup_printers::Page,
     /// System updates page (B-124).
     pub updates: crate::setup_updates::Page,
     pub stream: crate::setup_stream::Page,
@@ -203,10 +200,6 @@ fn ai_page(app: &App) -> bool {
 
 fn time_page(app: &App) -> bool {
     unfiltered_page(app, &["time"])
-}
-
-fn printers_page(app: &App) -> bool {
-    unfiltered_page(app, &["printers"])
 }
 
 fn keyboard_page(app: &App) -> bool {
@@ -643,7 +636,6 @@ fn load_page(app: &mut App, id: &'static str) {
     crate::setup_apps::load(app, id);
     crate::setup_keyboard::load(app, id);
     crate::setup_time::load(app, id);
-    crate::setup_printers::load(app, id);
     crate::setup_updates::load(app, id);
     crate::setup_stream::load(app, id);
 }
@@ -723,7 +715,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "optional" => crate::setup_optional::search(app),
             "keyboard" => crate::setup_keyboard::search(app),
             "time" => crate::setup_time::search(app),
-            "printers" => crate::setup_printers::search(app),
             "updates" => crate::setup_updates::search(app),
             "stream" => crate::setup_stream::search(app),
             id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::search(app, id),
@@ -760,7 +751,6 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "optional" => crate::setup_optional::select(app, row),
         "keyboard" => crate::setup_keyboard::select(app, row),
         "time" => crate::setup_time::select(app, row),
-        "printers" => crate::setup_printers::select(app, row),
         "updates" => crate::setup_updates::select(app, row),
         "stream" => crate::setup_stream::select(app, row),
         id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::select(app, id, row),
@@ -1028,16 +1018,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             return true;
         }
         return crate::setup_time::key(app, k);
-    }
-    if printers_page(app) && app.ui.setup.focus != Focus::Nav {
-        let picking = crate::setup_printers::picking(app);
-        if !picking && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        if crate::setup_printers::key(app, k) {
-            return true;
-        }
     }
     if system_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
@@ -1307,11 +1287,6 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_time::click(app, hit);
         return;
     }
-    if printers_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_printers::click(app, hit);
-        return;
-    }
     if system_page(app) && matches!(hit, Hit::SetupRow(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_system::click(app, hit);
@@ -1435,9 +1410,6 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if time_page(app) {
         return crate::setup_time::scroll(app, rows_delta);
     }
-    if printers_page(app) {
-        return crate::setup_printers::scroll(app, rows_delta);
-    }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
         *sel = (*sel as i64 + rows_delta).clamp(0, items.len() as i64 - 1) as usize;
@@ -1501,7 +1473,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let apps_counts = crate::setup_apps::counts(app);
     let keyboard_counts = crate::setup_keyboard::counts(app);
     let time_counts = crate::setup_time::counts(app);
-    let printers_counts = crate::setup_printers::counts(app);
     let updates_counts = crate::setup_updates::counts(app);
     let stream_counts = crate::setup_stream::counts(app);
     let list_count = |id: &str| {
@@ -1534,9 +1505,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "time" {
             return Some(time_counts);
-        }
-        if id == "printers" {
-            return Some(printers_counts);
         }
         if id == "updates" {
             return Some(updates_counts);
@@ -1703,10 +1671,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if time_page(app) {
         crate::setup_time::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if printers_page(app) {
-        crate::setup_printers::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -2136,9 +2100,6 @@ pub fn hint(app: &App) -> &'static str {
     if time_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_time::hint(app);
     }
-    if printers_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_printers::hint(app);
-    }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
         Some(Edit::Menu(..)) => "↑↓ choose · enter apply · type a letter to jump · esc cancel",
@@ -2178,7 +2139,6 @@ pub fn state(app: &App) -> Json {
         "optional": crate::setup_optional::state(app),
         "keyboard": crate::setup_keyboard::state(app),
         "time": crate::setup_time::state(app),
-        "printers": crate::setup_printers::state(app),
         "updates": crate::setup_updates::state(app),
         "stream": crate::setup_stream::state(app),
     })

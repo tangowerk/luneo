@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Installs (or with --remove removes) luneo's printing setup helper: run as root, e.g.
 #   sudo scripts/install-printing-helper.sh [--remove]
-# Puts /usr/local/lib/luneo/printing-setup and the polkit action org.luneo.printing-setup: luneod runs
-# `pkexec /usr/local/lib/luneo/printing-setup` from Setup → Printers (admin password).
+# Puts /usr/local/lib/luneo/printing-setup and the polkit action org.luneo.printing-setup: luneo-printers runs
+# `pkexec /usr/local/lib/luneo/printing-setup` from its window (admin password).
 set -euo pipefail
 (( EUID == 0 )) || { echo "run with sudo" >&2; exit 1; }
 helper=/usr/local/lib/luneo/printing-setup

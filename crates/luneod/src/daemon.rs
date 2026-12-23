@@ -87,8 +87,6 @@ pub struct Core {
     pub stream: crate::stream::State,
     /// System updates (B-124).
     pub updates: crate::updates::State,
-    /// Printers through CUPS (B-125).
-    pub printers: crate::printers::State,
 }
 
 /// Makes `cfg` the running config.
@@ -388,7 +386,6 @@ pub fn introspect(app: &App) -> Json {
     v["apps"] = crate::optional::state();
     v["stream"] = crate::stream::state(app);
     v["updates"] = crate::updates::state(app);
-    v["printers"] = crate::printers::state(app);
     v
 }
 

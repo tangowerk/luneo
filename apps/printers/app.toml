@@ -1,12 +1,56 @@
-# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/printers.rs).
+# What luneo knows of this app (docs/apps.md).
 api = 1
 id = "printers"
 name = "Printers"
 about = "Queues, jobs and options of CUPS printers"
 words = "printer print cups drucker drucken"
 glyph = "\U000F042A"
+window = "luneo-printers"
 core = true
 
-[inside]
-actions = ["printer."]
-pages = ["printers"]
+[[action]]
+name = "open"
+summary = "Open the Printers window"
+window = true
+
+[[action]]
+name = "list"
+summary = "Printers through CUPS: added ones and driverless printers found on the network (name, added, state, default, jobs) and the print queue"
+run = ["--do", "list"]
+answers = true
+
+[[action]]
+name = "options"
+summary = "A printer's options luneo sets (PageSize, Duplex, ColorModel, cupsPrintQuality): current value and choices. Network printers take several seconds"
+run = ["--do", "options"]
+answers = true
+params.name = { about = "Printer (queue) name from list", type = "text", required = true }
+
+[[action]]
+name = "set"
+class = "reversible"
+summary = "Change a printer, exactly one of: default: true makes it the user's default printer; added: true adds a found printer for good (driverless), false removes an added one; option + value set one of options for this user (e.g. Duplex DuplexNoTumble)"
+run = ["--do", "set"]
+answers = true
+params.name = { about = "Printer (queue) name from list", type = "text", required = true }
+params.default = { about = "true: the user's default printer", type = "flag" }
+params.added = { about = "true: add a found printer for good; false: remove an added one", type = "flag" }
+params.option = { about = "Option key from options", type = "text" }
+params.value = { about = "The option's new value, one of its choices", type = "text" }
+params.was = { about = "The option's value until now, when it was just read (saves reading it again)", type = "text" }
+
+[[action]]
+name = "test_page"
+class = "irreversible"
+summary = "Print CUPS' test page on a printer (uses paper)"
+run = ["--do", "test_page"]
+answers = true
+params.name = { about = "Printer (queue) name from list", type = "text", required = true }
+
+[[action]]
+name = "cancel"
+class = "irreversible"
+summary = "Cancel a print job"
+run = ["--do", "cancel"]
+answers = true
+params.job = { about = "Job id from list (queue-N)", type = "text", required = true }

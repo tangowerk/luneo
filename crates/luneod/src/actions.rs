@@ -28,7 +28,6 @@ mod network;
 mod notify;
 mod panel;
 mod pip;
-mod printers;
 mod stage;
 mod system;
 mod window;
@@ -114,7 +113,6 @@ const AREAS: &[&[Def]] = &[
     network::ACTIONS,
     notify::ACTIONS,
     panel::ACTIONS,
-    printers::ACTIONS,
     system::ACTIONS,
     window::ACTIONS,
 ];
@@ -201,7 +199,7 @@ thread_local! {
     static UNDOING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn undoing() -> bool {
+pub(crate) fn undoing() -> bool {
     UNDOING.with(|u| u.get())
 }
 

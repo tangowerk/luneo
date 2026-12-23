@@ -463,7 +463,7 @@ pub const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+E
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
 /// Actions behind the grant whose answer is their data (app.list's apps and views): the reply carries
 /// the state, not only the effect line (Take 9 #54: app:list said only "2 apps").
-const DATA: &[&str] = &["app.list", "printer.options"];
+const DATA: &[&str] = &["app.list"];
 
 const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
 
@@ -668,6 +668,18 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
             return None;
         }
         return text("closed the panel; could not schedule the focus", true);
+    }
+    if crate::optional::answers(&call.name) {
+        let say = |r: Result<luneo_proto::RunResult, Error>| match r {
+            Ok(r) if !r.state.is_null() => json!({ "text": format!("{}\n{}", r.effect, r.state), "is_error": false }),
+            Ok(r) => json!({ "text": r.effect, "is_error": false }),
+            Err(e) => json!({ "text": format!("error: {}", e.message), "is_error": true }),
+        };
+        let later = move |app: &mut App, r| crate::ipc::reply(app, client, req, Ok(say(r)));
+        app.core.journal.set_origin(Some(agent));
+        let now = actions::by_agent(|| crate::optional::run_for(app, call, false, info.class == Class::Irreversible, later));
+        app.core.journal.set_origin(None);
+        return now.map(|r| Ok(say(r)));
     }
     let launching = info.name == "app.launch";
     let opening = info.name == "file.open" && call.params["folder"].as_bool() != Some(true);

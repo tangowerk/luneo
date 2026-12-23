@@ -1,0 +1,13 @@
+[package]
+name = "luneo-printers"
+description = "luneo's printers: CUPS queues, jobs and options in a window, and the same once from the command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-render = { path = "../../crates/render" }
+luneo-kit = { path = "../../crates/kit" }
+luneo-proto = { path = "../../crates/proto" }
+serde_json.workspace = true

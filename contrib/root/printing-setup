@@ -1,5 +1,5 @@
 #!/bin/bash
-# luneo: sets up printing on this machine (root helper, run through pkexec from Setup → Printers).
+# luneo: sets up printing on this machine (root helper, run through pkexec from the Printers app).
 # No arguments. Installs cups, avahi and nss-mdns (pacman --needed), enables cups.socket and
 # avahi-daemon.service, and puts `mdns_minimal [NOTFOUND=return]` into the hosts line of
 # /etc/nsswitch.conf (before resolve, else before dns) so network printers' .local names resolve.

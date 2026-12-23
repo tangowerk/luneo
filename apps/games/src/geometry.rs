@@ -318,7 +318,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         cx.after(Duration::from_millis(30), Adjust::poll);
         Ok(Adjust { g, size, aspect, row: 0, save: false, pads: Vec::new(), looked: Instant::now() })
     };
-    let theme = crate::window::theme().unwrap_or_default().theme();
+    let theme = luneo_kit::desk::theme().unwrap_or_default().theme();
     let o = Options { app_id: APP, title: "TV picture".into(), min_size: None, theme, scale120: 120, image_budget: 4 << 20 };
     if let Some(file) = shot {
         let (_, w, h, px) = luneo_kit::snapshot(o, (size.0 as u32, size.1 as u32), make, |_| true)?;

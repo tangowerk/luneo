@@ -493,9 +493,9 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         let sd = crate::helper("sleep-delay").is_file() && crate::polkit_action("org.luneo.sleep-delay").is_some();
         push("sleep-delay", "Root helpers", "Hibernate after suspend", "how long suspend lasts before it hibernates (Setup → Idle)", opt(sd), if sd { String::new() } else { "comes with the package (or sudo scripts/install-sleep-helper.sh)".into() }, None);
     }
-    // Printing (B-125): CUPS in place, else the helper that sets it up from Setup → Printers.
+    // Printing (B-125): CUPS in place, else the helper that sets it up from the Printers app.
     let ps = crate::helper("printing-setup").is_file() && crate::polkit_action("org.luneo.printing-setup").is_some();
-    let printing = if has("lpstat") { (Level::Ok, String::new()) } else if ps { (Level::Optional, "not set up yet: Setup → Printers".into()) } else { (Level::Optional, "install cups avahi nss-mdns, or the package's printing-setup helper (sudo scripts/install-printing-helper.sh)".into()) };
+    let printing = if has("lpstat") { (Level::Ok, String::new()) } else if ps { (Level::Optional, "not set up yet: the Printers app does it".into()) } else { (Level::Optional, "install cups avahi nss-mdns, or the package's printing-setup helper (sudo scripts/install-printing-helper.sh)".into()) };
     push("printing", "Root helpers", "Printing", "network printers through CUPS", printing.0, printing.1, None);
     if has("tailscale") {
         let sock = Path::new("/run/tailscale/tailscaled.sock");

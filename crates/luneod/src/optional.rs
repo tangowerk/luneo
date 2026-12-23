@@ -2,6 +2,7 @@
 //! start and offers the app's entries, actions, settings and timers without knowing any app. While an app is off
 //! nothing of it runs or shows. What changes while it lives comes from `publish.json` in the app's state folder.
 
+mod answer;
 mod host;
 mod inside;
 mod migrate;
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
+pub use answer::{answers, run_for};
 pub use host::{State, clicked, ipc, replied};
 use host::{Toast, toast};
 pub use inside::{gone_action, gone_call, gone_command, gone_mode, gone_page, gone_section, mask, part};
@@ -100,9 +102,12 @@ pub struct Action {
     /// A command for the service, with the parameters.
     #[serde(default)]
     send: Option<String>,
-    /// Runs the service's program once with these arguments; it prints toasts.
+    /// Runs the service's program (without one the window's) once with these arguments; it prints toasts.
     #[serde(default)]
     run: Option<Vec<String>>,
+    /// With `run`: the program answers (answer.rs) instead.
+    #[serde(default)]
+    answers: bool,
     #[serde(default)]
     params: BTreeMap<String, Param>,
     /// Parameters that are always the same.
@@ -216,6 +221,11 @@ impl Manifest {
         shared::dir(self.data.as_deref().unwrap_or(&self.id))
     }
 
+    /// What `run` actions run.
+    fn program(&self) -> Option<&str> {
+        self.service.as_deref().or(self.window.as_deref())
+    }
+
     fn check(&self) -> Result<(), String> {
         let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         if self.api != shared::API {
@@ -235,7 +245,7 @@ impl Manifest {
         }
         for a in &self.actions {
             let kinds = a.window as u8 + a.send.is_some() as u8 + a.run.is_some() as u8;
-            if !word(&a.name) || kinds != 1 || (a.window && self.window.is_none()) || (self.service.is_none() && !a.window) || !a.params.keys().all(|k| word(k)) {
+            if !word(&a.name) || kinds != 1 || (a.window && self.window.is_none()) || (a.send.is_some() && self.service.is_none()) || (a.run.is_some() && self.program().is_none()) || (a.answers && a.run.is_none()) || !a.params.keys().all(|k| word(k)) {
                 return Err(format!("action {:?}", a.name));
             }
         }
@@ -264,7 +274,7 @@ impl Manifest {
             return Err("always without a service".into());
         }
         for t in &self.timers {
-            let runs = self.actions.iter().any(|a| a.name == t.action && a.run.is_some());
+            let runs = self.actions.iter().any(|a| a.name == t.action && a.run.is_some() && !a.answers);
             if !runs || !self.settings.iter().any(|s| s.key == t.minutes && s.default.is_i64()) {
                 return Err(format!("timer {:?}", t.action));
             }
@@ -587,6 +597,14 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
         }
         return Ok(format!("{}: {}", m.name, a.name));
     }
+    if a.answers {
+        let one = |(k, v): (&String, &Json)| format!(" {k}={}", v.as_str().map_or_else(|| v.to_string(), String::from));
+        let what: String = params.iter().filter(|(k, _)| *k != "was").map(one).collect();
+        if !dry {
+            answer::start(app, m, a, params)?;
+        }
+        return Ok(format!("{}: {}{what}", m.name, a.name));
+    }
     let runs = dry || run_once(app, m, a);
     Ok(format!("{}: {}", m.name, if runs { a.name.as_str() } else { "nothing to do, or it runs already" }))
 }
@@ -636,6 +654,12 @@ fn open(app: &mut App, m: &'static Manifest, params: &Params) {
     crate::wmc::open_own(app, window, &args.join(" "));
 }
 
+/// Something the user asked an app for failed.
+fn complain(app: &mut App, m: &'static Manifest, e: &str) {
+    eprintln!("luneod: {}: {e}", m.id);
+    crate::notify::notify(app, crate::notify::Request { app: m.name.clone(), summary: m.name.clone(), body: crate::notify::markup::escape(e), ..Default::default() });
+}
+
 /// Sends the service a command, starting it when it isn't there. Off the loop; an error is shown.
 fn tell(app: &mut App, m: &'static Manifest, v: Json) {
     let Some(service) = &m.service else { return };
@@ -668,8 +692,7 @@ fn tell(app: &mut App, m: &'static Manifest, v: Json) {
     let (tx, rx) = calloop::channel::channel::<String>();
     let src = app.handle().insert_source(rx, move |ev, _, app: &mut App| {
         if let calloop::channel::Event::Msg(e) = ev {
-            eprintln!("luneod: {}: {e}", m.id);
-            crate::notify::notify(app, crate::notify::Request { app: m.name.clone(), summary: m.name.clone(), body: crate::notify::markup::escape(&e), ..Default::default() });
+            complain(app, m, &e);
         }
     });
     if src.is_err() {
@@ -684,7 +707,7 @@ fn tell(app: &mut App, m: &'static Manifest, v: Json) {
 
 /// Runs the service's program once and shows the toasts it prints. False: nothing to do, or it runs already.
 fn run_once(app: &mut App, m: &'static Manifest, a: &'static Action) -> bool {
-    let (Some(service), Some(args)) = (&m.service, &a.run) else { return false };
+    let (Some(service), Some(args)) = (m.program(), &a.run) else { return false };
     if app.core.optional.running.contains(&*m.id) || published(m).timer == Some(false) {
         return false;
     }
@@ -837,6 +860,18 @@ mod tests {
         };
         assert!(m("").is_ok() && m("used_by = \"beam\"").is_ok() && m("used_by = \"other\"").is_err());
         assert!(m("[[action]]\nname = \"open\"\nsummary = \"\"\nwindow = true").is_err());
+    }
+
+    #[test]
+    fn a_window_program_can_answer() {
+        let m = |action: &str| {
+            let t = format!("api = 1\nid = \"x\"\nname = \"X\"\nabout = \"\"\nglyph = \"x\"\nwindow = \"luneo-x\"\n[[action]]\nname = \"a\"\nsummary = \"\"\n{action}");
+            toml::from_str::<Manifest>(&t).unwrap().check()
+        };
+        assert!(m("run = [\"--do\"]\nanswers = true").is_ok());
+        assert!(m("window = true\nanswers = true").is_err());
+        assert!(m("send = \"x\"").is_err(), "no service");
+        assert!(answers("printers.set") && !answers("printers.open") && !answers("podcasts.check"));
     }
 
     #[test]

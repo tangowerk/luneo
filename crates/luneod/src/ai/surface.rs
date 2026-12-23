@@ -39,7 +39,7 @@ pub const READ_ONLY: &[&str] = &[
     "desktop_state", "notifications", "find_apps", "ai_wait", "window_wait", "screen_capture", "screen_zoom",
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
-    "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
+    "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printers_list",
     "wait", "app_list", "event_wait",
 ];
 
@@ -166,11 +166,11 @@ pub const GROUPS: &[Group] = &[
         name: "printer",
         intro: "Printers through CUPS: list, options, default printer, add or remove, test page, cancel a job.",
         ops: &[
-            ("list", "printer_list"),
-            ("options", "printer_options"),
-            ("set", "printer_set"),
-            ("test_page", "printer_test_page"),
-            ("cancel", "printer_cancel"),
+            ("list", "printers_list"),
+            ("options", "printers_options"),
+            ("set", "printers_set"),
+            ("test_page", "printers_test_page"),
+            ("cancel", "printers_cancel"),
         ],
     },
     Group {
@@ -769,8 +769,10 @@ mod tests {
         assert!(missing.is_empty(), "internal tools in no group and not in NOT_OFFERED: {missing:?}");
         let internal: Vec<String> =
             crate::ai::mcp::internal_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        // Those of the optional apps are only listed while the app is on.
+        let of_apps: Vec<String> = crate::optional::defs().iter().map(|d| crate::ai::tool_name(d.0.name)).collect();
         for t in &grouped {
-            assert!(internal.iter().any(|n| n == t), "group op points to unknown tool {t}");
+            assert!(internal.iter().chain(&of_apps).any(|n| n == t), "group op points to unknown tool {t}");
         }
     }
 

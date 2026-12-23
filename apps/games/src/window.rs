@@ -1,8 +1,6 @@
 //! The window: systems left, the games as a list right, a page per game. Games run in their own unit and stay when it closes.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -15,7 +13,6 @@ use luneo_kit::window::keyboard::{KeyEvent, Keysym};
 use luneo_kit::{Cx, Hits, Options, Paste, Pointer, ThemeArgs};
 use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba};
-use serde_json::{Value, json};
 
 use crate::catalogue::{self, Norm, SYSTEMS, System};
 use crate::library::{self, Conf, Entry, Now};
@@ -1509,7 +1506,7 @@ impl luneo_kit::App for Games {
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
         if on {
-            cx.spawn(theme, |_: &mut Games, cx, t| {
+            cx.spawn(luneo_kit::desk::theme, |_: &mut Games, cx, t| {
                 if let Some(t) = t {
                     cx.theme = t.theme();
                     cx.redraw();
@@ -1524,22 +1521,6 @@ impl luneo_kit::App for Games {
     fn first_size(&self, _: f32) -> (u32, u32) {
         (1180, 820)
     }
-}
-
-/// luneod's theme, as the apps' windows get it; None when it doesn't answer at once.
-pub fn theme() -> Option<ThemeArgs> {
-    let mut s = UnixStream::connect(luneo_proto::socket_path().ok()?).ok()?;
-    s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
-    writeln!(s, "{}", json!({ "id": 1, "method": "app.hello", "params": null })).ok()?;
-    let mut l = String::new();
-    BufReader::new(s).read_line(&mut l).ok()?;
-    let v: Value = serde_json::from_str(&l).ok()?;
-    let mut t = ThemeArgs::default();
-    let mut it = v["result"]["theme"].as_array()?.iter().filter_map(Value::as_str).map(String::from);
-    while let Some(a) = it.next() {
-        t.take(&a, || it.next()).ok()?;
-    }
-    Some(t)
 }
 
 /// For checks: `--snapshot FILE WxH [list|find:WORDS|game:TITLE|pad:TITLE]` writes one frame as a picture,
@@ -1567,7 +1548,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         }
     }
     if !given {
-        t = theme().unwrap_or_default();
+        t = luneo_kit::desk::theme().unwrap_or_default();
     }
     let o = Options { app_id: "luneo-games", title: "Games".into(), min_size: Some((380, 420)), theme: t.theme(), scale120: 120, image_budget: 96 << 20 };
     let make = |cx: &mut Cx<Games>| {

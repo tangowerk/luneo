@@ -30,12 +30,12 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `core` | It was a part of luneo before it became an app (above) |
 | `was` | `{ section, renamed, on, keys }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays |
 | `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
-| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
+| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` it answers, below) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## Parts of luneod that can be switched off
-Music, Printers, Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
+Music, Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
 yet: their code is in luneod, and `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
 Everybody else in luneod asks `optional::part("ID")`.
 
@@ -78,6 +78,15 @@ A `run` action prints toasts, one JSON line each; the first button is the click 
 ```
 
 `category`, and `reply: { "label", "send" }` (a field to answer in; the text goes to the service as `text` of `send`).
+
+With `answers = true` a `run` action's program gets the parameters as one JSON object on stdin and prints one line. Whoever
+called it (CLI, agent, another program) waits for that line; `undo` makes a `reversible` action a step of `luneo undo`:
+
+```json
+{ "ok": true, "effect": "Office is the default printer", "state": {}, "undo": { "action": "set", "params": { "name": "Lab", "default": true }, "key": "default" } }
+```
+`{ "ok": false, "error": "…" }` otherwise. `key`: changes with the same one within two seconds are one step.
+`apps/printers` is an app of one program without a service.
 
 ## What luneod does for an app
 Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with `app: ID`; an app that is off gets nothing.

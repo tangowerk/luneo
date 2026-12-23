@@ -41,7 +41,7 @@ optdepends=(
   'poppler: PDFs shown in the chats media viewer (pdftoppm)'
   'xdg-desktop-portal-gtk: file chooser and the other portals luneo does not serve, in the luneo session'
   'gnome-keyring: Secret Service for AI provider keys and the WhatsApp store key (KeePassXC or oo7 work too)'
-  'cups: printing (Setup → Printers sets it up)'
+  'cups: printing (the Printers app sets it up)'
   'avahi: finding network printers'
   'nss-mdns: .local names of network printers'
 )
