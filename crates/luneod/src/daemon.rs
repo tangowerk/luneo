@@ -123,9 +123,6 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
     if old.agents.preview != app.core.config.agents.preview {
         crate::pip::test_sync(app);
     }
-    if old.stream.enabled != app.core.config.stream.enabled {
-        crate::stream::sync(app);
-    }
     if old.theme.name != app.core.config.theme.name {
         watch_theme(app);
     }
@@ -447,7 +444,6 @@ pub fn run() -> Result<(), String> {
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::optional::start(&mut app);
-    crate::stream::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();
     private_cache();

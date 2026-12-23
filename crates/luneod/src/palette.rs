@@ -355,8 +355,8 @@ enum Secret {
     Wifi(crate::network::Wifi),
     /// A model name typed by hand (Setup → AI, when the provider gives no list). Shown in clear.
     Model(String),
-    /// The PIN a Moonlight device shows while it pairs (device name). Shown in clear.
-    StreamPin(String),
+    /// A line an app's service asks for (its label), such as the PIN a pairing device shows. Shown in clear.
+    Line(String),
 }
 
 impl Secret {
@@ -365,7 +365,7 @@ impl Secret {
             Secret::ApiKey(p) => format!("API key for {p}: "),
             Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
             Secret::Model(p) => format!("Model for {p}: "),
-            Secret::StreamPin(d) => format!("PIN shown on {d}: "),
+            Secret::Line(l) => l.clone(),
         }
     }
 }
@@ -1571,7 +1571,7 @@ pub fn state(app: &App) -> Json {
                 Secret::ApiKey(p) => format!("api key {p}"),
                 Secret::Wifi(w) => format!("wifi password {}", w.ssid),
                 Secret::Model(p) => format!("model {p}"),
-                Secret::StreamPin(d) => format!("stream pin {d}"),
+                Secret::Line(l) => format!("line {l}"),
             }),
             "ai_view": ai_view(app),
             "chips": chatctx::chips(app, &p.ctx).iter().map(|c| json!({ "chip": c.0, "label": c.1, "on": c.2 })).collect::<Vec<_>>(),

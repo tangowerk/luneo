@@ -87,11 +87,10 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 25] = [
+const NAV: [Nav; 24] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
-    nav("stream", "Network displays", ""),
     nav("games", "Games", ""),
     nav("keyboard", "Keyboard layout", "Input"),
     nav("keys", "Keys", ""),
@@ -160,7 +159,6 @@ pub struct State {
     pub time: crate::setup_time::Page,
     /// System updates page (B-124).
     pub updates: crate::setup_updates::Page,
-    pub stream: crate::setup_stream::Page,
     /// Idle page (B-059).
     pub idle: crate::setup_idle::Page,
     /// WhatsApp page (B-116).
@@ -222,10 +220,6 @@ fn system_page(app: &App) -> bool {
 
 fn updates_page(app: &App) -> bool {
     unfiltered_page(app, &["updates"])
-}
-
-fn stream_page(app: &App) -> bool {
-    unfiltered_page(app, &["stream"])
 }
 
 /// One of the luneo-wm pages (Look, Window rules, Input): its id.
@@ -630,7 +624,6 @@ fn load_page(app: &mut App, id: &'static str) {
     crate::setup_keyboard::load(app, id);
     crate::setup_time::load(app, id);
     crate::setup_updates::load(app, id);
-    crate::setup_stream::load(app, id);
 }
 
 /// Entering setup (the panel switched to the mode).
@@ -659,7 +652,7 @@ fn query(app: &App) -> String {
 
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
-const PAGE_WORDS: [(&str, &str); 14] = [
+const PAGE_WORDS: [(&str, &str); 13] = [
     ("optional", "apps optional switch on off install podcasts anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
@@ -670,7 +663,6 @@ const PAGE_WORDS: [(&str, &str); 14] = [
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
     ("updates", "updates update upgrade pacman packages restart reboot aktualisierung"),
-    ("stream", "moonlight sunshine stream streaming network display displays tv television tablet phone remote extend mirror pair pin fernseher netzwerk"),
     ("wmlook", "luneo-wm layout default master grid dwindle columns gaps gap rounding corners dim modal dialog fade look header title bar hidden grip handle unfocused ultrawide single fullscreen full screen pseudo"),
     ("wmrules", "luneo-wm window rules app_id title workspace output fullscreen floating size"),
     ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
@@ -707,7 +699,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "keyboard" => crate::setup_keyboard::search(app),
             "time" => crate::setup_time::search(app),
             "updates" => crate::setup_updates::search(app),
-            "stream" => crate::setup_stream::search(app),
             id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::search(app, id),
             _ => continue,
         };
@@ -743,7 +734,6 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "keyboard" => crate::setup_keyboard::select(app, row),
         "time" => crate::setup_time::select(app, row),
         "updates" => crate::setup_updates::select(app, row),
-        "stream" => crate::setup_stream::select(app, row),
         id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::select(app, id, row),
         _ => {}
     }
@@ -1013,13 +1003,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return crate::setup_updates::key(app, k);
     }
-    if stream_page(app) && app.ui.setup.focus != Focus::Nav {
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_stream::key(app, k);
-    }
 
     if let Some(nav) = wm_page(app)
         && app.ui.setup.focus != Focus::Nav
@@ -1270,11 +1253,6 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_updates::click(app, hit);
         return;
     }
-    if stream_page(app) && matches!(hit, Hit::SetupRow(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_stream::click(app, hit);
-        return;
-    }
     if let Some(nav) = wm_page(app)
         && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
     {
@@ -1362,9 +1340,6 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if updates_page(app) {
         return crate::setup_updates::scroll(app, rows_delta);
     }
-    if stream_page(app) {
-        return crate::setup_stream::scroll(app, rows_delta);
-    }
     if device_page(app) {
         return crate::setup_device::scroll(app, rows_delta);
     }
@@ -1443,7 +1418,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let keyboard_counts = crate::setup_keyboard::counts(app);
     let time_counts = crate::setup_time::counts(app);
     let updates_counts = crate::setup_updates::counts(app);
-    let stream_counts = crate::setup_stream::counts(app);
     let list_count = |id: &str| {
         if crate::setup_wm::PAGES.contains(&id) {
             return Some(crate::setup_wm::counts(app, id));
@@ -1474,9 +1448,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "updates" {
             return Some(updates_counts);
-        }
-        if id == "stream" {
-            return Some(stream_counts);
         }
         if id == "battery" {
             return Some(battery_counts);
@@ -1609,10 +1580,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if updates_page(app) {
         crate::setup_updates::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if stream_page(app) {
-        crate::setup_stream::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if device_page(app) {
@@ -1927,13 +1894,6 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_updates::snapshot_state(app);
         return;
     }
-    if which == "stream" {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "stream").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_stream::snapshot_state(app);
-        return;
-    }
     if which == "ai" {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "ai").unwrap_or(0);
@@ -2034,9 +1994,6 @@ pub fn hint(app: &App) -> &'static str {
     if updates_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_updates::hint(app);
     }
-    if stream_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_stream::hint(app);
-    }
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_device::hint(app);
     }
@@ -2091,7 +2048,6 @@ pub fn state(app: &App) -> Json {
         "keyboard": crate::setup_keyboard::state(app),
         "time": crate::setup_time::state(app),
         "updates": crate::setup_updates::state(app),
-        "stream": crate::setup_stream::state(app),
     })
 }
 

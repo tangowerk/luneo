@@ -61,8 +61,6 @@ pub struct Config {
     pub app: BTreeMap<String, toml::Table>,
     /// System updates (B-124): checks for pacman updates and the hint in the panel.
     pub updates: UpdatesCfg,
-    /// Moonlight host (B-183): devices show the desktop as network displays.
-    pub stream: StreamCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
     /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
@@ -626,7 +624,6 @@ mod tests {
         ("render", "luneo-wm's renderer name"),
         ("app", "the optional apps: on/off, numbers and texts (Manifest::check_table); where a text is an address the app is private, closed to agents"),
         ("updates", "check interval; never runs pacman on its own"),
-        ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),
         ("template", "reload: a shell command"),
         ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),

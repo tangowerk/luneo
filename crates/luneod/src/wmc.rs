@@ -840,7 +840,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 crate::settle::wm_changed(app);
                 crate::pages::wm_changed(app);
                 crate::games::sync(app);
-                crate::stream::games_sync(app);
+                crate::stream::windows_changed(app);
                 app.core.wm.minimized_changed = false;
                 if std::mem::take(&mut app.core.wm.outputs_changed) {
                     crate::monitors::changed(app);

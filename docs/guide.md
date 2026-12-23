@@ -368,9 +368,9 @@ into chat apps). Needs `ffmpeg` (and `ffprobe`). A window recording follows the 
 An iPad, a TV, a phone or another PC becomes a monitor of this desktop: luneo is a host for the
 [Moonlight](https://moonlight-stream.org) app (`luneo-stream`, the GameStream protocol).
 
-- Turn the host on in Setup → Network displays (off by default). Moonlight finds it by itself when
-  `avahi` runs, otherwise add the address the page shows. Pairing asks for the device's PIN in the
-  panel; paired devices are listed on the page (a second Enter removes one).
+- Turn on Network displays in Setup → Apps (off by default, it opens ports). Moonlight finds this computer by
+  itself when `avahi` runs, otherwise add the address shown there. Pairing asks for the device's PIN in the
+  panel; paired devices are listed below the app (Enter twice forgets one).
 - Moonlight lists **Extend** (a new monitor in the device's resolution and refresh rate, with its
   own workspaces 1–9 and a remembered position), **Mirror** (the monitor you work on) and your
   **games**: installed Steam games with their box art and desktop entries of category Game. A game

@@ -22,13 +22,15 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `api`, `id`, `name`, `about`, `words`, `glyph` | Version, id (state folder, config table, action prefix), texts, search words, Nerd Font glyph |
 | `window` | Program of the window, also its app_id: `luneo-…`, never a path. None: the app shows itself elsewhere (Beam) |
 | `service`, `always` | Optional program behind it (below); `always = true`: it runs as long as the app is on, and again after a crash |
+| `child` | luneod starts the service itself and that pipe is their only connection (below) |
+| `explicit` | Only on with `[app.ID] on = true`: an old state folder doesn't turn it on (it opens ports) |
 | `programs` | More programs its service starts; they end with the app |
 | `data` | Its folder beneath `$XDG_STATE_HOME/luneo`, when that isn't the id |
 | `mode` | A name `panel.show mode=…` and the hot corners know it by, besides the id |
 | `private` | About people: agents can't change its settings |
 | `used_by` | A section of luneo.toml (`beam`): with entries there the app is on without `on`. luneo-wm goes by the same rule |
 | `core` | It was a part of luneo before it became an app (above) |
-| `was` | `{ section, renamed, on, keys }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays |
+| `was` | `{ section, renamed, on, keys, part_of }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays; `part_of`: the app it was a part of, off with that one |
 | `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` a `send` or `run` action answers, below) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers or texts with names; a text without them is typed in Setup). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
@@ -36,7 +38,7 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## Parts of luneod that can be switched off
-AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
+AI, Agents and Recording have an `app.toml` too, but no programs of their own
 yet: their code is in luneod. Dictation has its service (`luneo-ear`), but the key, the display and the typing are
 luneod's. `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
 Everybody else in luneod asks `optional::part("ID")`.
@@ -48,7 +50,7 @@ Everybody else in luneod asks `optional::part("ID")`.
 | `commands` | Beginnings of `luneo …` commands: default key binds with them are gone (the user's own stay and are refused) |
 | `sections` | Sections of luneo.toml whose settings the search leaves out |
 
-What keeps running because of a setting (`[stream] enabled`, the AI providers) reads as off in
+What keeps running because of a setting (the AI providers) reads as off in
 luneod's memory while the part is off (`mask`); the file keeps the user's values. Agents off also ends every agent's
 access (MCP) and refuses new ones; luneo's own AI keeps its tools.
 
@@ -70,7 +72,8 @@ access (MCP) and refuses new ones; luneo's own AI keeps its tools.
 `timer: false`: a timer has nothing to do. `playing` names the media player's process: its row shows these texts, and it
 and music never play at once. `idle`: the entry is hidden while the app plays.
 
-`status` is a line for Setup → Apps and `luneo doctor`, `warn: true`: it needs the user. What must not be on the disk in
+`status` is a line for Setup → Apps and `luneo doctor`, `warn: true`: it needs the user. `rows` are lines below the app there:
+`{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action`, with `confirm` (a question) only the second one. What must not be on the disk in
 the clear goes to luneod's memory instead, with `app.publish` (Chats: its stores are encrypted, so are the names).
 
 A `run` action prints toasts, one JSON line each; the first button is the click on the toast itself:
@@ -90,6 +93,13 @@ called it (CLI, agent, another program) waits for that line; `undo` makes a `rev
 `{ "ok": false, "error": "…" }` otherwise. `key`: changes with the same one within two seconds are one step.
 A `send` action with `answers = true` gets the same from the service: its reply carries `effect`, `state` and `undo` (within a
 minute). `apps/printers` is an app of one program without a service, `apps/music` answers through its service.
+
+### A service as luneod's child
+Some things only luneod can do and no other program may ask for: `apps/stream` makes displays and puts a device's input in,
+and luneo-wm lets only luneod's children capture the screen. With `child = true` luneod starts the service itself (again after
+a crash) and both talk through its stdin and stdout, JSON lines: its `send` actions arrive there, it says `{"event": "publish",
+"publish": {…}}` and `{"event": "toast", "toast": {…}}`; the rest is its own (`apps/stream/host/src/host.rs`, `crates/luneod/src/stream.rs`).
+It ends with SIGTERM, or with luneod.
 
 ## What luneod does for an app
 Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with `app: ID`; an app that is off gets nothing.

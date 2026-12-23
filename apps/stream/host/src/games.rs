@@ -1,25 +1,18 @@
-//! Games in Moonlight's app list (B-183 step 3): installed Steam games and desktop entries of
-//! category Game. A game starts on its own network display in fullscreen; the stream ends when
-//! its windows are gone.
+//! Games in Moonlight's app list (B-183 step 3): installed Steam games and desktop entries of category Game.
 //!
-//! App ids stay the same across runs (devices cache them and the box art): Steam games
-//! `STEAM_BASE + appid`, desktop entries `DESKTOP_BASE + hash(desktop id)`. Box art is Steam's
-//! library capsule, converted to PNG once into `$XDG_CACHE_HOME/luneo/stream-art/`.
+//! App ids stay the same across runs (devices cache them and the box art): Steam games `STEAM_BASE + appid`, desktop
+//! entries `DESKTOP_BASE + hash(desktop id)`. Box art is Steam's library capsule, converted to PNG once into
+//! `$XDG_CACHE_HOME/luneo/stream-art/`.
 //!
-//! Windows are matched by process environment (`SteamAppId=` that Steam gives its games,
-//! `LUNEO_STREAM_GAME=` that luneod gives desktop launches), else by app id.
+//! Its windows are found by the environment (`SteamAppId=` that Steam gives its games, `LUNEO_STREAM_GAME=` that a
+//! desktop entry is started with), else by app id; luneod looks for them (`follow`).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
-use crate::app::App;
-
 pub const DESKTOP_BASE: u32 = 10_000;
 pub const STEAM_BASE: u32 = 100_000;
-/// After the last game window closed: this long for a new one (launchers hand over to the game).
-const GONE_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -34,16 +27,6 @@ pub struct Game {
     pub name: String,
     pub kind: Kind,
     pub art: Option<PathBuf>,
-}
-
-/// A game running for a stream.
-pub struct Run {
-    pub kind: Kind,
-    /// Its windows were seen; when the last went (None: some are there).
-    seen: bool,
-    gone_since: Option<Instant>,
-    /// Windows already put on the device's display.
-    placed: Vec<u32>,
 }
 
 fn steam_roots() -> Vec<PathBuf> {
@@ -158,6 +141,12 @@ fn art_dir() -> PathBuf {
 /// A JPEG as PNG at `to` (Moonlight shows PNG box art).
 fn jpeg_to_png(from: &Path, to: &Path) -> Result<(), String> {
     let data = std::fs::read(from).map_err(|e| e.to_string())?;
+    let tmp = to.with_extension("tmp");
+    // Some of Steam's .jpg files are PNGs.
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+        std::fs::write(&tmp, &data).map_err(|e| e.to_string())?;
+        return std::fs::rename(&tmp, to).map_err(|e| e.to_string());
+    }
     use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB).set_max_width(2048).set_max_height(2048);
     let mut dec = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(&data[..]), opts);
@@ -166,7 +155,6 @@ fn jpeg_to_png(from: &Path, to: &Path) -> Result<(), String> {
     if px.len() != w * h * 3 {
         return Err("unexpected pixel format".into());
     }
-    let tmp = to.with_extension("tmp");
     let f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
     let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
@@ -189,7 +177,7 @@ fn cached_art(id: u32, src: &Path) -> Option<PathBuf> {
     match jpeg_to_png(src, &to) {
         Ok(()) => Some(to),
         Err(e) => {
-            eprintln!("luneod: box art {}: {e}", src.display());
+            eprintln!("luneo-stream: box art {}: {e}", src.display());
             None
         }
     }
@@ -201,7 +189,7 @@ fn fnv(s: &str) -> u32 {
 }
 
 /// Every game, Steam's first.
-pub fn list(app: &mut App) -> Vec<Game> {
+pub fn list() -> Vec<Game> {
     let roots = steam_roots();
     let mut v: Vec<Game> = steam_games(&roots)
         .into_iter()
@@ -211,41 +199,75 @@ pub fn list(app: &mut App) -> Vec<Game> {
             Game { id, name, kind: Kind::Steam(appid), art }
         })
         .collect();
-    app.ui.pal.apps.refresh();
-    for e in app.ui.pal.apps.apps.iter().filter(|e| e.game) {
+    for (id, text) in entries() {
+        let Some((name, exec, wm_class)) = game_entry(&text) else { continue };
         // Steam's own shortcuts start games already listed; Steam and Moonlight aren't games.
-        if e.exec.contains("steam://") || e.id == "steam.desktop" || e.id.contains("moonlight") {
+        if exec.contains("steam://") || id == "steam.desktop" || id.contains("moonlight") {
             continue;
         }
-        let id = DESKTOP_BASE + fnv(&e.id) % (STEAM_BASE - DESKTOP_BASE);
-        if v.iter().any(|g| g.id == id) {
-            continue;
+        let n = DESKTOP_BASE + fnv(&id) % (STEAM_BASE - DESKTOP_BASE);
+        if !v.iter().any(|g| g.id == n) {
+            v.push(Game { id: n, name, kind: Kind::Desktop { id, exec, wm_class }, art: None });
         }
-        v.push(Game { id, name: e.name.clone(), kind: Kind::Desktop { id: e.id.clone(), exec: e.exec.clone(), wm_class: e.wm_class.clone() }, art: None });
     }
     v
 }
 
-/// The list for luneo-stream's `games` command.
-pub fn command(games: &[Game]) -> Json {
-    let list: Vec<Json> = games.iter().map(|g| json!({"id": g.id, "name": g.name, "art": g.art})).collect();
-    json!({"cmd": "games", "list": list})
+/// Every desktop entry: its id and text; earlier folders win.
+fn entries() -> Vec<(String, String)> {
+    fn collect(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
+        for p in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()) {
+            if p.is_dir() {
+                collect(root, &p, out);
+            } else if p.extension().is_some_and(|x| x == "desktop")
+                && let Ok(rel) = p.strip_prefix(root)
+            {
+                out.push((rel.to_string_lossy().replace('/', "-"), p));
+            }
+        }
+    }
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    for root in luneo_proto::data_dirs().iter().map(|d| d.join("applications")) {
+        let mut here = Vec::new();
+        collect(&root, &root, &mut here);
+        here.retain(|(id, _)| !found.iter().any(|(f, _)| f == id));
+        found.extend(here);
+    }
+    let mut v: Vec<(String, String)> = found.into_iter().filter_map(|(id, p)| Some((id, std::fs::read_to_string(p).ok()?))).collect();
+    v.sort();
+    v
 }
 
-/// Starts game `id` for `device` (its display exists); None: no such game.
-pub fn start(app: &mut App, id: u32, device: &str) -> Result<Run, String> {
-    let g = list(app).into_iter().find(|g| g.id == id).ok_or("the game isn't installed any more")?;
-    let cmd = match &g.kind {
-        Kind::Steam(appid) => format!("steam steam://rungameid/{appid}"),
-        Kind::Desktop { exec, .. } => format!("env LUNEO_STREAM_GAME={} {}", device_token(device), crate::apps::exec_line(exec)),
-    };
-    let scope = match &g.kind {
-        Kind::Desktop { id, .. } => Some(id.trim_end_matches(".desktop").to_string()),
-        Kind::Steam(_) => None,
-    };
-    crate::ui::exec_app(app, &cmd, scope.as_deref())?;
-    eprintln!("luneod: {device} starts {}", g.name);
-    Ok(Run { kind: g.kind, seen: false, gone_since: None, placed: Vec::new() })
+/// (name, Exec, StartupWMClass) of a desktop entry that is a game and not hidden.
+fn game_entry(text: &str) -> Option<(String, String, String)> {
+    let main = text.lines().map(str::trim).skip_while(|l| *l != "[Desktop Entry]").skip(1).take_while(|l| !l.starts_with('['));
+    let (mut name, mut exec, mut class, mut game) = (String::new(), String::new(), String::new(), false);
+    for (k, v) in main.filter_map(|l| l.split_once('=')).map(|(k, v)| (k.trim(), v.trim())) {
+        match k {
+            "Type" if v != "Application" => return None,
+            "NoDisplay" | "Hidden" if v == "true" => return None,
+            "Name" => name = v.into(),
+            "Exec" => exec = v.into(),
+            "StartupWMClass" => class = v.into(),
+            "Categories" => game = v.split(';').any(|c| c == "Game"),
+            _ => {}
+        }
+    }
+    (game && !name.is_empty() && !exec.is_empty()).then_some((name, exec, class))
+}
+
+/// The Exec line without field codes (%f, %U …).
+fn exec_line(exec: &str) -> String {
+    let mut out = String::new();
+    let mut it = exec.chars();
+    while let Some(c) = it.next() {
+        if c != '%' {
+            out.push(c);
+        } else if it.next() == Some('%') {
+            out.push('%');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Device ids are hex: safe in a shell word, but keep it plain anyway.
@@ -253,82 +275,38 @@ fn device_token(device: &str) -> String {
     device.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
-fn environ_has(pid: i32, kv: &str) -> bool {
-    std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|e| e.split(|&b| b == 0).any(|x| x == kv.as_bytes()))
-}
-
-/// Whether window `w` belongs to the game.
-fn is_game_window(kind: &Kind, device: &str, w: &crate::wmc::Window) -> bool {
-    match kind {
-        Kind::Steam(appid) => w.app_id == format!("steam_app_{appid}") || (w.pid > 0 && environ_has(w.pid, &format!("SteamAppId={appid}"))),
-        Kind::Desktop { id, wm_class, .. } => {
-            let stem = id.trim_end_matches(".desktop");
-            (w.pid > 0 && environ_has(w.pid, &format!("LUNEO_STREAM_GAME={}", device_token(device))))
-                || (!wm_class.is_empty() && w.app_id.eq_ignore_ascii_case(wm_class))
-                || w.app_id.eq_ignore_ascii_case(stem)
+/// What luneod is told to start game `g` for `device`, and how it knows its windows.
+pub fn start(g: &Game, device: &str) -> (Json, Json) {
+    let (line, id, env, app_ids) = match &g.kind {
+        Kind::Steam(appid) => (format!("steam steam://rungameid/{appid}"), None, format!("SteamAppId={appid}"), vec![format!("steam_app_{appid}")]),
+        Kind::Desktop { id, exec, wm_class } => {
+            let mark = format!("LUNEO_STREAM_GAME={}", device_token(device));
+            let stem = id.trim_end_matches(".desktop").to_string();
+            let ids = [wm_class.clone(), stem.clone()].into_iter().filter(|s| !s.is_empty()).collect();
+            (format!("env {mark} {}", exec_line(exec)), Some(stem), mark, ids)
         }
-    }
-}
-
-/// Puts new game windows on the device's display in fullscreen; Some(device) for every stream
-/// whose game is gone.
-pub fn sync(app: &mut App, runs: &mut [(String, String, &mut Run)]) -> Vec<String> {
-    let mut ended = Vec::new();
-    let Some(wm) = app.core.wm.wm.clone() else { return ended };
-    for (device, output, run) in runs.iter_mut() {
-        let ws = app.core.wm.workspaces.iter().filter(|w| w.output == *output).min_by_key(|w| (!w.shown, w.slot)).map(|w| w.id);
-        let mine: Vec<(u32, u32, bool)> = app
-            .core
-            .wm
-            .windows
-            .iter()
-            .filter(|w| is_game_window(&run.kind, device, w))
-            .map(|w| (w.id, w.workspace, w.fullscreen))
-            .collect();
-        for &(id, on, fs) in &mine {
-            // Until the display has its workspaces, windows wait.
-            if run.placed.contains(&id) || ws.is_none() {
-                continue;
-            }
-            run.placed.push(id);
-            if let Some(ws) = ws
-                && on != ws
-            {
-                wm.move_window_to(id, ws, 1);
-            }
-            if !fs {
-                wm.set_fullscreen(id, 1);
-            }
-            wm.focus_window(id);
-        }
-        run.placed.retain(|id| mine.iter().any(|m| m.0 == *id));
-        if !mine.is_empty() {
-            run.seen = true;
-            run.gone_since = None;
-        } else if run.seen {
-            let since = *run.gone_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= GONE_GRACE {
-                ended.push(device.clone());
-            }
-        }
-    }
-    app.flush_wayland();
-    ended
-}
-
-/// The game's windows now.
-pub fn windows(app: &App, run: &Run, device: &str) -> Vec<u32> {
-    app.core.wm.windows.iter().filter(|w| is_game_window(&run.kind, device, w)).map(|w| w.id).collect()
-}
-
-/// Whether a run waits for its grace to end (luneod checks again then).
-pub fn waiting(run: &Run) -> bool {
-    run.gone_since.is_some()
+    };
+    (
+        json!({ "event": "follow", "device": device, "env": env, "app_ids": app_ids }),
+        json!({ "event": "run", "device": device, "line": line, "id": id }),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_desktop_games() {
+        let f = "[Desktop Entry]\nType=Application\nName=Chess\nExec=chess --big %U\nCategories=Game;BoardGame;\nStartupWMClass=Chess\n[Desktop Action x]\nName=Other\nExec=no\n";
+        let (name, exec, class) = game_entry(f).unwrap();
+        assert_eq!((&*name, &*exec_line(&exec), &*class), ("Chess", "chess --big", "Chess"));
+        assert!(game_entry(&f.replace("Game;", "")).is_none() && game_entry(&f.replace("Name=Chess", "NoDisplay=true")).is_none());
+        let g = Game { id: 1, name, kind: Kind::Desktop { id: "org.chess.desktop".into(), exec, wm_class: class }, art: None };
+        let (follow, run) = start(&g, "ab;1");
+        assert_eq!((&run["line"], &run["id"]), (&json!("env LUNEO_STREAM_GAME=ab1 chess --big"), &json!("org.chess")));
+        assert_eq!((&follow["env"], &follow["app_ids"]), (&json!("LUNEO_STREAM_GAME=ab1"), &json!(["Chess", "org.chess"])));
+    }
 
     #[test]
     fn reads_steam_library() {
@@ -361,7 +339,7 @@ mod tests {
 
 #[cfg(test)]
 mod art_tests {
-    /// A real Steam capsule becomes a PNG. `cargo test --release -p luneod -- --ignored capsule_to_png`
+    /// A real Steam capsule becomes a PNG. `cargo test --release -p luneo-stream -- --ignored capsule_to_png`
     #[test]
     #[ignore]
     fn capsule_to_png() {

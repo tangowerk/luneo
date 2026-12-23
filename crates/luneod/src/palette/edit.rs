@@ -58,22 +58,22 @@ pub fn ask_model(app: &mut App, provider: &str, current: &str) {
     draw(app);
 }
 
-/// Opens the panel's input for the PIN a pairing Moonlight device shows.
-pub fn ask_stream_pin(app: &mut App, device: &str) {
+/// Opens the panel's input for a line an app's service asks for: `title` says what for, `label` stands before it.
+pub fn ask_line(app: &mut App, title: &str, label: &str) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.query.clear();
         p.cursor = 0;
         p.sub = None;
-        p.secret = Some(Secret::StreamPin(device.to_string()));
-        p.note = Some((format!("{device} wants to show this desktop: type the PIN it shows, Enter pairs, Esc refuses"), false));
+        p.secret = Some(Secret::Line(label.to_string()));
+        p.note = Some((title.to_string(), false));
     }
     draw(app);
 }
 
-/// The pairing ended elsewhere (cancelled on the device): the PIN input goes.
-pub fn stream_pin_gone(app: &mut App) {
+/// The line is no longer needed (a pairing cancelled on the device): the input goes.
+pub fn line_gone(app: &mut App) {
     if let Some(p) = app.ui.pal.open.as_mut()
-        && matches!(p.secret, Some(Secret::StreamPin(_)))
+        && matches!(p.secret, Some(Secret::Line(_)))
     {
         p.secret = None;
         p.query.clear();
@@ -288,8 +288,8 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
             p.secret = None;
             p.query.clear();
             p.note = None;
-            if matches!(secret, Secret::StreamPin(_)) {
-                crate::stream::pin(app, "");
+            if matches!(secret, Secret::Line(_)) {
+                crate::stream::answer(app, None);
             }
             search(app);
         }
@@ -316,9 +316,9 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                         crate::setup_ai::typed_model(app, &provider, m);
                     }
                 }
-                Secret::StreamPin(_) => {
+                Secret::Line(_) => {
                     p.note = None;
-                    crate::stream::pin(app, &key);
+                    crate::stream::answer(app, Some(&key));
                     close(app);
                     return true;
                 }

@@ -167,14 +167,6 @@ impl Default for UpdatesCfg {
     }
 }
 
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq, Default)]
-#[serde(default, deny_unknown_fields)]
-pub struct StreamCfg {
-    /// Run the Moonlight host (luneo-stream): paired devices on the local network or Tailscale can
-    /// extend or mirror the desktop. Off: no port opens.
-    pub enabled: bool,
-}
-
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct FilesCfg {

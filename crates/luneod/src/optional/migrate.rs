@@ -22,6 +22,9 @@ pub(super) struct Was {
     /// Whether the app was on without the key that is `on` now.
     #[serde(default)]
     on: Option<bool>,
+    /// The app it was a part of: off with that one.
+    #[serde(default)]
+    part_of: Option<String>,
 }
 
 fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
@@ -60,6 +63,10 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
             new.insert("on", toml_edit::value(on));
         }
         let app = doc.entry("app").or_insert_with(implicit).as_table_mut()?;
+        let off = |id: &String| app.get(id).and_then(|t| t.get("on")).and_then(Item::as_bool) == Some(false);
+        if was.part_of.as_ref().is_some_and(off) {
+            new.insert("on", toml_edit::value(false));
+        }
         match app.get_mut(&m.id).and_then(Item::as_table_like_mut) {
             // It has a table already: what that says wins, but what was off before stays off.
             Some(t) => {
@@ -186,6 +193,20 @@ mod tests {
         assert!(!t.contains_key("old") && x["on"].as_bool() == Some(false) && x["n"].as_integer() == Some(7), "{new}");
         assert_eq!(x["r"].as_str(), Some("Bild = Build, a b = c"));
         assert_eq!(fitted(toml_edit::value(9.6), Some(&serde_json::json!(10))).as_integer(), Some(10));
+    }
+
+    #[test]
+    fn network_displays_are_on_only_as_they_were() {
+        let on = |t: &str| {
+            let t: toml::Table = moved(t, all()).unwrap_or(t.into()).parse().unwrap();
+            t.get("app").and_then(|a| a.get("stream")).and_then(|s| s.get("on")).and_then(toml::Value::as_bool)
+        };
+        assert_eq!(on("[stream]\nenabled = true\n"), Some(true));
+        assert_eq!(on("[app.video]\non = true\n[stream]\nenabled = false\n"), Some(false));
+        assert_eq!(on("[app.video]\non = false\n[stream]\nenabled = true\n"), Some(false), "it was off with Recording & streaming");
+        assert_eq!(on("[app.video]\non = true\n"), None);
+        let m = all().iter().find(|m| m.id == "stream").unwrap();
+        assert!(!super::super::wanted(&crate::config::Config::parse("").unwrap(), m), "its folder opens no port");
     }
 
     #[test]

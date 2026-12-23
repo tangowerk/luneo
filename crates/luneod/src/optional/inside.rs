@@ -134,7 +134,6 @@ pub fn mask(cfg: &mut crate::config::Config) {
                 cfg.ai.providers.clear();
                 cfg.ai.provider.clear();
             }
-            "video" => cfg.stream.enabled = false,
             _ => {}
         }
     }
@@ -188,8 +187,8 @@ mod tests {
 
     #[test]
     fn masks_what_is_off() {
-        let mut cfg = crate::config::Config::parse("[app.ai]\non = false\n[app.video]\non = false\n[stream]\nenabled = true\n").unwrap();
+        let mut cfg = crate::config::Config::parse("[app.ai]\non = false\n").unwrap();
         mask(&mut cfg);
-        assert!(cfg.ai.active().is_none() && !cfg.stream.enabled);
+        assert!(cfg.ai.active().is_none());
     }
 }

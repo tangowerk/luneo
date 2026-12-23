@@ -1,8 +1,7 @@
 //! Stream sessions: one per device from its ANNOUNCE to the end of its stream.
 //!
-//! - ANNOUNCE: luneod hears `launch` and answers which output the device shows
-//!   (`{"cmd":"display","device":ID,"output":NAME}`: a new NET-n for Extend, the focused
-//!   monitor for Mirror).
+//! - ANNOUNCE: luneod is asked for a display (host.rs) and says which output the device shows: a new NET-n for Extend, the
+//!   focused monitor for Mirror.
 //! - The device pings the video port; its address is where the frames go.
 //! - Video: luneo-rec captures the output and encodes it (stream mode, frames on a pipe); each
 //!   frame goes out as RTP packets with FEC. An IDR request from the control stream reaches
@@ -16,8 +15,6 @@ use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-
-use serde_json::json;
 
 use crate::host::{Host, Launch};
 use crate::rtsp::Config;
@@ -62,15 +59,13 @@ fn pinged(buf: &[u8], from: SocketAddr, audio: bool) {
 }
 
 /// A device's ANNOUNCE: its stream starts once luneod names the output it shows.
-pub fn start(host: &Host, launch: Launch, cfg: Config) {
+pub fn start(host: &Arc<Host>, launch: Launch, cfg: Config) {
     let device = launch.device.clone();
     stop(&device);
     host.set_running(&device, Some(launch.app));
-    host.emit(json!({
-        "event": "launch", "device": device, "name": launch.device_name, "app": launch.app,
-        "width": cfg.width, "height": cfg.height, "fps": cfg.fps,
-    }));
+    let (l, size) = (launch.clone(), (cfg.width, cfg.height, cfg.fps));
     sessions().lock().unwrap().insert(device, Session { launch, cfg, video_peer: None, audio_peer: None, rec: None, running: true });
+    host.show(&l, size);
 }
 
 /// The device's stream ends: luneo-rec stops.
@@ -152,7 +147,6 @@ pub fn display(host: Arc<Host>, device: &str, output: &str, sink: Option<&str>) 
         Ok(x) => x,
         Err(e) => {
             eprintln!("luneo-stream: luneo-rec for {name}: {e}");
-            host.emit(json!({"event": "error", "device": device, "reason": e}));
             host.cancel(device);
             return;
         }

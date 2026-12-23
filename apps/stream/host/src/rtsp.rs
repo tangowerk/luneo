@@ -164,7 +164,7 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
 }
 
 /// The launch an RTSP connection belongs to: the one of its address, else the only waiting one.
-fn launch_for(host: &Host, peer: Option<IpAddr>) -> Option<Launch> {
+fn launch_for(host: &Arc<Host>, peer: Option<IpAddr>) -> Option<Launch> {
     let l = host.launches.lock().unwrap();
     let by_ip: Vec<&Launch> = l.values().filter(|x| x.ip.is_some() && x.ip == peer).collect();
     if by_ip.len() == 1 {
@@ -173,7 +173,7 @@ fn launch_for(host: &Host, peer: Option<IpAddr>) -> Option<Launch> {
     (l.len() == 1).then(|| l.values().next().cloned()).flatten()
 }
 
-fn conn(host: &Host, mut s: TcpStream) {
+fn conn(host: &Arc<Host>, mut s: TcpStream) {
     let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
     let peer = s.peer_addr().ok().map(|a| a.ip().to_canonical());
     let Some(req) = read_request(&mut s) else { return };

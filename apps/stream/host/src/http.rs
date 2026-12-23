@@ -207,7 +207,7 @@ fn route(host: &Host, req: &Req, cert: Option<&[u8]>, local: Option<SocketAddr>,
             };
             match path {
                 "/applist" => {
-                    host.emit(serde_json::json!({"event": "applist"}));
+                    host.load_games();
                     applist(host)
                 }
                 "/appasset" => match req.get("appid").and_then(|a| a.parse::<u32>().ok()).and_then(|id| host.art(id)) {

@@ -1,15 +1,13 @@
-# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/capture/video.rs,
-# stream.rs), the encoder and the Moonlight host are luneo-rec and luneo-stream. Screenshots and screen sharing stay.
+# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/capture/video.rs), the
+# recorder is luneo-rec. Screenshots and screen sharing stay.
 api = 1
 id = "video"
-name = "Recording & streaming"
-about = "Screen recordings, and monitors over the network (Moonlight)"
-words = "record recording video stream streaming moonlight network display aufnahme bildschirmaufnahme"
+name = "Recording"
+about = "Screen recordings with sound and webcam"
+words = "record recording video screencast aufnahme bildschirmaufnahme"
 glyph = "\U000F0567"
 core = true
 
 [inside]
-actions = ["capture.pause", "capture.stop", "capture.start mode=record", "display.network_test"]
-pages = ["stream"]
+actions = ["capture.pause", "capture.stop", "capture.start mode=record"]
 commands = ["record", "capture record"]
-sections = ["stream"]

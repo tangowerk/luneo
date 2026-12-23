@@ -189,7 +189,8 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
                                 Ok((INPUT_DATA, p)) => {
                                     let mut warn = |e: String| {
                                         eprintln!("luneo-stream: no gamepads: {e}");
-                                        host.emit(serde_json::json!({"event": "pads_unavailable", "reason": e}));
+                                        let need = "luneo needs /dev/uinput (package steam-devices or game-devices-udev).";
+                                        host.toast("Gamepads from Moonlight don't work", &format!("{need} {e}"));
                                     };
                                     if !pads.packet(&c.device, &c.name, &p, &mut warn) {
                                         crate::input::packet(&host, &c.device, &p);

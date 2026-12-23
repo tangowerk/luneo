@@ -12,3 +12,7 @@ rusty_enet = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 libc = "0.2"
+pipewire = { workspace = true }
+luneo-proto = { path = "../../../crates/proto" }
+png = "0.18"
+zune-jpeg = "0.5.15"

@@ -2340,10 +2340,14 @@ name = "luneo-stream"
 version = "0.7.1"
 dependencies = [
  "libc",
+ "luneo-proto",
  "openssl",
+ "pipewire",
+ "png",
  "rusty_enet",
  "serde",
  "serde_json",
+ "zune-jpeg",
 ]
 
 [[package]]

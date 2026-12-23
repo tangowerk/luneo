@@ -55,6 +55,13 @@ pub struct Manifest {
     /// The service runs for as long as the app is on, not only on demand.
     #[serde(default)]
     always: bool,
+    /// The service is started by luneod itself and talks to it through that pipe only: for what no other program may ask
+    /// for (stream.rs). Its `send` actions go there too.
+    #[serde(default)]
+    child: bool,
+    /// Only on when the user said so: its folder doesn't turn it on (it opens ports).
+    #[serde(default)]
+    explicit: bool,
     /// More programs of the app, which its service starts.
     #[serde(default)]
     programs: Vec<String>,
@@ -290,6 +297,9 @@ impl Manifest {
         if let Some(i) = &self.inside {
             i.check()?;
         }
+        if self.child && (!self.always || self.actions.iter().any(|a| a.answers || a.run.is_some())) {
+            return Err("child: a service with `always`, whose actions don't answer".into());
+        }
         if self.always && self.service.is_none() {
             return Err("always without a service".into());
         }
@@ -380,7 +390,7 @@ fn wanted(cfg: &crate::config::Config, m: &Manifest) -> bool {
     match cfg.app.get(&m.id).and_then(|t| t.get("on")).and_then(toml::Value::as_bool) {
         Some(on) => on,
         None if m.used_by.is_some() => !cfg.beam.is_empty(),
-        None => m.dir().is_dir(),
+        None => !m.explicit && m.dir().is_dir(),
     }
 }
 
@@ -464,6 +474,21 @@ pub struct Published {
     pub status: String,
     /// The status needs the user.
     pub warn: bool,
+    /// Rows below it in Setup → Apps.
+    pub rows: Vec<Line>,
+}
+
+/// A row in Setup → Apps: something the app found or holds (a paired device).
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Line {
+    pub label: String,
+    pub about: String,
+    pub value: String,
+    /// One of the app's actions, on Enter; with `confirm` only on the second Enter, after this text.
+    pub action: String,
+    pub params: serde_json::Map<String, Json>,
+    pub confirm: String,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -505,6 +530,18 @@ fn push(app: &mut App, m: &'static Manifest, v: Published) {
     }
     // Setup → Apps shows the status.
     crate::pages::refresh_all(app);
+}
+
+/// A line of a `child` service: `publish` or `toast`.
+pub fn said(app: &mut App, id: &str, v: &Json) {
+    let Some(m) = on().find(|m| m.id == id) else { return };
+    let e = match v["event"].as_str() {
+        Some("publish") => serde_json::from_value(v["publish"].clone()).map(|p| push(app, m, p)),
+        _ => serde_json::from_value(v["toast"].clone()).map(|t| toast(app, m, t)),
+    };
+    if let Err(e) = e {
+        eprintln!("luneod: {id}: {e}");
+    }
 }
 
 /// For introspect and the system check: how each app that is on is doing.
@@ -738,6 +775,9 @@ fn tell(app: &mut App, m: &'static Manifest, v: Json) {
     if m.service.is_none() {
         return;
     }
+    if m.child {
+        return crate::stream::send(app, v);
+    }
     let (tx, rx) = calloop::channel::channel::<String>();
     let src = app.handle().insert_source(rx, move |ev, _, app: &mut App| {
         if let calloop::channel::Event::Msg(e) = ev {
@@ -831,7 +871,9 @@ pub fn sync(app: &mut App) {
         if let Some(wm) = &app.core.wm.wm {
             windows.iter().for_each(|w| wm.close_window(*w));
         }
-        if m.service.is_some() {
+        if m.child {
+            PUSHED.with(|p| p.borrow_mut().remove(&*m.id));
+        } else if m.service.is_some() {
             // A window on its way out may have started it once more.
             let end = move || {
                 let all = || m.service.iter().chain(&m.programs).for_each(|p| shared::stop(p));
@@ -849,7 +891,7 @@ pub fn sync(app: &mut App) {
         if up && !before.contains(&&*m.id) {
             inside::switched(app, m, true);
         }
-        let Some(service) = &m.service else { continue };
+        let Some(service) = m.service.as_ref().filter(|_| !m.child) else { continue };
         let set = settings(&app.core.config, m);
         let old = app.core.optional.settings.insert(&*m.id, set.clone());
         let fresh = !before.contains(&&*m.id);
@@ -872,6 +914,7 @@ pub fn sync(app: &mut App) {
     }
     crate::guide::sync(app);
     crate::dictate::sync(app);
+    crate::stream::sync(app);
 }
 
 #[cfg(test)]

@@ -1,0 +1,24 @@
+# What luneo knows of this app (docs/apps.md). It has no window: its screens come from luneo-wm; making them and putting a
+# device's input in is luneod's (crates/luneod/src/stream.rs).
+api = 1
+id = "stream"
+name = "Network displays"
+about = "TV sets, tablets and phones with Moonlight extend or mirror this desktop (local network and Tailscale only)"
+words = "moonlight sunshine streaming tv television tablet phone remote extend mirror pair pin fernseher netzwerk monitor"
+glyph = "\U000F0118"
+service = "luneo-stream"
+always = true
+child = true
+explicit = true
+private = true
+was = { section = "stream", renamed = { enabled = "on" }, part_of = "video" }
+
+[inside]
+actions = ["display.network_test"]
+
+[[action]]
+name = "forget"
+class = "irreversible"
+summary = "Forget a paired device: it has to pair with a PIN again"
+send = "forget"
+params.id = { about = "The device's id", type = "text", required = true }
