@@ -5,6 +5,6 @@ id = "edit"
 name = "Edit"
 about = "Annotate and crop screenshots"
 words = "screenshot annotate arrow markup pixelate crop bearbeiten"
-glyph = "\uF040"
+glyph = "\U000F03EB"
 window = "luneo-edit"
 core = true
