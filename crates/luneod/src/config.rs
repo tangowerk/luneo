@@ -134,6 +134,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.island_size", "workspaces tile their windows (SPEC 2026-12-16)"),
     ("desktop.island_sky", "no sky behind the workspaces any more (SPEC 2026-12-16)"),
     ("games.calm", "workspaces switch at once, games or not (SPEC 2026-12-16)"),
+    ("games.guide_button", "a setting of the Games app now: [app.games] guide_button"),
     ("workspace", "luneo doesn't place windows by folder any more: window rules place apps (SPEC 2026-12-16 R2)"),
     ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
     ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),

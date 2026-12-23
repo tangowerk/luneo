@@ -9,10 +9,10 @@ repository.workspace = true
 [dependencies]
 # As in luneo-wm: the modes of the receiver.
 luneo-beam-proto = { path = "../../../luneo-beam/crates/proto" }
-luneo-wmconf = { path = "../wmconf" }
-luneo-render = { path = "../render" }
-luneo-kit = { path = "../kit" }
-luneo-proto = { path = "../proto" }
+luneo-wmconf = { path = "../../crates/wmconf" }
+luneo-render = { path = "../../crates/render" }
+luneo-kit = { path = "../../crates/kit" }
+luneo-proto = { path = "../../crates/proto" }
 serde.workspace = true
 serde_json.workspace = true
 toml_edit.workspace = true

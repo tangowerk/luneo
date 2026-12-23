@@ -1,6 +1,6 @@
 # Games (B-198)
 
-`luneo-games` (`crates/games`) starts games of old systems on a `[[beam]]` TV set. RetroArch is the engine.
+`luneo-games` (`apps/games`, an optional app: docs/apps.md) starts games of old systems on a `[[beam]]` TV set. RetroArch is the engine.
 
 - `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]`; `show FILE` says what it would do, `systems` lists the systems.
 - `catalogue.rs`: per system the core, file types and for PAL and NTSC the mode with the console's own pixels, the picture's place, sound buffer, options.
@@ -37,7 +37,7 @@
 - Controller: LT/RT are the mouse buttons, both sticks move the mouse, View shows a keyboard (copy protection questions), Y is "up" for jumping.
 
 ## Xbox button
-- luneod (`guide.rs`) listens to BTN_MODE alone (EVIOCSMASK: nothing else wakes it) and opens the Games window; `[games] guide_button`, Setup → Games.
+- luneod (`guide.rs`) listens to BTN_MODE alone (EVIOCSMASK: nothing else wakes it) and opens the Games window; `[app.games] guide_button`, Setup → Apps. While the app is off nothing listens; a game that runs ends.
   While one of our games runs it is RetroArch's menu; full screen games keep it. Steam reads the controller too: its "Guide Button Focuses Steam" has to be off.
 - Don't press it on a uinput pad in tests while the user's Steam runs: Big Picture opens on their screen. A guest listens only with `LUNEO_GUEST_PADS=1`.
 

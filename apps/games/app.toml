@@ -1,0 +1,22 @@
+# What luneo knows of this app (docs/apps.md, docs/games.md).
+api = 1
+id = "games"
+name = "Games"
+about = "Retro games on the TV set"
+words = "retro games spiele tv fernseher nes snes c64 amiga retroarch"
+glyph = "\U000F0297"
+window = "luneo-games"
+core = true
+# Game mode ([games]) is luneo's own; only this key was the app's.
+was = { section = "games", keys = ["guide_button"] }
+
+[[action]]
+name = "open"
+summary = "Open the Games window"
+window = true
+
+[[setting]]
+key = "guide_button"
+label = "Xbox button opens Games"
+about = "with a controller; turn off \"Guide Button Focuses Steam\" in Steam > Settings > Controller, else Steam opens too"
+default = true

@@ -13,6 +13,9 @@ use super::{Manifest, all};
 #[serde(deny_unknown_fields)]
 pub(super) struct Was {
     section: String,
+    /// Only these keys move, the section stays luneo's (none: all of it moves).
+    #[serde(default)]
+    keys: Vec<String>,
     /// Old key: new key (`enabled = "on"`); one named "" is dropped.
     #[serde(default)]
     renamed: std::collections::BTreeMap<String, String>,
@@ -24,7 +27,22 @@ pub(super) struct Was {
 fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
     let mut doc: DocumentMut = text.parse().ok()?;
     let mut any = false;
+    let implicit = || {
+        let mut t = Table::new();
+        t.set_implicit(true);
+        Item::Table(t)
+    };
     for (m, was) in apps.iter().filter_map(|m| Some((m, m.was.as_ref()?))) {
+        if !was.keys.is_empty() {
+            for k in &was.keys {
+                // What the app has already wins; luneo doesn't know the old key any more.
+                let Some(v) = doc.get_mut(&was.section).and_then(Item::as_table_like_mut).and_then(|t| t.remove(k)) else { continue };
+                let app = doc.entry("app").or_insert_with(implicit).as_table_like_mut()?;
+                app.entry(&m.id).or_insert_with(|| Item::Table(Table::new())).as_table_like_mut()?.entry(k).or_insert(v);
+                any = true;
+            }
+            continue;
+        }
         if doc.get("app").and_then(|a| a.get(&m.id)).is_some() || !doc.get(&was.section).is_some_and(Item::is_table) {
             continue;
         }
@@ -40,11 +58,7 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
         if let (Some(on), false) = (was.on, new.contains_key("on")) {
             new.insert("on", toml_edit::value(on));
         }
-        let app = doc.entry("app").or_insert_with(|| {
-            let mut t = Table::new();
-            t.set_implicit(true);
-            Item::Table(t)
-        });
+        let app = doc.entry("app").or_insert_with(implicit);
         app.as_table_mut()?.insert(&m.id, Item::Table(new));
         any = true;
     }
@@ -133,6 +147,15 @@ mod tests {
         assert!(new.contains("# mine\n[app.x]\non = true # yes\nn = 3\n") && !new.contains("gone") && new.contains("[z]\nb = 2"), "{new}");
         assert!(moved(&new, &apps).is_none());
         assert!(moved("[z]\nb = 2\n", &apps).is_none());
+    }
+
+    #[test]
+    fn single_keys_move() {
+        let t = "api = 1\nid = \"x\"\nname = \"X\"\nabout = \"\"\nglyph = \"\"\nwindow = \"luneo-x\"\nwas = { section = \"old\", keys = [\"n\"] }";
+        let apps = [toml::from_str::<Manifest>(t).unwrap()];
+        assert_eq!(moved("[old]\nn = 3\nm = 4\n", &apps).unwrap(), "[old]\nm = 4\n\n[app.x]\nn = 3\n");
+        assert_eq!(moved("[old]\nn = 3\n[app.x]\nn = 5\n", &apps).unwrap(), "[old]\n[app.x]\nn = 5\n");
+        assert!(moved("[old]\nm = 4\n", &apps).is_none());
     }
 
     #[test]

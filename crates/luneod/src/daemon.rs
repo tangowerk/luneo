@@ -449,7 +449,6 @@ pub fn run() -> Result<(), String> {
     }
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
-    crate::guide::start(&mut app);
     crate::tray::start(&mut app);
     crate::setup_system::welcome(&mut app);
     crate::updates::start(&mut app);

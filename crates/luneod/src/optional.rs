@@ -335,6 +335,11 @@ fn setting(app: &App, m: &Manifest, key: &str) -> Option<Json> {
     m.settings.iter().find(|s| s.key == key).map(|s| value(&app.core.config, m, s))
 }
 
+/// Whether an app is on and its switch `key` too.
+pub fn flag(app: &App, id: &str, key: &str) -> bool {
+    on().find(|m| m.id == id).and_then(|m| setting(app, m, key)) == Some(json!(true))
+}
+
 /// All settings of an app with their values, as its programs get them.
 fn settings(cfg: &crate::config::Config, m: &Manifest) -> Json {
     m.settings.iter().filter(|s| s.action.is_none()).map(|s| (s.key.clone(), value(cfg, m, s))).collect::<serde_json::Map<_, _>>().into()
@@ -711,6 +716,7 @@ pub fn sync(app: &mut App) {
             let _ = std::thread::Builder::new().name("app-settings".into()).spawn(send);
         }
     }
+    crate::guide::sync(app);
 }
 
 #[cfg(test)]

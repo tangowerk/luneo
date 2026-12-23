@@ -1,5 +1,7 @@
 //! The Xbox (guide) button of a controller opens the Games window. While one of its games runs the button
-//! is RetroArch's (its menu), in any other full screen game the game's.
+//! is RetroArch's (its menu), in any other full screen game the game's. It is the app's (apps/games) one part in
+//! luneod, which knows the lock screen, the focus and other games: while the app or its setting is off, no device is
+//! open and nothing listens.
 //!
 //! The kernel is told to pass only this button (EVIOCSMASK), so nothing wakes up while somebody plays.
 //! Others read the controller as well: Steam opens Big Picture unless its "Guide Button Focuses Steam" is off.
@@ -11,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use calloop::generic::Generic;
-use calloop::{Interest, Mode, PostAction};
+use calloop::{Interest, Mode, PostAction, RegistrationToken};
 use inotify::{Inotify, WatchMask};
 
 use crate::app::App;
@@ -26,13 +28,33 @@ const EVENT: usize = 24;
 
 #[derive(Default)]
 pub struct State {
+    /// The look at /dev/input for new ones.
+    watch: Option<RegistrationToken>,
     /// Names in /dev/input that are listened to.
-    pads: Vec<String>,
+    pads: Vec<(String, RegistrationToken)>,
     /// Steam shows some controllers a second time.
     last: Option<Instant>,
 }
 
-pub fn start(app: &mut App) {
+/// Follows the Games app and its setting.
+pub fn sync(app: &mut App) {
+    let on = crate::optional::flag(app, "games", "guide_button");
+    if on && app.core.guide.watch.is_none() {
+        start(app);
+    } else if !on {
+        let g = std::mem::take(&mut app.core.guide);
+        g.watch.into_iter().chain(g.pads.into_iter().map(|p| p.1)).for_each(|t| app.handle().remove(t));
+    }
+    if !crate::optional::is_on("games")
+        && let Some(pid) = playing()
+    {
+        // Its game ends as with the window's own button; the launcher puts the TV set's mode back.
+        // SAFETY: plain kill of luneo's own launcher.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+    }
+}
+
+fn start(app: &mut App) {
     // A guest shares the devices with the desktop around it: only when asked to (LUNEO_GUEST_PADS=1).
     if crate::guest() && std::env::var_os("LUNEO_GUEST_PADS").is_none() {
         return;
@@ -59,8 +81,9 @@ pub fn start(app: &mut App) {
         new.iter().for_each(|n| listen(app, n));
         Ok(PostAction::Continue)
     });
-    if let Err(e) = r {
-        return eprintln!("luneod: controllers: {e}");
+    match r {
+        Ok(t) => app.core.guide.watch = Some(t),
+        Err(e) => return eprintln!("luneod: controllers: {e}"),
     }
     for e in std::fs::read_dir(DIR).into_iter().flatten().flatten() {
         listen(app, &e.file_name().to_string_lossy());
@@ -68,7 +91,7 @@ pub fn start(app: &mut App) {
 }
 
 fn listen(app: &mut App, name: &str) {
-    if !name.starts_with("event") || app.core.guide.pads.iter().any(|p| p == name) {
+    if !name.starts_with("event") || app.core.guide.pads.iter().any(|p| p.0 == name) {
         return;
     }
     use std::os::unix::fs::OpenOptionsExt;
@@ -93,14 +116,14 @@ fn listen(app: &mut App, name: &str) {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
                 // Unplugged or switched off.
                 _ => {
-                    app.core.guide.pads.retain(|p| *p != own);
+                    app.core.guide.pads.retain(|p| p.0 != own);
                     return Ok(PostAction::Remove);
                 }
             }
         }
     });
-    if r.is_ok() {
-        app.core.guide.pads.push(name.to_string());
+    if let Ok(t) = r {
+        app.core.guide.pads.push((name.to_string(), t));
     }
 }
 
@@ -139,19 +162,17 @@ fn pressed(e: &[u8]) -> bool {
     n(16) == EV_KEY as u16 && usize::from(n(18)) == BTN_MODE && i32::from_ne_bytes([e[20], e[21], e[22], e[23]]) == 1
 }
 
-/// One of the Games window's games runs.
-fn playing() -> bool {
-    let base = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-    let Some(base) = base.or_else(|| Some(Path::new(&std::env::var_os("HOME")?).join(".local/state"))) else { return false };
-    let now = std::fs::read(base.join("luneo/games/running.json")).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
-    let Some(pid) = now.and_then(|v| v["pid"].as_i64()) else { return false };
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim() == "luneo-games")
+/// The launcher of the Games window's game that runs.
+fn playing() -> Option<i32> {
+    let now = std::fs::read(luneo_proto::apps::dir("games").join("running.json")).ok()?;
+    let pid = i32::try_from(serde_json::from_slice::<serde_json::Value>(&now).ok()?["pid"].as_i64()?).ok().filter(|p| *p > 1)?;
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim() == "luneo-games").then_some(pid)
 }
 
 fn button(app: &mut App) {
     let twice = app.core.guide.last.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
     app.core.guide.last = Some(Instant::now());
-    if twice || !app.core.config.games.guide_button || crate::lock::is_locked(app) || crate::games::in_game(app) || playing() {
+    if twice || crate::lock::is_locked(app) || crate::games::in_game(app) || playing().is_some() {
         return;
     }
     if crate::palette::is_open(app) {

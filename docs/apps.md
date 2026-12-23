@@ -21,6 +21,7 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `api`, `id`, `name`, `about`, `words`, `glyph` | Version, id (state folder, config table, action prefix), texts, search words, Nerd Font glyph |
 | `window` | Program of the window, also its app_id: `luneo-…`, never a path |
 | `core` | It was a part of luneo before it became an app (above) |
+| `was` | Its section of luneo.toml before: `section`, `renamed` (old key = new key), `on`; with `keys` only these move and the section stays |
 | `service` | Optional program behind it (below) |
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (optional whole numbers), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; parameters become `--name value`, an open window gets the command `show`), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off or a whole number), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
