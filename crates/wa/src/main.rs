@@ -54,6 +54,8 @@ struct Shared {
     /// Groups whose member list was asked this session (LID senders without a number).
     /// Per group the LIDs its member list was already asked for (once per sender and session).
     asked_groups: Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
+    /// Chats whose messages the phone is asked for again (their quotes are missing): pages left, asked when.
+    refill: Mutex<std::collections::HashMap<String, (u8, std::time::Instant)>>,
 }
 
 /// The stores' encryption, as `status` reports it.
@@ -142,12 +144,26 @@ fn skip_chat(id: &str) -> bool {
     id.ends_with("@broadcast") || id.ends_with("@newsletter") || id.is_empty()
 }
 
-fn history(sh: &Shared, hs: &wa::HistorySync) {
+/// Returns the chats to ask the phone about again, with the pages left (`refill`).
+fn history(sh: &Shared, hs: &wa::HistorySync) -> Vec<(String, u8)> {
     // One transaction for the whole chunk (thousands of rows otherwise sync one by one).
-    let (msgs, older) = {
+    let refill: Vec<String> = sh.refill.lock().unwrap().keys().cloned().collect();
+    let (msgs, older, again) = {
         let st = sh.store.lock().unwrap();
-        st.batch(|st| history_into(st, hs))
+        st.batch(|st| history_into(st, hs, &refill))
     };
+    let mut next = Vec::new();
+    for (chat, from) in again {
+        sh.store.lock().unwrap().quotes_checked(&chat, from);
+        let mut r = sh.refill.lock().unwrap();
+        if let Some((left, _)) = r.remove(&chat)
+            && left > 1
+        {
+            next.push((chat.clone(), left - 1));
+        }
+        drop(r);
+        sh.emit(json!({ "ev": "changed", "chat": chat }));
+    }
     for (chat, n) in older {
         sh.emit(json!({ "ev": "older", "chat": chat, "count": n }));
     }
@@ -160,11 +176,43 @@ fn history(sh: &Shared, hs: &wa::HistorySync) {
     // Counts only (no names, numbers or text).
     eprintln!("luneo-wa: history chunk {:?}: {} chats, {} messages", hs.sync_type, hs.conversations.len(), msgs);
     sh.emit(json!({ "ev": "history", "chunks": chunks, "chats": hc, "messages": hm, "progress": hs.progress }));
-    sh.emit(json!({ "ev": "chats_changed" }));
+    // Messages sent again change no chat in the list.
+    if msgs > 0 || hs.sync_type != wa::history_sync::HistorySyncType::ON_DEMAND {
+        sh.emit(json!({ "ev": "chats_changed" }));
+    }
+    next
 }
 
-/// Stores a history chunk; returns the new messages and, for answers to `history`, (chat, new) per chat.
-fn history_into(st: &Store, hs: &wa::HistorySync) -> (u32, Vec<(String, u32)>) {
+/// Pages asked for again per opened chat (50 messages each).
+const REFILL_PAGES: u8 = 4;
+
+/// Asks the phone once more for a chat's messages that were stored without their quotes (before 2026-12-23).
+fn refill(sh: &Arc<Shared>, client: &Arc<Client>, chat: &str, pages: u8) {
+    let Some((id, mine, ts)) = sh.store.lock().unwrap().quotes_todo(chat) else { return };
+    let Ok(jid) = chat.parse::<Jid>() else { return };
+    let mut r = sh.refill.lock().unwrap();
+    // One question at a time; one the phone never answered counts for two minutes.
+    if r.get(chat).is_some_and(|(_, at)| at.elapsed().as_secs() < 120) {
+        return;
+    }
+    r.insert(chat.to_string(), (pages, std::time::Instant::now()));
+    drop(r);
+    let (sh, client, chat) = (sh.clone(), client.clone(), chat.to_string());
+    tokio::spawn(async move {
+        match client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
+            Ok(_) => eprintln!("luneo-wa: asked the phone for messages with missing quotes"),
+            Err(_) => drop(sh.refill.lock().unwrap().remove(&chat)),
+        }
+    });
+}
+
+/// What a history chunk brought: new messages, for answers to `history` (chat, new) per chat, and for
+/// answers to `refill` (chat, time of the oldest message).
+type Brought = (u32, Vec<(String, u32)>, Vec<(String, Option<i64>)>);
+
+/// Stores a history chunk; `refill`: chats that wait for messages sent again.
+fn history_into(st: &Store, hs: &wa::HistorySync, refill: &[String]) -> Brought {
+    let mut again = Vec::new();
     let mut msgs = 0u32;
     let mut older = Vec::new();
     // An answer to `history` (older messages of one chat): leaves unread counts and flags alone.
@@ -198,6 +246,7 @@ fn history_into(st: &Store, hs: &wa::HistorySync) -> (u32, Vec<(String, u32)>) {
             st.touch(&chat, ts as i64);
         }
         let before = msgs;
+        let oldest = st.oldest(&chat).map(|o| o.2);
         for hm in &c.messages {
             let Some(w) = hm.message.as_option() else { continue };
             let Some(k) = w.key.as_option() else { continue };
@@ -246,15 +295,21 @@ fn history_into(st: &Store, hs: &wa::HistorySync) -> (u32, Vec<(String, u32)>) {
                 age(ts.iter().min()),
                 anchor
             );
-            older.push((chat, msgs - before));
+            // Older ones than all stored answer `history`, the others `refill`.
+            let is_again = ts.iter().max().is_none_or(|t| oldest.is_some_and(|o| *t >= o));
+            if is_again && refill.contains(&chat) {
+                again.push((chat, ts.iter().min().copied()));
+            } else {
+                older.push((chat, msgs - before));
+            }
         } else if let Some(n) = c.unread_count {
             st.set_unread(&chat, n);
         }
     }
-    (msgs, older)
+    (msgs, older, again)
 }
 
-fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
+fn on_event(sh: &Arc<Shared>, ev: &Event, client: &Arc<Client>) {
     match ev {
         Event::PairingQrCode(q) => sh.emit(json!({ "ev": "qr", "code": q.code, "valid_s": q.timeout.as_secs() })),
         Event::PairingQrCodesExhausted(_) => sh.status("qr_expired"),
@@ -277,7 +332,9 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
         Event::ClientOutdated(_) => sh.status("outdated"),
         Event::HistorySync(h) => {
             if let Some(hs) = h.get() {
-                history(sh, hs);
+                for (chat, pages) in history(sh, hs) {
+                    refill(sh, client, &chat, pages);
+                }
             }
         }
         Event::Messages(batch) => {
@@ -1122,10 +1179,13 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
             let before = v["before"].as_i64().unwrap_or(0);
             let before_id = v["before_id"].as_str().filter(|s| !s.is_empty());
             let msgs = sh.store.lock().unwrap().messages(&chat, limit, before, before_id);
-            if let Some(l) = link.as_ref()
-                && chat.ends_with("@g.us")
-            {
-                resolve_lids(sh, &l.client, &chat);
+            if let Some(l) = link.as_ref() {
+                if chat.ends_with("@g.us") {
+                    resolve_lids(sh, &l.client, &chat);
+                }
+                if l.client.is_logged_in() {
+                    refill(sh, &l.client, &chat, REFILL_PAGES);
+                }
             }
             reply(true, json!({ "chat": chat, "before": before, "before_id": before_id, "messages": msgs }));
         }
@@ -1293,6 +1353,7 @@ fn main() {
             hist: Mutex::new((0, 0, 0)),
             crypt: Mutex::new(Crypt { use_keyring, demo_store, ..Default::default() }),
             asked_groups: Mutex::default(),
+            refill: Mutex::default(),
         });
         let _ = SHARED.set(sh.clone());
         // The commands of every client (or of stdin), handled one after the other below.
@@ -1418,6 +1479,7 @@ mod tests {
             hist: Mutex::new((0, 0, 0)),
             crypt: Mutex::new(Crypt::default()),
             asked_groups: Mutex::default(),
+            refill: Mutex::default(),
         };
         (Arc::new(sh), rx)
     }
@@ -1463,6 +1525,34 @@ mod tests {
         assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0, None).len(), 3);
         let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|l| l.text).collect();
         assert!(ev.iter().any(|e| e.contains("\"history\"") && e.contains("\"messages\":3")), "{ev:?}");
+    }
+
+    #[test]
+    fn messages_sent_again_bring_their_quotes() {
+        let (sh, mut rx) = shared();
+        let chat = "4900000000012@s.whatsapp.net";
+        {
+            let st = sh.store.lock().unwrap();
+            for (id, ts, t) in [("a", 100, "asked"), ("b", 101, "answer"), ("c", 102, "later")] {
+                apply(&st, chat, id, ts, false, chat, &wa::Message::text(t), 0, false);
+            }
+        }
+        sh.refill.lock().unwrap().insert(chat.into(), (4, std::time::Instant::now()));
+        let ctx = wacore::proto_helpers::build_quote_context("a", chat, &wa::Message::text("asked"));
+        let mut c = wa::Conversation::default();
+        c.id = chat.into();
+        c.messages = vec![wmi(chat, "a", 100, false, wa::Message::text("asked")), wmi(chat, "b", 101, false, wa::Message::text_with_context("answer", ctx))];
+        let mut hs = wa::HistorySync::default();
+        hs.sync_type = wa::history_sync::HistorySyncType::ON_DEMAND;
+        hs.conversations = vec![c];
+        assert_eq!(history(&sh, &hs), vec![(chat.to_string(), 3)]);
+        assert_eq!(sh.store.lock().unwrap().message(chat, "b").unwrap().quote.unwrap().text, "asked");
+        assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0, None).len(), 3, "none twice");
+        let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|l| l.text).collect();
+        assert!(ev.iter().any(|e| e.contains("\"changed\"")) && !ev.iter().any(|e| e.contains("\"older\"")), "{ev:?}");
+        // Not waiting for any: an answer to `history` as before.
+        history(&sh, &hs);
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|l| l.text.contains("\"older\"")));
     }
 
     #[test]

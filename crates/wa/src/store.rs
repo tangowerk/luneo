@@ -220,6 +220,10 @@ impl Store {
             }
             tx.commit()?;
         }
+        // Texts stored without their quote: the phone sends them again, from `q_todo` back (`quotes_todo`).
+        if db.prepare("SELECT q_todo FROM chats LIMIT 0").is_err() {
+            db.execute_batch("ALTER TABLE chats ADD COLUMN q_todo INT NOT NULL DEFAULT 0; UPDATE chats SET q_todo = last_ts;")?;
+        }
         db.set_prepared_statement_cache_capacity(48);
         Ok(Store { db, own: Default::default() })
     }
@@ -720,6 +724,23 @@ impl Store {
         })
     }
 
+    /// Where to ask the phone for messages again whose quotes may be missing: the message after them
+    /// (id, from_me, ts). None: nothing to do.
+    pub fn quotes_todo(&self, chat: &str) -> Option<(String, bool, i64)> {
+        let todo: i64 = self.row("SELECT q_todo FROM chats WHERE id = ?1", [chat], |r| r.get(0)).filter(|t| *t > 0)?;
+        let row = |r: &Row| Ok((r.get(0)?, r.get(1)?, r.get(2)?));
+        self.row("SELECT id, from_me, ts FROM msgs WHERE chat = ?1 AND ts > ?2 ORDER BY ts, id LIMIT 1", params![chat, todo], row)
+            .or_else(|| self.row("SELECT id, from_me, ts FROM msgs WHERE chat = ?1 ORDER BY ts DESC, id DESC LIMIT 1", [chat], row))
+    }
+
+    /// The phone sent messages back to `from` again (None: it has no more).
+    pub fn quotes_checked(&self, chat: &str, from: Option<i64>) {
+        let oldest = self.oldest(chat).map_or(0, |o| o.2);
+        // Nothing older than before: no progress, no more questions.
+        let todo = from.map_or(0, |t| if t <= oldest { 0 } else { t - 1 });
+        self.exec("UPDATE chats SET q_todo = CASE WHEN ?2 < q_todo THEN ?2 ELSE 0 END WHERE id = ?1", params![chat, todo]);
+    }
+
     /// Incoming messages of a chat newer than the last own one, for read receipts: (id, sender).
     pub fn unread_incoming(&self, chat: &str, limit: u32) -> Vec<(String, String)> {
         let Ok(mut st) = self.db.prepare_cached(
@@ -794,6 +815,26 @@ mod tests {
         assert_eq!(get("3"), None);
         s.revoke(g, "1");
         assert!(s.quote(g, "1").is_none(), "deleted messages aren't quoted");
+    }
+
+    #[test]
+    fn missing_quotes_are_asked_for_page_by_page() {
+        let s = mem();
+        let c = "4900000000001@s.whatsapp.net";
+        for i in 1..=9 {
+            s.put(c, &format!("m{i}"), i * 10, false, c, &text("x"), None, 0, false);
+        }
+        assert_eq!(s.quotes_todo(c), None, "a new store has them all");
+        s.exec("UPDATE chats SET q_todo = 80 WHERE id = ?1", [c]);
+        assert_eq!(s.quotes_todo(c).unwrap().0, "m9");
+        s.quotes_checked(c, Some(50));
+        assert_eq!(s.quotes_todo(c).unwrap().0, "m5");
+        s.quotes_checked(c, Some(10));
+        assert_eq!(s.quotes_todo(c), None);
+        s.exec("UPDATE chats SET q_todo = 95 WHERE id = ?1", [c]);
+        assert_eq!(s.quotes_todo(c).unwrap().0, "m9", "none after them: the newest");
+        s.quotes_checked(c, None);
+        assert_eq!(s.quotes_todo(c), None);
     }
 
     #[test]

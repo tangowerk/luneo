@@ -318,8 +318,9 @@ Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
 - **Reply** (R, first in the menu, 2026-12-23): the quoted message sits above the input until it is sent; Esc or × drops
   it. Text, files (the first one) and voice messages can answer. `send`/`send_file` take `quote: <message id>` of the same
   chat; luneo-wa builds the context from its store. Quotes are stored with the message (`q_id`, `q_from`, `q_text`) and
-  come as `quote {id, mine, sender, text}`; a click on one goes to the message. Texts stored before 2026-12-23 have no
-  quote (their protobuf wasn't kept); files got theirs when the store was upgraded.
+  come as `quote {id, mine, sender, text}`; a click on one goes to the message. Files stored before 2026-12-23 got
+  theirs when the store was upgraded; for texts, opening a chat asks the phone for its messages again (4 pages of 50 per
+  opening, `chats.q_todo` = how far back it still has to go), and the answer fills in the quotes.
 - **Forward**: a chat list over the messages; typing filters, Space marks (several), Enter sends to the
   marked ones (or the highlighted one). Media go from the stored protobuf (`forward_message`: same CDN
   blob, no upload), texts as forwarded texts. The copy lands in the target chat as an own message.
