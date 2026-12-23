@@ -131,7 +131,7 @@ pub(super) fn focus_key(app: &mut App, k: &KeyIn) -> bool {
         return false;
     }
     match k.sym {
-        Keysym::Tab | Keysym::ISO_Left_Tab if !k.ctrl && !k.alt => {
+        Keysym::Tab | Keysym::ISO_Left_Tab if !k.ctrl && !k.alt && crate::optional::part("ai") => {
             // An agent's grant question in the chat: Tab picks a narrower access (B-187).
             if p.chat && p.query.is_empty() && pending {
                 return false;
@@ -204,6 +204,7 @@ pub fn models_arrived(app: &mut App) {
 
 /// A click on one of the panel's fields: the keyboard goes there (the text moves along).
 pub fn focus_field(app: &mut App, chat: bool) {
+    let chat = chat && crate::optional::part("ai");
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let changed = p.area != Area::Main || (p.mode == Mode::All && p.chat != chat);
     p.area = Area::Main;

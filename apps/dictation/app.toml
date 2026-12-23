@@ -1,0 +1,15 @@
+# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/dictate.rs).
+api = 1
+id = "dictation"
+name = "Dictation"
+about = "Speak instead of typing: a key to hold, a local speech recognizer"
+words = "dictate speech voice microphone whisper diktat diktieren sprache"
+glyph = "\U000F036C"
+core = true
+private = true
+
+[inside]
+actions = ["dictate."]
+pages = ["dictation"]
+commands = ["dictate"]
+sections = ["dictation"]

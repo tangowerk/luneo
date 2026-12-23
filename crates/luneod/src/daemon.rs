@@ -92,7 +92,8 @@ pub struct Core {
 }
 
 /// Makes `cfg` the running config.
-pub fn apply_config(app: &mut App, cfg: Config, text: String) {
+pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
+    crate::optional::mask(&mut cfg);
     if let Ok(t) = cfg.theme() {
         app.theme_id = cfg.theme.name.clone();
         app.set_theme(t);
@@ -104,6 +105,10 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     crate::spawn::set_terminal(&cfg.desktop.terminal);
     let old = std::mem::replace(&mut app.core.config, cfg);
+    // First: key binds, actions and pages go by it.
+    if old.app != app.core.config.app || old.beam.is_empty() != app.core.config.beam.is_empty() || !crate::optional::known() {
+        crate::optional::sync(app);
+    }
     crate::wmc::config_changed(app);
     let (a, b) = (&old.desktop, &app.core.config.desktop);
     if (&a.pip_corner, a.pip_width) != (&b.pip_corner, b.pip_width) {
@@ -120,9 +125,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.agents.preview != app.core.config.agents.preview {
         crate::pip::test_sync(app);
-    }
-    if old.app != app.core.config.app || old.beam.is_empty() != app.core.config.beam.is_empty() {
-        crate::optional::sync(app);
     }
     if old.stream.enabled != app.core.config.stream.enabled {
         crate::stream::sync(app);

@@ -132,6 +132,7 @@ pub fn list() -> Vec<ActionInfo> {
     let apps = crate::optional::defs().iter().filter(|(_, m, _)| crate::optional::is_on(&m.id));
     let apps = apps.map(|(d, _, a)| ActionInfo { name: d.name.into(), class: d.class, summary: d.summary.into(), params: crate::optional::schema(a) });
     all()
+        .filter(|d| !crate::optional::gone_action(d.name))
         .map(|d| ActionInfo { name: d.name.into(), class: d.class, summary: d.summary.into(), params: (d.schema)() })
         .chain(apps)
         .collect()
@@ -167,6 +168,9 @@ fn guest_refusal(name: &str) -> Error {
 /// Runs an action. `journal`: record reversible changes (false while undoing).
 pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) -> Result<RunResult, Error> {
     let def = find(&c.name).ok_or_else(|| Error::new(code::UNKNOWN_ACTION, format!("unknown action {:?}", c.name)))?;
+    if let Some(m) = crate::optional::gone_call(def.name, &c.params) {
+        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
+    }
     if guest_refuses(def.name) {
         eprintln!("luneod: guest: refused {}", def.name);
         return Err(guest_refusal(def.name));

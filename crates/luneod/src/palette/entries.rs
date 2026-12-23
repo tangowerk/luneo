@@ -311,7 +311,7 @@ pub(super) fn has_words(hay: &str, ql: &str) -> bool {
 pub(super) fn config_keys(app: &App) -> Vec<(String, Json)> {
     let mut out = Vec::new();
     if let Json::Object(top) = json!(app.core.config) {
-        for (sec, v) in top {
+        for (sec, v) in top.into_iter().filter(|(s, _)| !crate::optional::gone_section(s)) {
             let Json::Object(m) = v else { continue };
             for (k, v) in m {
                 if matches!(v, Json::Bool(_) | Json::Number(_) | Json::String(_)) && !(sec == "theme" && k == "name") {

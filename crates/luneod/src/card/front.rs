@@ -117,7 +117,7 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     let chat = palette::chat_focus(p);
     let mic = crate::dictate::mic(app);
     // The field, and which of the two views it types into.
-    let tabs = if p.mode == Mode::All { tabs(c, t, chat, x + w, g.y, &mut hits) } else { 0.0 };
+    let tabs = if p.mode == Mode::All && crate::optional::part("ai") { tabs(c, t, chat, x + w, g.y, &mut hits) } else { 0.0 };
     let fw = w - tabs;
     palette::paint_input(c, t, p, x - 8.0, g.y, fw + 8.0, FIELD_H, mic);
     hits.push(x, g.y, fw, FIELD_H, if chat { Hit::AskField } else { Hit::Search });

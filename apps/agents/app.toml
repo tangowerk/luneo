@@ -1,0 +1,16 @@
+# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/agents.rs, ai/mcp.rs).
+# `agent.stop` isn't listed: it stops luneo's own AI too.
+api = 1
+id = "agents"
+name = "Agents"
+about = "Coding agents: their sessions, and access to the desktop after you agreed (MCP)"
+words = "claude code codex opencode agy mcp sessions agenten sitzungen"
+glyph = "\U000F06A9"
+core = true
+private = true
+
+[inside]
+actions = ["agents.", "session.", "desktop.agents"]
+modes = ["agents"]
+pages = ["agents"]
+sections = ["agents"]

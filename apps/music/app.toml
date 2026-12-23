@@ -1,0 +1,12 @@
+# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/music.rs).
+api = 1
+id = "music"
+name = "Music"
+about = "Search YouTube and play, sound only"
+words = "youtube player song musik lied"
+glyph = "\U000F075A"
+core = true
+
+[inside]
+actions = ["music."]
+modes = ["music"]

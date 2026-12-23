@@ -276,7 +276,7 @@ impl State {
 pub fn load(app: &mut App) {
     let s = &mut app.ui.setup;
     s.opts.clear();
-    if s.nav >= NAV.len() {
+    if s.nav >= NAV.len() || crate::optional::gone_page(NAV[s.nav].id) {
         s.nav = 0;
     }
     load_monitors(app);
@@ -622,6 +622,9 @@ pub fn has_page(nav: &str) -> bool {
 }
 
 pub fn preselect(app: &mut App, nav: &str) {
+    if crate::optional::gone_page(nav) {
+        return;
+    }
     if let Some(i) = NAV.iter().position(|n| n.id == nav) {
         let s = &mut app.ui.setup;
         s.nav = i;
@@ -696,6 +699,7 @@ fn page_hits(q: &str) -> Vec<usize> {
         return Vec::new();
     }
     (0..NAV.len())
+        .filter(|&i| !crate::optional::gone_page(NAV[i].id))
         .filter(|&i| {
             let extra = PAGE_WORDS.iter().find(|(id, _)| *id == NAV[i].id).map_or("", |(_, w)| w);
             let hay = format!("{} {} {extra}", NAV[i].label, NAV[i].id).to_lowercase();
@@ -707,7 +711,7 @@ fn page_hits(q: &str) -> Vec<usize> {
 /// The rows of luneo's own pages as search entries.
 fn link_opts(app: &App) -> Vec<Opt> {
     let mut v = Vec::new();
-    for n in NAV.iter() {
+    for n in NAV.iter().filter(|n| !crate::optional::gone_page(n.id)) {
         let rows = match n.id {
             id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
             "idle" => crate::setup_idle::search(app),
@@ -1120,7 +1124,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         (Focus::List, Keysym::Up) if mon_page && s.sel == 0 => s.focus = Focus::Arrange,
         (Focus::Nav, Keysym::Down | Keysym::Up) => {
             let d: i64 = if k.sym == Keysym::Down { 1 } else { -1 };
-            let i = s.nav as i64 + d;
+            let mut i = s.nav as i64 + d;
+            while NAV.get(i as usize).is_some_and(|n| crate::optional::gone_page(n.id)) {
+                i += d;
+            }
             if i >= 0 && (i as usize) < NAV.len() {
                 if NAV[i as usize].id == "keys" {
                     s.keys_reset();
@@ -1577,13 +1584,22 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let topic_h = (TOPIC_H * shrink).max(12.0);
     let page_x = x;
     let mut x = x;
+    // A topic stands over its first page that shows.
+    let mut topic = "";
     for (i, n) in NAV.iter().enumerate().filter(|_| show_nav) {
         if i == split {
             x += nav_w;
             ny = y + 10.0;
         }
         if !n.topic.is_empty() {
-            c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, n.topic), lf, t.faint);
+            topic = n.topic;
+        }
+        if crate::optional::gone_page(n.id) {
+            continue;
+        }
+        if !topic.is_empty() {
+            c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, topic), lf, t.faint);
+            topic = "";
             ny += topic_h;
         }
         let on = i == s.nav && !searching;

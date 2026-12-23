@@ -621,6 +621,9 @@ fn select_current(app: &mut App) {
 
 /// Opens the card in `mode` (an open card switches to it, on its output).
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
+    if crate::optional::gone_mode(mode) {
+        return;
+    }
     crate::capture::portal::palette_closed(app);
     let output = output.or_else(|| app.output.clone());
     // B-199 2b: pages are luneo apps of their own; the System menu is a picker (B-208).

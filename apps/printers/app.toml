@@ -1,0 +1,12 @@
+# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/printers.rs).
+api = 1
+id = "printers"
+name = "Printers"
+about = "Queues, jobs and options of CUPS printers"
+words = "printer print cups drucker drucken"
+glyph = "\U000F042A"
+core = true
+
+[inside]
+actions = ["printer."]
+pages = ["printers"]

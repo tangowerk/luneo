@@ -3,6 +3,7 @@
 //! nothing of it runs or shows. What changes while it lives comes from `publish.json` in the app's state folder.
 
 mod host;
+mod inside;
 mod migrate;
 
 use std::cell::RefCell;
@@ -21,6 +22,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 pub use host::{State, clicked, ipc, replied};
 use host::{Toast, toast};
+pub use inside::{gone_action, gone_call, gone_command, gone_mode, gone_page, gone_section, mask, part};
 pub use migrate::migrate;
 
 /// The first run of a timer after luneod's start: the network is up by then.
@@ -57,6 +59,9 @@ pub struct Manifest {
     /// The name `panel.show`, the hot corners and key binds knew its view by, when that isn't the id.
     #[serde(default)]
     mode: Option<String>,
+    /// Its code is still a part of luneod: what of luneod belongs to it.
+    #[serde(default)]
+    inside: Option<inside::Inside>,
     /// It was a part of luneo before it became an app: it stays on for those who used luneo then (migrate.rs).
     #[serde(default)]
     core: bool,
@@ -252,6 +257,9 @@ impl Manifest {
         if self.used_by.as_deref().is_some_and(|s| s != "beam") {
             return Err("used_by: only \"beam\"".into());
         }
+        if let Some(i) = &self.inside {
+            i.check()?;
+        }
         if self.always && self.service.is_none() {
             return Err("always without a service".into());
         }
@@ -320,10 +328,15 @@ pub fn all() -> &'static [Manifest] {
 }
 
 /// The ids of the apps that are on (as the running config says it).
-static ON: RwLock<Vec<&'static str>> = RwLock::new(Vec::new());
+static ON: RwLock<Option<Vec<&'static str>>> = RwLock::new(None);
+
+/// Whether the config was read already.
+pub fn known() -> bool {
+    ON.read().is_ok_and(|l| l.is_some())
+}
 
 pub fn is_on(id: &str) -> bool {
-    ON.read().is_ok_and(|l| l.contains(&id))
+    ON.read().is_ok_and(|l| l.as_ref().is_some_and(|l| l.contains(&id)))
 }
 
 /// The apps that are on.
@@ -734,11 +747,14 @@ pub fn start(app: &mut App) {
 /// reach the running service.
 pub fn sync(app: &mut App) {
     let now: Vec<&'static str> = all().iter().filter(|m| wanted(&app.core.config, m)).map(|m| &*m.id).collect();
+    // Not at luneod's start: everything starts by itself then.
+    let up = known();
     let before = match ON.write() {
-        Ok(mut l) => std::mem::replace(&mut *l, now.clone()),
+        Ok(mut l) => l.replace(now.clone()).unwrap_or_default(),
         Err(_) => return,
     };
     for m in all().iter().filter(|m| before.contains(&&*m.id) && !now.contains(&&*m.id)) {
+        inside::switched(app, m, false);
         let windows: Vec<u32> = app.core.wm.windows.iter().filter(|w| m.window.as_deref() == Some(&*w.app_id)).map(|w| w.id).collect();
         if let Some(wm) = &app.core.wm.wm {
             windows.iter().for_each(|w| wm.close_window(*w));
@@ -758,6 +774,9 @@ pub fn sync(app: &mut App) {
         }
     }
     for m in on() {
+        if up && !before.contains(&&*m.id) {
+            inside::switched(app, m, true);
+        }
         let Some(service) = &m.service else { continue };
         let set = settings(&app.core.config, m);
         let old = app.core.optional.settings.insert(&*m.id, set.clone());

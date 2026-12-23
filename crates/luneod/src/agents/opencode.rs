@@ -149,8 +149,19 @@ pub fn start(app: &mut App) {
     connect(app);
 }
 
+/// Agents were switched off: what the service still says counts for nothing.
+pub(super) fn forget(app: &mut App) {
+    let st = &mut app.core.agents.opencode;
+    st.service = None;
+    st.seq += 1;
+    st.sessions.clear();
+}
+
 /// Connects to the running service, unless already connected to it.
-fn connect(app: &mut App) {
+pub(super) fn connect(app: &mut App) {
+    if !crate::optional::part("agents") {
+        return;
+    }
     let Some((id, url, password)) = service() else { return };
     let st = &mut app.core.agents.opencode;
     if st.service.as_deref() == Some(id.as_str()) {

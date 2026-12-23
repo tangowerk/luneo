@@ -165,6 +165,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // The panel AI's own connection (Some(live)), by the process behind it; a `session` value from
     // anyone else counts for nothing.
     let panel = panel_connection(app, client);
+    if panel.is_none() && !crate::optional::part("agents") {
+        return text("The user has switched Agents off (luneo: Setup → Apps): no access to the desktop.", true);
+    }
     // The palette's own AI always gets the core profile, whatever its proxy says.
     let profile = match panel {
         Some(_) => Ok(super::surface::Profile::Core),

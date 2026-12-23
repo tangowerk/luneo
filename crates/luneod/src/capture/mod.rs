@@ -383,6 +383,14 @@ pub(super) fn cam_pic_changed(app: &mut App) {
 }
 
 fn set_mode(app: &mut App, mode: Mode) {
+    let offered = match mode {
+        Mode::Ask | Mode::Explain | Mode::Translate => crate::optional::part("ai"),
+        Mode::Rec => crate::optional::part("video"),
+        _ => true,
+    };
+    if !offered {
+        return;
+    }
     let Some(sel) = &mut app.cap.sel else { return };
     if sel.mode == mode {
         return;
@@ -1181,10 +1189,17 @@ struct BarState {
 }
 
 /// Modes in the bar, in groups (picture · AI · video).
-fn bar_groups() -> [Vec<Mode>; 3] {
+fn bar_groups() -> Vec<(&'static str, Vec<Mode>)> {
     let mut picture = vec![Mode::Shot, Mode::Edit, Mode::Text, Mode::Color];
     picture.retain(|m| *m != Mode::Edit || edit::on());
-    [picture, vec![Mode::Ask, Mode::Explain, Mode::Translate], vec![Mode::Rec]]
+    let mut v = vec![("Picture", picture)];
+    if crate::optional::part("ai") {
+        v.push(("AI", vec![Mode::Ask, Mode::Explain, Mode::Translate]));
+    }
+    if crate::optional::part("video") {
+        v.push(("Video", vec![Mode::Rec]));
+    }
+    v
 }
 
 impl Mode {
@@ -1261,7 +1276,7 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarStat
     let r = t.radius.min(10.0);
     let (padx, pady, tgap, ggap, glabel, opt_h) = (12.0, 10.0, 6.0, 14.0, 16.0, 22.0);
     let groups = bar_groups();
-    let n_tiles: usize = groups.iter().map(|g| g.len()).sum();
+    let n_tiles: usize = groups.iter().map(|g| g.1.len()).sum();
     let gaps = (n_tiles - groups.len()) as f32 * tgap + (groups.len() - 1) as f32 * ggap;
     // Tiles shrink on narrow screens (92 px down to 64).
     let tile_w = ((w - 32.0 - 2.0 * padx - gaps) / n_tiles as f32).clamp(64.0, 92.0);
@@ -1301,11 +1316,10 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarStat
     // Tiles.
     let mut x = x0 + padx + (inner - tiles_w) / 2.0;
     let ty = y0 + pady + glabel;
-    for (gi, g) in groups.iter().enumerate() {
+    for (gi, (name, g)) in groups.iter().enumerate() {
         if gi > 0 {
             x += ggap - tgap;
         }
-        let name = ["Picture", "AI", "Video"][gi];
         c.text(x + 4.0, ty - glabel / 2.0 - 1.0, &name.to_uppercase(), gf, t.faint);
         for m in g.iter() {
             let sel = *m == b.mode;

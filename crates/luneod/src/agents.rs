@@ -337,6 +337,9 @@ pub fn start(app: &mut App) {
     if !crate::guest() {
         drop_permission_hook();
     }
+    if !crate::optional::part("agents") || std::mem::replace(&mut app.core.agents.watching, true) {
+        return;
+    }
     watch_agy(app);
     opencode::start(app);
     liveness_scan(app);
@@ -505,8 +508,36 @@ fn short(d: &str) -> String {
     }
 }
 
+/// The app was switched on or off (Setup → Apps). Off: no sessions, and no agent keeps its access. The watches stay for
+/// the next time, but nothing is read.
+pub fn switched(app: &mut App, on: bool) {
+    if on && !app.core.agents.watching {
+        return start(app);
+    }
+    if on {
+        opencode::connect(app);
+    } else {
+        opencode::forget(app);
+        crate::capture::control::stop(app);
+    }
+    scan(app, false);
+}
+
 /// Re-reads the sessions; `notify`: toast transitions (not on the first read).
 pub fn scan(app: &mut App, notify: bool) {
+    if !crate::optional::part("agents") {
+        let gone = std::mem::take(&mut app.core.agents.list);
+        if !gone.is_empty() {
+            for s in &gone {
+                app.core.items.remove(&item_id(s.pid));
+            }
+            crate::status::items_changed(app);
+            crate::palette::agents_changed(app);
+            crate::appinfo::changed(app);
+            crate::state::touch(app);
+        }
+        return;
+    }
     let mut files: Vec<File> = Vec::new();
     if let Some(d) = dir()
         && let Ok(rd) = std::fs::read_dir(&d)

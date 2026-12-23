@@ -161,6 +161,9 @@ pub fn also(app: &mut App, mode: Mode, f: fn(&mut App)) {
 /// Opens luneo app `mode` (or shows the open one) on `output`: luneo-wm brings a new app to the
 /// front of the focused monitor; an open one is fetched to `output`.
 pub fn open(app: &mut App, mode: Mode, output: Option<String>) {
+    if crate::optional::gone_mode(mode) {
+        return;
+    }
     let output = output.or_else(|| app.output.clone());
     if is_open(app, mode) {
         let id = app.core.wm.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == std::process::id() as i32).map(|w| w.id);

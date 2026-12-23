@@ -308,6 +308,7 @@ pub(super) fn search(app: &mut App) {
         results = grouped(results);
         files_up(&mut results, &q, app.ui.files.hits.first().map_or(0, |h| h.score));
     }
+    results.retain(offered);
     let sel = 0;
     p.results = results;
     p.sel = sel;
@@ -316,7 +317,19 @@ pub(super) fn search(app: &mut App) {
 }
 
 /// Opens the panel in its AI view (Super+I, `panel.ask`). Over a focused app that app's chip is on.
+/// Whether what a row does isn't a part of luneo that is switched off (Setup → Apps).
+fn offered(e: &Entry) -> bool {
+    match &e.run {
+        Run::Call(c) => crate::optional::gone_call(&c.name, &c.params).is_none(),
+        Run::Ai(_) => crate::optional::part("ai"),
+        _ => true,
+    }
+}
+
 pub fn open_ask(app: &mut App, output: Option<String>) {
+    if !crate::optional::part("ai") {
+        return;
+    }
     let fresh = !is_open(app);
     let focused = fresh && app.core.wm.focus.0 != 0;
     open_mode(app, output, Mode::All);
