@@ -40,10 +40,15 @@ pub fn program(name: &str) -> PathBuf {
 }
 
 /// Starts `service` as a transient user service: it outlives the window and luneod and ends by itself when it
-/// has nothing to do. Does nothing when it runs already.
-pub fn start(service: &str) -> Result<(), String> {
+/// has nothing to do. Does nothing when it runs already. `keep`: it comes back after a crash.
+pub fn start(service: &str, keep: bool) -> Result<(), String> {
     let mut c = crate::spawn::command("systemd-run");
     c.args(["--user", "--quiet", "--collect"]).arg(format!("--description={service}")).arg(format!("--unit={}", instance(service)));
+    // What an app keeps is the user's alone, and never goes into a core dump.
+    c.args(["-p", "UMask=0077", "-p", "LimitCORE=0"]);
+    if keep {
+        c.args(["-p", "Restart=on-failure", "-p", "RestartSec=2"]);
+    }
     // The user manager's environment isn't the guest's.
     const PASSED: [&str; 6] = ["WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SINK", "LANG"];
     for (k, v) in std::env::vars_os() {

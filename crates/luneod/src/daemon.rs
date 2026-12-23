@@ -411,6 +411,7 @@ pub fn run() -> Result<(), String> {
     let path = config::path();
     // W8: [hypr] → luneo-wm's own sections, before the file is read for good.
     let wmconf = crate::wmmigrate::run(&path);
+    crate::optional::migrate(&path);
     // R1: [island] → [workspace].
     crate::wsmigrate::run(&path);
     let text = config::read(&path)?;

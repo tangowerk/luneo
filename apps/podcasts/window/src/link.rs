@@ -50,7 +50,7 @@ pub fn start(cx: &Cx<Podcasts>) {
             let Ok(s) = s else {
                 // Every few seconds, should it fail to come up.
                 if tries % 100 == 0
-                    && let Err(e) = luneo_proto::apps::start("luneo-pod")
+                    && let Err(e) = luneo_proto::apps::start("luneo-pod", false)
                 {
                     eprintln!("luneo-podcasts: {e}");
                     let say = move |a: &mut Podcasts, cx: &mut Cx<Podcasts>| {

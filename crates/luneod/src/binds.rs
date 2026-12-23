@@ -69,6 +69,7 @@ pub fn merge(defaults: &[Table], user: &[Table]) -> Vec<Table> {
 /// The merged binds (luneo's defaults + the user's), and the defaults alone.
 pub fn bind_lists(app: &App) -> Result<(Vec<Table>, Vec<Table>), String> {
     let mut defaults = defaults()?.to_vec();
+    defaults.extend(crate::optional::binds().cloned());
     let mut all = merge(&defaults, &user(&app.core.config));
     all.iter_mut().chain(defaults.iter_mut()).for_each(session_desc);
     Ok((all, defaults))

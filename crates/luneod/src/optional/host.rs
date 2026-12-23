@@ -1,0 +1,197 @@
+//! What luneod does for the apps' programs: `app.…` methods on its socket (docs/apps.md). Each names its app; one that
+//! is off gets nothing. Texts for the AI and from speech are passed on, never logged.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use luneo_proto::{Error, code};
+use serde::Deserialize;
+use serde_json::{Value as Json, json};
+
+use super::{Manifest, on, run, setting, settings, tell};
+use crate::app::App;
+
+/// A toast of an app: a line a `run` action prints, or `app.toast`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Toast {
+    /// A later one with the same tag replaces it.
+    #[serde(default)]
+    tag: Option<String>,
+    title: String,
+    #[serde(default)]
+    body: String,
+    /// Icon name or image file.
+    #[serde(default)]
+    icon: String,
+    /// The freedesktop category (`im.received`).
+    #[serde(default)]
+    category: Option<String>,
+    /// The first one is the click on the toast itself.
+    #[serde(default)]
+    buttons: Vec<Button>,
+    /// A field to answer in.
+    #[serde(default)]
+    reply: Option<Reply>,
+}
+
+/// `send` goes to the service; `action` is one of the app's actions.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+struct Button {
+    label: String,
+    #[serde(default)]
+    send: Option<Json>,
+    #[serde(default)]
+    action: Option<String>,
+    #[serde(default)]
+    params: Json,
+}
+
+/// The answer goes to the service as `text` of `send`.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    label: String,
+    send: Json,
+}
+
+#[derive(Default)]
+pub struct State {
+    /// Toasts by number: whose they are, and what they said.
+    toasts: HashMap<u32, (&'static str, Toast)>,
+    /// Apps with a `run` action at work.
+    pub(super) running: HashSet<&'static str>,
+    /// The settings an app's service was told last.
+    pub(super) settings: HashMap<&'static str, Json>,
+}
+
+pub(super) fn toast(app: &mut App, m: &'static Manifest, t: Toast) {
+    // Switched off meanwhile; or the app has a setting `notify` and it is off.
+    if !super::is_on(&m.id) || setting(app, m, "notify") == Some(json!(false)) {
+        return;
+    }
+    let key = |i: usize| if i == 0 { "default".to_string() } else { format!("b{i}") };
+    let req = crate::notify::Request {
+        app: m.name.clone(),
+        summary: t.title.clone(),
+        body: crate::notify::markup::escape(&t.body),
+        actions: t.buttons.iter().enumerate().map(|(i, b)| (key(i), b.label.clone())).collect(),
+        tag: t.tag.as_ref().map(|x| format!("{}:{x}", m.id)),
+        icon: t.icon.clone(),
+        category: t.category.clone(),
+        reply: t.reply.as_ref().map(|r| r.label.clone()),
+        ..Default::default()
+    };
+    let nid = crate::notify::notify(app, req);
+    let toasts = &mut app.core.optional.toasts;
+    if t.tag.is_some() {
+        toasts.retain(|_, (id, o)| *id != m.id || o.tag != t.tag);
+    }
+    toasts.insert(nid, (&m.id, t));
+    // Long gone notifications are forgotten.
+    if toasts.len() > 200 {
+        let min = toasts.keys().copied().max().unwrap_or(0).saturating_sub(100);
+        toasts.retain(|n, _| *n > min);
+    }
+}
+
+/// The app of a toast (None: not ours) while it is on, and the toast.
+fn ours(app: &App, nid: u32) -> Option<(Option<&'static Manifest>, Toast)> {
+    let (id, t) = app.core.optional.toasts.get(&nid)?;
+    Some((on().find(|m| m.id == *id), t.clone()))
+}
+
+/// A click on one of the notifications above. False: not ours.
+pub fn clicked(app: &mut App, nid: u32, key: &str) -> bool {
+    let Some((m, t)) = ours(app, nid) else { return false };
+    let i = key.strip_prefix('b').and_then(|n| n.parse().ok()).unwrap_or(0usize);
+    let (Some(b), Some(m)) = (t.buttons.get(i).cloned(), m) else { return true };
+    if let Some(v) = b.send {
+        tell(app, m, v);
+    }
+    if let Some(a) = b.action.and_then(|n| m.actions.iter().find(|a| a.name == n))
+        && let Err(e) = run(app, m, a, b.params, false)
+    {
+        eprintln!("luneod: {}: {}", m.id, e.message);
+    }
+    true
+}
+
+/// An answer typed into one of the notifications above. False: not ours.
+pub fn replied(app: &mut App, nid: u32, text: &str) -> bool {
+    let Some((m, t)) = ours(app, nid) else { return false };
+    if let (Some(m), Some(r)) = (m, t.reply) {
+        let mut v = r.send;
+        v["text"] = json!(text);
+        tell(app, m, v);
+    }
+    true
+}
+
+/// The `app.…` methods. None: answered later.
+pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option<Result<Json, Error>> {
+    let failed = |e: String| Error::new(code::FAILED, e);
+    // The theme is anybody's: luneo's own windows that are no optional app ask for it too.
+    let who = p["app"].as_str().unwrap_or("");
+    let m = on().find(|m| m.id == who);
+    if method == "app.hello" {
+        let mut v = json!({ "theme": crate::capture::edit::theme_args(app) });
+        if let Some(m) = m {
+            v["settings"] = settings(&app.core.config, m);
+            // What can be asked for: the AI chosen for this app, speech to text.
+            v["ai"] = json!(app.core.config.ai.for_fn(&m.id).map(|(n, _)| n));
+            v["speech"] = json!(app.core.config.dictation.enabled);
+        }
+        return Some(Ok(v));
+    }
+    let Some(m) = m else { return Some(Err(Error::new(code::UNAVAILABLE, format!("no app {who:?}, or it is switched off")))) };
+    let text = |k: &str| p[k].as_str().unwrap_or("").to_string();
+    let later = move |app: &mut App, r: Result<String, String>| {
+        crate::ipc::reply(app, client, id, r.map(|t| json!({ "text": t })).map_err(failed));
+    };
+    let r = match method {
+        // {title, multiple} → {files}
+        "app.pick" => {
+            let done = move |app: &mut App, paths: Vec<PathBuf>| {
+                crate::ipc::reply(app, client, id, Ok(json!({ "files": paths })));
+            };
+            crate::filechooser::ask(app, &text("title"), &m.name, p["multiple"] == true, Box::new(done));
+            return None;
+        }
+        // {toast}
+        "app.toast" => serde_json::from_value::<Toast>(p["toast"].clone()).map(|t| toast(app, m, t)).map_err(|e| e.to_string()),
+        // {tag}: takes it away
+        "app.untoast" => {
+            let tag = p["tag"].as_str();
+            let nids: Vec<u32> = app.core.optional.toasts.iter().filter(|(_, (i, t))| *i == m.id && t.tag.as_deref() == tag).map(|(n, _)| *n).collect();
+            for n in nids {
+                app.core.optional.toasts.remove(&n);
+                crate::notify::close(app, n, crate::notify::DISMISSED);
+            }
+            Ok(())
+        }
+        // {system, prompt} → {text}: one question without tools
+        "app.ai" => match crate::ai::oneshot::ask(app, &m.id, text("system"), text("prompt"), later) {
+            Ok(()) => return None,
+            Err(e) => Err(e),
+        },
+        // {path} → {text}: speech in an audio file
+        "app.transcribe" => match crate::dictate::transcribe_file(app, text("path").into(), later) {
+            Ok(()) => return None,
+            Err(e) => Err(e),
+        },
+        // {params}: shows the window
+        "app.open" => {
+            super::open(app, m, p["params"].as_object().unwrap_or(&Default::default()));
+            Ok(())
+        }
+        // Setup → Apps
+        "app.setup" => {
+            let call = luneo_proto::Call { name: "panel.show".into(), params: json!({ "mode": "setup", "page": "optional" }) };
+            crate::actions::run(app, call, false, false, true).map(drop).map_err(|e| e.message)
+        }
+        _ => return Some(Err(Error::new(code::UNKNOWN_METHOD, format!("no method {method:?}")))),
+    };
+    Some(r.map(|()| json!({})).map_err(|e| Error::new(code::FAILED, e)))
+}
