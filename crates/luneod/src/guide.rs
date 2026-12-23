@@ -73,8 +73,11 @@ fn listen(app: &mut App, name: &str) {
     }
     use std::os::unix::fs::OpenOptionsExt;
     let Ok(f) = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(Path::new(DIR).join(name)) else { return };
-    if !is_pad(&f) || !only_guide(&f) {
+    if !is_pad(&f) {
         return;
+    }
+    if !only_guide(&f) {
+        return eprintln!("luneod: controller {name}: {}", std::io::Error::last_os_error());
     }
     let own = name.to_string();
     let r = app.handle().insert_source(Generic::new(f, Interest::READ, Mode::Level), move |_, f, app: &mut App| {
@@ -122,7 +125,8 @@ struct InputMask {
 fn only_guide(f: &File) -> bool {
     let mut keys = [0u8; KEYS];
     keys[BTN_MODE / 8] = 1 << (BTN_MODE % 8);
-    let kinds = [1u8 << EV_KEY, 0, 0, 0];
+    // The kernel refuses sizes that aren't whole longs.
+    let kinds = [1u8 << EV_KEY, 0, 0, 0, 0, 0, 0, 0];
     [(EV_KEY, keys.as_slice()), (0, kinds.as_slice())].into_iter().all(|(kind, bits)| {
         let m = InputMask { kind, size: bits.len() as u32, codes: bits.as_ptr() as u64 };
         // SAFETY: EVIOCSMASK reads the struct and `size` bytes behind `codes`, both alive here.
