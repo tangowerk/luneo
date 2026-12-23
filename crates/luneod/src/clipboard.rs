@@ -1027,7 +1027,9 @@ fn paste_later(app: &mut App) {
     }
     let t = app.handle().insert_source(Timer::from_duration(PASTE_DELAY), |_, _, app: &mut App| {
         app.clip.paste_timer = None;
-        if let Err(e) = shift_insert(app) {
+        // Our own offer has come back as the selection by now.
+        let r = if picture_for_agent(app) { combo(app, &[(KEY_LEFTCTRL, MOD_CTRL)], KEY_V) } else { shift_insert(app) };
+        if let Err(e) = r {
             eprintln!("luneod: paste: {e}");
         }
         TimeoutAction::Drop
@@ -1066,8 +1068,23 @@ pub fn key_in_focused(app: &mut App, paste: bool) -> Result<(), String> {
     let comm = (w.pid > 0).then(|| std::fs::read_to_string(format!("/proc/{}/comm", w.pid)).unwrap_or_default());
     let term = crate::launch::is_terminal(&w.app_id) || comm.is_some_and(|c| crate::launch::is_terminal(c.trim()));
     let key = if paste { KEY_V } else { KEY_C };
+    // A terminal pastes text only; the agent in it fetches a picture itself on Ctrl+V.
+    let term = term && !(paste && picture_for_agent(app));
     let mods: &[(u32, u32)] = if term { &[(KEY_LEFTCTRL, MOD_CTRL), (KEY_LEFTSHIFT, MOD_SHIFT)] } else { &[(KEY_LEFTCTRL, MOD_CTRL)] };
     combo(app, mods, key)
+}
+
+/// Whether the clipboard holds a picture (and no text) and a coding agent runs in the terminal with the keyboard:
+/// it takes the picture with Ctrl+V, the terminal's own paste brings nothing. A shell would quote the next key.
+pub fn picture_for_agent(app: &App) -> bool {
+    let focus = app.core.wm.focus.0;
+    app.clip.selection.as_ref().is_some_and(|o| only_picture(&offer_mimes(o)))
+        && crate::wmc::window(&app.core.wm, focus).is_some_and(|w| w.pid > 0 && crate::agents::in_terminal(w.pid as i64).is_some())
+}
+
+/// Whether an offer has a picture but nothing a terminal pastes (text, copied files).
+fn only_picture(mimes: &[String]) -> bool {
+    mimes.iter().any(|m| m.starts_with("image/")) && !mimes.iter().any(|m| m == "text/uri-list" || TEXT_MIMES.contains(&m.as_str()))
 }
 
 fn shift_insert(app: &mut App) -> Result<(), String> {
@@ -1151,6 +1168,16 @@ mod tests {
         assert_eq!(img_src("<IMG data-src='no' SRC='y.jpg'>").unwrap(), "y.jpg");
         assert_eq!(img_src("<img srcset=\"a 1x\" src=b.png>").unwrap(), "b.png");
         assert!(img_src("<p>no image</p>").is_none());
+    }
+
+    #[test]
+    fn a_picture_without_text_goes_to_the_agent() {
+        let m = |l: &[&str]| only_picture(&l.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert!(m(&["image/png"]), "luneo's screenshot");
+        assert!(m(&["text/html", "image/png"]), "a picture copied in the browser");
+        assert!(!m(&["text/plain", "image/png"]), "the terminal pastes the text");
+        assert!(!m(&["text/uri-list", "image/png"]), "copied files");
+        assert!(!m(&["text/plain"]) && !m(&[]));
     }
 
     #[test]

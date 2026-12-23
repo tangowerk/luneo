@@ -150,6 +150,8 @@ pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
     let st = &app.core.wm;
     let rules = app.core.config.hypr.get("window_rule");
     let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::has_terminal_tag(&w.app_id, rules));
+    // A picture goes to a coding agent with Ctrl+V: the terminal pastes text only.
+    let terminal = terminal && !(what == "paste" && crate::clipboard::picture_for_agent(app));
     let (key, mods) = universal_keys(what, terminal)?;
     let combo = format!("{}+{}", mods.to_lowercase().replace(' ', "+"), key.to_lowercase());
     crate::capture::control::press_combo(app, &combo)?;
