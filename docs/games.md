@@ -35,7 +35,9 @@
 - Setup → Monitors → the TV set → "Picture geometry", or `luneo-games geometry [--screen NAME]`: a test picture on the TV set, by arrow keys (Shift: larger
   steps) or controller. Saved per mode as `[beam.geometry.<mode>]` in luneo.toml: `area = [left, top, width, height]`, `pincushion`, `trapezoid`, `slant`, `bow`.
 - luneo-wm (`beam.rs` `picture`) always sends the mode's whole picture. The screen has the size of the area, the rest is black: a pixel stays a pixel, the
-  receiver doesn't switch. The bends move the ends of each line (about 0.9 ms per picture); lines are never mixed, that would blur and flicker interlaced.
+  receiver doesn't switch. The bends move the ends of each line (about 0.9 ms per picture); they never mix lines, only the flicker filter does.
+- Flicker filter: `flicker_filter = "off" | "light" | "strong"` (default) in `[[beam]]`, Setup > Monitors, action `wm.beam`. Only in interlaced modes and never
+  over a fullscreen game (content type game, or started by Steam). `calmed` in `beam.rs` mixes neighbouring lines in linear light on the sending thread.
 - Rotation and bent upper/lower edges are left to the TV set for that reason. Games have modes of their own, without geometry.
 - Games nobody moved take the middle of the area as their position when the rate is the same (`shift_of`).
 - While it is open the mode's geometry is out of luneo.toml; `geometry-NAME` in the state folder keeps it for the next start after a crash.

@@ -914,6 +914,16 @@ impl Dispatch2<Wm, App> for GlobalData {
     }
 }
 
+/// Whether an update replaced the luneo-wm that runs: it may refuse a file with new settings.
+pub fn outdated() -> bool {
+    let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    let (Some(dir), Some(display)) = (var("XDG_RUNTIME_DIR"), var("WAYLAND_DISPLAY")) else { return false };
+    let Ok(s) = std::os::unix::net::UnixStream::connect(dir.join(display)) else { return false };
+    crate::ipc::cred_pid(std::os::fd::AsRawFd::as_raw_fd(&s))
+        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+        .is_some_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

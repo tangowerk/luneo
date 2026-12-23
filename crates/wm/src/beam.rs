@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use luneo_wmconf::BeamGeometry;
+use luneo_wmconf::{BeamGeometry, Flicker};
 
 use luneo_beam_proto::{BlockInfo, Encoding, MAX_PACKET, Mode, PORT, Pacer, Packet, PixelFormat, RESERVE_US, SetMode, Vsync, fragments};
 use smithay::backend::allocator::Fourcc;
@@ -96,6 +96,7 @@ struct Frame {
     /// The whole picture of the mode, and how this one lies in it.
     raster: (usize, usize),
     geometry: BeamGeometry,
+    flicker: Flicker,
 }
 
 enum Msg {
@@ -190,7 +191,7 @@ pub fn config_changed(wm: &mut Wm) {
         match wm.beams.list.iter_mut().find(|b| b.conf.name == conf.name) {
             Some(b) => {
                 let old = std::mem::replace(&mut *b.link.mode.lock().unwrap(), mode);
-                let moved = geometry_of(&b.conf) != geometry_of(&conf);
+                let moved = geometry_of(&b.conf) != geometry_of(&conf) || b.conf.flicker_filter != conf.flicker_filter;
                 b.conf = conf;
                 // In another mode the receiver's answer does it.
                 if moved && old == mode && b.screen.is_some() {
@@ -340,7 +341,9 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let (name, size, fs_bg) = (s.output.name(), s.size, s.fs_bg.clone());
     let scale = s.output.current_scale().fractional_scale();
     let output = s.output.clone();
-    let covered = wm.wins.iter().any(|w| w.surface().is_some_and(|root| is_game(wm, &output, &root)));
+    let covering = wm.wins.iter().find(|w| w.surface().is_some_and(|root| is_game(wm, &output, &root)));
+    let covered = covering.is_some();
+    let real_game = covering.is_some_and(crate::constraints::is_game);
     let moved = wm.pointer_moved;
     let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
     s.game = covered.then(|| s.game.unwrap_or(drawn));
@@ -368,7 +371,9 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     let pixels = renderer.map_texture(&mapping).map_err(|e| e.to_string())?.to_vec();
     let b = &wm.beams.list[i];
     let raster = b.screen.as_ref().map_or((size.w as usize, size.h as usize), |s| s.raster);
-    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf) };
+    let interlaced = b.link.mode.lock().unwrap().timing().interlaced;
+    let flicker = if interlaced && !real_game { b.conf.flicker_filter } else { Flicker::Off };
+    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf), flicker };
     if stats_on() {
         let mut st = b.link.stats.lock().unwrap();
         st.app.push((drawn - tick.at).as_micros() as u32);
@@ -566,6 +571,8 @@ fn picture(f: &Frame, rgb: &mut Vec<u8>) {
         rgb.resize(width * height * 3, 0);
         return;
     }
+    let calm = f.flicker.weights().map(|weights| calmed(source, w, weights));
+    let source = calm.as_deref().unwrap_or(source);
     if (w, h) == (width, height) && !bends {
         rgb.extend(source.iter().flat_map(|p| [p[0], p[1], p[2]]));
         return;
@@ -580,6 +587,48 @@ fn picture(f: &Frame, rgb: &mut Vec<u8>) {
             None => to.iter_mut().zip(line).for_each(|(t, p)| t.copy_from_slice(&p[..3])),
         }
     }
+}
+
+/// The flicker filter: every line mixed with the ones above and below, `(own, neighbour)` in eighths; black around the
+/// picture. In linear light, so that a thin line is as bright in the field with its neighbours as in its own.
+fn calmed(source: &[[u8; 4]], w: usize, (own, near): (u32, u32)) -> Vec<[u8; 4]> {
+    let (light, code) = curve();
+    let black = vec![[0u8; 4]; w];
+    let mut out = Vec::with_capacity(source.len());
+    let h = source.len() / w;
+    let line = |y: usize| &source[y * w..(y + 1) * w];
+    for y in 0..h {
+        let above = if y > 0 { line(y - 1) } else { &black };
+        let below = if y + 1 < h { line(y + 1) } else { &black };
+        let this = line(y);
+        // Most of a desktop: nothing to mix.
+        if above == this && below == this {
+            out.extend_from_slice(this);
+            continue;
+        }
+        out.extend(this.iter().zip(above.iter().zip(below)).map(|(t, (a, b))| {
+            if a == t && b == t {
+                return *t;
+            }
+            let mix = |c: usize| {
+                let sum = own * light[t[c] as usize] as u32 + near * (light[a[c] as usize] as u32 + light[b[c] as usize] as u32);
+                code[((sum + 4) >> 3) as usize]
+            };
+            [mix(0), mix(1), mix(2), t[3]]
+        }));
+    }
+    out
+}
+
+/// sRGB's curve: the light of each value in 1/65535, and back.
+fn curve() -> &'static ([u16; 256], Vec<u8>) {
+    static CURVE: std::sync::OnceLock<([u16; 256], Vec<u8>)> = std::sync::OnceLock::new();
+    CURVE.get_or_init(|| {
+        let to_light = |v: f64| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let to_code = |l: f64| if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+        let light = std::array::from_fn(|i| (to_light(i as f64 / 255.0) * 65535.0).round() as u16);
+        (light, (0..=65535).map(|i| (to_code(i as f64 / 65535.0) * 255.0).round() as u8).collect())
+    })
 }
 
 /// A line drawn from `l` to `r`, both within it. Its ends are blended with the black there, so bent sides have no steps.
@@ -669,7 +718,7 @@ mod tests {
             let [_, _, w, h] = geometry.area_in(720, 480);
             // Red counts the columns, green the lines.
             let pixels = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x % 251) as u8, (y % 251) as u8, 200, 255])).collect();
-            let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: w, height: h, raster: (720, 480), geometry };
+            let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: w, height: h, raster: (720, 480), geometry, flicker: Flicker::Off };
             let mut rgb = Vec::new();
             picture(&f, &mut rgb);
             assert_eq!(rgb.len(), 720 * 480 * 3);
@@ -692,21 +741,47 @@ mod tests {
     }
 
     #[test]
+    fn thin_lines_dont_flicker() {
+        let light = |v: u8| curve().0[v as usize] as f64 / 65535.0;
+        // A white line on black: the light of the field it is in, and of the other one.
+        let fields = |flicker: Flicker| {
+            let mut px = vec![[0, 0, 0, 255]; 4 * 9];
+            px[4 * 4..4 * 5].fill([255; 4]);
+            let out = calmed(&px, 4, flicker.weights().unwrap());
+            let of = |odd: usize| (0..9).filter(|y| y % 2 == odd).map(|y| light(out[y * 4][0])).sum::<f64>();
+            (of(0), of(1))
+        };
+        let (own, other) = fields(Flicker::Strong);
+        assert!((own - 0.5).abs() < 0.01 && (other - 0.5).abs() < 0.01, "{own} {other}");
+        let (own, other) = fields(Flicker::Light);
+        assert!((own - 0.75).abs() < 0.01 && (other - 0.25).abs() < 0.01, "{own} {other}");
+        // An even surface keeps every value, also the darkest.
+        let flat: Vec<[u8; 4]> = (0..5).flat_map(|_| (0..=255).map(|v| [v, 255 - v, 1, 255])).collect();
+        assert_eq!(calmed(&flat, 256, (4, 2))[256..1024], flat[256..1024]);
+        assert!((0..=255u8).all(|v| curve().1[curve().0[v as usize] as usize] == v));
+    }
+
+    #[test]
     #[ignore = "measures"]
     fn time_of_a_picture() {
         let geometry = BeamGeometry { area: [20, 12, 680, 552], pincushion: 6.0, ..Default::default() };
-        let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels: vec![99; 680 * 552 * 4], width: 680, height: 552, raster: (720, 576), geometry };
-        let (mut rgb, start) = (Vec::new(), Instant::now());
-        for _ in 0..200 {
-            rgb.clear();
-            picture(&f, &mut rgb);
+        // No two pixels alike: the filter's worst case.
+        let pixels: Vec<u8> = (0..680 * 552 * 4u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+        let mut f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: 680, height: 552, raster: (720, 576), geometry, flicker: Flicker::Off };
+        for flicker in [Flicker::Off, Flicker::Strong] {
+            f.flicker = flicker;
+            let (mut rgb, start) = (Vec::new(), Instant::now());
+            for _ in 0..200 {
+                rgb.clear();
+                picture(&f, &mut rgb);
+            }
+            eprintln!("{flicker:?}: {:?} per picture", start.elapsed() / 200);
         }
-        eprintln!("{:?} per picture", start.elapsed() / 200);
     }
 
     #[test]
     fn modes_from_the_config() {
-        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, geometry: Default::default(), enabled: true };
+        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, geometry: Default::default(), flicker_filter: Default::default(), enabled: true };
         assert_eq!(mode_of(&beam("240p60-256", [0, 0])).unwrap().name(), Some("240p60-256"));
         let moved = mode_of(&beam("240p60-256", [22, 1])).unwrap();
         assert_eq!((moved.name(), moved.width()), (None, 256));

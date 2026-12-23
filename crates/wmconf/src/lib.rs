@@ -28,7 +28,7 @@ use std::str::FromStr;
 use serde::de::{self, Deserializer};
 
 mod beam;
-pub use beam::{BeamGeometry, MAX_BEND, MIN_AREA};
+pub use beam::{BeamGeometry, Flicker, MAX_BEND, MIN_AREA};
 use serde::{Deserialize, Serialize, Serializer};
 
 /// The four sections. Missing sections and keys take their defaults.
@@ -70,6 +70,9 @@ pub struct Beam {
     /// Mode → geometry of the picture; games bring modes of their own and stay as they are.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub geometry: BTreeMap<String, BeamGeometry>,
+    /// "off", "light" or "strong": against flickering thin lines in interlaced modes (576i50, 480i60).
+    #[serde(default, skip_serializing_if = "Flicker::is_default")]
+    pub flicker_filter: Flicker,
     #[serde(default = "yes")]
     pub enabled: bool,
 }

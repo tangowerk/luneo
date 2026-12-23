@@ -20,6 +20,35 @@ pub struct BeamGeometry {
     pub bow: f32,
 }
 
+/// `flicker_filter`: mixes every line with its neighbours in interlaced modes, where a line lights up only every other
+/// field and thin ones flicker. Fullscreen games never get it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Flicker {
+    Off,
+    /// Half the flicker, sharper.
+    Light,
+    /// Both fields are equally bright: a thin line doesn't flicker at all.
+    #[default]
+    Strong,
+}
+
+impl Flicker {
+    /// What a line keeps and what it takes of each neighbour, in eighths.
+    pub fn weights(self) -> Option<(u32, u32)> {
+        match self {
+            Flicker::Off => None,
+            Flicker::Light => Some((6, 1)),
+            Flicker::Strong => Some((4, 2)),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Flicker::default()
+    }
+}
+
 /// Smallest area: a TV picture nobody can use any more is a mistake.
 pub const MIN_AREA: [u16; 2] = [320, 200];
 /// Largest bend of a side.

@@ -33,6 +33,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
     ("browser_open", "the http/https link handler's (`luneo url`); agents open pages with app:open"),
+    ("wm_beam", "the flicker filter of a TV set is a matter of the user's eyes (Setup > Monitors)"),
     ("panel_ask", "the user's Super+I; panel:show opens the same panel, panel:ask asks about the screen"),
 ];
 

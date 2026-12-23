@@ -831,6 +831,13 @@ pub const ACTIONS: &[Def] = &[
         run: wm_rules,
     },
     Def {
+        name: "wm.beam",
+        class: Class::Reversible,
+        summary: "The flicker filter of a TV set ([[beam]] in luneo.toml, by its name): \"off\", \"light\" or \"strong\", null: the default (strong). It mixes neighbouring lines in interlaced modes, never in fullscreen games. Changes at once",
+        schema: schema::<WmBeamParams>,
+        run: wm_beam,
+    },
+    Def {
         name: "wm.outputs",
         class: Class::Reversible,
         summary: "Set or remove luneo-wm's monitor entries ([[output]] in luneo.toml, kept by name: a connector like \"DP-2\" or \"desc:<make model serial>\"): output = { mode \"WxH\" or \"WxH@Hz\", position \"XxY\" (logical px), scale, transform normal|90|180|270|flipped|flipped-90|flipped-180|flipped-270, vrr off|on|fullscreen, enabled }, null removes the entry. luneo-wm reloads the file itself",
@@ -1017,6 +1024,7 @@ const GUEST_SAFE: &[&str] = &[
     "autostart.set",
     "wm.rules",
     "wm.outputs",
+    "wm.beam",
     // luneod's own surfaces and state (XDG_STATE_HOME of the guest).
     "osd.show",
     "osd.hide",
@@ -1309,6 +1317,16 @@ struct WmRuleChange {
     /// Index in the list for a rule that doesn't exist yet; absent: at the end.
     #[serde(default)]
     at: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WmBeamParams {
+    /// The `[[beam]]` entry's name.
+    name: String,
+    /// "off", "light" or "strong"; null: the default.
+    #[serde(default)]
+    flicker_filter: Option<luneo_wmconf::Flicker>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -2485,6 +2503,28 @@ fn autostart_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
         inverse,
         key: Some(format!("autostart:{}", keys.join(","))),
         state: json!({ "commands": keys }),
+    })
+}
+
+/// The flicker filter of a TV set (Setup → Monitors).
+fn wm_beam(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WmBeamParams = params(p)?;
+    let path = app.core.config_path.clone().unwrap_or_else(config::path);
+    let text = config::read(&path).map_err(failed)?;
+    let (new_text, old) = config::set_flicker_filter(&text, &p.name, p.flicker_filter).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let changed = new_text != text;
+    if !dry && changed {
+        if crate::wmc::outdated() {
+            return Err(failed("luneo was updated: run `luneo restart-wm` first".to_string()));
+        }
+        write_config(app, &path, &text, new_text)?;
+    }
+    let shown = json!(p.flicker_filter.unwrap_or_default());
+    Ok(Outcome {
+        effect: format!("{}: flicker filter {}", p.name, shown.as_str().unwrap_or_default()),
+        inverse: changed.then(|| call("wm.beam", json!({ "name": p.name, "flicker_filter": old }))),
+        key: Some(format!("wm.beam:{}", p.name)),
+        state: json!({ "flicker_filter": shown }),
     })
 }
 

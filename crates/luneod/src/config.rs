@@ -1704,6 +1704,23 @@ pub fn set_keyed(text: &str, list: &str, field: &str, changes: &[(String, Option
     Ok((doc.to_string(), olds))
 }
 
+/// Sets (None: removes) the flicker filter of the `[[beam]]` called `name`. Returns the new text and what the entry had.
+pub fn set_flicker_filter(text: &str, name: &str, value: Option<luneo_wmconf::Flicker>) -> Result<(String, Option<Json>), String> {
+    const KEY: &str = "flicker_filter";
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    let beams = doc.get_mut("beam").and_then(Item::as_array_of_tables_mut);
+    let beam = beams.and_then(|b| b.iter_mut().find(|b| b.get("name").and_then(Item::as_str) == Some(name)));
+    let beam = beam.ok_or_else(|| format!("no [[beam]] called {name:?}"))?;
+    let old = beam.get(KEY).and_then(item_json);
+    match value {
+        Some(v) => {
+            beam[KEY] = Item::Value(from_json(&serde_json::json!(v))?);
+        }
+        None => drop(beam.remove(KEY)),
+    }
+    Ok((doc.to_string(), old))
+}
+
 /// Replaces the user's `[[bind]]` entries on each key combination (compared normalised, so
 /// "super + w" is "SUPER + W"): Some(list) writes those entries where the first old one was (or at
 /// the end), None removes them. Entries on the same keys still in `[[hypr.bind]]` (a config the
@@ -2354,6 +2371,16 @@ mod tests {
         assert!(c.ai.active().unwrap().1.key);
         assert!(Config::parse(&ai.replace("openai", "gemini")).is_err());
         assert!(Config::parse("[ai]\nprovider = \"nope\"").is_err());
+    }
+
+    #[test]
+    fn flicker_filter_of_a_beam() {
+        let text = "[[beam]]\nname = \"a\"\n\n[[beam]] # the TV\nname = \"tv\"\nmode = \"480i60\"\n\n[beam.geometry.480i60]\narea = [1, 2, 640, 400]\n";
+        let (t, old) = set_flicker_filter(text, "tv", Some(luneo_wmconf::Flicker::Light)).unwrap();
+        assert_eq!((t.as_str(), old), (text.replace("480i60\"\n", "480i60\"\nflicker_filter = \"light\"\n").as_str(), None));
+        let (t, old) = set_flicker_filter(&t, "tv", None).unwrap();
+        assert_eq!((t.as_str(), old), (text, Some(serde_json::json!("light"))));
+        assert!(set_flicker_filter(text, "b", None).is_err());
     }
 
     #[test]

@@ -298,7 +298,7 @@ fn load_monitors(app: &mut App) {
     s.mons = mons;
     s.opts.retain(|o| o.mon.is_none());
     if let Some(m) = s.mons.get(s.mon) {
-        let extra = mon_opts(m, &s.mons);
+        let extra = mon_opts(m, &s.mons, &app.core.config.beam);
         s.opts.extend(extra);
     }
 }
@@ -335,11 +335,12 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
 }
 
 const GEOMETRY: &str = "__geometry";
+const FLICKER: &str = "__flicker";
 
 /// The rows of a monitor: what `[[output]]` has (mode, scale, rotation, VRR, on/off; the position
 /// comes from the arrangement), mirroring (B-156) when another monitor is on. Bit depth, colour
 /// and reserved areas don't exist on luneo-wm.
-fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> {
+fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon], beams: &[luneo_wmconf::Beam]) -> Vec<Opt> {
     let mut v = Vec::new();
     let head = match &m.name {
         Some(n) if m.internal => format!("{} · {n}", m.label),
@@ -390,6 +391,12 @@ fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> 
         }
         if m.name.as_deref().is_some_and(|n| n.starts_with("NET-")) && m.desc.contains("beam-") {
             v.push(mopt(m, GEOMETRY, "Picture geometry", &head, "A test picture on the TV set: position, size and sides, by arrow keys or controller.", Kind::Run, Json::Null, Json::Null));
+            let beam = beams.iter().find(|b| m.name.as_deref().and_then(|n| n.strip_prefix("NET-")) == Some(&b.name));
+            // Only interlaced modes flicker.
+            if let Some(b) = beam.filter(|b| b.mode.contains('i')) {
+                let items = [("off", "off"), ("light (sharper)", "light"), ("strong", "strong")].map(|(l, v)| (l.to_string(), json!(v)));
+                v.push(mopt(m, FLICKER, "Flicker filter", &head, "Mixes neighbouring lines so that thin ones don't flicker. Never in games.", Kind::Pick(items.to_vec(), true), json!(b.flicker_filter), json!(luneo_wmconf::Flicker::default())));
+            }
         }
         v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
     } else {
@@ -406,6 +413,7 @@ fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> 
 fn changed(app: &App, o: &Opt) -> bool {
     match o.mon {
         Some("__rule") => cur_mon(app).is_some_and(|m| m.rule.is_some()),
+        Some(FLICKER) => o.cur != o.def,
         Some(f) => cur_mon(app).is_some_and(|m| m.ruled(f).is_some()),
         None => false,
     }
@@ -419,6 +427,11 @@ fn set_mon(app: &mut App, field: &'static str, value: Option<Json>) {
             return;
         }
         crate::monitors::forget(app, &m)
+    } else if field == FLICKER {
+        let name = m.name.as_deref().unwrap_or_default().trim_start_matches("NET-");
+        let value = value.filter(|v| *v != json!(luneo_wmconf::Flicker::default()));
+        let call = luneo_proto::Call { name: "wm.beam".into(), params: json!({ "name": name, "flicker_filter": value }) };
+        crate::actions::run(app, call, false, false, true).map(drop).map_err(|e| e.message)
     } else {
         let value = match (field, value) {
             ("disabled", Some(Json::Bool(on))) => (!on).then_some(json!(true)),
@@ -657,7 +670,7 @@ fn query(app: &App) -> String {
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
 const PAGE_WORDS: [(&str, &str); 15] = [
-    ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait"),
+    ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
@@ -2173,7 +2186,7 @@ mod tests {
     fn geometry_only_for_a_tv_set() {
         let has = |name: &str, desc: &str| {
             let m = crate::monitors::Mon { name: Some(name.into()), desc: desc.into(), w: 720, h: 480, ..Default::default() };
-            mon_opts(&m, &[]).iter().any(|o| o.kind == Kind::Run && o.mon == Some(GEOMETRY))
+            mon_opts(&m, &[], &[]).iter().any(|o| o.kind == Kind::Run && o.mon == Some(GEOMETRY))
         };
         assert!(has("NET-tv", "luneo Network display beam-tv"));
         assert!(!has("NET-tablet", "luneo Network display d4932817ddae16d4") && !has("DP-2", "QHX GF005"));
