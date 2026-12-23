@@ -82,8 +82,16 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-games luneo-wm luneo-cast luneo-stream; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-games luneo-wm luneo-cast luneo-stream; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
+  done
+  # The optional apps: programs as their app.toml names them (docs/apps.md).
+  local f
+  for f in apps/*/app.toml; do
+    for b in $(sed -nE 's/^(window|service) = "([a-z0-9_-]+)"$/\2/p' "$f"); do
+      install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
+    done
+    install -Dm644 "$f" "$pkgdir/usr/share/luneo/apps/$(basename "$(dirname "$f")").toml"
   done
   # The luneo session (luneo-wm as the compositor, W5).
   install -Dm755 contrib/session/luneo-session "$pkgdir/usr/bin/luneo-session"

@@ -87,7 +87,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 27] = [
+const NAV: [Nav; 28] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
@@ -105,6 +105,7 @@ const NAV: [Nav; 27] = [
     nav("agents", "Agents", ""),
     nav("dictation", "Dictation", ""),
     nav("whatsapp", "WhatsApp", ""),
+    nav("optional", "Apps", "Apps"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),
     nav("printers", "Printers", ""),
@@ -155,6 +156,7 @@ pub struct State {
     pub device: crate::setup_device::Page,
     /// Default apps page (B-121).
     pub apps: crate::setup_apps::Page,
+    pub optional: crate::setup_optional::Page,
     /// Keyboard layout page (B-122).
     pub keyboard: crate::setup_keyboard::Page,
     /// Date & time page (B-123).
@@ -215,6 +217,10 @@ fn printers_page(app: &App) -> bool {
 
 fn keyboard_page(app: &App) -> bool {
     unfiltered_page(app, &["keyboard"])
+}
+
+fn optional_page(app: &App) -> bool {
+    unfiltered_page(app, &["optional"])
 }
 
 fn apps_page(app: &App) -> bool {
@@ -671,7 +677,8 @@ fn query(app: &App) -> String {
 
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
-const PAGE_WORDS: [(&str, &str); 15] = [
+const PAGE_WORDS: [(&str, &str); 16] = [
+    ("optional", "apps optional switch on off install podcasts anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
@@ -717,6 +724,7 @@ fn link_opts(app: &App) -> Vec<Opt> {
             "ai" => crate::setup_ai::search(app),
             "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
             "apps" => crate::setup_apps::search(app),
+            "optional" => crate::setup_optional::search(app),
             "keyboard" => crate::setup_keyboard::search(app),
             "time" => crate::setup_time::search(app),
             "printers" => crate::setup_printers::search(app),
@@ -754,6 +762,7 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         "ai" => crate::setup_ai::select(app, row),
         "battery" | "fingerprint" => crate::setup_device::select(app, row),
         "apps" => crate::setup_apps::select(app, row),
+        "optional" => crate::setup_optional::select(app, row),
         "keyboard" => crate::setup_keyboard::select(app, row),
         "time" => crate::setup_time::select(app, row),
         "printers" => crate::setup_printers::select(app, row),
@@ -1005,6 +1014,13 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             return true;
         }
         return crate::setup_device::key(app, k);
+    }
+    if optional_page(app) && app.ui.setup.focus != Focus::Nav {
+        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+            app.ui.setup.focus = Focus::Nav;
+            return true;
+        }
+        return crate::setup_optional::key(app, k);
     }
     if apps_page(app) && app.ui.setup.focus != Focus::Nav {
         if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
@@ -1290,6 +1306,11 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_device::click(app, hit);
         return;
     }
+    if optional_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
+        app.ui.setup.focus = Focus::List;
+        crate::setup_optional::click(app, hit);
+        return;
+    }
     if apps_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_apps::click(app, hit);
@@ -1424,6 +1445,9 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if device_page(app) {
         return crate::setup_device::scroll(app, rows_delta);
     }
+    if optional_page(app) {
+        return crate::setup_optional::scroll(app, rows_delta);
+    }
     if apps_page(app) {
         return crate::setup_apps::scroll(app, rows_delta);
     }
@@ -1496,6 +1520,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
     let finger_counts = crate::setup_device::counts(app, "fingerprint");
+    let optional_counts = crate::setup_optional::counts(app);
     let apps_counts = crate::setup_apps::counts(app);
     let keyboard_counts = crate::setup_keyboard::counts(app);
     let time_counts = crate::setup_time::counts(app);
@@ -1523,6 +1548,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "system" {
             return Some(system_counts);
+        }
+        if id == "optional" {
+            return Some(optional_counts);
         }
         if id == "apps" {
             return Some(apps_counts);
@@ -1680,6 +1708,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if device_page(app) {
         crate::setup_device::paint(c, t, app, lx, y, lw, h, hits);
+        return;
+    }
+    if optional_page(app) {
+        crate::setup_optional::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if apps_page(app) {
@@ -2123,6 +2155,9 @@ pub fn hint(app: &App) -> &'static str {
     if device_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_device::hint(app);
     }
+    if optional_page(app) && app.ui.setup.focus != Focus::Nav {
+        return crate::setup_optional::hint(app);
+    }
     if apps_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_apps::hint(app);
     }
@@ -2172,6 +2207,7 @@ pub fn state(app: &App) -> Json {
         "system": crate::setup_system::state(app),
         "device": crate::setup_device::state(app),
         "apps": crate::setup_apps::state(app),
+        "optional": crate::setup_optional::state(app),
         "keyboard": crate::setup_keyboard::state(app),
         "time": crate::setup_time::state(app),
         "printers": crate::setup_printers::state(app),

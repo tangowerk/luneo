@@ -1,0 +1,192 @@
+//! Setup → Apps: luneo's optional apps (optional.rs), each with its switch and, while it is on, its settings. The
+//! rows come from the apps' app.toml. Every change is a journaled `config.set` on `[app.ID]`.
+
+use serde_json::{Value as Json, json};
+use smithay_client_toolkit::seat::keyboard::Keysym;
+
+use crate::app::{App, KeyIn};
+use crate::optional::{self, Manifest, Setting};
+use crate::panel::{Hit, Hits};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::theme::Theme;
+use luneo_render::Canvas;
+
+/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›.
+const FIELDS: usize = 4;
+
+#[derive(Default)]
+pub struct Page {
+    sel: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Row {
+    App(&'static Manifest),
+    Setting(&'static Manifest, &'static Setting),
+}
+
+fn rows() -> Vec<Row> {
+    let settings = |m: &'static Manifest| m.settings.iter().filter(|_| optional::is_on(&m.id)).map(move |s| Row::Setting(m, s));
+    optional::all().iter().flat_map(|m| std::iter::once(Row::App(m)).chain(settings(m))).collect()
+}
+
+fn set(app: &mut App, key: String, value: Json) {
+    let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": value }) };
+    if let Err(e) = crate::actions::run(app, call, false, false, true) {
+        note(app, &e.message, true);
+    }
+}
+
+/// The choice `d` steps away from `cur` (a number written by hand: from the nearest one below).
+fn step(choices: &[(i64, String)], cur: i64, d: i64) -> Option<i64> {
+    let at = choices.iter().position(|c| c.0 == cur).or_else(|| choices.iter().rposition(|c| c.0 < cur)).unwrap_or(0) as i64;
+    choices.get((at + d).rem_euclid(choices.len().max(1) as i64) as usize).map(|c| c.0)
+}
+
+/// Enter, a click or an arrow on row `i`.
+fn change(app: &mut App, i: usize, d: i64) {
+    match rows().get(i) {
+        Some(Row::App(m)) => set(app, format!("app.{}.on", m.id), json!(!optional::is_on(&m.id))),
+        Some(Row::Setting(m, s)) => {
+            let new = match optional::value(&app.core.config, m, s) {
+                Json::Bool(b) => Some(json!(!b)),
+                v => step(&s.choices, v.as_i64().unwrap_or(0), d).map(|n| json!(n)),
+            };
+            if let Some(v) = new {
+                set(app, format!("app.{}.{}", m.id, s.key), v);
+            }
+        }
+        None => {}
+    }
+}
+
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    let n = rows().len();
+    let sel = app.ui.setup.optional.sel.min(n.saturating_sub(1));
+    match k.sym {
+        Keysym::Down => app.ui.setup.optional.sel = (sel + 1).min(n.saturating_sub(1)),
+        Keysym::Up => app.ui.setup.optional.sel = sel.saturating_sub(1),
+        Keysym::Left => change(app, sel, -1),
+        Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space => change(app, sel, 1),
+        _ => return false,
+    }
+    true
+}
+
+pub fn click(app: &mut App, hit: &Hit) {
+    let (row, d) = match *hit {
+        Hit::SetupRow(r) => (r, 1),
+        Hit::SetupField(f) => (f / FIELDS, if f % FIELDS == 0 { -1 } else { 1 }),
+        _ => return,
+    };
+    app.ui.setup.optional.sel = row;
+    change(app, row, d);
+}
+
+pub fn scroll(app: &mut App, delta: i64) {
+    let p = &mut app.ui.setup.optional;
+    p.sel = (p.sel as i64 + delta).clamp(0, rows().len().saturating_sub(1) as i64) as usize;
+}
+
+pub fn counts(_app: &App) -> (usize, usize) {
+    (0, rows().len())
+}
+
+fn texts(r: &Row) -> (&'static str, &'static str) {
+    match r {
+        Row::App(m) => (&m.name, &m.about),
+        Row::Setting(_, s) => (&s.label, &s.about),
+    }
+}
+
+pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
+    let row = |(row, r): (usize, &Row)| {
+        let (label, what) = texts(r);
+        let label = if let Row::Setting(m, _) = r { format!("{}: {label}", m.name) } else { label.to_string() };
+        crate::setup::SearchRow { row, label, what: what.to_string() }
+    };
+    rows().iter().enumerate().map(row).collect()
+}
+
+pub fn select(app: &mut App, i: usize) {
+    app.ui.setup.optional.sel = i;
+}
+
+pub fn hint(app: &App) -> &'static str {
+    match rows().get(app.ui.setup.optional.sel) {
+        Some(Row::Setting(_, s)) if !s.default.is_boolean() => "‹ › change · tab sections",
+        _ => "enter switch · tab sections",
+    }
+}
+
+pub fn state(app: &App) -> Json {
+    let on: serde_json::Map<String, Json> = optional::all().iter().map(|m| (m.id.clone(), json!(optional::is_on(&m.id)))).collect();
+    json!({ "on": on, "selected": rows().get(app.ui.setup.optional.sel).map(|r| texts(r).0) })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
+    let list = rows();
+    let sel = app.ui.setup.optional.sel.min(list.len().saturating_sub(1));
+    let sf = ui(t, t.fs_small, false);
+    let row_h = ROW_H + 18.0;
+    let vx = crate::setup::value_x(lx, lw);
+    let bottom = y + h - DETAIL_H;
+    // The selected row stays in view.
+    let shown = ((bottom - y - 6.0 - SUB_H) / row_h).floor().max(1.0) as usize;
+    let first = (sel + 1).saturating_sub(shown);
+    let mut ry = y + 6.0;
+    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Apps · off: nothing of it runs or shows, its data stays"), ui(t, t.fs_label, false), t.faint);
+    ry += SUB_H;
+    for (i, r) in list.iter().enumerate().skip(first).take(shown) {
+        let is_sel = i == sel;
+        let (ly, dy) = (ry + row_h / 2.0 - 9.0, ry + row_h / 2.0 + 11.0);
+        if is_sel {
+            selection(c, t, lx, ry, lw, row_h);
+        }
+        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        let f = ui(t, t.fs_body, is_sel);
+        let (label, about) = texts(r);
+        let tx = lx + 66.0;
+        if let Row::App(m) = r {
+            c.text(lx + 34.0, ly, &m.glyph, f, if optional::is_on(&m.id) { t.accent } else { t.faint });
+        }
+        c.text(tx, ly, label, f, t.text);
+        let about = fit(c, about, sf, vx - tx - 14.0);
+        c.text(tx, dy, &about, sf, t.faint);
+        let value = match r {
+            Row::App(m) => json!(optional::is_on(&m.id)),
+            Row::Setting(m, s) => optional::value(&app.core.config, m, s),
+        };
+        match (value, r) {
+            (Json::Bool(on), _) => crate::setup_desktop::toggle(c, t, vx, ly, on),
+            (v, Row::Setting(_, s)) => {
+                let n = v.as_i64().unwrap_or(0);
+                let name = s.choices.iter().find(|x| x.0 == n).map_or(n.to_string(), |x| x.1.clone());
+                let col = if is_sel { t.text } else { t.muted };
+                let w = c.text(vx, ly, "‹", f, col);
+                hits.push(vx - 8.0, ry, w + 16.0, row_h, Hit::SetupField(i * FIELDS));
+                let w = c.text(vx + 20.0, ly, &name, f, col);
+                c.text(vx + 32.0 + w, ly, "›", f, col);
+                hits.push(vx + 24.0 + w, ry, 24.0, row_h, Hit::SetupField(i * FIELDS + 1));
+            }
+            _ => {}
+        }
+        ry += row_h;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choices_step_around() {
+        let c: Vec<(i64, String)> = [0, 30, 60].iter().map(|n| (*n, String::new())).collect();
+        assert_eq!(step(&c, 30, 1), Some(60));
+        assert_eq!(step(&c, 60, 1), Some(0));
+        assert_eq!(step(&c, 0, -1), Some(60));
+        assert_eq!(step(&c, 45, 1), Some(60), "written by hand");
+        assert_eq!(step(&[], 5, 1), None);
+    }
+}

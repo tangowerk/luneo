@@ -411,7 +411,7 @@ impl Podcasts {
     }
 
     fn import(&mut self, cx: &mut Cx<Self>) {
-        let ask = || link::luneod("podcasts.pick", Value::Null, None);
+        let ask = || link::luneod("app.pick", json!({ "title": "Import podcasts (OPML)", "app": "Podcasts" }), None);
         cx.spawn(ask, |a: &mut Podcasts, cx, r| {
             match r {
                 Ok(v) => {

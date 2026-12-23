@@ -79,8 +79,8 @@ pub enum Kind {
     Key,
     /// A chat (B-116): Enter opens it in the Chats mode.
     Chat,
-    /// A podcast: Enter opens it; "Continue listening" plays without the window.
-    Podcast,
+    /// What an optional app publishes (optional.rs): a podcast, an episode to go on with.
+    Optional,
     /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
     File,
     /// A browser bookmark (B-199 step 4b): Enter opens it (in the browser app whose address is
@@ -105,14 +105,13 @@ impl Kind {
             Kind::System => "system",
             Kind::Key => "keys",
             Kind::Chat => "chat",
-            Kind::Podcast => "podcast",
             Kind::File => "file",
             Kind::Bookmark => "bookmark",
             Kind::History => "history",
             Kind::Device => "bluetooth",
             Kind::Sound => "audio",
             Kind::Net => "network",
-            Kind::Sub | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu => "",
+            Kind::Sub | Kind::Theme | Kind::Clip | Kind::Emoji | Kind::Menu | Kind::Optional => "",
         }
     }
 
@@ -131,7 +130,6 @@ impl Kind {
             Kind::Net => "Network",
             Kind::Undo => "Undo",
             Kind::Chat => "Chats",
-            Kind::Podcast => "Podcasts",
             Kind::File => "Files",
             Kind::Bookmark => "Bookmarks",
             Kind::History => "History",
@@ -312,6 +310,13 @@ pub struct Entry {
     pub on: bool,
     /// Emoji mode: German name and skin tones (B-011).
     emoji: Option<Box<EmojiExtra>>,
+}
+
+impl Entry {
+    /// Its heading in the search results: the kind's, for an optional app's rows the app's name.
+    fn heading(&self) -> &str {
+        if self.kind == Kind::Optional { &self.group } else { self.kind.group() }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -774,7 +779,6 @@ fn short_desc(d: &str) -> String {
 fn menu_glyph(key: &str) -> &'static str {
     match key.trim_start_matches("menu:").split(':').next().unwrap_or("") {
         "music" => "\u{f075a}",
-        "app" => "\u{f0994}", // app:podcasts
         "lock" => "\u{f023}",
         "saver" => "\u{f017}",
         "suspend" => "\u{f186}",
@@ -988,10 +992,6 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         Entry::new(Kind::System, "menu:music", "Music", "search YouTube and play", call("panel.show", json!({ "mode": "music" })))
             .hay("music musik youtube player song lied"),
     );
-    v.push(
-        Entry::new(Kind::System, "app:podcasts", "Podcasts", "subscribe, listen, new episodes", call("podcasts.open", json!({})))
-            .hay("podcasts podcast folgen episodes hören listen"),
-    );
     // The panel's own views, findable by name (they were only reachable by tile or key).
     for (mode, title, detail, hay) in [
         ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),
@@ -1016,7 +1016,7 @@ fn build_base(app: &mut App) -> Vec<Entry> {
         );
     }
     v.extend(chat_entries(app));
-    v.extend(podcast_entries());
+    v.extend(optional_entries());
     v.extend(page_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
     v.extend(action_entries());
@@ -1402,28 +1402,24 @@ fn chat_entries(app: &App) -> Vec<Entry> {
         .collect()
 }
 
-/// The subscribed podcasts by name, and the episode to go on with.
-fn podcast_entries() -> Vec<Entry> {
-    let ix = crate::podcasts::index();
-    let mut v = Vec::new();
-    if let Some(e) = crate::podcasts::resumable() {
-        let left = (e.secs - e.pos as i64).max(0) / 60;
-        let detail = if left > 0 { format!("{} · {} · {left} min left", e.title, e.podcast) } else { format!("{} · {}", e.title, e.podcast) };
-        let mut x = Entry::new(Kind::Podcast, "podcast:resume", "Continue listening", detail, call("podcasts.play", json!({})))
-            .hay(format!("continue listening weiterhören podcast play {} {}", e.podcast, e.title));
-        x.glyph = Some("\u{f04b}");
-        v.push(x);
-    }
-    v.extend(ix.feeds.into_iter().map(|f| {
-        let detail = match f.new {
-            0 => "Podcast".to_string(),
-            1 => "Podcast · 1 new episode".into(),
-            n => format!("Podcast · {n} new episodes"),
-        };
-        Entry::new(Kind::Podcast, format!("podcast:{}", f.id), f.title.clone(), detail, call("podcasts.open", json!({ "feed": f.id })))
-            .hay(format!("{} {} podcast", f.title, f.title.replace(['\'', '’'], "")))
-    }));
-    v
+/// The optional apps that are on, and what they publish for the search.
+fn optional_entries() -> Vec<Entry> {
+    let apps = crate::optional::on().map(|m| {
+        let open = m.actions.iter().find(|a| a.opens()).map_or(Run::None, |a| call(&format!("{}.{}", m.id, a.name), json!({})));
+        let mut e = Entry::new(Kind::System, format!("app:{}", m.id), m.name.clone(), m.about.clone(), open).hay(format!("{} {}", m.name, m.words));
+        e.glyph = Some(&m.glyph);
+        e
+    });
+    let rows = crate::optional::entries().into_iter().map(|(m, p)| {
+        let hay = format!("{} {} {}", p.title, p.title.replace(['\'', '’'], ""), p.words);
+        let run = call(&format!("{}.{}", m.id, p.action), Json::Object(p.params));
+        let mut e = Entry::new(Kind::Optional, format!("{}:{}", m.id, p.key), p.title, p.detail, run).hay(hay);
+        e.glyph = Some(if p.glyph == "play" { "\u{f04b}" } else { &m.glyph });
+        e.tag = Some(&m.id);
+        e.group = m.name.clone();
+        e
+    });
+    apps.chain(rows).collect()
 }
 
 pub fn music_changed(app: &mut App) {
@@ -2478,18 +2474,18 @@ fn skip_idle(p: &mut Palette) {
 /// Search results of the full palette under group headings (Apps, Windows, Keys …): groups in the
 /// order of their best hit, ranking kept inside each; entries without a group stay first.
 fn grouped(results: Vec<Entry>) -> Vec<Entry> {
-    let mut order: Vec<&'static str> = Vec::new();
+    let mut order: Vec<String> = Vec::new();
     for e in &results {
-        let g = e.kind.group();
-        if !g.is_empty() && !order.contains(&g) {
-            order.push(g);
+        let g = e.heading();
+        if !g.is_empty() && !order.iter().any(|o| o == g) {
+            order.push(g.to_string());
         }
     }
-    let (mut out, rest): (Vec<Entry>, Vec<Entry>) = results.into_iter().partition(|e| e.kind.group().is_empty());
+    let (mut out, rest): (Vec<Entry>, Vec<Entry>) = results.into_iter().partition(|e| e.heading().is_empty());
     for g in order {
-        for e in rest.iter().filter(|e| e.kind.group() == g) {
+        for e in rest.iter().filter(|e| e.heading() == g) {
             let mut e = e.clone();
-            e.group = g.to_string();
+            e.group = g.clone();
             // The heading names the kind: no tag on the right.
             e.tag = Some("");
             out.push(e);
@@ -4977,7 +4973,7 @@ fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, selected: b
             Kind::Sound => Some(e.glyph.unwrap_or("\u{f04c3}")),
             Kind::Key => Some("\u{f030c}"),
             Kind::Chat => Some("\u{f05a3}"),
-            Kind::Podcast => Some(e.glyph.unwrap_or("\u{f0994}")),
+            Kind::Optional => e.glyph,
             Kind::File => Some(e.glyph.unwrap_or("\u{f0214}")),
             Kind::Bookmark => Some("\u{f00c0}"),
             Kind::History => Some("\u{f02da}"),

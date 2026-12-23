@@ -166,6 +166,8 @@ pub struct RunResult {
     pub state: Value,
 }
 
+pub mod apps;
+
 /// Socket path for the current session (one per Wayland display).
 pub fn socket_path() -> Result<PathBuf, String> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
@@ -198,52 +200,6 @@ pub fn wa_socket() -> Result<PathBuf, String> {
     }
     let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "guest".into());
     Ok(dir.join(format!("luneo-wa-{}.sock", display.rsplit('/').next().unwrap_or("guest"))))
-}
-
-/// luneo-pod's socket (the Podcasts window and luneod connect to it). A guest has one of its own.
-pub fn pod_socket() -> Result<PathBuf, String> {
-    Ok(wa_socket()?.with_file_name(match guest_display() {
-        Some(d) => format!("luneo-pod-{d}.sock"),
-        None => "luneo-pod.sock".into(),
-    }))
-}
-
-/// Where the podcasts live: database, covers, downloads, and `index.json` (what the search shows of them).
-pub fn pod_dir() -> PathBuf {
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-    let state = state.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".local/state"));
-    state.join("luneo/podcasts")
-}
-
-/// The guest's display name; None outside a guest.
-fn guest_display() -> Option<String> {
-    std::env::var_os("LUNEO_GUEST").filter(|v| !v.is_empty() && v != "0")?;
-    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "guest".into());
-    Some(display.rsplit('/').next().unwrap_or("guest").to_string())
-}
-
-/// Starts luneo-pod, the podcast service, as a transient user service: it outlives the window and luneod and
-/// ends by itself when nothing plays. Does nothing when it runs already.
-pub fn pod_start() -> Result<(), String> {
-    let bin = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-pod"))).filter(|p| p.exists());
-    let guest = guest_display();
-    let mut c = spawn::command("systemd-run");
-    c.args(["--user", "--quiet", "--collect", "--description=luneo podcasts"]);
-    c.arg(match &guest {
-        Some(d) => format!("--unit=luneo-pod-{d}"),
-        None => "--unit=luneo-pod".into(),
-    });
-    // The user manager's environment isn't the guest's.
-    for k in ["LUNEO_GUEST", "WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SINK", "LUNEO_POD_AO", "LUNEO_POD_DIRECTORY", "LANG"] {
-        if let Some(v) = std::env::var_os(k) {
-            let mut a = std::ffi::OsString::from(format!("--setenv={k}="));
-            a.push(v);
-            c.arg(a);
-        }
-    }
-    let out = c.arg("--").arg(bin.unwrap_or_else(|| "luneo-pod".into())).stdin(std::process::Stdio::null()).output().map_err(|e| format!("systemd-run: {e}"))?;
-    let err = String::from_utf8_lossy(&out.stderr);
-    if out.status.success() || err.contains("already") { Ok(()) } else { Err(err.trim().to_string()) }
 }
 
 /// Where root helpers live: the package's dir first, then the manual install's (scripts/).

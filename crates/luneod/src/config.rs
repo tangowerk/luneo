@@ -53,8 +53,9 @@ pub struct Config {
     pub dictation: DictationCfg,
     /// WhatsApp (B-116): chats in the panel through a linked device.
     pub whatsapp: WhatsappCfg,
-    /// Podcasts (luneo-pod, luneo-podcasts).
-    pub podcasts: PodcastsCfg,
+    /// The optional apps (`[app.ID]`, optional.rs): `on`, and the settings their app.toml names.
+    #[schemars(with = "serde_json::Map<String, Json>")]
+    pub app: BTreeMap<String, toml::Table>,
     /// System updates (B-124): checks for pacman updates and the hint in the panel.
     pub updates: UpdatesCfg,
     /// Moonlight host (B-183): devices show the desktop as network displays.
@@ -326,21 +327,6 @@ impl CornersCfg {
 impl Default for DrivesCfg {
     fn default() -> Self {
         DrivesCfg { automount: true }
-    }
-}
-
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct PodcastsCfg {
-    /// A notification for every new episode of a subscribed podcast, with Play and Queue.
-    pub notify: bool,
-    /// Minutes between two looks for new episodes (at least 15; 0: only when the window opens).
-    pub check_minutes: u32,
-}
-
-impl Default for PodcastsCfg {
-    fn default() -> Self {
-        PodcastsCfg { notify: true, check_minutes: 60 }
     }
 }
 
@@ -1152,6 +1138,7 @@ impl Config {
             }
         }
         cfg.theme()?;
+        crate::optional::check_config(&cfg.app)?;
         for (i, t) in cfg.template.iter().enumerate() {
             let abs = |p: &str| p.starts_with('/') || p.starts_with("~/");
             if t.src.is_empty() || t.src.split('/').any(|c| c == "..") {
@@ -2092,7 +2079,7 @@ mod tests {
         ("focus", "look"),
         ("render", "luneo-wm's renderer name"),
         ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
-        ("podcasts", "notifications and how often to look: no paths, no addresses"),
+        ("app", "the optional apps: on/off and numbers only (Manifest::check_table), no paths, no addresses"),
         ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),
@@ -2171,6 +2158,7 @@ mod tests {
     /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
+        ("app.*", false, "the optional apps' settings: only on/off and numbers pass Manifest::check_table; tables of apps not installed are never read"),
         ("look.layout", false, "a layout name (wmconf checks it)"),
         ("look.fullscreen", false, "pseudo or real (wmconf checks it)"),
         ("look.single", false, "an aspect ratio or off (wmconf checks it)"),

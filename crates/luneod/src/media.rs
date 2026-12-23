@@ -400,15 +400,15 @@ fn is_browser(p: &Player) -> bool {
     ["firefox", "chrom", "brave", "vivaldi", "opera", "edge", "librewolf", "zen", "plasma-browser"].iter().any(|b| n.contains(b))
 }
 
-/// A podcast and music don't play at once: the player that just started pauses the other side.
+/// What an app plays (a podcast) and music don't play at once: the player that just started pauses the other side.
 fn one_voice(m: &Media, name: &str) {
     let Some(p) = m.players.iter().find(|p| p.name == name) else { return };
-    let podcast = crate::podcasts::plays(p.pid).is_some();
-    if !podcast && is_browser(p) {
+    let ours = crate::optional::plays(p.pid).is_some();
+    if !ours && is_browser(p) {
         return;
     }
     for o in m.players.iter().filter(|o| o.name != name && o.playing()) {
-        if (podcast || crate::podcasts::plays(o.pid).is_some())
+        if (ours || crate::optional::plays(o.pid).is_some())
             && let Ok(msg) = Message::new_method_call(&o.name, PATH, PLAYER, "Pause")
         {
             let _ = m.conn.send(msg);
@@ -459,7 +459,7 @@ fn luneo_track<'a>(app: &'a App, p: &Player) -> Option<&'a crate::music::Track> 
 
 /// The player's cover URL, else YouTube's thumbnail of luneo's track (mpv gives none).
 fn art_of(app: &App, p: &Player) -> String {
-    if let Some(e) = crate::podcasts::plays(p.pid) {
+    if let Some((_, e)) = crate::optional::plays(p.pid) {
         return if e.cover.is_empty() { String::new() } else { format!("file://{}", e.cover) };
     }
     if !p.art.is_empty() {
@@ -573,7 +573,7 @@ pub fn track_key(app: &App) -> Option<String> {
 pub fn view(app: &App) -> Option<View> {
     let p = active(app.core.media.as_ref()?)?;
     let art = art_of(app, p);
-    let podcast = crate::podcasts::plays(p.pid);
+    let ours = crate::optional::plays(p.pid);
     let cover = match art.strip_prefix("file://").filter(|f| f.starts_with('/')) {
         Some(f) => Some(app.images.file_fit(std::path::Path::new(&percent_decode(f)), crate::images::Fit::Cover)),
         None => Some(cover_path(&art))
@@ -599,8 +599,8 @@ pub fn view(app: &App) -> Option<View> {
         artist = t.channel.clone();
     }
     let mut player = p.short().to_string();
-    if let Some(e) = podcast {
-        (title, artist, player) = (e.title, e.podcast, "Podcasts".into());
+    if let Some((m, e)) = ours {
+        (title, artist, player) = (e.title, e.artist, m.name.clone());
     }
     Some(View { title, artist, player, playing: p.playing(), cover, repeat: p.loop_status.clone() })
 }

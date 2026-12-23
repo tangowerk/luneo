@@ -37,6 +37,21 @@ pub struct Def {
     run: RunFn,
 }
 
+impl Def {
+    /// An action of an optional app: crate::optional knows its parameters and runs it.
+    pub(crate) fn of_app(name: &'static str, class: Class, summary: &'static str) -> Def {
+        let run: RunFn = |_, _, _| Err(failed("runs through crate::optional"));
+        Def { name, class, summary, schema: || Json::Null, run }
+    }
+
+    fn exec(&self, app: &mut App, params: Json, dry: bool) -> Result<Outcome, Error> {
+        match crate::optional::action(self.name) {
+            Some((_, m, a)) => crate::optional::run(app, m, a, params, dry).map(|effect| Outcome { effect, inverse: None, key: None, state: Json::Null }),
+            None => (self.run)(app, params, dry),
+        }
+    }
+}
+
 fn schema<T: JsonSchema>() -> Json {
     let mut s = serde_json::to_value(schemars::schema_for!(T)).unwrap_or(Json::Null);
     if let Some(o) = s.as_object_mut() {
@@ -164,27 +179,6 @@ pub const ACTIONS: &[Def] = &[
         summary: "Take entry `index` out of luneo's music queue",
         schema: schema::<MusicIndexParams>,
         run: music_remove,
-    },
-    Def {
-        name: "podcasts.play",
-        class: Class::Reversible,
-        summary: "Go on with the last podcast episode where it stopped, or play episode id",
-        schema: schema::<PodcastPlayParams>,
-        run: podcasts_play,
-    },
-    Def {
-        name: "podcasts.open",
-        class: Class::ReadOnly,
-        summary: "Open the Podcasts window (at podcast feed)",
-        schema: schema::<PodcastOpenParams>,
-        run: podcasts_open,
-    },
-    Def {
-        name: "podcasts.check",
-        class: Class::ReadOnly,
-        summary: "Look for new podcast episodes now; new ones come as notifications",
-        schema: schema::<EmptyMusicParams>,
-        run: podcasts_check,
     },
     Def {
         name: "whatsapp.status",
@@ -966,13 +960,17 @@ pub const ACTIONS: &[Def] = &[
 ];
 
 pub fn find(name: &str) -> Option<&'static Def> {
-    ACTIONS.iter().find(|d| d.name == name)
+    ACTIONS.iter().find(|d| d.name == name).or_else(|| crate::optional::action(name).map(|a| &a.0))
 }
 
+/// Every action, those of the optional apps only while the app is on.
 pub fn list() -> Vec<ActionInfo> {
+    let apps = crate::optional::defs().iter().filter(|(_, m, _)| crate::optional::is_on(&m.id));
+    let apps = apps.map(|(d, _, a)| ActionInfo { name: d.name.into(), class: d.class, summary: d.summary.into(), params: crate::optional::schema(a) });
     ACTIONS
         .iter()
         .map(|d| ActionInfo { name: d.name.into(), class: d.class, summary: d.summary.into(), params: (d.schema)() })
+        .chain(apps)
         .collect()
 }
 
@@ -986,8 +984,6 @@ pub fn list() -> Vec<ActionInfo> {
 /// panel's `>` line, MCP app:exec) run as the user without confinement; only commands naming
 /// pkexec/sudo/doas/su or a systemctl/loginctl power verb are refused (spawn::guest_line_gate).
 const GUEST_SAFE: &[&str] = &[
-    "podcasts.open",
-    "podcasts.check", // the guest's own subscriptions
     // The guest's compositor: apps, windows, monitors, zoom, keys.
     "desktop.zoom",
     "desktop.key",
@@ -1073,7 +1069,8 @@ const GUEST_SAFE: &[&str] = &[
 /// Whether a guest refuses action `name`: not guest-safe, no guest fake stands in for the real
 /// system ([`guest_fake`]) and not let through by LUNEO_GUEST_ALLOW.
 pub fn guest_refuses(name: &str) -> bool {
-    crate::guest() && !GUEST_SAFE.contains(&name) && !guest_fake(name) && !crate::guest_allowed(name)
+    let safe = GUEST_SAFE.contains(&name) || crate::optional::action(name).is_some_and(|(_, _, a)| a.guest);
+    crate::guest() && !safe && !guest_fake(name) && !crate::guest_allowed(name)
 }
 
 /// Refused actions a guest may run while its test fake replaces the real thing.
@@ -1104,13 +1101,13 @@ pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) 
         return Err(guest_refusal(def.name));
     }
     if def.class == Class::Irreversible && !dry_run && !confirm {
-        let o = (def.run)(app, c.params.clone(), true)?;
+        let o = def.exec(app, c.params.clone(), true)?;
         return Err(Error::new(
             code::NEEDS_CONFIRMATION,
             format!("{} cannot be undone: {}. Repeat with confirm: true (CLI: --yes).", def.name, o.effect),
         ));
     }
-    let o = (def.run)(app, c.params.clone(), dry_run)?;
+    let o = def.exec(app, c.params.clone(), dry_run)?;
     let inverse = if def.class == Class::Reversible { o.inverse } else { None };
     if !dry_run {
         if journal && let Some(inv) = &inverse {
@@ -1894,51 +1891,6 @@ struct UniversalParams {
 struct ChatOpenParams {
     /// Chat id as the chat list has it.
     chat: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PodcastPlayParams {
-    /// Episode; none: the last one, where it stopped.
-    id: Option<i64>,
-}
-
-fn podcasts_play(_: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PodcastPlayParams = params(p)?;
-    let last = crate::podcasts::index().resume;
-    if p.id.is_none() && last.is_none() {
-        return Err(failed("no podcast episode to continue".to_string()));
-    }
-    if !dry {
-        crate::podcasts::play(p.id);
-    }
-    let effect = match (p.id, last) {
-        (None, Some(e)) => format!("podcast goes on: {}", e.title),
-        _ => "podcast plays".into(),
-    };
-    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct PodcastOpenParams {
-    /// Podcast as the search lists it.
-    feed: Option<i64>,
-}
-
-fn podcasts_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PodcastOpenParams = params(p)?;
-    if !dry {
-        crate::podcasts::open(app, p.feed, false);
-    }
-    Ok(Outcome { effect: "Podcasts opened".into(), inverse: None, key: None, state: Json::Null })
-}
-
-fn podcasts_check(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let _: EmptyMusicParams = params(p)?;
-    let runs = dry || crate::podcasts::check(app);
-    let effect = if runs { "looking for new episodes" } else { "nothing to look for (no subscriptions, or it runs already)" };
-    Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: Json::Null })
 }
 
 fn whatsapp_open(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -3815,7 +3767,6 @@ mod tests {
     /// Every action is classified for a guest: listed in GUEST_SAFE, or here as refused (it
     /// reaches the real system). A new action fails this test until its author decides.
     const GUEST_REFUSED: &[&str] = &[
-        "podcasts.play", // the real speakers (LUNEO_GUEST_ALLOW=podcasts.play with a null sink)
         "music.play",
         "music.search",
         "music.stop",

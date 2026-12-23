@@ -2,8 +2,8 @@
 //! mpv and answers the Podcasts window and luneod over a socket (JSON lines). It ends by itself when no window is
 //! open and nothing plays.
 //!
-//! `luneo-pod`          the service (started by luneo_proto::pod_start)
-//! `luneo-pod --check`  fetches the subscribed feeds once and prints new episodes, one JSON line each (luneod, hourly)
+//! `luneo-pod`          the service (started by luneo_proto::apps::start)
+//! `luneo-pod --check`  fetches the subscribed feeds once and prints a toast for new episodes, one JSON line each (luneod, hourly)
 
 mod feed;
 mod net;
@@ -34,6 +34,10 @@ pub enum Ev {
     Term,
 }
 
+/// Of the unit and the socket.
+const NAME: &str = "luneo-pod";
+/// More new episodes than this at once (after a holiday) end in one toast for the rest.
+const TOASTS: usize = 6;
 /// Feeds fetched at once.
 const FETCH: usize = 6;
 /// Without a window and with nothing to do the service stays this long.
@@ -449,6 +453,7 @@ impl Pod {
             }
             "import" => return Some(self.import(Path::new(v["path"].as_str().unwrap_or("")))),
             "export" => return Some(self.export(Path::new(v["path"].as_str().unwrap_or("")))),
+            "play" if v["id"].is_null() => return done(self.resume()),
             "play" => return done(self.play(id, v["at"].as_f64())),
             "resume" => return done(self.resume()),
             "pause" => {
@@ -558,11 +563,11 @@ impl Pod {
 
     fn index(&self) {
         let now = match &self.player {
-            Some(p) => json!({ "pid": p.pid(), "id": p.cur.id, "title": p.cur.title, "podcast": p.cur.podcast, "paused": p.paused,
+            Some(p) => json!({ "pid": p.pid(), "id": p.cur.id, "title": p.cur.title, "artist": p.cur.podcast, "paused": p.paused,
                                "cover": if p.cur.cover.is_empty() { PathBuf::new() } else { self.store.dir.join("covers").join(&p.cur.cover) } }),
             None => Value::Null,
         };
-        self.store.write_index(Some(now));
+        self.store.publish(Some(now));
     }
 
     /// After every event: what changed goes out once.
@@ -633,7 +638,7 @@ fn take(s: &mut Store, id: i64, r: Result<Option<net::Got>, String>, quiet: bool
 }
 
 fn check() -> Result<(), String> {
-    let dir = luneo_proto::pod_dir();
+    let dir = luneo_proto::apps::dir("podcasts");
     if !dir.join("podcasts.db").exists() {
         return Ok(());
     }
@@ -662,27 +667,68 @@ fn check() -> Result<(), String> {
         }
     });
     let new = s.untold().map_err(db)?;
-    s.write_index(None);
+    s.publish(None);
     // A service that runs shows it in its window.
-    if let Ok(mut c) = luneo_proto::pod_socket().and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string())) {
+    if let Ok(mut c) = luneo_proto::apps::socket(NAME).and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string())) {
         let _ = writeln!(c, "{}", json!({ "cmd": "changed" }));
     }
-    for mut e in new {
-        let c = e["cover"].as_str().unwrap_or("").to_string();
-        e["cover"] = json!(if c.is_empty() { String::new() } else { dir.join("covers").join(c).to_string_lossy().into_owned() });
-        println!("{e}");
+    for t in toasts(&new, &dir.join("covers")) {
+        println!("{t}");
     }
     Ok(())
 }
 
+/// The toasts for new episodes; many at once end in one for the rest.
+fn toasts(new: &[Value], covers: &Path) -> Vec<Value> {
+    let text = |e: &Value, k: &str| e[k].as_str().unwrap_or("").to_string();
+    let shown = if new.len() <= TOASTS + 1 { new.len() } else { TOASTS };
+    let mut v: Vec<Value> = new[..shown]
+        .iter()
+        .map(|e| {
+            let min = e["secs"].as_i64().unwrap_or(0) / 60;
+            let body = if min > 0 { format!("{} · {min} min", text(e, "title")) } else { text(e, "title") };
+            let cover = text(e, "cover");
+            let icon = if cover.is_empty() { "podcast".to_string() } else { covers.join(cover).to_string_lossy().into_owned() };
+            json!({ "tag": e["id"].to_string(), "title": e["podcast"], "body": body, "icon": icon, "buttons": [
+                { "label": "Open", "action": "open", "params": { "feed": e["feed"] } },
+                { "label": "Play", "send": { "cmd": "play", "id": e["id"] } },
+                { "label": "Queue", "send": { "cmd": "enqueue", "id": e["id"] } },
+            ] })
+        })
+        .collect();
+    if new.len() > shown {
+        let names: std::collections::BTreeSet<String> = new[shown..].iter().map(|e| text(e, "podcast")).collect();
+        v.push(json!({ "title": format!("{} more new episodes", new.len() - shown), "body": names.into_iter().collect::<Vec<_>>().join(", "),
+                       "icon": "podcast", "buttons": [{ "label": "Open", "action": "open" }] }));
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_new_episodes_end_in_one_toast() {
+        let e = |n: usize| -> Vec<Value> {
+            (0..n).map(|i| json!({ "id": i, "feed": 7, "title": "T", "podcast": format!("P{}", i % 2), "cover": "", "secs": 120 })).collect()
+        };
+        let t = toasts(&e(1), Path::new("/c"));
+        assert_eq!((t.len(), &t[0]["body"], &t[0]["buttons"][0]["params"]["feed"]), (1, &json!("T · 2 min"), &json!(7)));
+        assert_eq!(toasts(&e(7), Path::new("/c")).len(), 7, "a rest of one is shown itself");
+        let t = toasts(&e(10), Path::new("/c"));
+        assert_eq!((t.len(), &t[6]["title"], &t[6]["body"]), (7, &json!("4 more new episodes"), &json!("P0, P1")));
+    }
+}
+
 fn serve() -> Result<(), String> {
-    let sock = luneo_proto::pod_socket()?;
+    let sock = luneo_proto::apps::socket(NAME)?;
     if UnixStream::connect(&sock).is_ok() {
         return Err("already running".into());
     }
     // SAFETY: before any thread starts.
     unsafe { libc::umask(0o077) };
-    let store = Store::open(&luneo_proto::pod_dir())?;
+    let store = Store::open(&luneo_proto::apps::dir("podcasts"))?;
     if let Err(e) = store.sweep() {
         eprintln!("luneo-pod: sweep: {e}");
     }
@@ -733,7 +779,7 @@ fn serve() -> Result<(), String> {
     for d in p.downloads.values() {
         d.0.store(true, Ordering::Relaxed);
     }
-    p.store.write_index(Some(Value::Null));
+    p.store.publish(Some(Value::Null));
     Ok(())
 }
 

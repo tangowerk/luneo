@@ -46,11 +46,11 @@ pub fn start(cx: &Cx<Podcasts>) {
     let _ = std::thread::Builder::new().name("luneo-pod-link".into()).spawn(move || {
         let mut tries = 0;
         loop {
-            let s = luneo_proto::pod_socket().and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string()));
+            let s = luneo_proto::apps::socket("luneo-pod").and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string()));
             let Ok(s) = s else {
                 // Every few seconds, should it fail to come up.
                 if tries % 100 == 0
-                    && let Err(e) = luneo_proto::pod_start()
+                    && let Err(e) = luneo_proto::apps::start("luneo-pod")
                 {
                     eprintln!("luneo-podcasts: {e}");
                     let say = move |a: &mut Podcasts, cx: &mut Cx<Podcasts>| {
@@ -119,7 +119,7 @@ pub fn luneod(method: &str, params: Value, wait: Option<Duration>) -> Result<Val
 
 /// luneod's theme; None when it doesn't answer at once.
 pub fn theme() -> Option<ThemeArgs> {
-    let v = luneod("podcasts.hello", Value::Null, Some(Duration::from_millis(200))).ok()?;
+    let v = luneod("app.hello", Value::Null, Some(Duration::from_millis(200))).ok()?;
     let mut t = ThemeArgs::default();
     let mut it = v["theme"].as_array()?.iter().filter_map(Value::as_str).map(String::from);
     while let Some(a) = it.next() {

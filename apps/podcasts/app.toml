@@ -1,0 +1,46 @@
+# What luneo knows of this app (docs/apps.md).
+api = 1
+id = "podcasts"
+name = "Podcasts"
+about = "Subscribe, listen, new episodes"
+words = "podcast folgen episodes hören listen"
+glyph = "\U000F0994"
+window = "luneo-podcasts"
+service = "luneo-pod"
+
+[[action]]
+name = "play"
+class = "reversible"
+summary = "Go on with the last podcast episode where it stopped, or play episode id"
+send = "play"
+params.id = "Episode; none: the last one, where it stopped"
+# The real speakers.
+guest = false
+
+[[action]]
+name = "open"
+summary = "Open the Podcasts window (at podcast feed)"
+window = true
+params.feed = "Podcast as the search lists it"
+
+[[action]]
+name = "check"
+summary = "Look for new podcast episodes now; new ones come as notifications"
+run = ["--check"]
+
+[[timer]]
+action = "check"
+minutes = "check_minutes"
+
+[[setting]]
+key = "notify"
+label = "New episodes"
+about = "a notification for each, with Play and Queue"
+default = true
+
+[[setting]]
+key = "check_minutes"
+label = "Look for new episodes"
+about = "how often the subscribed podcasts are asked"
+default = 60
+choices = [[0, "only with the window open"], [30, "every 30 minutes"], [60, "every hour"], [180, "every 3 hours"], [720, "every 12 hours"]]

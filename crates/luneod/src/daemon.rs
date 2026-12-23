@@ -85,7 +85,7 @@ pub struct Core {
     /// A voice message being recorded in a chat.
     /// WhatsApp (B-116).
     pub whatsapp: crate::whatsapp::State,
-    pub podcasts: crate::podcasts::State,
+    pub optional: crate::optional::State,
     /// Moonlight host (B-183).
     pub stream: crate::stream::State,
     /// Control from the phone through the own chat (M17c).
@@ -128,6 +128,9 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
+    }
+    if old.app != app.core.config.app {
+        crate::optional::sync(app);
     }
     if old.stream.enabled != app.core.config.stream.enabled {
         crate::stream::sync(app);
@@ -467,7 +470,7 @@ pub fn run() -> Result<(), String> {
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);
     crate::whatsapp::start(&mut app);
-    crate::podcasts::start(&mut app);
+    crate::optional::start(&mut app);
     crate::stream::start(&mut app);
     crate::capture::agent::clean();
     crate::capture::convert::sweep();

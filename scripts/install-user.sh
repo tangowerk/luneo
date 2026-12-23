@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-chats,luneo-wa,luneo-podcasts,luneo-pod,luneo-games}, ~/.local/share/luneo/{sounds/,emoji/,themes/,templates/},
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-chats,luneo-wa,luneo-games} and the programs of apps/*, ~/.local/share/luneo/{apps/,sounds/,emoji/,themes/,templates/},
 #   ~/.config/systemd/user/luneod.service (enabled, restarted), luneo-wa.service (luneod starts it for WhatsApp).
 # The luneo session (luneo-wm, luneo's compositor) unless --no-wm:
 #   ~/.local/bin/{luneo-wm,luneo-session}, ~/.config/systemd/user/{luneo-wm.service,luneo-wm-shutdown.target}
@@ -149,20 +149,24 @@ if [ -n "$build" ]; then
   fi
 fi
 
+# The optional apps' programs, as their app.toml names them (docs/apps.md).
+apps=$(sed -nE 's/^(window|service) = "([a-z0-9_-]+)"$/\2/p' "$repo"/apps/*/app.toml)
+
 # Every binary before anything is installed: a missing one must not leave half an install behind.
 need=()
-[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-games)
+[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-games $apps)
 [ -z "$wm" ] || need+=(luneo-wm)
 for b in "${need[@]}"; do
   [ -x "$rel/$b" ] || { echo "install-user.sh: $rel/$b is missing: build it first${wm:+ (or pass --no-wm for luneo-wm)}" >&2; exit 1; }
 done
 
 if [ -n "$core" ]; then
-  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-podcasts luneo-pod luneo-games; do put 755 "$rel/$b" "$bin/$b"; done
+  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-games $apps; do put 755 "$rel/$b" "$bin/$b"; done
   # The start menu's PATH lacks ~/.local/bin.
   sed "s|^Exec=|Exec=$bin/|" "$repo/contrib/games/luneo-games.desktop" > "$work/luneo-games.desktop"
   put 644 "$work/luneo-games.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/luneo-games.desktop"
   gone "$share/binds.sh"
+  for f in "$repo"/apps/*/app.toml; do put 644 "$f" "$share/apps/$(basename "$(dirname "$f")").toml"; done
   for f in "$repo"/assets/sounds/*.oga; do put 644 "$f" "$share/sounds/$(basename "$f")"; done
   for f in "$repo"/assets/emoji/*; do put 644 "$f" "$share/emoji/$(basename "$f")"; done
   # Browser extension: Chrome's policy points here (sudo scripts/install-browser-policy.sh, once).

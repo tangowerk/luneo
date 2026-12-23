@@ -60,7 +60,7 @@ pub enum News {
 }
 
 fn socket() -> Result<PathBuf, String> {
-    let p = luneo_proto::pod_socket()?;
+    let p = luneo_proto::apps::socket("luneo-pod")?;
     Ok(p.with_extension("mpv"))
 }
 

@@ -1,4 +1,4 @@
-//! The podcasts on disk: SQLite (`podcasts.db`), beside it `covers/`, `files/` (downloads) and `index.json`.
+//! The podcasts on disk: SQLite (`podcasts.db`), beside it `covers/`, `files/` (downloads) and `publish.json`.
 
 use std::path::{Path, PathBuf};
 
@@ -356,22 +356,39 @@ impl Store {
         Ok(())
     }
 
-    /// What luneod's search shows: podcasts by name and the episode to go on with.
-    pub fn write_index(&self, now_playing: Option<Value>) {
+    /// What luneod shows of the podcasts (docs/apps.md): each by name, the episode to go on with, what plays.
+    pub fn publish(&self, playing: Option<Value>) {
         let feeds = self.feeds().unwrap_or_default();
-        let resume = self.started(1).unwrap_or_default().pop().unwrap_or(Value::Null);
-        let p = self.dir.join("index.json");
+        let p = self.dir.join("publish.json");
         let old = std::fs::read_to_string(&p).unwrap_or_default();
         // A check beside the running service leaves its part alone.
-        let now = now_playing.unwrap_or_else(|| serde_json::from_str::<Value>(&old).map(|o| o["now"].clone()).unwrap_or_default());
-        let v = json!({ "feeds": feeds, "resume": resume, "now": now }).to_string();
+        let playing = playing.unwrap_or_else(|| serde_json::from_str::<Value>(&old).map(|o| o["playing"].clone()).unwrap_or_default());
+        let mut entries = Vec::new();
+        if let Some(e) = self.started(1).unwrap_or_default().pop() {
+            let (title, podcast) = (e["title"].as_str().unwrap_or(""), e["podcast"].as_str().unwrap_or(""));
+            let left = ((e["secs"].as_f64().unwrap_or(0.0) - e["pos"].as_f64().unwrap_or(0.0)) / 60.0) as i64;
+            let detail = if left > 0 { format!("{title} · {podcast} · {left} min left") } else { format!("{title} · {podcast}") };
+            entries.push(json!({ "key": "resume", "title": "Continue listening", "detail": detail, "words": format!("weiterhören podcast play {podcast} {title}"),
+                                 "glyph": "play", "action": "play", "idle": true }));
+        }
+        entries.extend(feeds.iter().map(|f| {
+            let detail = match f["new"].as_i64().unwrap_or(0) {
+                0 => "Podcast".to_string(),
+                1 => "Podcast · 1 new episode".into(),
+                n => format!("Podcast · {n} new episodes"),
+            };
+            json!({ "key": f["id"].to_string(), "title": f["title"], "detail": detail, "words": "podcast", "action": "open", "params": { "feed": f["id"] } })
+        }));
+        let v = json!({ "entries": entries, "playing": playing, "timer": !feeds.is_empty() }).to_string();
         if old == v {
             return;
         }
-        let tmp = self.dir.join(format!("index.json.{}", std::process::id()));
+        let tmp = self.dir.join(format!("publish.json.{}", std::process::id()));
         if std::fs::write(&tmp, v).and_then(|_| std::fs::rename(&tmp, &p)).is_err() {
             eprintln!("luneo-pod: can't write {}", p.display());
         }
+        // Its name before the apps had one interface.
+        let _ = std::fs::remove_file(self.dir.join("index.json"));
     }
 }
 

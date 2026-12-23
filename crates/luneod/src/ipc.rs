@@ -438,8 +438,8 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
             Err(e) => Response::err(id, e),
         });
     }
-    if req.method.starts_with("podcasts.") {
-        return crate::podcasts::ipc(app, client, id, &req.method).map(|r| match r {
+    if req.method.starts_with("app.") {
+        return crate::optional::ipc(app, client, id, &req.method, req.params).map(|r| match r {
             Ok(v) => Response::ok(id, v),
             Err(e) => Response::err(id, e),
         });
