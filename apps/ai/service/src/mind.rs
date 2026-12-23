@@ -857,6 +857,7 @@ mod tests {
     /// The first news after the start is told, too (it once stayed due for ever and kept the loop spinning).
     #[test]
     fn first_state_is_told() {
+        let (tx, _rx) = std::sync::mpsc::channel();
         let mut m = Mind::new(tx);
         m.changed();
         std::thread::sleep(m.due().expect("due"));

@@ -2113,7 +2113,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "luneo"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-proto",
@@ -2122,7 +2122,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-agents"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-kit",
@@ -2134,7 +2134,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-ai"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "luneo-kit",
  "luneo-proto",
@@ -2171,7 +2171,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-cast"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "pipewire",
@@ -2182,7 +2182,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-chats"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-kit",
@@ -2195,7 +2195,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-ear"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-proto",
@@ -2207,7 +2207,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-edit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "cosmic-text",
  "luneo-kit",
@@ -2221,7 +2221,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-games"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "calloop 0.14.5",
  "flate2",
@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-kit"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "calloop 0.14.5",
  "jpeg-encoder",
@@ -2262,7 +2262,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-lock"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "calloop 0.14.5",
  "cosmic-text",
@@ -2279,7 +2279,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-lookout"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "inotify",
  "libc",
@@ -2292,7 +2292,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-mind"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "dbus",
  "libc",
@@ -2304,7 +2304,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-music"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "luneo-kit",
  "luneo-proto",
@@ -2316,7 +2316,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-pod"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-proto",
@@ -2328,7 +2328,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-podcasts"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-kit",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-printers"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "luneo-kit",
  "luneo-proto",
@@ -2350,7 +2350,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-proto"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "serde",
@@ -2359,7 +2359,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-rec"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "ash",
  "calloop 0.14.5",
@@ -2375,7 +2375,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-render"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "ash",
  "cosmic-text",
@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-stream"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-proto",
@@ -2400,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-tunes"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "libc",
  "luneo-proto",
@@ -2411,7 +2411,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wa"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "dbus",
  "diesel",
@@ -2430,7 +2430,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wm"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "calloop 0.14.5",
  "inotify",
@@ -2452,7 +2452,7 @@ dependencies = [
 
 [[package]]
 name = "luneo-wmconf"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "regex-lite",
  "schemars",
@@ -2462,7 +2462,7 @@ dependencies = [
 
 [[package]]
 name = "luneod"
-version = "0.7.1"
+version = "0.8.0"
 dependencies = [
  "calloop 0.14.5",
  "dbus",
