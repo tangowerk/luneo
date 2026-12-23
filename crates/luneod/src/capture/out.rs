@@ -602,9 +602,6 @@ pub fn fixed_prompt(app: &App, mode: Mode) -> String {
 
 /// Explain / translate: attaches the shot and asks the fixed question at once.
 fn ask_fixed(app: &mut App, shot: Shot, mode: Mode) {
-    if !crate::palette::is_open(app) {
-        crate::palette::open(app, None);
-    }
     ask_then(
         app,
         shot,
@@ -612,9 +609,8 @@ fn ask_fixed(app: &mut App, shot: Shot, mode: Mode) {
             if let Err(e) = r {
                 return failed(app, &e);
             }
-            let q = format!("< {}", fixed_prompt(app, mode));
-            crate::palette::set_query(app, &q);
-            if let Err(e) = crate::palette::submit_ai(app) {
+            let q = fixed_prompt(app, mode);
+            if let Err(e) = crate::ai::window::ask(app, &q) {
                 failed(app, &e);
             }
         })),
@@ -624,13 +620,14 @@ fn ask_fixed(app: &mut App, shot: Shot, mode: Mode) {
 /// Called once the shot is attached (or preparing it failed).
 pub type Attached = Box<dyn FnOnce(&mut App, Result<(), String>)>;
 
-/// Like [`ask`]; `then` runs after the palette shows the attachment (MCP `capture_ask`).
+/// Attaches the shot to the next question; then `then` runs, or the AI's window shows it.
 pub fn ask_then(app: &mut App, shot: Shot, then: Option<Attached>) {
     prepare_for_ai(app, shot, move |app: &mut App, r| match r {
         Ok((png, text, size)) => {
-            crate::ai::attach_image(app, png, text, size);
-            if let Some(t) = then {
-                t(app, Ok(()));
+            crate::ai::window::attach(app, (png, text, size));
+            match then {
+                Some(t) => t(app, Ok(())),
+                None => crate::ai::window::open(app),
             }
         }
         Err(e) => match then {

@@ -15,10 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::scope::Scope;
-use super::{
-    IRREVERSIBLE_DETAIL, NOTES_DOC, Pending, PendingKind, READ_APPS, READ_NOTES, READ_STATE, exec, find_apps,
-    portable, push_step, resolve_app, tool_name, turn_group, wait_for_user,
-};
+use super::{NOTES_DOC, READ_APPS, READ_NOTES, READ_STATE, find_apps, portable, resolve_app, tool_name};
 use crate::actions;
 use crate::app::App;
 
@@ -128,13 +125,13 @@ fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
 /// Some(true): it serves the current palette session; Some(false): an earlier one (its calls end
 /// there). None: any other client, whatever it says about itself.
 fn panel_connection(app: &App, client: u64) -> Option<bool> {
-    let runs = super::claude::runs(app);
+    let runs = super::runs(app);
     if runs.is_empty() {
         return None;
     }
     let peer = crate::ipc::peer(app, client)?;
-    let sid = run_of(peer, &runs, &super::claude::luneo_bin())?;
-    Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid && s.agent.is_none()))
+    let sid = run_of(peer, runs, &super::luneo_bin())?;
+    Some(app.core.ai.session.as_ref().is_some_and(|s| s.id == sid))
 }
 
 /// The session of the run whose group `peer` is in, if `peer` runs `luneo` (same file as
@@ -384,8 +381,8 @@ const AI_START_GRACE: Duration = Duration::from_millis(1500);
 /// panel:ai_wait: replies once the palette's AI has settled (or after `secs`).
 /// Requests of the palette's own conversation so far, and whether one is running.
 fn palette_turns(app: &App) -> ((u64, usize), bool) {
-    let s = app.core.ai.session.as_ref().filter(|s| s.agent.is_none());
-    s.map_or(((0, 0), false), |s| ((s.id, s.turns.len()), s.busy.is_some()))
+    let s = app.core.ai.session.as_ref();
+    (s.map_or((0, 0), |s| (s.id, s.turns.len())), super::is_busy(app))
 }
 
 fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::Instant, turns0: ((u64, usize), bool)) {
@@ -774,11 +771,12 @@ fn session_tool(
         resolve_app(app, &mut args);
     }
     let call = Call { name: info.name.clone(), params: args };
-    let running = app.core.ai.session.as_ref().is_some_and(|s| s.busy.is_some() && s.claude.is_some());
+    let running = app.core.ai.session.as_ref().is_some_and(|s| s.busy);
     if !running {
         return text("the palette's request has ended", true);
     }
-    session_call(app, client, req, call)
+    super::session_call(app, client, req, call);
+    None
 }
 
 /// Mouse, keyboard and accessibility for the panel's own AI (B-040). Submitting the request
@@ -787,7 +785,7 @@ fn session_tool(
 /// switch), and the panel steps aside so the input reaches the windows.
 fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Json) -> Option<Result<Json, Error>> {
     let Some(s) = app.core.ai.session.as_ref() else { return text("the palette's request has ended", true) };
-    if s.busy.is_none() || s.claude.is_none() {
+    if !s.busy {
         return text("the palette's request has ended", true);
     }
     let reads = matches!(tool, crate::capture::control::WAIT) || crate::a11y::reads(tool);
@@ -818,29 +816,6 @@ fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Jso
     crate::capture::control::acting(app, client, tool, &args);
     agent_tool(app, client, req, tool, args);
     None
-}
-
-/// A call from the palette's own claude-code request.
-fn session_call(app: &mut App, client: u64, req: u64, call: Call) -> Option<Result<Json, Error>> {
-    let s = app.core.ai.session.as_ref().expect("checked");
-    let (dry, headless) = (s.dry_run, s.headless);
-    let group = turn_group(app);
-    // Submitting the request was the permission for reversible changes; commands, messages and other
-    // irreversible or persistent changes ask (the request may carry injected text from a window or a message).
-    if ai_must_ask(&call) && !dry {
-        let name = call.name.clone();
-        if headless {
-            push_step(app, format!("skipped {name}: needs confirmation"), false);
-            return text("not done: irreversible actions need a confirmation in the palette", true);
-        }
-        let effect =
-            actions::run(app, call.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
-        let kind = PendingKind::Mcp { client, req, call, group: Some(group), origin: None };
-        wait_for_user(app, Pending { effect, detail: IRREVERSIBLE_DETAIL.into(), kind });
-        return None;
-    }
-    let (t, is_error) = exec(app, call, dry, true, Some(group));
-    text(t, is_error)
 }
 
 /// Runs a screen image or input tool and replies with its text and images.
@@ -902,9 +877,9 @@ fn external_confirm(app: &mut App, client: u64, req: u64, mut call: Call, agent:
     if let Some(i) = app.cap.agent.permits.iter().position(|(c, k)| *c == client && *k == call) {
         app.cap.agent.permits.remove(i);
         app.core.journal.set_origin(Some(agent));
-        let (t, e) = super::exec(app, call, false, true, None);
+        let d = super::exec(app, call, false, true, None);
         app.core.journal.set_origin(None);
-        return text(t, e);
+        return text(d.text, d.error);
     }
     let effect = match actions::run(app, call.clone(), true, false, false) {
         Ok(r) => r.effect,
@@ -918,14 +893,6 @@ fn external_confirm(app: &mut App, client: u64, req: u64, mut call: Call, agent:
     }
     crate::approve::ask(app, client, req, agent, project, reason, crate::approve::Ask::Call { call, effect });
     None
-}
-
-/// The last confirmation of an external agent was answered: close the palette it opened.
-pub fn agent_done(app: &mut App) {
-    if app.core.ai.session.as_ref().is_some_and(|s| s.agent.is_some()) {
-        crate::palette::close(app);
-        app.core.ai.session = None;
-    }
 }
 
 /// An IPC client disconnected: its waiting confirmations are dropped.
@@ -1041,22 +1008,9 @@ pub fn cancel(app: &mut App, client: u64, req: u64) {
         return;
     }
     crate::approve::cancel(app, client, req);
-    let mine = |p: &Pending| {
-        matches!(p.kind, PendingKind::Mcp { client: c, req: r, .. }
-            if c == client && r == req)
-    };
-    if let Some(s) = app.core.ai.session.as_mut() {
-        let queued = s.queue.len();
-        s.queue.retain(|p| !mine(p));
-        let current = s.pending.as_ref().is_some_and(mine);
-        if current {
-            s.pending = None;
-            super::next_pending(app);
-        }
-        if current || app.core.ai.session.as_ref().is_some_and(|s| s.queue.len() != queued) {
-            app.cap.agent.deferred.remove(&(client, req));
-            return;
-        }
+    if super::drop_pending(app, client, Some(req)) {
+        app.cap.agent.deferred.remove(&(client, req));
+        return;
     }
     app.cap.agent.cancelled.insert((client, req));
 }
@@ -1074,15 +1028,7 @@ pub fn client_gone(app: &mut App, client: u64) {
     }
     crate::capture::control::sync(app);
     crate::approve::client_gone(app, client);
-    let Some(s) = app.core.ai.session.as_mut() else { return };
-    let mine = |p: &Pending| {
-        matches!(p.kind, PendingKind::Mcp { client: c, .. } if c == client)
-    };
-    s.queue.retain(|p| !mine(p));
-    if s.pending.as_ref().is_some_and(mine) {
-        s.pending = None;
-        super::next_pending(app);
-    }
+    super::drop_pending(app, client, None);
 }
 
 #[cfg(test)]

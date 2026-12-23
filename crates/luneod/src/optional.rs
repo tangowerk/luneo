@@ -138,7 +138,7 @@ impl Agent {
 
     /// The program, if installed (PATH or ~/.local/bin).
     pub fn program(&self) -> Option<PathBuf> {
-        let p = crate::ai::claude::find_command(&self.command);
+        let p = crate::spawn::find(&self.command);
         p.is_file().then_some(p)
     }
 }
@@ -977,6 +977,7 @@ pub fn sync(app: &mut App) {
     crate::ai::remember::publish(app);
     crate::pip::test_sync(app);
     crate::stream::sync(app);
+    crate::ai::sync(app);
 }
 
 #[cfg(test)]

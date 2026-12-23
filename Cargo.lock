@@ -2133,6 +2133,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-ai"
+version = "0.7.1"
+dependencies = [
+ "luneo-kit",
+ "luneo-proto",
+ "luneo-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-beam-intro"
 version = "0.1.0"
 
@@ -2274,6 +2285,18 @@ dependencies = [
  "libc",
  "luneo-proto",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
+name = "luneo-mind"
+version = "0.7.1"
+dependencies = [
+ "dbus",
+ "libc",
+ "luneo-proto",
  "serde",
  "serde_json",
  "ureq",

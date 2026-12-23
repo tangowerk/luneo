@@ -28,8 +28,8 @@ pub fn clear(app: &mut App) -> Vec<String> {
     }
     done.push(format!("notifications ({notes})"));
     let ai = app.core.ai.session.is_some();
-    crate::ai::end(app);
-    done.push(if ai { "the AI conversation".into() } else { "AI conversation (none open)".into() });
+    crate::ai::new_chat(app);
+    done.push(if ai { "the open AI conversation (closed; its history: Setup → AI)".into() } else { "AI conversation (none open)".into() });
     let ended = crate::agents::forget(app);
     done.push(format!("ended agent sessions ({ended})"));
     eprintln!("luneod: privacy: deleted {}", done.join(", "));

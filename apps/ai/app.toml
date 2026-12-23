@@ -1,16 +1,20 @@
-# What luneo knows of this app (docs/apps.md). Its code is still a part of luneod (crates/luneod/src/ai).
+# What luneo knows of this app (docs/apps.md). luneod's part (tools, confirmations, undo) is
+# crates/luneod/src/ai.
 api = 1
 id = "ai"
 name = "AI"
 about = "Ask and command luneo in your own words, with the provider you choose"
 words = "assistant chat claude llm model ki assistent"
 glyph = "\U000F06A9"
+window = "luneo-ai"
+service = "luneo-mind"
+child = true
+always = true
 core = true
 private = true
 
 [inside]
 actions = ["ai.", "panel.ask", "notify.summarize", "capture.start mode=ask", "capture.start mode=explain", "capture.start mode=translate", "dictate.start ai=true"]
-modes = ["history", "models"]
 pages = ["ai"]
 commands = ["ask", "dictate ai", "capture ask", "capture explain", "capture translate"]
 sections = ["ai"]

@@ -74,31 +74,18 @@ pub enum Hit {
     Open,
     /// The panel's System box: a power button (its action, B-199 step 2).
     Power(&'static str),
-    /// The panel's "New chat" (B-208 step 3).
-    NewChat,
-    /// The panel's AI view field (a click puts the keyboard there).
+    /// The panel's "AI" button: its window.
     AskField,
-    /// The chat's head row: the model (opens the model switcher) and History.
-    ChatModels,
-    ChatHistory,
 /// The panel's idle view: an often used app or a recent file.
     Idle(usize),
     /// An action of the selected hit, beside the hits.
     RowAction(usize),
-    /// A context chip of the chat (palette::chatctx: 0 last app, 1 clipboard, 2 marked text).
-    ChatChip(usize),
-    /// The Esc cap of the AI's confirmation: declines it.
-    AiDeny,
-    /// The Undo button of the newest answer's action card.
-    AiUndo,
     /// The card's search field (a click puts the keyboard back into it).
     Search,
     /// The microphone at the end of the search field: dictation into the field on/off.
     Mic,
     /// Row of the card's main list (index into the shown list).
     Row(usize),
-    /// A line of the AI conversation (index into all its lines).
-    AiLine(usize),
     /// A spot of the capture overlay's mode bar.
     CapBar(crate::capture::BarHit),
     /// Notification action button (item id, action key).

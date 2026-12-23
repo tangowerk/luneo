@@ -176,10 +176,15 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
         // What `publish.json` holds, only in luneod's memory: for what must not be on the disk in the clear
         "app.publish" => serde_json::from_value(p["publish"].clone()).map(|v| super::push(app, m, v)).map_err(|e| e.to_string()),
         // {system, prompt, for} → {text}: one question without tools; `for`: another function of Setup → AI
-        "app.ai" => match crate::ai::oneshot::ask(app, p["for"].as_str().unwrap_or(&m.id), text("system"), text("prompt"), later) {
+        "app.ai" => match crate::ai::once(app, p["for"].as_str().unwrap_or(&m.id), text("system"), text("prompt"), later) {
             Ok(()) => return None,
             Err(e) => Err(e),
         },
+        // {do, …}: the AI's window (ai/window.rs)
+        "app.chat" if m.id == "ai" => {
+            let later = move |app: &mut App, r: Result<Json, String>| crate::ipc::reply(app, client, id, r.map_err(failed));
+            return crate::ai::window::call(app, &p, later).map(|r| r.map_err(failed));
+        }
         // {path} → {text}: speech in an audio file
         "app.transcribe" => match crate::dictate::transcribe_file(app, text("path").into(), later) {
             Ok(()) => return None,

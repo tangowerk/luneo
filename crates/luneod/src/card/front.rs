@@ -3,9 +3,9 @@
 //! the often used apps, the files used last, what needs the user and the notifications. Typing:
 //! the hits, the selected one's actions beside them. AI: the conversation.
 
-use luneo_render::{Canvas, Font};
+use luneo_render::Canvas;
 
-use super::{Geo, View, block, card_box, hits_extend, hover_overlay};
+use super::{Geo, View, card_box, hits_extend, hover_overlay};
 use crate::app::App;
 use crate::palette::{self, Area, Mode, Palette};
 use crate::panel::{self, Hit, Hits};
@@ -78,49 +78,16 @@ fn wish(s: &crate::agents::Session) -> String {
     }
 }
 
-fn light(t: &Theme, size: f32) -> Font {
-    Font { weight: 300, ..panel::ui(t, size, false) }
-}
-
-/// What happened, in a few words (the "since you left" card).
-fn sentence(app: &App, v: &View) -> String {
-    let mut s = vec!["Nothing needs you.".to_string()];
-    let working: Vec<&crate::agents::Session> = app.core.agents.list.iter().filter(|a| a.phase == crate::agents::Phase::Working).collect();
-    match working[..] {
-        [] => {}
-        [one] => s.push(format!("{} in {} has been at work for {}.", one.agent.label(), crate::agents::project_of(one), ago(one.since))),
-        _ => s.push(format!("{} agents are at work.", working.len())),
-    }
-    let done = app.core.agents.list.iter().filter(|a| a.phase.ready()).count();
-    if done > 0 {
-        s.push(if done == 1 { "One session is done.".into() } else { format!("{done} sessions are done.") });
-    }
-    if let Some(m) = v.ru.media.as_ref().filter(|m| m.playing && !m.title.is_empty()) {
-        if m.artist.is_empty() {
-            s.push(format!("Playing {}.", m.title));
-        } else {
-            s.push(format!("Playing {} by {}.", m.title, m.artist));
-        }
-    }
-    match crate::ui::feed_len(app) {
-        0 => {}
-        1 => s.push("One notification came in.".into()),
-        n => s.push(format!("{n} notifications came in.")),
-    }
-    s.join(" ")
-}
-
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
+pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, start: usize) -> Hits {
     let mut hits = Hits::default();
     let (x, w) = (g.x + PAD, g.w - 2.0 * PAD);
-    let chat = palette::chat_focus(p);
     let mic = crate::dictate::mic(app);
-    // The field, and which of the two views it types into.
-    let tabs = if p.mode == Mode::All && crate::optional::part("ai") { tabs(c, t, chat, x + w, g.y, &mut hits) } else { 0.0 };
+    // The field, and the way to the AI's window.
+    let tabs = if p.mode == Mode::All && crate::optional::part("ai") { ai_button(c, t, x + w, g.y, &mut hits) } else { 0.0 };
     let fw = w - tabs;
     palette::paint_input(c, t, p, x - 8.0, g.y, fw + 8.0, FIELD_H, mic);
-    hits.push(x, g.y, fw, FIELD_H, if chat { Hit::AskField } else { Hit::Search });
+    hits.push(x, g.y, fw, FIELD_H, Hit::Search);
     if mic.is_some() {
         hits.push(x + fw - palette::MIC_W, g.y + 4.0, palette::MIC_W, FIELD_H - 8.0, Hit::Mic);
     }
@@ -128,14 +95,12 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     let top = g.y + FIELD_H + 12.0;
     let fy = g.y + g.h - FOOT_H;
     let h = fy - top - 8.0;
-    if chat {
-        conversation(c, t, app, p, v, x, top, w, h, &mut hits);
-    } else if palette::dashboard(app, p) {
+    if palette::dashboard(p) {
         idle(c, t, app, p, v, x, top, w, h, &mut hits);
     } else {
-        let actions = if w >= 1000.0 && ai.is_none() && p.mode == Mode::All { palette::hit_actions(app, p) } else { None };
+        let actions = if w >= 1000.0 && p.mode == Mode::All { palette::hit_actions(app, p) } else { None };
         let lw = if actions.is_some() { w - ACTIONS_W - 32.0 } else { w };
-        palette::paint_main(c, t, p, ai, x - 8.0, top - 4.0, lw + 8.0, h + 4.0, &mut hits);
+        palette::paint_main(c, t, p, x - 8.0, top - 4.0, lw + 8.0, h + 4.0, &mut hits);
         if let Some((title, list)) = actions {
             let ax = x + lw + 32.0;
             c.rect(ax - 16.0, top, 1.0, h, t.line);
@@ -152,7 +117,7 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     }
     // The footer: keys, or what just happened.
     c.rect(g.x, fy, g.w, t.border.max(1.0), t.line);
-    let (hint, note, _) = palette::footer(p, ai, p.area);
+    let (hint, note, _) = palette::footer(p, p.area);
     let ff = panel::ui(t, t.fs_small, false);
     let (s, col) = match note {
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
@@ -166,23 +131,18 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     hits
 }
 
-/// "Search" and "AI" at the field's right end; returns the room they take.
-fn tabs(c: &mut Canvas, t: &Theme, chat: bool, right: f32, y: f32, hits: &mut Hits) -> f32 {
+/// "AI" at the field's right end; returns the room it takes.
+fn ai_button(c: &mut Canvas, t: &Theme, right: f32, y: f32, hits: &mut Hits) -> f32 {
     const H: f32 = 28.0;
-    let f = panel::ui(t, t.fs_small, false);
-    let ty = y + (FIELD_H - H) / 2.0;
-    let mut tx = right;
-    for (label, on, hit) in [("AI", chat, Hit::AskField), ("Search", !chat, Hit::Search)] {
-        let tw = c.measure(label, f) + 26.0;
-        tx -= tw;
-        if on {
-            c.rrect(tx, ty, tw, H, H / 2.0, t.surface_hi);
-        }
-        c.text(tx + 13.0, ty + H / 2.0, label, f, if on { t.text } else { t.muted });
-        hits.push(tx, ty, tw, H, hit);
-        tx -= 6.0;
-    }
-    right - tx + 12.0
+    let (f, kf) = (panel::ui(t, t.fs_small, false), panel::num(t, t.fs_small, false));
+    let (lw, kw) = (c.measure("AI", f), c.measure("tab", kf));
+    let (bw, by) = (lw + kw + 34.0, y + (FIELD_H - H) / 2.0);
+    let bx = right - bw;
+    c.border(bx, by, bw, H, H / 2.0, 1.0, t.line_strong);
+    c.text(bx + 13.0, by + H / 2.0, "AI", f, t.text);
+    c.text(bx + 21.0 + lw, by + H / 2.0, "tab", kf, t.faint);
+    hits.push(bx, by, bw, H, Hit::AskField);
+    bw + 18.0
 }
 
 fn head(c: &mut Canvas, t: &Theme, title: &str, x: f32, y: f32, w: f32) {
@@ -327,144 +287,6 @@ fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32,
     panel::paint_feed(c, t, &items, sel, fx, cy - t.pad * 0.5, fw, room, &v.ru, &app.ui.feed, &mut fhits);
     hits_extend(hits, fhits);
     app.ui.feed_rect.set([fx, cy, fw, room]);
-}
-
-/// The AI view: who answers, the conversation, the context chips.
-#[allow(clippy::too_many_arguments)]
-fn conversation(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
-    let conv = palette::chat_model(app).filter(|v| !v.turns.is_empty());
-    let top = chat_head(c, t, app, conv.is_some(), x, y - 4.0, w, hits) + 6.0;
-    let mut bottom = y + h;
-    let chips = palette::chatctx::chips(app, &p.ctx);
-    if !chips.is_empty() {
-        bottom = chip_row(c, t, &chips, true, x, bottom, w, hits) - 12.0;
-    }
-    if let Some(since) = p.brief.filter(|_| conv.is_some()) {
-        bottom = brief(c, t, app, v, since, x, bottom, w) - 14.0;
-    }
-    match &conv {
-        Some(v) => palette::paint_main(c, t, p, Some(v), x, top, w.min(1100.0), bottom - top, hits),
-        None => {
-            let line = "Ask about the app below, or anything: luneo knows your desktop and can change it.";
-            let f = light(t, 19.0);
-            for (i, l) in palette::wrap(c, line, f, w).iter().enumerate() {
-                c.text(x, top + 24.0 + i as f32 * 28.0, l, f, t.muted);
-            }
-        }
-    }
-}
-
-/// The chat's context chips in a row ending at `bottom`; returns the row's top (B-208 step 4).
-#[allow(clippy::too_many_arguments)]
-fn chip_row(c: &mut Canvas, t: &Theme, chips: &[(usize, String, bool)], in_chat: bool, x: f32, bottom: f32, w: f32, hits: &mut Hits) -> f32 {
-    const H: f32 = 28.0;
-    let top = bottom - H;
-    let cy = top + H / 2.0;
-    let lf = panel::ui(t, t.fs_small, false);
-    let kf = Font { family: t.font_num, size: t.fs_small - 1.0, weight: 400 };
-    let gf = Font { family: crate::theme::ICON_FONT, size: t.fs_small + 1.0, weight: 400 };
-    let mut cx = x;
-    let label = "CONTEXT";
-    cx += c.text(cx, cy, label, kf, t.faint) + 12.0;
-    for (i, name, on) in chips {
-        let glyph = match *i {
-            palette::chatctx::APP => "\u{f2d0}",
-            palette::chatctx::CLIP => "\u{f0ea}",
-            _ => "\u{f246}",
-        };
-        let name = palette::fit(c, name, lf, 200.0);
-        let key = if in_chat { format!("alt+{}", i + 1) } else { String::new() };
-        let gw = c.measure(glyph, gf);
-        let nw = c.measure(&name, lf);
-        let kw = if key.is_empty() { 0.0 } else { c.measure(&key, kf) + 8.0 };
-        let cw = 12.0 + gw + 8.0 + nw + kw + 12.0;
-        if cx + cw > x + w {
-            break;
-        }
-        let r = H / 2.0;
-        if *on {
-            c.rrect(cx, top, cw, H, r, t.accent);
-        } else {
-            c.border(cx, top, cw, H, r, 1.0, t.line_strong);
-        }
-        let (fg, dim) = if *on { (t.on_accent, t.on_accent) } else { (t.text, t.faint) };
-        let mut tx = cx + 12.0;
-        tx += c.text(tx, cy, glyph, gf, if *on { fg } else { t.muted }) + 8.0;
-        tx += c.text(tx, cy, &name, lf, fg) + 8.0;
-        if !key.is_empty() {
-            c.text(tx, cy, &key, kf, dim);
-        }
-        hits.push(cx, top, cw, H, Hit::ChatChip(*i));
-        cx += cw + 8.0;
-    }
-    top
-}
-
-/// Above the conversation: who answers, and "New chat". Returns the y under it.
-#[allow(clippy::too_many_arguments)]
-fn chat_head(c: &mut Canvas, t: &Theme, app: &App, conv: bool, x: f32, y: f32, w: f32, hits: &mut Hits) -> f32 {
-    const H: f32 = 30.0;
-    let f = panel::num(t, t.fs_small, false);
-    // Who answers the next question (a switch shows at once, before the next answer).
-    let who = crate::ai::provider_label(app).unwrap_or_else(|e| e);
-    let my = y + H / 2.0;
-    c.rrect(x, my - 4.0, 8.0, 8.0, 4.0, t.accent);
-    let model = format!("{}  ▾", who.to_uppercase());
-    let ww = c.text(x + 16.0, my, &model, f, t.muted);
-    hits.push(x - 6.0, y, ww + 28.0, H, Hit::ChatModels);
-    // Without room for them the buttons go without their keys.
-    let (new, history) = ("NEW CHAT · CTRL+N", "HISTORY · CTRL+H");
-    let wide = c.measure(new, f) + c.measure(history, f) + 28.0 + 16.0 + ww + 40.0 <= w;
-    let short = |s: &'static str| if wide { s } else { s.split(" · ").next().unwrap_or(s) };
-    // Right: History, and New chat while a conversation runs.
-    let mut bx = x + w;
-    let mut button = |c: &mut Canvas, label: &str, hit: Hit, hits: &mut Hits| {
-        let lw = c.measure(label, f);
-        bx -= lw;
-        c.text(bx, my, label, f, t.faint);
-        hits.push(bx - 10.0, y, lw + 20.0, H, hit);
-        bx -= 28.0;
-    };
-    if conv {
-        button(c, short(new), Hit::NewChat, hits);
-    }
-    button(c, short(history), Hit::ChatHistory, hits);
-    let lx = x + 16.0 + ww + 20.0;
-    if bx - lx > 40.0 {
-        c.rect(lx, my, bx - lx, 1.0, t.line);
-    }
-    y + H
-}
-
-/// "Since you left": what happened while the conversation was closed (local, not sent to the
-/// model). Its bottom at `bottom`; returns its top.
-#[allow(clippy::too_many_arguments)]
-fn brief(c: &mut Canvas, t: &Theme, app: &App, v: &View, since: std::time::Instant, x: f32, bottom: f32, w: f32) -> f32 {
-    let kf = panel::num(t, t.fs_small, false);
-    let bf = light(t, t.fs_body + 2.0);
-    let line_h = bf.size * 1.5;
-    let mut text = sentence(app, v);
-    let waits = waiting_at(app);
-    if !waits.is_empty() {
-        let l = &app.core.agents.list;
-        let who: Vec<String> = waits.iter().map(|i| format!("{} {}", crate::agents::project_of(&l[*i]), wish(&l[*i]))).collect();
-        text = format!("{}. {text}", who.join("; "));
-        text = text.replacen("Nothing needs you. ", "", 1);
-    }
-    let lines = palette::wrap(c, &text, bf, w - 40.0);
-    let n = lines.len().min(4);
-    let h = 20.0 + 18.0 + n as f32 * line_h + 16.0;
-    let y = bottom - h;
-    block(c, t, x, y, w, h);
-    let mins = since.elapsed().as_secs() / 60;
-    let away = if mins < 60 { format!("{mins} MIN") } else { format!("{} H", mins / 60) };
-    c.text(x + 20.0, y + 22.0, &format!("SINCE YOU LEFT  ·  {away}"), kf, t.accent);
-    let mut ly = y + 38.0 + line_h / 2.0;
-    for l in lines.iter().take(4) {
-        c.text(x + 20.0, ly, l, bf, t.text);
-        ly += line_h;
-    }
-    y
 }
 
 #[cfg(test)]

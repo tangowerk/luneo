@@ -38,9 +38,6 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
                 x.warn = true;
                 x
             }
-            Ok(l) if t.is_empty() && app.core.ai.attachment.is_some() => {
-                Entry::new(Kind::Ai, "ai", "Ask the AI about the screenshot: type a question", l, Run::None)
-            }
             Ok(l) if t.is_empty() => Entry::new(Kind::Ai, "ai", "Ask the AI: type a request", l, Run::None),
             Ok(l) => Entry::new(Kind::Ai, "ai", t.clone(), l, Run::Ai(t)),
         };
@@ -181,16 +178,6 @@ pub(super) fn search(app: &mut App) {
     // The AI provider for "Ask luneo" (B-208 step 2), read before the palette is borrowed.
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
-    if !q.is_empty() {
-        p.brief = None;
-    }
-    // The chat's field: its text is a question, not a search.
-    if p.chat && p.mode == Mode::All && p.sub.is_none() {
-        p.results.clear();
-        p.sel = 0;
-        p.scroll = 0;
-        return;
-    }
     let mut scored: Vec<(f32, usize)> = Vec::new();
     if prefixed {
         // Only the prefix entry.
@@ -308,7 +295,6 @@ pub(super) fn search(app: &mut App) {
     p.scroll = 0;
 }
 
-/// Opens the panel in its AI view (Super+I, `panel.ask`). Over a focused app that app's chip is on.
 /// Whether what a row does isn't a part of luneo that is switched off (Setup → Apps).
 fn offered(e: &Entry) -> bool {
     match &e.run {
@@ -316,24 +302,6 @@ fn offered(e: &Entry) -> bool {
         Run::Ai(_) => crate::optional::part("ai"),
         _ => true,
     }
-}
-
-pub fn open_ask(app: &mut App, output: Option<String>) {
-    if !crate::optional::part("ai") {
-        return;
-    }
-    let fresh = !is_open(app);
-    let focused = fresh && app.core.wm.focus.0 != 0;
-    open_mode(app, output, Mode::All);
-    if let Some(p) = app.ui.pal.open.as_mut().filter(|p| p.mode == Mode::All) {
-        p.chat = true;
-        p.area = Area::Main;
-        if focused && p.ctx.app.is_some() {
-            p.ctx.on[chatctx::APP] = true;
-        }
-    }
-    search(app);
-    draw(app);
 }
 
 /// Rows of bookmarks and of history pages a search shows at most.

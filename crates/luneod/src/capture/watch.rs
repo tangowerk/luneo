@@ -803,21 +803,12 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
     let wait = a.wait.unwrap_or(true);
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(60.0).clamp(1.0, 300.0));
     let what = t.what.clone();
-    let area = t.area.clone();
     grab(app, &t.src, t.crop, false, move |app, r| {
         let shot = match r {
             Ok(s) => s,
             Err(e) => return reply(app, Err(e)),
         };
         let (w, h) = (shot.w, shot.h);
-        // The palette shows the question where the picture came from.
-        if !crate::palette::is_open(app) {
-            let out = match &area {
-                Area::Output(n) | Area::Region(n, _) => Some(n.clone()),
-                Area::Window(w) => super::outputs(app).into_iter().find(|o| o.contains(w.x + 1.0, w.y + 1.0)).map(|o| o.name),
-            };
-            crate::palette::open(app, out);
-        }
         super::out::ask_then(
             app,
             shot,
@@ -825,8 +816,7 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
                 if let Err(e) = r {
                     return reply(app, Err(e));
                 }
-                crate::palette::set_query(app, &format!("< {}", prompt.trim()));
-                if let Err(e) = crate::palette::submit_ai(app) {
+                if let Err(e) = crate::ai::window::ask(app, prompt.trim()) {
                     return reply(app, Err(e));
                 }
                 let head = format!("asked the palette AI about {what} ({w}x{h} px)");

@@ -117,14 +117,13 @@ fn make(app: &mut App, title: &str, ids: Vec<String>, toast: bool) {
                   important first: what needs the user's action, then what happened. Use the language most of \
                   the notifications are written in. No preamble, no Markdown, no lists."
         .to_string();
-    let r = crate::ai::oneshot::ask(app, "digest", system, prompt, move |app, r| {
+    let r = crate::ai::once(app, "digest", system, prompt, move |app, r| {
         if app.ui.digest.asking != seq {
             return;
         }
         match r {
             Ok(text) => {
                 app.ui.digest.error = None;
-                let text = crate::ai::oneshot::plain(&text);
                 let Some(it) = app.core.items.get(ID).cloned() else { return };
                 if text.is_empty() {
                     return;

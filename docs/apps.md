@@ -112,6 +112,7 @@ Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with 
 | `app.toast` `{toast}`, `app.untoast` `{tag}` | A notification as above, and taking it away |
 | `app.publish` `{publish}` | What `publish.json` holds, in memory |
 | `app.ai` `{system, prompt, for}` | `text`: one question without tools; `for`: another function of Setup → AI |
+| `app.chat` `{app: "ai", do, …}` | only the AI's window: `state`, `focus`, `send {text}`, `chip {i}`, `drop`, `cancel`, `undo`, `new`, `history`, `open {id}`, `delete {id}`, `models`, `model {provider, model}`, `setup` |
 | `app.transcribe` `{path}` | `text`: speech in an audio file |
 | `app.screenshot` | `path`: the focused monitor; not while the screen is locked |
 | `app.picture` `{monitor, w, h}` | `path`, `w`, `h`: an agent's test monitor as raw RGBA, at most that large; whoever asked deletes the file. No other monitor, and not while the screen is locked |
@@ -122,6 +123,10 @@ Actions of luneod itself run with `action.run`, as for the CLI.
 The event `media` says what plays, whatever plays it, at every change and every second while it plays. It goes only to
 clients that subscribed to exactly this name: `title`, `artist`, `player`, `playing`, `cover` (a file), `repeat`,
 `position`, `length`, `volume`, `can_seek`, `stream` (where PipeWire can listen to it); null: no player.
+
+The event `ai` goes the same way to the AI's window: who answers (`by`, `ready`), `busy`, `undo`, `waits` (what the user has to
+confirm in luneo's popup), the context `chips` and `picture`, and the conversation: `chat`, `count`, and `turns` from turn `from` on
+(the ones before haven't changed; a window that hasn't got them asks for `state`). `models: true`: a model list has arrived.
 
 The event `agents` goes the same way to the Agents window, when it changes: `sessions` (with `phase`, `terminal`, `monitor`,
 what each does), `ended`, `agents` (the installed ones) and `folders` for a new session.

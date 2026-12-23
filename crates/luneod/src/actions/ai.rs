@@ -6,7 +6,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "ai.ask",
         class: Class::ReadOnly,
-        summary: "Ask the AI (headless): its actions run with undo per request, irreversible ones are skipped; events ai.step / ai.done",
+        summary: "Ask the AI (headless): its actions run with undo per request, irreversible ones are skipped; events ai.step / ai.done (their `session`: the number this returns)",
         schema: schema::<AskParams>,
         run: ai_ask,
         guest: true,
@@ -17,7 +17,7 @@ pub(super) const ACTIONS: &[Def] = &[
         summary: "Cancel the running AI request",
         schema: schema::<Empty>,
         run: ai_cancel,
-        guest: true, // Screenshots and recordings of the guest's outputs.
+        guest: true,
     },
 ];
 

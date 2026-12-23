@@ -1,0 +1,15 @@
+[package]
+name = "luneo-mind"
+description = "luneo's AI without a window: providers, keys, conversations and the rounds of a request"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-proto = { path = "../../../crates/proto" }
+serde.workspace = true
+serde_json.workspace = true
+libc = "0.2"
+dbus.workspace = true
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }

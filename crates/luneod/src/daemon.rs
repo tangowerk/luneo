@@ -172,7 +172,7 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
         crate::setup::lists_config_changed(app);
     }
     if old.ai != app.core.config.ai {
-        crate::ai::claude::ensure_spare(app);
+        crate::ai::sync(app);
     }
     app.core.config_error = None;
     let c = json!(app.core.config);
@@ -447,7 +447,6 @@ pub fn run() -> Result<(), String> {
     crate::capture::agent::clean();
     crate::capture::convert::sweep();
     private_cache();
-    crate::ai::claude::ensure_spare(&mut app);
     crate::capture::testmon::clean(&mut app);
     status::sys_changed(&mut app);
 

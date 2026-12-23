@@ -2,106 +2,6 @@
 
 use super::*;
 
-/// A confirmation's detail line taken apart: `tab: a › [b] › c` (scopes, the chosen one in
-/// brackets), `enter <verb>` and `esc <verb>` (the keys), the rest (who, how long, what it can't undo).
-#[derive(Debug, Default, PartialEq)]
-pub(super) struct ConfirmParts {
-    pub(super) scopes: Vec<(String, bool)>,
-    pub(super) allow: String,
-    pub(super) deny: String,
-    pub(super) info: Vec<String>,
-}
-
-pub(super) fn confirm_parts(detail: &str) -> ConfirmParts {
-    // "allows" → "Allow", "denies" → "Deny", "runs" → "Run", "skips" → "Skip".
-    let verb = |v: &str| {
-        let v = v.trim();
-        let base = v.strip_suffix("ies").map(|b| format!("{b}y")).or_else(|| v.strip_suffix('s').map(str::to_string));
-        let base = base.unwrap_or_else(|| v.to_string());
-        let mut ch = base.chars();
-        ch.next().map(|f| f.to_uppercase().collect::<String>() + ch.as_str()).unwrap_or_default()
-    };
-    let mut p = ConfirmParts { allow: "Confirm".into(), deny: "Cancel".into(), ..Default::default() };
-    for part in detail.split(" · ").map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(list) = part.strip_prefix("tab: ") {
-            p.scopes = list
-                .split(" › ")
-                .map(|n| match n.strip_prefix('[').and_then(|n| n.strip_suffix(']')) {
-                    Some(on) => (on.to_string(), true),
-                    None => (n.to_string(), false),
-                })
-                .collect();
-        } else if let Some(v) = part.strip_prefix("enter ") {
-            p.allow = verb(v);
-        } else if let Some(v) = part.strip_prefix("esc ") {
-            p.deny = verb(v);
-        } else {
-            p.info.push(part.to_string());
-        }
-    }
-    p
-}
-
-/// The confirmation block: the question large, the scopes as chips (Tab), Enter and Esc as key caps.
-/// Returns the Esc cap's rectangle (a click on it declines).
-pub(super) fn paint_confirm(c: &mut Canvas, t: &Theme, effect: &str, detail: &str, x: f32, y: f32, w: f32) -> Option<[f32; 4]> {
-    let pad = t.pad + 10.0;
-    let parts = confirm_parts(detail);
-    c.rect(x, y, w, 1.0, t.line);
-    let qf = ui_font(t, t.fs_body + 3.0, true);
-    let mut q = effect.trim().to_string();
-    if let Some(f) = q.get(..1) {
-        q = f.to_uppercase() + &q[1..];
-    }
-    if !q.ends_with('?') {
-        q.push('?');
-    }
-    let mut cy = y + 28.0;
-    let q = fit(c, &q, qf, w - 2.0 * pad);
-    c.text(x + pad, cy, &q, qf, t.text);
-    let kf = Font { family: t.font_num, size: t.fs_small, weight: 400 };
-    let r = (t.radius * 0.4).min(4.0);
-    if !parts.scopes.is_empty() {
-        cy += 32.0;
-        let mut cx = x + pad;
-        for (name, on) in &parts.scopes {
-            let nw = c.measure(name, kf) + 16.0;
-            c.border(cx, cy - 11.0, nw, 22.0, r, 1.0, if *on { t.accent } else { t.line_strong });
-            c.text(cx + 8.0, cy, name, kf, if *on { t.accent } else { t.muted });
-            cx += nw + 6.0;
-        }
-        if parts.scopes.len() > 1 {
-            c.text(cx + 6.0, cy, "Tab changes", kf, t.faint);
-        }
-    }
-    cy += 34.0;
-    let cap = |c: &mut Canvas, cx: f32, key: &str, label: &str, filled: bool| -> f32 {
-        let lf = ui_font(t, t.fs_body, filled);
-        let kw = c.measure(key, kf);
-        let bw = 12.0 + kw + 8.0 + c.measure(label, lf) + 12.0;
-        if filled {
-            c.rrect(cx, cy - 14.0, bw, 28.0, r, t.accent);
-        } else {
-            c.rrect(cx, cy - 14.0, bw, 28.0, r, t.surface_2);
-            c.border(cx, cy - 14.0, bw, 28.0, r, 1.0, t.line_strong);
-        }
-        c.text(cx + 12.0, cy, key, kf, if filled { t.on_accent } else { t.accent });
-        c.text(cx + 12.0 + kw + 8.0, cy, label, lf, if filled { t.on_accent } else { t.text });
-        bw
-    };
-    let mut cx = x + pad;
-    cx += cap(c, cx, "⏎", &parts.allow, true) + 10.0;
-    let dx = cx;
-    let dw = cap(c, cx, "Esc", &parts.deny, false);
-    cx += dw + 16.0;
-    if !parts.info.is_empty() {
-        let info = fit(c, &parts.info.join(" · "), kf, x + w - pad - cx);
-        let iw = c.measure(&info, kf);
-        c.text((x + w - pad - iw).max(cx), cy, &info, kf, t.muted);
-    }
-    Some([dx, cy - 14.0, dw, 28.0])
-}
-
 pub(super) fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
 }
@@ -268,8 +168,6 @@ pub(super) fn mode_label(m: Mode) -> &'static str {
         Mode::Clipboard => "Clipboard",
         Mode::Emoji => "Emoji",
         Mode::Menu => "System",
-        Mode::History => "History",
-        Mode::Models => "Model",
         Mode::Keys => "Keys",
         Mode::Setup => "Setup",
         Mode::Bluetooth => "Bluetooth",
@@ -322,8 +220,6 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         Mode::Emoji => "\u{f118}",
         Mode::Themes => "\u{f1fc}",
         Mode::Menu => "\u{f011}",
-        Mode::History => "\u{f1da}",
-        Mode::Models => "\u{f2db}",
         Mode::Keys => "\u{f030c}",
         Mode::Setup => "\u{f013}",
         Mode::Bluetooth => "\u{f00af}",
@@ -363,14 +259,11 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
                 c.rect(tx, cy - caret_h / 2.0, 2.0, caret_h, t.accent);
             }
             let hint = match p.mode {
-                Mode::All if p.chat => "Ask luneo …",
                 Mode::All => "Search apps, windows, actions, settings …",
                 Mode::Themes => "Pick a theme",
                 Mode::Clipboard => "Search the clipboard history",
                 Mode::Emoji => "Search emoji (english or german)",
                 Mode::Menu => "Power, toggles, audio, displays",
-                Mode::History => "Search your conversations",
-                Mode::Models => "Pick the model luneo answers with",
                 Mode::Keys => "Search key binds",
                 Mode::Setup => "Filter all settings",
                 Mode::Bluetooth => "Devices: connect, pair, forget",
@@ -453,13 +346,12 @@ pub(crate) fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &st
     cy + 14.0
 }
 
-/// The main area (x, y, w, h): the AI view, or the list of results / a mode with its preview.
+/// The main area (x, y, w, h): the list of results / a mode with its preview.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_main(
     c: &mut Canvas,
     t: &Theme,
     p: &Palette,
-    ai: Option<&AiView>,
     x: f32,
     y: f32,
     w: f32,
@@ -467,10 +359,6 @@ pub fn paint_main(
     hits: &mut Hits,
 ) {
     let pad = t.pad + 6.0;
-    if let Some(v) = ai {
-        paint_ai(c, t, p, v, x, y + 8.0, w, h - 16.0, hits);
-        return;
-    }
     let mut cy = y + 6.0;
     let (items, sel, scroll) = match &p.sub {
         Some(s) => (&s.items, s.sel, s.scroll),
@@ -478,7 +366,7 @@ pub fn paint_main(
     };
     // Bluetooth groups its rows (paired / nearby): headings take about a row each.
     let grouped = p.sub.is_none()
-        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network | Mode::Models)
+        && (matches!(p.mode, Mode::Bluetooth | Mode::Audio | Mode::Network)
             || (p.mode == Mode::Keys && p.help_from.is_some())
             || (p.mode == Mode::All && items.iter().any(|e| !e.group.is_empty())));
     // Headings take about a row each: count those in the visible window.
@@ -504,9 +392,7 @@ pub fn paint_main(
         | Mode::Bluetooth
         | Mode::Audio
         | Mode::Network
-        | Mode::Folder
-        | Mode::History
-        | Mode::Models => w.min(LIST_MAX),
+        | Mode::Folder => w.min(LIST_MAX),
         Mode::Clipboard => (w * 0.46).max(CLIP_LIST_W),
         _ => (w * 0.36).max(PICK_LIST_W),
     };
@@ -535,7 +421,7 @@ pub fn paint_main(
 }
 
 /// Footer of the card for the palette state: (hint, note, count).
-pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(String, bool)>, String) {
+pub fn footer(p: &Palette, area: Area) -> (String, Option<(String, bool)>, String) {
     let note = p.note.clone();
     let rows = p.rows.get().max(1);
     let (items, scroll) = match &p.sub {
@@ -543,7 +429,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
         None => (&p.results, p.scroll),
     };
     let n = items.len();
-    let count = if n > rows && area == Area::Main && ai.is_none() {
+    let count = if n > rows && area == Area::Main {
         format!("{}–{} of {n}", scroll + 1, (scroll + rows).min(n))
     } else {
         String::new()
@@ -551,28 +437,12 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
     let hint = match area {
         Area::Left => "enter switch / open · space quick action (mute, Wi-Fi, Bluetooth) · arrows move · esc close".to_string(),
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
-        Area::Main if p.mode == Mode::All && p.chat && ai.is_none() => "enter asks · tab search · alt+1 2 3 context · ctrl+h history · esc close".to_string(),
-        Area::Main if p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && ai.is_none() => {
+        Area::Main if p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() => {
             format!("enter open · ↑↓←→ choose{} · F1 keys · esc close", if crate::optional::part("ai") { " · tab AI" } else { "" })
         }
-        Area::Main => match ai {
-            Some(v) => {
-                let h = if v.busy {
-                    "thinking … · esc cancel"
-                } else if p.ai_find.is_some() {
-                    "type to find · enter/↓ next · ↑ previous · esc ends"
-                } else if v.rows.is_empty() && p.query.is_empty() {
-                    "follow-up + enter · tab search · shift+↑↓ pick lines · ctrl+c copy · ctrl+n new chat · esc close"
-                } else if v.rows.is_empty() {
-                    "follow-up + enter · shift+↑↓ or click pick lines · ctrl+c copy · ctrl+f find · esc back"
-                } else {
-                    "enter on a row runs it · pgup/pgdn scroll · ctrl+f find · esc back"
-                };
-                let timing = v.turns.last().filter(|_| !v.busy).map(crate::ai::Turn::timing).unwrap_or_default();
-                if timing.is_empty() { format!("{h}   {}", v.provider) } else { format!("{h}   {} · {timing}", v.provider) }
-            }
-            None if matches!(p.secret, Some(Secret::Wifi(_))) => "enter connect · ctrl+v paste · esc cancel".to_string(),
-            None if p.secret.is_some() => "enter store · ctrl+v paste · esc cancel".to_string(),
+        Area::Main => match &p.secret {
+            Some(Secret::Wifi(_)) => "enter connect · ctrl+v paste · esc cancel".to_string(),
+            Some(_) => "enter store · ctrl+v paste · esc cancel".to_string(),
             None => {
                 let back = if p.back { "esc back" } else { "esc close" };
                 match p.mode {
@@ -582,9 +452,6 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Emoji => format!("enter insert · ctrl+c copy · type to filter · {back}"),
                     Mode::Menu if p.sub.is_some() => "enter choose · esc back".to_string(),
                     Mode::Menu => format!("enter run · type to filter · {back}"),
-                    Mode::History if !p.query.is_empty() => format!("enter continue · type to filter · {back}"),
-                    Mode::History => format!("enter continue · del delete · type to filter · {back}"),
-                    Mode::Models => format!("enter use it (also from now on) · type to filter · {back}"),
                     Mode::Folder => format!("enter pick · tab complete · type a name or a path (~/…) · {back}"),
                     Mode::Keys if items.get(p.sel).is_some_and(|e| matches!(e.run, Run::None)) => format!("shown for reference · type to filter · {back}"),
                     Mode::Keys => format!("enter runs the bind · type to filter · {back}"),
@@ -598,7 +465,6 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
                     Mode::Themes => format!("↑↓/click preview · enter/click again apply · type to filter · {back}"),
                     Mode::All if p.sub.is_some() => "enter run · esc back".to_string(),
                     Mode::All if p.query.is_empty() => "type to search · tab ask luneo · ↑↓→ the apps and notifications · F1 keys · esc close".to_string(),
-                    Mode::All if p.chat => "enter asks luneo · tab back to the launcher · esc clear".to_string(),
                     Mode::All => "enter run · → actions · tab ask luneo · esc clear".to_string(),
                 }
             }

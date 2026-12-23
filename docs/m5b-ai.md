@@ -1,5 +1,8 @@
 # M5b: AI natural-language input (2026-12-02)
 
+> History. Since 2026-12-23 the AI is an app (`apps/ai`): the service `luneo-mind` talks to the providers and keeps the
+> conversations, the window `luneo-ai` shows them, luneod (`crates/luneod/src/ai`) keeps the tools, confirmations and undo.
+
 Typing `<` in the palette switches to AI mode: the rest of the line is a request in natural
 language ("mach leiser", "switch to lunar and mute the mic"), Enter sends it. The list area
 becomes the conversation; follow-ups keep the context until the palette closes.

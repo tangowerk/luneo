@@ -236,9 +236,9 @@ fn yes(app: &mut App) {
         Ask::Call { call, .. } => match req {
             Some(_) => {
                 app.core.journal.set_origin(Some(agent));
-                let (text, is_error) = crate::ai::exec(app, call, false, true, None);
+                let d = crate::ai::exec(app, call, false, true, None);
                 app.core.journal.set_origin(None);
-                reply(app, client, req, text, is_error);
+                reply(app, client, req, d.text, d.error);
             }
             // Postponed: the agent's next identical call passes.
             None => app.cap.agent.permits.push((client, call)),

@@ -46,8 +46,8 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "panel.ask",
         class: Class::ReadOnly,
-        summary: "Open the panel in its AI view (Super+I): what is typed goes to luneo's AI",
-        schema: schema::<PanelAskParams>,
+        summary: "Open the AI's window (Super+I); over a focused app its picture is set to go along with the question",
+        schema: schema::<Empty>,
         run: panel_ask,
         guest: true,
     },
@@ -202,20 +202,13 @@ pub(super) fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, 
     Ok(Outcome { effect: format!("{} rows", rows.len()), inverse: None, key: None, state: json!(rows) })
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(super) struct PanelAskParams {
-    /// Output name; default: the focused monitor.
-    output: Option<String>,
-}
-
 pub(super) fn panel_ask(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
-    let p: PanelAskParams = params(p)?;
+    let _: Empty = params(p)?;
     if !dry {
         crate::corners::explicit_open(app);
-        palette::open_ask(app, p.output);
+        crate::ai::window::open_over(app);
     }
-    Ok(Outcome { effect: "panel opened to ask".into(), inverse: None, key: None, state: Json::Null })
+    Ok(Outcome { effect: "AI opened".into(), inverse: None, key: None, state: Json::Null })
 }
 
 pub(super) fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

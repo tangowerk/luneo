@@ -4,7 +4,7 @@
 //!
 //! The card has the same size on every output, sized for the internal display (eDP-1, KC 2026-12-04):
 //! the search, a status line under it (clock + date, meters/network/battery), then two columns:
-//! the main area (workspace row + recent list, results, modes, the AI view) and a side column
+//! the main area (workspace row + recent list, results, modes) and a side column
 //! (media, needs, notifications, quick settings at the bottom). A dimming catcher lies under the
 //! card; a click on it closes the card.
 //!
@@ -113,12 +113,10 @@ fn card_size(ow: f32, oh: f32, want_h: f32) -> (f32, f32) {
 
 /// The panel's height with the search, and the most it takes with the AI's conversation.
 const BIG_H: f32 = 440.0;
-const BIG_AI_H: f32 = 760.0;
 
-/// The panel's height on an app area `oh` high; `ai`: with the conversation.
-fn big_h(oh: f32, ai: bool) -> f32 {
-    let h = if ai { (oh * 0.66).clamp(BIG_H, BIG_AI_H) } else { BIG_H };
-    h.min(oh - 24.0).max(240.0).round()
+/// The panel's height on an app area `oh` high.
+fn big_h(oh: f32) -> f32 {
+    BIG_H.min(oh - 24.0).max(240.0).round()
 }
 
 pub fn geo(t: &Theme, ow: f32, oh: f32) -> Geo {
@@ -146,8 +144,6 @@ fn picker(mode: palette::Mode) -> bool {
             | palette::Mode::Clipboard
             | palette::Mode::Folder
             | palette::Mode::Menu
-            | palette::Mode::History
-            | palette::Mode::Models
     )
 }
 
@@ -161,16 +157,13 @@ fn card_geo(app: &App) -> Geo {
     let out = app.ui.card.output.clone();
     let (ow, oh) = out_size(app, out.as_deref());
     if app.ui.card.big {
-        let ai = app.ui.pal.open.as_ref().is_some_and(|p| {
-            palette::chat_focus(p) || matches!(p.mode, palette::Mode::History | palette::Mode::Models)
-        });
-        return big_geo(&app.theme, ow, oh, ai);
+        return big_geo(&app.theme, ow, oh);
     }
     geo(&app.theme, ow, oh)
 }
 
-fn big_geo(t: &Theme, ow: f32, oh: f32, ai: bool) -> Geo {
-    let h = big_h(oh, ai);
+fn big_geo(t: &Theme, ow: f32, oh: f32) -> Geo {
+    let h = big_h(oh);
     Geo { x: 0.0, y: 0.0, w: ow, h, below: panel::shadow_room(t).2.min(oh - h), big: true, page: false }
 }
 
@@ -198,7 +191,7 @@ fn spec(app: &App, output: Option<String>) -> Spec {
     let (ow, oh) = out_size(app, output.as_deref());
     // The panel's surface always has the room of the conversation: Tab switches without a resize.
     let (anchor, size) = if app.ui.card.big {
-        let g = big_geo(&app.theme, ow, oh, true);
+        let g = big_geo(&app.theme, ow, oh);
         (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, (0, surface_size(&g).1))
     } else {
         (Anchor::empty(), surface_size(&geo(&app.theme, ow, oh)))
@@ -412,7 +405,7 @@ pub fn stage_changed(app: &mut App) {
     // It opened by itself and an app shows up under it: nothing typed yet, it gives way.
     if app.ui.card.auto
         && app.ui.card.output.as_ref().is_some_and(|o| !now.contains(o))
-        && app.ui.pal.open.as_ref().is_some_and(|p| p.query.is_empty() && !palette::chat_focus(p))
+        && app.ui.pal.open.as_ref().is_some_and(|p| p.query.is_empty())
     {
         close(app);
     }
@@ -635,15 +628,6 @@ impl View {
     }
 }
 
-/// A block: a framed area of the body.
-fn block(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f32) {
-    let r = t.radius;
-    if !t.label_upper {
-        c.rrect(x, y, w, h, r, t.surface_2);
-    }
-    c.border(x, y, w, h, r, t.border.max(1.0), t.line);
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, vis: f32) -> Hits {
     let mut hits = Hits::default();
@@ -652,7 +636,6 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     panel::enter(c, t, vis);
     let start = c.mark();
     let gap = Geo::gap(t);
-    let ai = palette::ai_model(app);
 
     // Setup: the search on top, the setup body, the footer (no status line).
     if p.mode == palette::Mode::Setup {
@@ -663,7 +646,7 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
         crate::setup::paint(c, t, app, g.x, by, g.w, g.y + g.h - FOOT_H - by, &mut hits);
         let fy = g.y + g.h - FOOT_H;
         c.rect(g.x, fy, g.w, t.border, t.line);
-        let (_, note, _) = palette::footer(p, None, Area::Main);
+        let (_, note, _) = palette::footer(p, Area::Main);
         let ff = panel::ui(t, t.fs_small, false);
         let (s, col) = match note {
             Some((s, err)) => (s, if err { t.warn } else { t.accent }),
@@ -678,19 +661,19 @@ fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, v
     }
 
     if g.page {
-        return paint_page_list(c, t, g, p, app, start, ai.as_ref());
+        return paint_page_list(c, t, g, p, app, start);
     }
     if g.big {
-        return front::paint(c, t, g, p, v, app, start, ai.as_ref());
+        return front::paint(c, t, g, p, v, app, start);
     }
 
     // The picker card (emoji, clipboard, folder; B-199 2c makes them popups): search, list, footer.
-    paint_page_list(c, t, g, p, app, start, ai.as_ref())
+    paint_page_list(c, t, g, p, app, start)
 }
 
 /// A luneo app with a list (Audio, Network, Bluetooth, Music, Themes, Keys): the
 /// search on top, the list below, the footer.
-fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, start: usize, ai: Option<&palette::AiView>) -> Hits {
+fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, start: usize) -> Hits {
     let mut hits = Hits::default();
     let gap = Geo::gap(t);
     palette::paint_input(c, t, p, g.x + gap, g.y, g.w - 2.0 * gap, SEARCH_H, crate::dictate::mic(app));
@@ -698,9 +681,9 @@ fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, s
     c.rect(g.x, g.y + SEARCH_H, g.w, t.border, t.line);
     let by = g.y + SEARCH_H + t.border;
     let fy = g.y + g.h - FOOT_H;
-    palette::paint_main(c, t, p, ai, g.x + gap, by + gap, g.w - 2.0 * gap, fy - by - 2.0 * gap, &mut hits);
+    palette::paint_main(c, t, p, g.x + gap, by + gap, g.w - 2.0 * gap, fy - by - 2.0 * gap, &mut hits);
     c.rect(g.x, fy, g.w, t.border, t.line);
-    let (hint, note, _) = palette::footer(p, ai, p.area);
+    let (hint, note, _) = palette::footer(p, p.area);
     let ff = panel::ui(t, t.fs_small, false);
     let (s, col) = match note {
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
@@ -722,9 +705,9 @@ fn search_hits(app: &App, g: &Geo, gap: f32, hits: &mut Hits) {
     }
 }
 
-/// What reacts to a click: everything but the card's background and the AI's text lines.
+/// What reacts to a click: everything but the card's background.
 fn clickable(h: &Hit) -> bool {
-    !matches!(h, Hit::Open | Hit::Search | Hit::AiLine(_))
+    !matches!(h, Hit::Open | Hit::Search)
 }
 
 /// A light veil over the clickable region under the pointer.
@@ -936,7 +919,7 @@ fn card_rows(app: &App) -> Vec<Json> {
         };
         match h {
             Hit::Row(i) => {
-                if let Some((key, title, group, sel)) = pal.and_then(|p| palette::row_info(app, p, *i)) {
+                if let Some((key, title, group, sel)) = pal.and_then(|p| palette::row_info(p, *i)) {
                     push(format!("panel:row:{key}"), title, &group, json!({ "selected": sel }));
                 }
             }
@@ -946,10 +929,7 @@ fn card_rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Search => push("panel:search".into(), "Search field".into(), "Search", json!({})),
-            Hit::AskField => push("panel:ask".into(), "Ask luneo field".into(), "Chat", json!({})),
-            Hit::ChatModels => push("panel:chat:models".into(), "Model".into(), "Chat", json!({})),
-            Hit::ChatHistory => push("panel:chat:history".into(), "History".into(), "Chat", json!({})),
-            Hit::AiDeny => push("panel:ai:deny".into(), "Not now".into(), "Chat", json!({})),
+            Hit::AskField => push("panel:ask".into(), "AI (its window)".into(), "Search", json!({})),
             Hit::Idle(i) => {
                 if let Some(e) = pal.and_then(|p| p.idle.list.get(*i)) {
                     let group = if *i < pal.map_or(0, |p| p.idle.apps) { "Often used" } else { "Recent files" };
@@ -957,8 +937,6 @@ fn card_rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::RowAction(i) => push(format!("panel:action:{i}"), format!("Action {} of the selected row", i + 1), "Actions", json!({})),
-            Hit::ChatChip(i) => push(format!("panel:chat:chip:{i}"), "Context chip".into(), "Chat", json!({ "chip": i })),
-            Hit::AiUndo => push("panel:ai:undo".into(), "Undo all".into(), "Chat", json!({})),
             Hit::Mic => push(
                 "panel:mic".into(),
                 "Dictate: empty field = AI request, a mode = search, an open reply = the reply".into(),
@@ -981,13 +959,12 @@ fn card_rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Level(i, ..) => {
-                if let Some((key, title, group, _)) = pal.and_then(|p| palette::row_info(app, p, *i)) {
+                if let Some((key, title, group, _)) = pal.and_then(|p| palette::row_info(p, *i)) {
                     let note = "a click at the centre sets 50 %; ref panel:level:<key>@N clicks at N %";
                     push(format!("panel:level:{key}"), format!("{title} volume"), &group, json!({ "note": note }));
                 }
             }
             Hit::Power(call) => push(format!("panel:power:{call}"), format!("System: {call}"), "System", json!({})),
-            Hit::NewChat => push("panel:newchat".into(), "New chat".into(), "Chat", json!({})),
             Hit::Item(id) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
             Hit::Dismiss(id) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
             Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
@@ -1100,7 +1077,6 @@ pub fn click(app: &mut App, x: f32, y: f32) {
     let host = crate::pages::host(app);
     match app.hits(&host).and_then(|h| h.at(x, y)).cloned() {
         Some(Hit::Row(i)) => palette::click_row(app, i),
-        Some(Hit::AiLine(i)) => palette::click_ai_line(app, i),
         Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
@@ -1122,31 +1098,12 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::Power(name)) => close_then(app, luneo_proto::Call { name: name.into(), params: json!({}) }),
         Some(Hit::Idle(i)) => palette::idle::run_at(app, i),
         Some(Hit::RowAction(i)) => palette::run_action(app, i),
-        Some(Hit::ChatChip(i)) => {
-            palette::chatctx::toggle(app, i);
-            refresh(app);
-        }
-        Some(Hit::AiUndo) => {
-            palette::undo_answer(app);
-            refresh(app);
-        }
-        Some(Hit::AiDeny) => {
-            crate::ai::decline_one(app, "the user declined");
-            refresh(app);
-        }
-        Some(h @ (Hit::ChatModels | Hit::ChatHistory)) => {
-            palette::open_chat_picker(app, if h == Hit::ChatModels { palette::Mode::Models } else { palette::Mode::History });
-            refresh(app);
-        }
-        Some(Hit::NewChat) => {
-            palette::new_chat(app);
-            refresh(app);
-        }
         Some(Hit::Mic) => {
             crate::dictate::mic_toggle(app);
             refresh(app);
         }
-        Some(h @ (Hit::Search | Hit::AskField)) => palette::focus_field(app, h == Hit::AskField),
+        Some(Hit::Search) => palette::focus_field(app),
+        Some(Hit::AskField) => palette::to_ai(app),
         Some(h @ (Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
             crate::setup::click(app, &h, x, y);
             refresh(app);
@@ -1216,7 +1173,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         app.ui.sel = None;
         app.ui.agent_sel = None;
     }
-    if palette::dashboard(app, app.ui.pal.open.as_deref().expect("open")) && dash_key(app, &k) {
+    if palette::dashboard(app.ui.pal.open.as_deref().expect("open")) && dash_key(app, &k) {
         refresh(app);
         return;
     }
@@ -1565,16 +1522,13 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
     if !query.is_empty() {
         shots.insert(1, ("query".into(), palette::Mode::All, query.to_string(), (ow, oh)));
     }
-    if app.core.ai.session.as_ref().is_some_and(|s| !s.turns.is_empty()) {
-        shots.push(("ai".into(), palette::Mode::All, "<".into(), (ow, oh)));
-    }
     for (tag, mode, q, (w, h)) in shots {
         palette::snapshot_begin(app, mode, &q);
         crate::setup::query_changed(app);
         if let Some(v) = tag.strip_prefix("setup-") {
             crate::setup::snapshot_state(app, v);
         }
-        let g = if picker(mode) || crate::pages::is_page(mode) { geo(&t, w, h) } else { big_geo(&t, w, h, q.starts_with('<')) };
+        let g = if picker(mode) || crate::pages::is_page(mode) { geo(&t, w, h) } else { big_geo(&t, w, h) };
         let (sw, sh) = surface_size(&g);
         let view = View::of(app);
         let px = app.snapshot_with(sw as f32, sh as f32, scale, |app, c| {
@@ -1595,7 +1549,6 @@ pub fn state(app: &App) -> Json {
         "open": is_open(app),
         "big": app.ui.card.big,
         "auto": app.ui.card.auto,
-        "ai": p.is_some_and(palette::chat_focus),
         "idle": p.map(|p| p.idle.state()),
         "output": app.ui.card.output,
         "phase": format!("{:?}", app.ui.card.phase).split('(').next().unwrap_or("").to_lowercase(),

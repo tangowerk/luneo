@@ -1,6 +1,6 @@
 //! The AI worker thread: HTTP requests (streamed) and Secret Service lookups, so the event
 //! loop never blocks on the network. Jobs come in over a channel; results go back to the loop
-//! through a calloop channel. Text deltas are batched (~40 ms) to keep redraws calm.
+//! through its channel. Text deltas are batched (~40 ms) to keep redraws calm.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::llm::{self, Req, Turn};
-use super::secret;
+use crate::llm::{self, Req, Turn};
+use crate::{Ev, secret};
 
 /// Minimum spacing of text deltas sent to the loop.
 const DELTA_EVERY: Duration = Duration::from_millis(40);
@@ -24,6 +24,7 @@ pub enum Job {
         req: Box<Req>,
     },
     StoreKey {
+        req: u64,
         provider: String,
         key: String,
     },
@@ -32,7 +33,7 @@ pub enum Job {
 pub enum Event {
     Delta { seq: u64, text: String },
     Done { seq: u64, result: Result<Turn, String> },
-    KeyStored { provider: String, result: Result<(), String> },
+    KeyStored { req: u64, result: Result<(), String> },
 }
 
 pub struct Worker {
@@ -42,7 +43,7 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(events: calloop::channel::Sender<Event>) -> Result<Worker, String> {
+    pub fn start(events: mpsc::Sender<Ev>) -> Result<Worker, String> {
         let (tx, rx) = mpsc::channel::<Job>();
         let current = Arc::new(AtomicU64::new(0));
         let cur = current.clone();
@@ -58,6 +59,11 @@ impl Worker {
     }
 }
 
+/// What goes to the models and comes back is written to the log.
+pub fn debug() -> bool {
+    std::env::var_os("LUNEO_AI_DEBUG").is_some()
+}
+
 fn agent() -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
@@ -71,17 +77,17 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Event>, current: Arc<AtomicU64>) {
+fn run(rx: mpsc::Receiver<Job>, events: mpsc::Sender<Ev>, current: Arc<AtomicU64>) {
     let agent = agent();
     let mut keys: HashMap<String, String> = HashMap::new();
     while let Ok(job) = rx.recv() {
         match job {
-            Job::StoreKey { provider, key } => {
+            Job::StoreKey { req, provider, key } => {
                 let result = secret::store(&provider, &key);
                 if result.is_ok() {
-                    keys.insert(provider.clone(), key);
+                    keys.insert(provider, key);
                 }
-                let _ = events.send(Event::KeyStored { provider, result });
+                let _ = events.send(Ev::Worker(Event::KeyStored { req, result }));
             }
             Job::Chat { seq, provider, want_key, mut req } => {
                 if current.load(Ordering::Relaxed) != seq {
@@ -99,7 +105,7 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Event>, current
                         }
                         Ok(None) => {}
                         Err(e) => {
-                            let _ = events.send(Event::Done { seq, result: Err(e) });
+                            let _ = events.send(Ev::Worker(Event::Done { seq, result: Err(e) }));
                             continue;
                         }
                     }
@@ -110,17 +116,17 @@ fn run(rx: mpsc::Receiver<Job>, events: calloop::channel::Sender<Event>, current
                 {
                     keys.remove(&provider); // re-read after the user fixed it
                 }
-                let _ = events.send(Event::Done { seq, result });
+                let _ = events.send(Ev::Worker(Event::Done { seq, result }));
             }
         }
     }
 }
 
 /// One streamed model call; text deltas go to `events`.
-fn chat(agent: &ureq::Agent, seq: u64, req: &Req, events: &calloop::channel::Sender<Event>, current: &AtomicU64) -> Result<Turn, String> {
+fn chat(agent: &ureq::Agent, seq: u64, req: &Req, events: &mpsc::Sender<Ev>, current: &AtomicU64) -> Result<Turn, String> {
     let (url, headers, body) = llm::build(req);
-    if std::env::var_os("LUNEO_AI_DEBUG").is_some() {
-        eprintln!("luneod: ai → {url}\n{}", serde_json::to_string_pretty(&body).unwrap_or_default());
+    if debug() {
+        eprintln!("luneo-mind: → {url}\n{}", serde_json::to_string_pretty(&body).unwrap_or_default());
     }
     let mut r = agent.post(&url);
     for (k, v) in &headers {
@@ -133,7 +139,7 @@ fn chat(agent: &ureq::Agent, seq: u64, req: &Req, events: &calloop::channel::Sen
         let mut text = String::new();
         let _ = reader.by_ref().take(64 * 1024).read_to_string(&mut text);
         if status == 401 && req.key.is_none() {
-            return Err("HTTP 401: no API key (set one: palette setting \"AI key\" or secret-tool store --label=luneo service luneo provider …)".to_string());
+            return Err("HTTP 401: no API key (set one in Setup → AI, or secret-tool store --label=luneo service luneo provider …)".to_string());
         }
         return Err(llm::error_message(status, &text));
     }
@@ -153,17 +159,17 @@ fn chat(agent: &ureq::Agent, seq: u64, req: &Req, events: &calloop::channel::Sen
         if let Some(t) = stream.line(line.trim_end()) {
             pending.push_str(&t);
             if last.elapsed() >= DELTA_EVERY {
-                let _ = events.send(Event::Delta { seq, text: std::mem::take(&mut pending) });
+                let _ = events.send(Ev::Worker(Event::Delta { seq, text: std::mem::take(&mut pending) }));
                 last = Instant::now();
             }
         }
     }
     if !pending.is_empty() {
-        let _ = events.send(Event::Delta { seq, text: pending });
+        let _ = events.send(Ev::Worker(Event::Delta { seq, text: pending }));
     }
     let turn = stream.finish()?;
-    if std::env::var_os("LUNEO_AI_DEBUG").is_some() {
-        eprintln!("luneod: ai ← {:?} {:?} stop {:?}", turn.text, turn.calls, turn.stop);
+    if debug() {
+        eprintln!("luneo-mind: ← {:?} {:?} stop {:?}", turn.text, turn.calls, turn.stop);
     }
     Ok(turn)
 }

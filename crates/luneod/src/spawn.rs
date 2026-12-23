@@ -18,6 +18,19 @@ pub fn has(bin: &str) -> bool {
         .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
 }
 
+/// `name` from PATH or ~/.local/bin (a systemd user service may have a short PATH).
+pub fn find(name: &str) -> std::path::PathBuf {
+    use std::path::{Path, PathBuf};
+    if name.contains('/') {
+        return PathBuf::from(name);
+    }
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    if let Some(h) = std::env::var_os("HOME") {
+        dirs.push(Path::new(&h).join(".local/bin"));
+    }
+    dirs.into_iter().map(|d| d.join(name)).find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+}
+
 /// A `Command` whose child starts with an empty signal mask: luneod blocks SIGTERM, SIGINT and
 /// SIGUSR1 in every thread and std::process keeps that mask in children (a `faked` of
 /// checkupdates once held every luneod stop for 90 s). Every program luneod starts goes through

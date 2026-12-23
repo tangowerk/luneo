@@ -33,7 +33,7 @@ pub const PRESETS: &[(&str, &str, &str, &str, &str, bool)] = &[
 
 /// (config key, label, what it is for)
 const FUNCS: &[(&str, &str, &str)] = &[
-    ("provider", "Panel AI and default", "requests in the panel (<), and every function set to default"),
+    ("provider", "AI and default", "requests in the AI's window, and every function set to default"),
     ("digest", "Notification digest", "the summary of notifications while you were away"),
     ("chats", "Chat suggestions", "tab in a chat drafts a reply from its recent messages"),
     ("phone", "Questions from the phone", "\"luneo ask …\" in your own WhatsApp chat"),
@@ -46,7 +46,7 @@ enum Row {
     Use(usize),
     /// Keep Claude Code started for the next panel question (`ai.warm`).
     Warm,
-    /// The AI view's stored conversations: how many, delete all (B-208 step 3b).
+    /// The AI's stored conversations: how many, delete all (B-208 step 3b).
     Chats,
 }
 
@@ -57,6 +57,8 @@ pub struct Page {
     preset: usize,
     /// Remove asked once for this provider: the next Delete does it.
     armed: Option<String>,
+    /// How many conversations are stored, once the service said so.
+    chats: Option<usize>,
     /// "Delete all conversations" asked once: the next Delete does it.
     chats_armed: bool,
     /// Per provider: the last test (when, answer or error, ms).
@@ -124,7 +126,7 @@ fn texts(app: &App, r: &Row) -> (String, String) {
         Row::Add => ("Add a provider".into(), "local models or a cloud API".into()),
         Row::Use(f) => (FUNCS[*f].1.into(), FUNCS[*f].2.into()),
         Row::Warm => ("Keep Claude Code ready".into(), "panel questions with the Claude Code provider".into()),
-        Row::Chats => ("Stored conversations".into(), "the panel's AI view, the newest 200".into()),
+        Row::Chats => ("Stored conversations".into(), "the AI's window, the newest 200".into()),
     }
 }
 
@@ -207,58 +209,27 @@ fn check_keys(app: &mut App) {
         return;
     }
     app.ui.setup.ai.keys_checked = true;
+    let told = |app: &mut App, r: Result<Json, String>| {
+        app.ui.setup.ai.chats = r.ok().and_then(|n| n.as_u64()).map(|n| n as usize);
+        crate::card::refresh(app);
+    };
+    let _ = crate::ai::count_chats(app, told);
     let names: Vec<String> = providers(app).into_iter().filter(|(_, p)| p.key && p.kind != "claude-code").map(|(n, _)| n).collect();
     if names.is_empty() {
         return;
     }
-    background(
-        app,
-        move || names.into_iter().map(|n| (n.clone(), crate::ai::secret::lookup(&n).map(|k| k.is_some()))).collect::<Vec<_>>(),
-        |app, found| {
-            for (n, r) in found {
-                app.ui.setup.ai.keys.insert(n, r);
-            }
-        },
-    );
+    let r = crate::ai::keys(app, names, |app, r| {
+        for (n, v) in r.ok().and_then(|v| v.as_object().cloned()).into_iter().flatten() {
+            let found = v["error"].as_str().map_or_else(|| Ok(v["has"] == true), |e| Err(e.to_string()));
+            app.ui.setup.ai.keys.insert(n, found);
+        }
+        crate::card::refresh(app);
+    });
+    // Its service comes up with the first provider: asked again at the next look.
+    app.ui.setup.ai.keys_checked = r.is_ok();
 }
 
-/// The provider's model ids (`GET …/models`; Claude Code: its aliases).
-fn fetch_models(name: &str, p: &ProviderCfg) -> Result<Vec<String>, String> {
-    if p.kind == "claude-code" {
-        return Ok(vec!["sonnet".into(), "opus".into(), "haiku".into()]);
-    }
-    let key = if p.key { crate::ai::secret::lookup(name)? } else { None };
-    let base = p.url.trim_end_matches('/');
-    let url = if p.kind == "anthropic" { format!("{base}/v1/models?limit=100") } else { format!("{base}/models") };
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(10))).http_status_as_error(false).build().into();
-    let mut r = agent.get(&url);
-    if let Some(k) = &key {
-        r = if p.kind == "anthropic" { r.header("x-api-key", k).header("anthropic-version", "2023-06-01") } else { r.header("authorization", &format!("Bearer {k}")) };
-    }
-    let resp = r.call().map_err(|e| format!("{e}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.into_body().read_to_string().map_err(|e| e.to_string())?;
-    if status == 401 || status == 403 {
-        return Err(if key.is_none() { "needs an API key (k)".into() } else { "the key was refused".into() });
-    }
-    if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status}"));
-    }
-    let v: Json = serde_json::from_str(&text).map_err(|_| "no model list in the answer".to_string())?;
-    let mut ids: Vec<String> = v["data"]
-        .as_array()
-        .or(v["models"].as_array())
-        .map(|a| a.iter().filter_map(|m| m["id"].as_str().or(m["name"].as_str())).map(|s| s.trim_start_matches("models/").to_string()).collect())
-        .unwrap_or_default();
-    ids.sort();
-    ids.dedup();
-    if ids.is_empty() {
-        return Err("the provider lists no models".into());
-    }
-    Ok(ids)
-}
-
-/// The model list of a provider if fetched (AI view's model switcher, B-208 step 3b).
+/// The model list of a provider if fetched (the AI window's model switcher).
 pub(crate) fn known_models(app: &App, name: &str) -> Option<Result<Vec<String>, String>> {
     app.ui.setup.ai.models.get(name).cloned()
 }
@@ -268,7 +239,7 @@ pub(crate) fn fetch_models_for(app: &mut App, name: &str) {
     want_models(app, name);
 }
 
-/// Makes `model` of `provider` the default (the AI view's model switcher): luneo.toml's
+/// Makes `model` of `provider` the default (the AI window's model switcher): luneo.toml's
 /// `ai.provider` and the provider's model.
 pub(crate) fn choose_model(app: &mut App, provider: &str, model: &str) -> Result<(), String> {
     let mut set = |key: String, value: Json| {
@@ -283,27 +254,26 @@ fn want_models(app: &mut App, name: &str) {
     if app.ui.setup.ai.models.contains_key(name) || app.ui.setup.ai.fetching.is_some() {
         return;
     }
-    let Some(p) = app.core.config.ai.providers.get(name).cloned() else { return };
+    if !app.core.config.ai.providers.contains_key(name) {
+        return;
+    }
     app.ui.setup.ai.fetching = Some(name.to_string());
     let n = name.to_string();
-    background(
-        app,
-        move || fetch_models(&n, &p).map_err(|e| short(&e)),
-        {
-            let n = name.to_string();
-            move |app: &mut App, r: Result<Vec<String>, String>| {
-                app.ui.setup.ai.fetching = None;
-                // No model chosen yet: the first of the list, changeable with ← →.
-                let first = r.as_ref().ok().and_then(|l| l.first().cloned());
-                let empty = app.core.config.ai.providers.get(&n).is_some_and(|p| p.model.is_empty());
-                app.ui.setup.ai.models.insert(n.clone(), r);
-                if empty && let Some(m) = first {
-                    set(app, &format!("ai.providers.{n}.model"), json!(m));
-                }
-                crate::palette::models_arrived(app);
-            }
-        },
-    );
+    let r = crate::ai::models(app, name, move |app, r| {
+        app.ui.setup.ai.fetching = None;
+        // No model chosen yet: the first of the list, changeable with ← →.
+        let first = r.as_ref().ok().and_then(|l| l.first().cloned());
+        let empty = app.core.config.ai.providers.get(&n).is_some_and(|p| p.model.is_empty());
+        app.ui.setup.ai.models.insert(n.clone(), r.map_err(|e| short(&e)));
+        if empty && let Some(m) = first {
+            set(app, &format!("ai.providers.{n}.model"), json!(m));
+        }
+        crate::ai::window::models_arrived(app);
+        crate::card::refresh(app);
+    });
+    if r.is_err() {
+        app.ui.setup.ai.fetching = None;
+    }
 }
 
 /// The next/previous model of the provider's list.
@@ -328,10 +298,9 @@ fn test(app: &mut App, name: &str) {
     app.ui.setup.ai.testing = Some(name.to_string());
     let started = Instant::now();
     let n = name.to_string();
-    let r = crate::ai::oneshot::ask_with(
+    let r = crate::ai::once_with(
         app,
-        name.to_string(),
-        p,
+        name,
         "You are a connection test. Answer with one short sentence.".into(),
         "Say hello and name the model you are.".into(),
         move |app, r| {
@@ -339,7 +308,7 @@ fn test(app: &mut App, name: &str) {
             if a.testing.as_deref() == Some(&n) {
                 a.testing = None;
             }
-            let r = r.map(|t| (crate::ai::oneshot::plain(&t).trim().replace('\n', " "), started.elapsed().as_millis()));
+            let r = r.map(|t| (t.replace('\n', " "), started.elapsed().as_millis()));
             a.tests.insert(n, (Instant::now(), r));
             crate::card::refresh(app);
         },
@@ -459,12 +428,16 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
         (Row::Chats, Keysym::Delete) if !app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = true,
         (Row::Chats, Keysym::Delete) => {
             app.ui.setup.ai.chats_armed = false;
-            let list = crate::ai::chatlog::list();
-            let n = list.len();
-            for c in list {
-                crate::ai::delete_chat(app, &c.id);
+            let told = |app: &mut App, r: Result<Json, String>| match r {
+                Ok(n) => {
+                    app.ui.setup.ai.chats = Some(0);
+                    note(app, &format!("{n} conversation{} deleted", if n == 1 { "" } else { "s" }), false)
+                }
+                Err(e) => note(app, &e, true),
+            };
+            if let Err(e) = crate::ai::delete_all(app, told) {
+                note(app, &e, true);
             }
-            note(app, &format!("{n} conversation{} deleted", if n == 1 { "" } else { "s" }), false);
         }
         _ => {}
     }
@@ -538,7 +511,7 @@ pub fn hint(app: &App) -> &'static str {
         Some(Row::Use(_)) => "← → provider · tab sections",
         Some(Row::Warm) => "enter switches · tab sections",
         Some(Row::Chats) if app.ui.setup.ai.chats_armed => "delete again: delete them all · esc cancel",
-        Some(Row::Chats) => "del deletes them all · ctrl+h in the panel's AI view lists them · tab sections",
+        Some(Row::Chats) => "del deletes them all · ctrl+h in the AI's window lists them · tab sections",
         None => "tab sections · esc back",
     }
 }
@@ -722,8 +695,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Chats => {
                 c.text(lx + 36.0, ly, "Stored conversations", label_f, t.text);
-                what(c, "the panel's AI view, the newest 200");
-                let n = crate::ai::chatlog::list().len();
+                what(c, "the AI's window, the newest 200");
+                let n = p.chats.map_or_else(|| "…".to_string(), |n| n.to_string());
                 c.text(vx, ly, &format!("{n} stored"), ui(t, t.fs_body, is_sel), t.text);
                 let (m, col) = if p.chats_armed {
                     ("delete again deletes all of them", t.warn)

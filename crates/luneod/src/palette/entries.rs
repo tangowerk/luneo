@@ -379,8 +379,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Clipboard => return clip_entries(app),
         Mode::Emoji => return emoji_entries(app),
         Mode::Menu => return menu_entries(app),
-        Mode::History => return chatpick::history_entries(app),
-        Mode::Models => return chatpick::model_entries(app),
         Mode::Keys => {
             let mut v = Vec::new();
             if let Some((_, (name, keys))) = app.ui.pal.open.as_ref().and_then(|p| p.help_from) {

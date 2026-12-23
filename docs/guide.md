@@ -6,7 +6,8 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 
 - [Daily use](#daily-use)
 - [Command line](#command-line)
-- [AI providers](#ai-providers)
+- [Optional apps](#optional-apps)
+- [AI](#ai)
 - [luneo-wm: monitors, input, look, window rules](#luneo-wm-monitors-input-look-window-rules)
 - [Key binds](#key-binds)
 - [Themes](#themes)
@@ -24,7 +25,8 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 
 ## Daily use
 - **Super+Space** opens the panel. Type to search; Enter runs, Ctrl+Enter runs the
-  alternative (a `>` command in the background, copy instead of paste), Tab shows actions.
+  alternative (a `>` command in the background, copy instead of paste), → at the end of what you
+  typed shows the actions of the selected hit, Tab takes the text to the AI's window.
 - **F1** in the panel lists the keys of the view you are in, then every bind.
 - **Apps**: every main window is an app with a fixed place in one list, shown on the left of
   every monitor. Each monitor shows one app, or two side by side (dual view, Super+D).
@@ -98,7 +100,34 @@ through the virtual keyboard). Minimized windows are found as windows and restor
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
 
-## AI providers
+## Optional apps
+Setup → Apps lists the parts of luneo not everybody needs; Enter turns one on or off at once. What is off has no window,
+action, key bind or process. A fresh install starts with that page.
+
+| App | |
+|---|---|
+| Games | Retro games through RetroArch |
+| Music | Any player, a queue, YouTube search |
+| Podcasts | Feeds, downloads, playback |
+| Chats | WhatsApp |
+| Printers | Printers and their queues |
+| Edit | Annotate screenshots |
+| AI | Ask and command luneo (below) |
+| Dictation | Speak instead of typing |
+| Agent sessions, Desktop access | Coding agents: who works, who waits; the MCP server ([agents.md](agents.md)) |
+| Recording, Network displays | Screen recording; Moonlight devices as monitors |
+| Beam | A TV set as a screen over the network |
+
+## AI
+**Super+I** opens the AI's window: ask, or say what to change ("make it quieter", "open the terminal on the left monitor").
+What it changes shows as a list with one **Undo**; luneo's own actions that can't be undone ask first, in a popup
+(Claude Code's shell and file tools don't, see below). The chips over
+the field send something along: a picture of the last app (on after Super+I over an app), the clipboard, the marked text
+(Alt+1/2/3). Ctrl+N starts a new conversation, Ctrl+H lists the earlier ones, Ctrl+M picks the model, Ctrl+F finds,
+Ctrl+C copies the answer or the marked lines, Esc stops an answer. Setup → AI has the providers; Setup → Apps turns the
+AI off altogether.
+
+### Providers
 AI provider (any OpenAI-compatible endpoint or the Anthropic API; keys live in the Secret
 Service, set them with the panel setting "AI key: <name>" or `secret-tool`):
 ```toml
@@ -113,8 +142,8 @@ key = false                           # true: look up service=luneo provider=loc
 temperature = 0
 
 # Claude Code CLI signed in with your own Claude subscription: luneo runs `claude -p` with its
-# own prompt and only the luneo MCP server; reading tools run freely, shell and file changes
-# are asked in the panel.
+# own prompt and only the luneo MCP server. It may use the shell and change files without asking
+# again: what you typed is the permission. The steps show in the AI's window as they run; Esc stops it.
 [ai.providers.claude]
 type = "claude-code"
 model = "opus"
@@ -327,7 +356,7 @@ drag a region, Enter takes the monitor under the pointer, 3 or 5 the same after 
 cancels. S / E / T / A / C switch the mode: screenshot (PNG in `XDG_PICTURES_DIR/Screenshots` as
 `screenshot-YYYY-MM-DD_HH-MM-SS-<app>.png`, copied to the clipboard, toast with preview and the
 actions open / folder / text / ask AI / delete), text (local `tesseract`, `[capture]
-ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the panel's `<` input with
+ocr_languages = "eng+deu"`, the text goes to the clipboard), ask AI (the AI's window with
 the image attached; providers with `vision = false` – default for `type = "openai"` – get the
 recognised text instead) and colour (magnifier with pixel grid, Tab: hex / rgb() / hsl(), click
 copies). `luneo capture screenshot monitor` (Shift+Print) skips the overlay; the system menu has

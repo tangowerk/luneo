@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Session, Step, Turn};
+use crate::mind::{Session, Step, Turn, unix_now};
 
 /// Conversations kept (the newest by last change).
 pub const KEEP: usize = 200;
@@ -63,16 +63,11 @@ fn path(id: &str) -> PathBuf {
 
 /// A new conversation id: the time and a random tail ("20261220-171234-3f2a").
 pub fn new_id() -> String {
-    let now = chrono_like(crate::items::unix_now());
+    let now = chrono_like(unix_now());
     let mut b = [0u8; 2];
     // SAFETY: getrandom into a local buffer.
     unsafe { libc::getrandom(b.as_mut_ptr() as *mut libc::c_void, b.len(), 0) };
     format!("{now}-{:02x}{:02x}", b[0], b[1])
-}
-
-/// "YYYYMMDD-HHMMSS" (UTC) of unix seconds.
-pub fn stamp(unix: u64) -> String {
-    chrono_like(unix)
 }
 
 /// "YYYYMMDD-HHMMSS" in UTC for unix seconds `s` (no date crate here).
@@ -184,7 +179,7 @@ pub fn turns_of(s: &Session, old: &[StoredTurn]) -> Vec<StoredTurn> {
             answer: t.answer.clone(),
             steps: t.steps.iter().map(|x| StoredStep { effect: x.effect.clone(), ok: x.ok, irreversible: x.irreversible }).collect(),
             error: t.error.clone(),
-            at: old.get(i).map_or_else(crate::items::unix_now, |o| o.at),
+            at: old.get(i).map_or_else(unix_now, |o| o.at),
             by: t.by.clone(),
         })
         .collect()

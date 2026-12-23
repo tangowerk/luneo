@@ -792,8 +792,8 @@ const AI_ANSWER_FOR: Duration = Duration::from_secs(4);
 /// Progress refresh while the AI works (the OSD lingers 1.5 s).
 const AI_POLL: Duration = Duration::from_millis(400);
 
-/// Sends a spoken command to luneo's AI as a new conversation. The panel stays closed unless it
-/// was open already, or the AI needs a confirmation or answers at length.
+/// Sends a spoken command to luneo's AI as a new conversation. Its window opens only for a long
+/// answer.
 fn run_ai(app: &mut App, text: String) {
     eprintln!("luneod: dictation: AI command ({} characters)", text.chars().count());
     let id = match crate::ai::ask(app, &text, false, false, true) {
@@ -803,36 +803,31 @@ fn run_ai(app: &mut App, text: String) {
             return;
         }
     };
-    if crate::palette::is_open(app) {
-        crate::palette::open_ai(app);
+    if crate::ai::window::focused(app) {
         app.hide_osd();
         return;
     }
     show(app, &format!("{text} …"), None);
-    let turn = app.core.ai.session.as_ref().map_or(0, |s| s.turns.len());
-    ai_watch(app, id, turn, text);
+    ai_watch(app, id, text);
 }
 
-fn ai_watch(app: &mut App, id: u64, turn: usize, ask: String) {
+fn ai_watch(app: &mut App, id: u64, ask: String) {
     // Another dictation or the panel took over: stop showing this one.
     if is_recording(app) || crate::palette::is_open(app) {
         return;
     }
-    let Some(s) = app.core.ai.session.as_ref().filter(|s| s.id == id && s.turns.len() == turn) else {
+    if crate::ai::asking(app, id) {
+        crate::capture::control::later(app, AI_POLL, move |app| ai_watch(app, id, ask));
+        return;
+    }
+    let Some(t) = crate::ai::turn(app, id).cloned() else {
         app.hide_osd();
         return;
     };
-    let Some(t) = s.turns.last() else { return };
-    if s.pending.is_some() {
-        // A confirmation (log out, restart, shut down) is asked in the panel.
-        crate::palette::open_ai(app);
-        app.hide_osd();
-        return;
-    }
     if !t.done {
         let label = t.steps.last().map_or_else(|| format!("{ask} …"), |st| format!("{} …", st.effect));
         show(app, &label, None);
-        crate::capture::control::later(app, AI_POLL, move |app| ai_watch(app, id, turn, ask));
+        crate::capture::control::later(app, AI_POLL, move |app| ai_watch(app, id, ask));
         return;
     }
     if let Some(e) = t.error.clone() {
@@ -848,7 +843,7 @@ fn ai_watch(app: &mut App, id: u64, turn: usize, ask: String) {
     let failed = t.steps.iter().any(|st| !st.ok);
     eprintln!("luneod: dictation: AI command done ({} steps{})", t.steps.len(), if failed { ", some failed" } else { "" });
     if answer.chars().count() > AI_OSD_MAX || answer.contains('\n') {
-        crate::palette::open_ai(app);
+        crate::ai::window::open(app);
         app.hide_osd();
         return;
     }

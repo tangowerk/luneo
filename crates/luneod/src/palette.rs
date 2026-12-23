@@ -27,8 +27,6 @@ use crate::panel::{self, Hit, Hits};
 use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
-pub mod chatctx;
-mod chatpick;
 pub mod idle;
 mod dirs;
 pub use dirs::{DirFor, open_folders};
@@ -37,14 +35,14 @@ mod entries;
 mod live;
 mod find;
 mod edit;
-mod aiview;
+mod basics;
 mod paint;
 
 pub use entries::*;
 pub use live::*;
 pub use find::*;
 pub use edit::*;
-pub use aiview::*;
+pub use basics::*;
 pub use paint::*;
 
 
@@ -198,10 +196,6 @@ pub enum Run {
     Bind(String),
     /// A choice for a portal request (question id, row): the user's approval, never an action.
     Portal(u64, usize),
-    /// Continues a stored conversation (History).
-    Chat(String),
-    /// Makes a provider's model the default (Models).
-    Model(String, String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -232,10 +226,6 @@ pub enum Mode {
     /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
-    /// The AI view's stored conversations (B-208 step 3b).
-    History,
-    /// The AI view's model switcher: every provider's models (B-208 step 3b).
-    Models,
 }
 
 impl Mode {
@@ -257,8 +247,6 @@ impl Mode {
             "audio" | "sound" | "volume" => Some(Mode::Audio),
             "network" | "net" | "wifi" | "wlan" => Some(Mode::Network),
             "folder" | "folders" | "dir" => Some(Mode::Folder),
-            "history" | "chathistory" | "verlauf" => Some(Mode::History),
-            "models" | "model" | "modelle" => Some(Mode::Models),
             _ => None,
         }
     }
@@ -421,25 +409,10 @@ pub struct Palette {
     pub key_us: (u64, u64),
     /// Provider whose API key is being typed (the query is masked).
     secret: Option<Secret>,
-    /// Selected row of the AI view (confirm / undo).
-    ai_sel: usize,
-    /// AI view: lines scrolled up from the end (0: follows new output). Painting clamps it and
-    /// keeps the view still while output grows.
-    ai_scroll: Cell<usize>,
-    /// AI view at the last paint: (lines, visible lines, search hits).
-    ai_lines: Cell<(usize, usize, usize)>,
     /// Wheel pixels not yet turned into lines/rows.
     pub(crate) wheel: f32,
     /// Audio view: a volume bar being dragged (row, bar x, bar width).
     level_drag: Option<(usize, f32, f32)>,
-    /// Search in the AI view (Ctrl+F): text and current hit (wraps at the hit count).
-    ai_find: Option<(String, usize)>,
-    /// Picked lines of the AI view (anchor, head; indices into all its lines): Ctrl+C copies them.
-    ai_pick: Option<(usize, usize)>,
-    /// Unfolded tool outputs: (turn index in the session, step index).
-    ai_unfold: std::collections::HashSet<(usize, usize)>,
-    /// AI view at the last paint: each line's text and, for a fold line, the output it opens.
-    ai_text: std::cell::RefCell<Vec<(String, Option<(usize, usize)>)>>,
     /// Ctrl+A: the whole query is selected (typing replaces it, Backspace clears it).
     pub(crate) all: bool,
     /// The browser app whose address is being edited (Ctrl+L, a click on the address): an
@@ -447,14 +420,6 @@ pub struct Palette {
     pub nav: Option<u32>,
     /// Folder mode: what is being placed ("Folder of workspace luneo", "Move kitty to …").
     dir_hint: String,
-    /// The panel's keyboard is in the chat (right) instead of the launcher (left): Tab
-    /// switches, the typed text moves along (B-208, KC 2026-12-20).
-    pub chat: bool,
-    /// Opened after ≥ 15 min away from the conversation: when the panel last closed (the
-    /// "since you left" card under it, gone once something is typed; B-208 step 3).
-    pub brief: Option<std::time::Instant>,
-    /// The chat's context chips (B-208 step 4).
-    pub ctx: chatctx::Ctx,
     /// What shows before anything is typed.
     pub idle: idle::Idle,
 }
@@ -487,18 +452,8 @@ impl Palette {
             output,
             key_us: (0, 0),
             secret: None,
-            ai_sel: 0,
-            ai_scroll: Cell::new(0),
-            ai_lines: Cell::new((0, 0, 0)),
             wheel: 0.0,
             level_drag: None,
-            ai_find: None,
-            ai_pick: None,
-            ai_unfold: std::collections::HashSet::new(),
-            ai_text: std::cell::RefCell::new(Vec::new()),
-            chat: false,
-            brief: None,
-            ctx: chatctx::Ctx::default(),
             idle: idle::Idle::default(),
             all: false,
             nav: None,
@@ -639,19 +594,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     app.refresh_icon_theme();
     crate::card::load_lookup(app);
     app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
-    if mode == Mode::All {
-        crate::ai::restore(app);
-        // The toast about the conversation has done its job once the panel shows it.
-        if app.core.items.remove("luneo-chat").is_some() {
-            app.items_changed(None);
-        }
-        let left = app.core.ai.left.filter(|l| l.elapsed() >= BRIEF_AFTER);
-        let ctx = chatctx::Ctx::for_opening(app);
-        if let Some(p) = app.ui.pal.open.as_mut() {
-            p.brief = left;
-            p.ctx = ctx;
-        }
-    }
     init_page(app, mode);
     idle::load(app);
     crate::card::open(app, output);
@@ -659,9 +601,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         eprintln!("luneod: card open in {:?}", t0.elapsed());
     }
 }
-
-/// Away this long, the AI conversation gets a "since you left" card.
-const BRIEF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 /// Fills the fresh palette in `pal.open` for `mode` (the panel, a picker or a luneo app).
 pub fn init_page(app: &mut App, mode: Mode) {
@@ -701,7 +640,7 @@ pub fn show_keys(app: &mut App) {
         return;
     }
     let (mode, area) = (p.mode, p.area);
-    let from = crate::viewkeys::current(mode, area, ai_view(app)).map(|v| (mode, v));
+    let from = crate::viewkeys::current(mode, area).map(|v| (mode, v));
     switch_mode(app, Mode::Keys, true);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.help_from = from;
@@ -792,7 +731,6 @@ pub fn hide(app: &mut App) {
     }
     app.ui.pal.dir_for = None;
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
-    crate::ai::end(app);
     // Only what the fade-out shows is kept.
     p.base = Vec::new();
     let keep = p.rows.get().max(1) + p.scroll;
@@ -822,17 +760,7 @@ pub fn submit_ai(app: &mut App) -> Result<(), String> {
     let q = app.ui.pal.open.as_ref().map(|p| p.query.clone()).ok_or("the panel is not open")?;
     let text = q.trim_start().strip_prefix('<').map(str::trim).filter(|t| !t.is_empty()).ok_or("no AI request in the input")?;
     let text = text.to_string();
-    crate::ai::ask(app, &text, false, false, false)?;
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.query = "<".into();
-        p.cursor = 1;
-        p.ai_sel = 0;
-        p.ai_scroll.set(0);
-        p.ai_find = None;
-    }
-    search(app);
-    draw(app);
-    Ok(())
+    crate::ai::window::ask(app, &text)
 }
 
 /// Runs the query's shell command (`> …`) like Enter (terminal) or Ctrl+Enter (`background`)
@@ -851,29 +779,6 @@ pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
     }
     // A failure is shown as the card's note.
     Err(app.ui.pal.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
-}
-
-/// Opens the card (if needed) on the AI view of the current session.
-pub fn open_ai(app: &mut App) {
-    if !is_open(app) {
-        open(app, None);
-    } else if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != Mode::All) {
-        switch_mode(app, Mode::All, false);
-    }
-    // The panel's AI view takes it (B-208); the field stays as typed.
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.chat = true;
-        if p.query.starts_with('<') {
-            p.query.clear();
-            p.cursor = 0;
-        }
-    }
-    search(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.ai_sel = 0;
-        p.area = Area::Main;
-    }
-    draw(app);
 }
 
 pub fn toggle(app: &mut App, output: Option<String>) {
@@ -1033,36 +938,9 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::Ai(text) => {
-            if let Err(e) = crate::ai::ask(app, &text, false, false, false) {
+            if let Err(e) = crate::ai::window::ask(app, &text) {
                 set_note(app, e, true);
-            } else if let Some(p) = app.ui.pal.open.as_mut() {
-                // The panel shows the conversation under an empty field (B-208 step 3).
-                let all = p.mode == Mode::All;
-                p.query = if all { String::new() } else { "<".into() };
-                p.chat |= all;
-                p.cursor = p.query.len();
-                p.ai_sel = 0;
-                p.ai_scroll.set(0);
-                p.ai_find = None;
             }
-            search(app);
-            return false;
-        }
-        Run::Chat(id) => {
-            if let Err(e) = crate::ai::open_chat(app, &id) {
-                set_note(app, e, true);
-                return false;
-            }
-            back_to_chat(app);
-            return false;
-        }
-        Run::Model(provider, model) => {
-            if let Err(e) = crate::setup_ai::choose_model(app, &provider, &model) {
-                set_note(app, e, true);
-                return false;
-            }
-            back_to_chat(app);
-            set_note(app, format!("luneo answers with {provider} · {model} now"), false);
             return false;
         }
         Run::SecretInput(provider) => {
@@ -1240,7 +1118,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         draw(app);
         return;
     }
-    if secret_key(app, &k) || chatctx::key(app, &k) || focus_key(app, &k) || ai_key(app, &k) || new_chat_key(app, &k) {
+    if secret_key(app, &k) || field_key(app, &k) {
         if is_open(app) {
             draw(app);
         }
@@ -1389,21 +1267,6 @@ pub fn key(app: &mut App, k: KeyIn) {
                 }
             }
         }
-        Keysym::Delete if p.mode == Mode::History && !in_sub && p.query.is_empty() => {
-            if let Some(Run::Chat(id)) = selected(p).map(|e| e.run.clone()) {
-                let sel = p.sel;
-                crate::ai::delete_chat(app, &id);
-                let base = build_base(app);
-                if let Some(p) = app.ui.pal.open.as_mut() {
-                    p.base = base;
-                    p.note = Some(("conversation deleted".into(), false));
-                }
-                search(app);
-                if let Some(p) = app.ui.pal.open.as_mut() {
-                    p.sel = sel.min(p.results.len().saturating_sub(1));
-                }
-            }
-        }
         Keysym::Delete if p.mode == Mode::Clipboard && !in_sub && p.query.is_empty() => {
             if let Some(Run::Clip(id)) = selected(p).map(|e| e.run.clone()) {
                 let sel = p.sel;
@@ -1464,9 +1327,8 @@ pub fn key(app: &mut App, k: KeyIn) {
 }
 
 /// Row `i` of the shown list as (key, title, group, selected), for panel refs (main list only:
-/// not in a sub menu or the AI view).
-pub fn row_info(app: &App, p: &Palette, i: usize) -> Option<(String, String, String, bool)> {
-    let start = app.ui.pal.open.as_deref().is_some_and(|o| std::ptr::eq(o, p));
+/// not in a sub menu).
+pub fn row_info(p: &Palette, i: usize) -> Option<(String, String, String, bool)> {
     // A row's actions (Tab): `sub:<key>` refs (Take 9 #59: the Agents app's "Jump in / Watch its
     // test monitor …" had none).
     if let Some(sub) = &p.sub {
@@ -1474,9 +1336,6 @@ pub fn row_info(app: &App, p: &Palette, i: usize) -> Option<(String, String, Str
             let slug: String = e.title.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-");
             (format!("sub:{slug}"), e.title.clone(), sub.title.clone(), sub.sel == i)
         });
-    }
-    if start && ai_view(app) {
-        return None;
     }
     p.results.get(i).map(|e| (e.key.clone(), e.title.clone(), e.group.clone(), p.sel == i))
 }
@@ -1505,14 +1364,9 @@ pub fn hit_actions(app: &App, p: &Palette) -> Option<(String, Vec<String>)> {
 }
 
 pub fn click_row(app: &mut App, i: usize) {
-    let ai = ai_view(app);
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     p.area = Area::Main;
-    if ai {
-        p.ai_sel = i;
-        p.query = "<".into();
-        p.cursor = 1;
-    } else {
+    {
         // Pickers: a click on another row only selects it (the preview follows, like ↑↓);
         // a click on the selected row or Enter applies it.
         let picker = p.mode == Mode::Themes && p.sub.is_none();
@@ -1562,9 +1416,6 @@ pub fn state(app: &App) -> Json {
                 Secret::Model(p) => format!("model {p}"),
                 Secret::Line(l) => format!("line {l}"),
             }),
-            "ai_view": ai_view(app),
-            "chips": chatctx::chips(app, &p.ctx).iter().map(|c| json!({ "chip": c.0, "label": c.1, "on": c.2 })).collect::<Vec<_>>(),
-            "ai_rows": ai_rows(app).iter().map(|r| format!("{r:?}")).collect::<Vec<_>>(),
         }),
     }
 }
@@ -1661,22 +1512,6 @@ mod tests {
         assert!(super::names_key("Look.Gap", "look.gap"));
         assert!(!super::names_key("log", "look.gap"));
         assert!(!super::names_key("notify keep", "notify.keep_expired"));
-    }
-
-    #[test]
-    fn confirm_parts_split_the_detail_line() {
-        let p = super::confirm_parts(
-            "tab: [read] › testmonitor · enter allows · esc denies · claude · see your screen for this connection",
-        );
-        assert_eq!(p.scopes, vec![("read".to_string(), true), ("testmonitor".to_string(), false)]);
-        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Allow", "Deny"));
-        assert_eq!(p.info, vec!["claude", "see your screen for this connection"]);
-        let p = super::confirm_parts("asked by Claude · can't be undone · enter runs · esc skips");
-        assert!(p.scopes.is_empty());
-        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Run", "Skip"));
-        assert_eq!(p.info, vec!["asked by Claude", "can't be undone"]);
-        let p = super::confirm_parts("");
-        assert_eq!((p.allow.as_str(), p.deny.as_str()), ("Confirm", "Cancel"));
     }
 
     #[test]

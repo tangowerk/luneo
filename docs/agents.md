@@ -3,7 +3,7 @@
 luneo lets AI agents see and drive the desktop, always visibly and with a kill switch. luneo
 accompanies coding-agent sessions (who works, who waits, jump in), the panel search takes
 AI requests after `<`, and `luneo mcp` serves the desktop to any MCP client. Setting up an AI
-provider: [guide.md](guide.md#ai-providers).
+provider: [guide.md](guide.md#providers).
 
 ## The MCP server
 MCP server for agents: about 20 grouped tools (`audio`, `window`, `screen`, `mouse` …), each with

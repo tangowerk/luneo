@@ -13,7 +13,7 @@ const SEARCH: &[(&str, &str)] = &[
     ("ctrl+enter", "the row's alternative (run a > command in the background, copy instead of paste)"),
     ("arrows (empty field)", "often used apps, recent files, agents and notifications"),
     ("→", "actions of the selected row"),
-    ("tab", "to the AI and back (the text moves along)"),
+    ("tab", "to the AI's window (the text moves along)"),
     ("ctrl+a, ctrl+c", "select and copy the search text"),
     ("ctrl+v, shift+insert", "paste into the search"),
     ("< text", "ask the AI"),
@@ -35,23 +35,6 @@ const LEFT: &[(&str, &str)] = &[
     ("enter", "switch / open the quick setting"),
     ("space", "quick action (mute, Wi-Fi, Bluetooth on/off)"),
     ("arrows", "move"),
-];
-
-const AI: &[(&str, &str)] = &[
-    ("type + enter", "ask a follow-up"),
-    ("shift+↑↓, click", "pick lines"),
-    ("ctrl+c", "copy the picked lines"),
-    ("ctrl+f", "find in the answer (enter/↓ next, ↑ previous)"),
-    ("enter on a fold", "open \"+ N lines of output\""),
-    ("pgup, pgdn", "scroll"),
-    ("enter", "confirm a question of the AI · esc: not now"),
-    ("ctrl+z", "undo every change of the newest answer"),
-    ("esc", "cancel a running request, then back"),
-    ("ctrl+n", "new chat (the conversation stays stored)"),
-    ("alt+1 2 3", "attach the last app's picture, the clipboard, the marked text (context chips)"),
-    ("ctrl+h", "history: continue or delete a conversation"),
-    ("ctrl+m", "the model luneo answers with"),
-    ("tab", "back to the search"),
 ];
 
 const CLIPBOARD: &[(&str, &str)] = &[
@@ -96,12 +79,6 @@ const PICKER: &[(&str, &str)] = &[
 
 const MENU: &[(&str, &str)] = &[("enter", "run / open"), ("type", "filter"), ("esc", "back")];
 
-const HISTORY: &[(&str, &str)] =
-    &[("enter", "continue the conversation"), ("del", "delete it (with an empty filter)"), ("type", "filter by its questions"), ("esc", "back")];
-
-const MODELS: &[(&str, &str)] =
-    &[("enter", "answer with this model (also from now on)"), ("type", "filter"), ("esc", "back")];
-
 const FOLDER: &[(&str, &str)] = &[
     ("enter", "pick the folder (a workspace: move there or merge)"),
     ("type", "filter · ~/ or / starts a path"),
@@ -120,11 +97,10 @@ const SETUP: &[(&str, &str)] = &[
 ];
 
 /// The keys of the view the panel shows right now.
-pub fn current(mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
+pub fn current(mode: Mode, area: Area) -> Option<ViewKeys> {
     Some(match (mode, area) {
         (_, Area::Right) => ("Notifications and agents", RIGHT),
         (_, Area::Left) => ("Quick settings", LEFT),
-        (Mode::All, _) if ai => ("AI answer", AI),
         (Mode::All, _) => ("Search", SEARCH),
         (Mode::Clipboard, _) => ("Clipboard", CLIPBOARD),
         (Mode::Emoji, _) => ("Emoji", EMOJI),
@@ -135,8 +111,6 @@ pub fn current(mode: Mode, area: Area, ai: bool) -> Option<ViewKeys> {
         (Mode::Menu, _) => ("Menu", MENU),
         (Mode::Folder, _) => ("Folder", FOLDER),
         (Mode::Setup, _) => ("Setup", SETUP),
-        (Mode::History, _) => ("History", HISTORY),
-        (Mode::Models, _) => ("Models", MODELS),
         (Mode::Keys, _) => return None,
     })
 }

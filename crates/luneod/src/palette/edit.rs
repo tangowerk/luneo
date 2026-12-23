@@ -164,16 +164,6 @@ pub fn delete_before_cursor(app: &mut App, n: usize) {
 
 /// Inserts `text` at the cursor.
 pub(super) fn insert(app: &mut App, text: &str) {
-    // In the AI conversation an empty follow-up that starts with `@` addresses a Claude Code
-    // session instead (the `<` would send it to the AI, friction #31): the query becomes `@…`.
-    if text.starts_with('@')
-        && ai_view(app)
-        && let Some(p) = app.ui.pal.open.as_mut()
-        && p.query.trim() == "<"
-    {
-        p.query.clear();
-        p.cursor = 0;
-    }
     edit_at(app, |q, c| {
         q.insert_str(*c, text);
         *c += text.len();
@@ -228,7 +218,7 @@ pub(super) fn select_all_key(app: &mut App, k: &KeyIn) -> bool {
         return false;
     }
     if k.ctrl && matches!(k.sym, Keysym::a | Keysym::A) {
-        // The AI view's bare "<" counts as empty.
+        // The AI's bare "<" counts as empty.
         let empty = selected_text(&p.query).trim().is_empty();
         p.all = !empty;
         return true;
@@ -269,7 +259,7 @@ pub(super) fn select_all_key(app: &mut App, k: &KeyIn) -> bool {
     }
 }
 
-/// The AI prefix stays when a selected query is replaced (the AI view stays open).
+/// The AI prefix stays when a selected query is replaced.
 pub(super) fn keep_prefix(q: &str) -> &'static str {
     if q.trim_start().starts_with('<') { "<" } else { "" }
 }

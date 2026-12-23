@@ -97,6 +97,26 @@ fn apps(app: &App, p: &Palette) -> Vec<Entry> {
     out
 }
 
+/// "now", "5 min", "3 h", "2 d", else the date.
+fn when(unix: u64) -> String {
+    let s = crate::items::unix_now().saturating_sub(unix);
+    match s {
+        0..60 => "now".into(),
+        60..3600 => format!("{} min", s / 60),
+        3600..86_400 => format!("{} h", s / 3600),
+        86_400..604_800 => format!("{} d", s / 86_400),
+        _ => {
+            // SAFETY: localtime_r writes into the tm we own.
+            let tm = unsafe {
+                let mut tm: libc::tm = std::mem::zeroed();
+                libc::localtime_r(&(unix as libc::time_t), &mut tm);
+                tm
+            };
+            format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
+        }
+    }
+}
+
 fn file(u: &Used) -> Option<Entry> {
     let (path, dir, last) = u;
     let name = path.file_name()?.to_string_lossy().into_owned();
@@ -104,7 +124,7 @@ fn file(u: &Used) -> Option<Entry> {
     let p = path.to_string_lossy();
     let mut e = Entry::new(Kind::File, format!("file:{p}"), name, folder, call("file.open", json!({ "path": p })));
     e.glyph = Some(if *dir { "\u{f024b}" } else { "\u{f0214}" });
-    e.group = super::chatpick::when(*last);
+    e.group = when(*last);
     Some(e)
 }
 

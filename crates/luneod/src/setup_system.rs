@@ -195,7 +195,7 @@ fn press(app: &mut App, r: Row) {
             }
         }
         Row::Mcp => {
-            let bin = crate::ai::claude::luneo_bin().to_string_lossy().into_owned();
+            let bin = crate::ai::luneo_bin().to_string_lossy().into_owned();
             if luneo_proto::claude::mcp_command().as_deref() == Some(bin.as_str()) {
                 note(app, "already registered", false);
                 return;
@@ -373,7 +373,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Ai => {
                 let (v, d) = ai_state(app);
-                c.text(lx + 36.0, ly, "Panel AI", label_f, t.text);
+                c.text(lx + 36.0, ly, "AI", label_f, t.text);
                 c.text(lx + 36.0, dy, "answers < questions in the search", sf, t.faint);
                 c.text(vx, ly, &v, vf, if app.core.config.ai.active().is_some() { vcol } else { t.warn });
                 let d = fit(c, &d, sf, lw - (vx - lx) - 20.0);
@@ -389,7 +389,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::Mcp => {
                 let cur = luneo_proto::claude::mcp_command();
-                let bin = crate::ai::claude::luneo_bin().to_string_lossy().into_owned();
+                let bin = crate::ai::luneo_bin().to_string_lossy().into_owned();
                 c.text(lx + 36.0, ly, "luneo in Claude Code", label_f, t.text);
                 let w = fit(c, "your own sessions can use luneo's tools (MCP)", sf, vx - lx - 50.0);
                 c.text(lx + 36.0, dy, &w, sf, t.faint);

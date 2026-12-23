@@ -8,8 +8,8 @@ and with a kill switch.
 
 ## Highlights
 
-- **Own compositor, luneo-wm.** Workspaces 1–9 per monitor with master/stack, grid, dwindle
-  and scrolling-column layouts; window rules; VRR, tearing and Xwayland tuned for Steam and
+- **Own compositor, luneo-wm.** Every app has a fixed place in one list; each monitor shows one
+  app, or two side by side; window rules; VRR, tearing and Xwayland tuned for Steam and
   Proton games.
 - **One panel for everything** (Super+Space): apps, windows, actions, settings, key binds,
   clipboard history, emoji, calculator and web search, plus notifications, quick settings
@@ -24,7 +24,9 @@ and with a kill switch.
   GPU's video encoder and a webcam picture.
 - **Everything else a desktop needs**: lock screen with fingerprint, polkit agent, idle chain,
   notification server, its own file dialog for every app, themes that reach GTK, terminals and
-  Neovim, system updates, and a WhatsApp client.
+  Neovim, system updates.
+- **Optional apps**, each switched on and off in Setup → Apps: Games (RetroArch), Music, Podcasts, Chats (WhatsApp),
+  Printers, an AI you can ask and command, dictation, a TV set as a screen.
 - **Light and undoable.** The whole layer stays well below 50 MB of memory and does no work
   while idle. Every change luneo makes can be undone with Super+Ctrl+Z.
 
@@ -32,7 +34,7 @@ and with a kill switch.
 |---|---|
 | ![Theme picker](docs/screenshots/themes.png) | ![Setup → Desktop](docs/screenshots/setup.png) |
 
-**Status: early (0.7).** luneo runs daily on one AMD laptop with external monitors; other
+**Status: early (0.8).** luneo runs daily on one AMD laptop with external monitors; other
 hardware is untested (NVIDIA: [see the guide](docs/guide.md#nvidia)). Please report what breaks
 in an issue, with the output of `luneo doctor`.
 
@@ -60,7 +62,8 @@ Before removing it, run `luneo uninstall`.
 
 | Keys | What happens |
 |---|---|
-| Super+Space | Panel: type to search, Enter runs, Tab shows actions |
+| Super+Space | Panel: type to search, Enter runs, → shows actions |
+| Super+I | The AI: ask, or say what to change |
 | F1 (in the panel) | The keys of the current view, then every bind |
 | Super (alone) | Panel, beside the app list |
 | Super+1…9 / Super+Shift+1…9 | The app in place n / beside the focused app (dual view) |
@@ -99,6 +102,8 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `apps/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |
+| `apps/ai/window` | `luneo-ai` | The AI window: the conversation, earlier ones, the model that answers |
+| `apps/ai/service` | `luneo-mind` | Talks to the AI providers (OpenAI-type APIs, Anthropic, Claude Code), keeps the conversations |
 | `apps/agents/window` | `luneo-agents` | The Agents window: the coding agents' sessions, a jump to each, new ones |
 | `apps/agents/service` | `luneo-lookout` | Reads what the coding agents' sessions do (Claude Code, opencode, agy, Codex) |
 | `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
