@@ -7,7 +7,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::optional::{self, Manifest, Setting};
 use crate::panel::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::{ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
 
@@ -141,7 +141,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sf = ui(t, t.fs_small, false);
     let row_h = ROW_H + 18.0;
     let vx = crate::setup::value_x(lx, lw);
-    let bottom = y + h - DETAIL_H;
+    let bottom = y + h - 26.0;
     // The selected row stays in view.
     let shown = ((bottom - y - 6.0 - SUB_H) / row_h).floor().max(1.0) as usize;
     let first = (sel + 1).saturating_sub(shown);
@@ -192,6 +192,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             _ => {}
         }
         ry += row_h;
+    }
+    let below = list.len().saturating_sub(first + shown);
+    if below > 0 {
+        c.text(lx + 66.0, y + h - 9.0, &format!("{below} more below"), sf, t.faint);
     }
 }
 
