@@ -370,6 +370,8 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
         Cmd::Close => {
             if st.focus.0 != 0 {
                 wm.close_window(st.focus.0);
+                let id = st.focus.0;
+                crate::quit::asked(app, id);
             }
         }
         Cmd::Mouse => {}

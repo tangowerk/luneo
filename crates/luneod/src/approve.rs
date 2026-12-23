@@ -519,13 +519,14 @@ fn panel_view(call: &Call, effect: &str, from: &str, count: Option<String>) -> V
         "system.logout" => ("All windows close and the session ends.", "Log out", None, ""),
         "system.reboot" => ("All windows close and the computer restarts.", "Restart", None, ""),
         "system.shutdown" => ("All windows close and the computer turns off.", "Shut down", None, ""),
+        "window.kill" => ("The app ends at once; unsaved work is lost.", "Force quit", None, ""),
         _ => ("Can't be undone.", "Run", None, ""),
     };
     // A glyph by what it does (os-tester 0.7.0 A1: ↻ on Shut down).
     let glyph = match call.name.as_str() {
         "system.shutdown" => "\u{f011}",
         "system.logout" => "\u{f08b}",
-        "window.close_all" => "\u{f00d}",
+        "window.close_all" | "window.kill" => "\u{f00d}",
         _ => "\u{f2f1}",
     };
     View {

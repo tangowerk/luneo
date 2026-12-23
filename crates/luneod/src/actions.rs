@@ -404,6 +404,13 @@ pub const ACTIONS: &[Def] = &[
         run: window_close,
     },
     Def {
+        name: "window.kill",
+        class: Class::Irreversible,
+        summary: "Force quit the app of a window: ends its process and all its windows, unsaved data is lost",
+        schema: schema::<WindowAddrParams>,
+        run: window_kill,
+    },
+    Def {
         name: "display.kbd_backlight",
         class: Class::Reversible,
         summary: "Set or change the keyboard backlight (percent, or step = one device level; cycle = next level, wrapping)",
@@ -989,6 +996,7 @@ const GUEST_SAFE: &[&str] = &[
     "window.pip",
     "window.set",
     "window.close",
+    "window.kill",
     "window.close_all",
     "app.list",
     "app.show",
@@ -2846,8 +2854,17 @@ fn window_close(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     };
     if !dry && let Some(wm) = &app.core.wm.wm {
         wm.close_window(id);
+        crate::quit::asked(app, id);
     }
     Ok(Outcome { effect: format!("close window {label}"), inverse: None, key: None, state: json!({ "address": format!("0x{id:x}") }) })
+}
+
+fn window_kill(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: WindowAddrParams = params(p)?;
+    let id = wm_id(app, &p.address)?;
+    let label = wm_label(app, id);
+    if dry { crate::quit::can_kill(app, id) } else { crate::quit::kill(app, id) }.map_err(failed)?;
+    Ok(Outcome { effect: format!("force quit {label}"), inverse: None, key: None, state: json!({ "address": p.address }) })
 }
 
 fn app_run(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {

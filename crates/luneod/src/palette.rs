@@ -2559,6 +2559,7 @@ fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             v.push(sub("Show beside the focused app", call("app.show", json!({ "address": addr, "beside": true }))));
             v.push(sub("Project folder …", call("panel.show", json!({ "mode": "folder", "window": addr }))));
             v.push(sub("Close", Run::Call(Call { name: "window.close".into(), params: json!({ "address": addr }) })));
+            v.push(sub("Force quit …", Run::Call(Call { name: "window.kill".into(), params: json!({ "address": addr }) })));
         }
         (Kind::Action, Run::Call(c)) => {
             v.push(sub("Run", e.run.clone()));

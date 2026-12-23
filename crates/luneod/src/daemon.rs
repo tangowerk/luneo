@@ -70,6 +70,7 @@ pub struct Core {
     pub wired: crate::wired::State,
     /// Removable drives (B-045).
     pub drives: crate::drives::State,
+    pub quit: crate::quit::State,
     /// Battery charge limit (B-025).
     pub charge: crate::charge::State,
     /// Fingerprints (B-025).

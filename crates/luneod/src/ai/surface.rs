@@ -23,6 +23,7 @@ pub struct Group {
 /// Internal tools deliberately not offered, with the reason (a test checks that every other one is in
 /// a group: a new action must be placed or listed here).
 pub const NOT_OFFERED: &[(&str, &str)] = &[
+    ("window_kill", "force quit is the person's: agents ask apps to close"),
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
     ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),

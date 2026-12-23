@@ -458,7 +458,7 @@ fn kill_job(app: &mut App) {
     }
 }
 
-fn pidfd_open(pid: u32) -> Option<std::os::fd::OwnedFd> {
+pub(crate) fn pidfd_open(pid: u32) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     // SAFETY: plain syscall; a non-negative result is a new fd we own.
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
