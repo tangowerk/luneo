@@ -8,6 +8,7 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 - **Without `on`** an app is on where its state folder exists (it was in use), else off.
 - **`core = true`**: it was a part of luneo before. The first luneod that sees it writes `[app.ID] on = true` for a user
   who has luneo already (a config or a journal); `~/.local/state/luneo/apps.json` lists the apps seen. New users: off.
+- The first start of a new user opens Setup → Apps.
 - The interface has a version (`api = 1`, `luneo_proto::apps::API`). It is not a promise to others yet.
 
 ## Adding an app
@@ -32,6 +33,22 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
+
+## Parts of luneod that can be switched off
+Music, Printers, Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
+yet: their code is in luneod, and `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
+Everybody else in luneod asks `optional::part("ID")`.
+
+| Key | Meaning |
+|---|---|
+| `actions` | A name, a prefix (`"music."`), or a name with a parameter (`"capture.start mode=record"`): refused and unlisted |
+| `modes`, `pages` | Views (`panel.show mode=…`) and Setup pages: closed, no entry |
+| `commands` | Beginnings of `luneo …` commands: default key binds with them are gone (the user's own stay and are refused) |
+| `sections` | Sections of luneo.toml whose settings the search leaves out |
+
+What keeps running because of a setting (`[dictation] enabled`, `[stream] enabled`, the AI providers) reads as off in
+luneod's memory while the part is off (`mask`); the file keeps the user's values. Agents off also ends every agent's
+access (MCP) and refuses new ones; luneo's own AI keeps its tools.
 
 ## The service
 - Started on demand as a transient user unit (`luneo_proto::apps::start`); it ends by itself when it has nothing to do.

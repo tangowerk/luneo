@@ -450,7 +450,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
 }
 
-/// First start of a fresh install (no luneo.toml, never welcomed): a toast that opens this page.
+/// First start of a fresh install (no luneo.toml, never welcomed): Setup → Apps, where the user picks what luneo
+/// has beyond the desktop itself, and a toast with the keys to know.
 pub fn welcome(app: &mut App) {
     let marker = crate::apptheme::out_dir().with_file_name("welcomed");
     // A guest shows it when asked to (LUNEO_GUEST_WELCOME=1, for testing).
@@ -474,9 +475,9 @@ pub fn welcome(app: &mut App) {
 
 /// The first-start toast: the keys to know and what the system check found.
 fn welcome_toast(app: &mut App, missing: usize) {
-    crate::setup::preselect(app, if missing > 0 { "system" } else { "desktop" });
-    let mut body =
-        "Super+Space opens the panel; F1 there lists the keys of each view. Setup has the AI and every setting.".to_string();
+    crate::setup::preselect(app, "optional");
+    crate::pages::open(app, crate::palette::Mode::Setup, None);
+    let mut body = "Pick the apps you want in Setup → Apps; the others stay out of the way. Super+Space opens the panel; F1 there lists the keys of each view.".to_string();
     if missing > 0 {
         body.push_str(&format!(
             " The system check found {missing} missing piece{} (Setup → System installs them).",

@@ -567,7 +567,7 @@ pub fn footer(p: &Palette, ai: Option<&AiView>, area: Area) -> (String, Option<(
         Area::Right => "enter open · tab actions · del dismiss · ← back · type to search".to_string(),
         Area::Main if p.mode == Mode::All && p.chat && ai.is_none() => "enter asks · tab search · alt+1 2 3 context · ctrl+h history · esc close".to_string(),
         Area::Main if p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none() && ai.is_none() => {
-            "enter open · ↑↓←→ choose · tab AI · F1 keys · esc close".to_string()
+            format!("enter open · ↑↓←→ choose{} · F1 keys · esc close", if crate::optional::part("ai") { " · tab AI" } else { "" })
         }
         Area::Main => match ai {
             Some(v) => {

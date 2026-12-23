@@ -394,9 +394,9 @@ pub fn binds() -> impl Iterator<Item = &'static toml::Table> {
     on().flat_map(|m| &m.binds)
 }
 
-/// The app that shows what `panel.show` calls `mode`, on or off.
+/// The app with a window of its own that shows what `panel.show` calls `mode`, on or off.
 pub fn by_mode(mode: &str) -> Option<&'static Manifest> {
-    all().iter().find(|m| m.id == mode || m.mode.as_deref() == Some(mode))
+    all().iter().filter(|m| m.window.is_some()).find(|m| m.id == mode || m.mode.as_deref() == Some(mode))
 }
 
 /// The app whose window has this app_id.

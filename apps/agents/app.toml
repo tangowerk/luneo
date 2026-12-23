@@ -5,7 +5,7 @@ id = "agents"
 name = "Agents"
 about = "Coding agents: their sessions, and access to the desktop after you agreed (MCP)"
 words = "claude code codex opencode agy mcp sessions agenten sitzungen"
-glyph = "\U000F06A9"
+glyph = "\U000F018D"
 core = true
 private = true
 

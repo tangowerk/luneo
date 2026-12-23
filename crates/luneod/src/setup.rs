@@ -615,7 +615,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
     }
 }
 
-/// The page setup opens on next (the welcome toast opens System).
+/// The page setup opens on next (the first start opens Apps).
 /// Whether `nav` names a setup page.
 pub fn has_page(nav: &str) -> bool {
     !nav.is_empty() && NAV.iter().any(|n| n.id == nav)
@@ -2215,7 +2215,7 @@ mod tests {
             assert!(NAV.iter().any(|n| n.id == id), "{id}");
         }
         // panel.show's default page and the welcome toast's pages.
-        for id in ["desktop", "system"] {
+        for id in ["desktop", "optional"] {
             assert!(has_page(id), "{id}");
         }
     }
