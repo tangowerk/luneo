@@ -429,6 +429,8 @@ fn push(app: &mut App, m: &'static Manifest, v: Published) {
     if crate::card::is_open(app) {
         crate::card::refresh_soon(app);
     }
+    // Setup → Apps shows the status.
+    crate::pages::refresh_all(app);
 }
 
 /// For introspect and the system check: how each app that is on is doing.

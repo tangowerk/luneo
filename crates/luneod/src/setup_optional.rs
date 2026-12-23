@@ -165,7 +165,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         // While it is on, how it is doing says more than what it is for.
         let p = if let Row::App(m) = r { optional::is_on(&m.id).then(|| optional::published(m)).filter(|p| !p.status.is_empty()) } else { None };
         let (about, col) = p.as_ref().map_or((about, t.faint), |p| (&*p.status, if p.warn { t.warn } else { t.faint }));
-        let about = fit(c, about, sf, vx - tx - 14.0);
+        let about = fit(c, about, sf, lx + lw - tx - 20.0);
         c.text(tx, dy, &about, sf, col);
         let value = match r {
             Row::App(m) => json!(optional::is_on(&m.id)),
