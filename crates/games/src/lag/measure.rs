@@ -12,6 +12,8 @@ pub const GRID: (usize, usize) = (80, 60);
 pub struct Frame {
     /// CLOCK_MONOTONIC, us.
     pub at: i64,
+    /// The driver's number: one is missing when a frame was lost.
+    pub number: u32,
     /// Mean brightness per cell.
     pub cells: Vec<f32>,
 }
@@ -100,29 +102,42 @@ const FIELD: i64 = 10_000;
 /// Values from here on say nothing about how much brighter it is.
 const FULL: f32 = 240.0;
 
-/// When both screens lit up after the change at `event`, us after it: monitor, TV set.
-pub fn rise(frames: &[Frame], regions: [&Region; 2], event: i64) -> Result<[f64; 2], &'static str> {
-    let of = |from: i64, to: i64| frames.iter().filter(move |f| f.at >= event + from && f.at < event + to);
-    let mut last = None;
-    let mut gaps: Vec<i64> = of(-BEFORE, AFTER).filter_map(|f| last.replace(f.at).map(|l: i64| f.at - l)).collect();
-    if gaps.len() < 12 {
+/// The time between two frames and the frames with times on a straight line. A USB camera's stamps may come in steps (4 ms
+/// at 200 pictures per second: 4, 4, 4, 8 …) although the pictures are evenly spaced.
+fn straightened(frames: &[Frame]) -> Result<(f64, Vec<(i64, &Frame)>), &'static str> {
+    if frames.len() < 13 {
         return Err("too few camera frames");
     }
-    let widest = gaps.iter().copied().max().unwrap_or(0);
-    gaps.sort_unstable();
-    let period = gaps[gaps.len() / 2];
-    if widest > period * 8 / 5 {
+    if frames.windows(2).any(|w| w[1].number.wrapping_sub(w[0].number) != 1) {
         return Err("the camera lost a frame");
     }
+    let middle = (frames.len() - 1) as f64 / 2.0;
+    let first = frames[0].at;
+    let mean = frames.iter().map(|f| (f.at - first) as f64).sum::<f64>() / frames.len() as f64;
+    let (mut up, mut down) = (0.0, 0.0);
+    for (i, f) in frames.iter().enumerate() {
+        let x = i as f64 - middle;
+        up += x * ((f.at - first) as f64 - mean);
+        down += x * x;
+    }
+    let period = up / down;
+    let at = |i: usize| first + (mean + (i as f64 - middle) * period).round() as i64;
+    Ok((period, frames.iter().enumerate().map(|(i, f)| (at(i), f)).collect()))
+}
+
+/// When both screens lit up after the change at `event`, us after it: monitor, TV set.
+pub fn rise(frames: &[Frame], regions: [&Region; 2], event: i64) -> Result<[f64; 2], &'static str> {
+    let (period, frames) = straightened(frames)?;
+    let of = |from: i64, to: i64| frames.iter().filter(move |f| f.0 >= event + from && f.0 < event + to);
     let mut out = [0.0; 2];
     for (region, out) in regions.iter().zip(&mut out) {
-        let mut dark: Vec<f32> = of(-BEFORE, 0).map(|f| region.light(f)).collect();
+        let mut dark: Vec<f32> = of(-BEFORE, 0).map(|f| region.light(f.1)).collect();
         if dark.is_empty() {
             return Err("too few camera frames");
         }
         dark.sort_unstable_by(f32::total_cmp);
         let dark = dark[dark.len() / 2];
-        let curve: Vec<(i64, f32)> = of(0, AFTER).map(|f| (f.at - event, region.light(f) - dark)).collect();
+        let curve: Vec<(i64, f32)> = of(0, AFTER).map(|f| (f.0 - event, region.light(f.1) - dark)).collect();
         let mut lit: Vec<f32> = curve.iter().filter(|c| c.0 >= AFTER / 2).map(|c| c.1).collect();
         if lit.len() < 6 {
             return Err("too few camera frames");
@@ -132,12 +147,12 @@ pub fn rise(frames: &[Frame], regions: [&Region; 2], event: i64) -> Result<[f64;
         if top < LEAST {
             return Err("a screen is out of the picture");
         }
-        let half = period as f64 / 2.0;
+        let half = period / 2.0;
         *out = if lit[lit.len() / 10] > top * 0.6 {
             // Lit all the time: what is missing of the light is the time before it came.
             let all = lit[lit.len() / 2];
             let missing: f64 = curve.iter().filter(|c| c.0 < AFTER / 2).map(|c| 1.0 - (c.1 / all).clamp(0.0, 1.0) as f64).sum();
-            (curve[0].0 - period) as f64 + missing * period as f64
+            curve[0].0 as f64 - period + missing * period
         } else {
             let first = curve.iter().position(|c| c.1 > top * RISEN).ok_or("a screen is out of the picture")?;
             let flash = || curve[first..].iter().take_while(|c| c.0 < curve[first].0 + FIELD && c.1 > top * RISEN);
@@ -231,7 +246,7 @@ impl Simulation {
                 *c += 60.0 * light[1] / steps as f32 + 4.0 * light[0] / steps as f32;
             }
         }
-        Frame { at, cells }
+        Frame { at, number: (at / self.period) as u32, cells }
     }
 }
 
@@ -282,6 +297,27 @@ mod tests {
             eprintln!("{want}: {:.1} ± {:.1}", s.lag, s.within);
             assert!((s.lag - want).abs() < 2.0 && s.within < 1.5 && s.count == 150, "{want}: {s:?}");
         }
+    }
+
+    #[test]
+    fn stamps_in_steps() {
+        // 200 pictures per second, stamped by a clock of 4 ms.
+        let mut sim = Simulation { latency: [15_000, 32_000], period: 5000, noise: 7 };
+        let mut stamped = |from: i64, to: i64, lit: &dyn Fn(usize, i64) -> bool| {
+            let mut seen = frames(&mut sim, from, to, lit);
+            seen.iter_mut().for_each(|f| f.at = f.at / 4000 * 4000);
+            seen
+        };
+        let seen = stamped(0, 2 * 4 * SLOT, &|s, t| aim(t) == [Lit::Monitor, Lit::Tv][s]);
+        let [Some(monitor), Some(tv)] = find(&seen, 0) else { panic!("not found") };
+        let mut results = Results::default();
+        for i in 1..100 {
+            let at = i * 703_700;
+            let seen = stamped(at - BEFORE, at + AFTER, &|_, t| t >= at);
+            results.list.push(rise(&seen, [&monitor, &tv], at).unwrap().map(|v| v / 1000.0));
+        }
+        let s = results.summary().unwrap();
+        assert!((s.lag - 17.0).abs() < 2.0 && s.within < 1.5, "{s:?}");
     }
 
     #[test]

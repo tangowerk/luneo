@@ -233,9 +233,23 @@ struct Lag {
     random: u32,
     exit: bool,
     error: Option<String>,
+    /// `--record`: the reduced camera frames of every round of aiming and every change, one JSON line each.
+    record: Option<std::io::BufWriter<std::fs::File>>,
 }
 
 impl Lag {
+    fn write(&mut self, kind: &str, at: i64, frames: &[Frame], said: String) {
+        use std::io::Write;
+        eprintln!("luneo-games: {kind}: {said}");
+        let Some(out) = &mut self.record else { return };
+        let frames: Vec<_> = frames.iter().map(|f| (f.at - at, f.cells.iter().map(|c| (c * 10.0).round() as u16).collect::<Vec<_>>())).collect();
+        let line = serde_json::json!({ "kind": kind, "said": said, "grid": [GRID.0, GRID.1], "tenths": frames });
+        if let Err(e) = writeln!(out, "{line}").and_then(|_| out.flush()) {
+            eprintln!("luneo-games: --record: {e}");
+            self.record = None;
+        }
+    }
+
     fn ready(&self) -> bool {
         self.panes.iter().all(|p| p.size.0 > 0)
     }
@@ -311,6 +325,9 @@ impl Lag {
                         return Duration::from_millis(100);
                     }
                     self.found = [monitor.is_some(), tv.is_some()];
+                    let told = |r: &Option<Region>| r.as_ref().map_or("not found".into(), |r| format!("{:?} in {} cells, stray {:.2}", r.bounds(), r.cells.len(), r.stray));
+                    let said = format!("{} frames, monitor {}, TV set {}", seen.len(), told(&monitor), told(&tv));
+                    self.write("aim", start, &seen, said);
                     if let (Some(monitor), Some(tv)) = (monitor, tv) {
                         self.regions = Some([monitor, tv]);
                         self.results = Results::default();
@@ -357,7 +374,14 @@ impl Lag {
 
     fn evaluate(&mut self, at: i64) {
         let Some([monitor, tv]) = &self.regions else { return };
-        match measure::rise(&self.watch.seen.between(at - measure::BEFORE, at + AFTER), [monitor, tv], at) {
+        let frames = self.watch.seen.between(at - measure::BEFORE, at + AFTER);
+        let rise = measure::rise(&frames, [monitor, tv], at);
+        let said = match &rise {
+            Ok(r) => format!("monitor {:.1} ms, TV set {:.1} ms", r[0] / 1000.0, r[1] / 1000.0),
+            Err(e) => e.to_string(),
+        };
+        self.write("change", at, &frames, said);
+        match rise {
             Ok(r) => {
                 self.missed = 0;
                 self.trouble = None;
@@ -650,9 +674,10 @@ fn monitor(names: &[String]) -> Option<&String> {
     others().find(|n| !n.starts_with("eDP-") && !n.starts_with("LVDS-")).or_else(|| others().next())
 }
 
-/// `lag [--screen NAME] [--monitor OUTPUT] [--camera FILE] [--simulate MS,MS]`
+/// `lag [--screen NAME] [--monitor OUTPUT] [--camera FILE] [--simulate MS,MS] [--record FILE] [--seconds N]`
 pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     let (mut tv, mut other, mut path, mut simulated) = (None, None, None, None);
+    let (mut record, mut seconds) = (None, None);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--screen" => tv = args.next(),
@@ -663,6 +688,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
                 let ms = |s: &str| s.parse::<f64>().ok().filter(|v| (0.0..100.0).contains(v)).map(|v| (v * 1000.0) as i64);
                 simulated = Some(v.split_once(',').and_then(|(a, b)| Some([ms(a)?, ms(b)?])).ok_or("--simulate needs two latencies in ms, e.g. 15,32")?);
             }
+            "--record" => {
+                let file = args.next().ok_or("--record needs a file")?;
+                record = Some(std::io::BufWriter::new(std::fs::File::create(&file).map_err(|e| format!("{file}: {e}"))?));
+            }
+            "--seconds" => seconds = Some(args.next().and_then(|v| v.parse::<u64>().ok()).ok_or("--seconds needs a number")?),
             _ => return Err(format!("unknown argument {a}")),
         }
     }
@@ -726,6 +756,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         random: now() as u32,
         exit: false,
         error: None,
+        record,
     };
     queue.roundtrip(&mut lag).map_err(|e| s(&e))?;
     queue.roundtrip(&mut lag).map_err(|e| s(&e))?;
@@ -766,7 +797,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     WaylandSource::new(conn, queue).insert(events.handle()).map_err(|e| s(&e))?;
     let timer = Timer::from_duration(Duration::from_millis(300));
     events.handle().insert_source(timer, |_, _, lag: &mut Lag| TimeoutAction::ToDuration(lag.step())).map_err(|e| s(&e))?;
-    while !lag.exit {
+    let end = seconds.map(|s| now() + s as i64 * 1_000_000);
+    while !lag.exit && end.is_none_or(|e| now() < e) {
         events.dispatch(Some(Duration::from_millis(500)), &mut lag).map_err(|e| s(&e))?;
     }
     if let Some(r) = lag.results.summary().filter(|r| r.count >= 5) {

@@ -186,9 +186,9 @@ impl Camera {
         if let Some(out) = preview {
             *out = reduce(bytes, self.line, self.size, PREVIEW).iter().map(|v| *v as u8).collect();
         }
-        let at = b.seconds * 1_000_000 + b.micros;
+        let (at, number) = (b.seconds * 1_000_000 + b.micros, b.sequence);
         call(&self.file, ioctl(READ | WRITE, 15, 88), &mut b).map_err(|e| format!("The camera stopped: {e}"))?;
-        Ok(Frame { at, cells })
+        Ok(Frame { at, number, cells })
     }
 }
 
