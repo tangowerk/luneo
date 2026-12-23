@@ -517,7 +517,7 @@ pub(super) fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
         (Kind::Clip, Run::Clip(id)) => {
             let image = app.clip.peek(*id).is_some_and(|c| c.kind == crate::clipboard::Kind::Image);
             v.push(sub("Paste", e.run.clone()));
-            if image {
+            if image && crate::capture::edit::on() {
                 v.push(sub("Edit", Run::Call(Call { name: "capture.edit".into(), params: json!({ "clipboard_id": id }) })));
             }
         }

@@ -1,0 +1,10 @@
+# What luneo knows of this app (docs/apps.md). Its places are in the screenshots: the capture bar, the toasts, the
+# clipboard and the system menu offer it while it is on (crates/luneod/src/capture/edit.rs).
+api = 1
+id = "edit"
+name = "Edit"
+about = "Annotate and crop screenshots"
+words = "screenshot annotate arrow markup pixelate crop bearbeiten"
+glyph = "\uF040"
+window = "luneo-edit"
+core = true

@@ -1,6 +1,6 @@
 # M8i – Annotation editor and webcam in recordings
 
-Decisions: SPEC 2026-12-04 (M8i grilling). Code: `crates/edit` (luneo-edit), `crates/luneod/src/capture/edit.rs`
+Decisions: SPEC 2026-12-04 (M8i grilling). Code: `apps/edit` (luneo-edit, an optional app: docs/apps.md), `crates/luneod/src/capture/edit.rs`
 (spawn, events, clipboard, headless export), `capture/agent.rs` (`image_annotate`), `crates/rec/src/cam.rs`
 (V4L2), `crates/rec/src/gpu.rs` + `shaders/convert.comp` (compositing), `capture/video.rs` + `capture/mod.rs`
 (W key, placeholder box, pill button).

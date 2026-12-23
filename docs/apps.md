@@ -6,6 +6,8 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 
 - **Off:** the window closes, the service ends, and there are no entries, actions, timers or settings. The data stays.
 - **Without `on`** an app is on where its state folder exists (it was in use), else off.
+- **`core = true`**: it was a part of luneo before. The first luneod that sees it writes `[app.ID] on = true` for a user
+  who has luneo already (a config or a journal); `~/.local/state/luneo/apps.json` lists the apps seen. New users: off.
 - The interface has a version (`api = 1`, `luneo_proto::apps::API`). It is not a promise to others yet.
 
 ## Adding an app
@@ -18,6 +20,7 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 |---|---|
 | `api`, `id`, `name`, `about`, `words`, `glyph` | Version, id (state folder, config table, action prefix), texts, search words, Nerd Font glyph |
 | `window` | Program of the window, also its app_id: `luneo-…`, never a path |
+| `core` | It was a part of luneo before it became an app (above) |
 | `service` | Optional program behind it (below) |
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (optional whole numbers), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; parameters become `--name value`, an open window gets the command `show`), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
 | `[[setting]]` | `key`, `label`, `about`, `default` (on/off or a whole number), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |

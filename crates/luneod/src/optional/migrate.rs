@@ -1,5 +1,6 @@
 //! A section of luneo.toml whose feature became an optional app moves to `[app.ID]`, once per file: it is only
-//! touched while `[app.ID]` isn't there. A copy of the file before stays beside it (`luneo.toml.pre-apps`).
+//! touched while `[app.ID]` isn't there. And what was always there stays on for those who had it. A copy of the file before stays beside it
+//! (`luneo.toml.pre-apps`).
 
 use std::path::Path;
 
@@ -50,21 +51,69 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
     any.then(|| doc.to_string())
 }
 
+/// `on = true` for apps that were a part of luneo (`core`) and are new to this installation, whose user has luneo
+/// already. One that was switched off or on before stays as it is.
+fn kept(text: &str, apps: &[Manifest], known: &[String]) -> Option<String> {
+    let mut doc: DocumentMut = text.parse().ok()?;
+    let mut any = false;
+    for m in apps.iter().filter(|m| m.core && !known.contains(&m.id)) {
+        if doc.get("app").and_then(|a| a.get(&m.id)).and_then(|a| a.get("on")).is_some() {
+            continue;
+        }
+        let table = |implicit: bool| {
+            let mut t = Table::new();
+            t.set_implicit(implicit);
+            Item::Table(t)
+        };
+        let app = doc.entry("app").or_insert_with(|| table(true)).as_table_like_mut()?;
+        app.entry(&m.id).or_insert_with(|| table(false)).as_table_like_mut()?.insert("on", toml_edit::value(true));
+        any = true;
+    }
+    any.then(|| doc.to_string())
+}
+
 /// Before luneod reads its config.
 pub fn migrate(path: &Path) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
-    let Some(new) = moved(&text, all()) else { return };
+    let old = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return,
+    };
+    // A file with a mistake waits until it is repaired.
+    if old.parse::<DocumentMut>().is_err() {
+        return;
+    }
+    let mut text = moved(&old, all()).unwrap_or_else(|| old.clone());
+    // The apps this installation has seen; a new user has neither a config nor a journal, and gets nothing switched on.
+    let seen = luneo_proto::apps::dir("apps.json");
+    let known: Vec<String> = std::fs::read(&seen).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let used = path.exists() || crate::journal::default_path().exists();
+    if used && let Some(t) = kept(&text, all(), &known) {
+        text = t;
+    }
+    if text != old
+        && let Err(e) = replace(path, &text)
+    {
+        return eprintln!("luneod: {e}; the config stays as it is");
+    }
+    let mut now = known.clone();
+    now.extend(all().iter().map(|m| m.id.clone()).filter(|id| !known.contains(id)));
+    if now != known
+        && let Err(e) = crate::config::write(&seen, &serde_json::json!(now).to_string())
+    {
+        eprintln!("luneod: {e}");
+    }
+}
+
+fn replace(path: &Path, text: &str) -> Result<(), String> {
     let mut bak = path.as_os_str().to_owned();
     bak.push(".pre-apps");
-    if !Path::new(&bak).exists()
-        && let Err(e) = std::fs::copy(path, &bak)
-    {
-        return eprintln!("luneod: {}: {e}; the config stays as it is", Path::new(&bak).display());
+    if path.exists() && !Path::new(&bak).exists() {
+        std::fs::copy(path, &bak).map_err(|e| format!("{}: {e}", Path::new(&bak).display()))?;
     }
-    match crate::config::write(path, &new) {
-        Ok(()) => eprintln!("luneod: {}: sections of apps moved to [app.…]", path.display()),
-        Err(e) => eprintln!("luneod: {e}"),
-    }
+    crate::config::write(path, text)?;
+    eprintln!("luneod: {}: what became an app is in [app.…] now", path.display());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -84,5 +133,18 @@ mod tests {
         assert!(new.contains("# mine\n[app.x]\non = true # yes\nn = 3\n") && !new.contains("gone") && new.contains("[z]\nb = 2"), "{new}");
         assert!(moved(&new, &apps).is_none());
         assert!(moved("[z]\nb = 2\n", &apps).is_none());
+    }
+
+    #[test]
+    fn former_parts_stay_on_once() {
+        let app = |id: &str, core: bool| {
+            let t = format!("api = 1\nid = \"{id}\"\nname = \"X\"\nabout = \"\"\nglyph = \"\"\nwindow = \"luneo-x\"\ncore = {core}");
+            toml::from_str::<Manifest>(&t).unwrap()
+        };
+        let apps = [app("a", true), app("b", false), app("c", true)];
+        let new = kept("# mine\n[app.c]\non = false\n", &apps, &[]).unwrap();
+        assert!(new.starts_with("# mine\n[app.c]\non = false\n") && new.contains("[app.a]\non = true") && !new.contains("app.b"), "{new}");
+        assert!(kept("", &apps, &["a".into(), "c".into()]).is_none(), "seen before: the user's own choice");
+        assert_eq!(kept("", &apps[..1], &[]).unwrap(), "[app.a]\non = true\n");
     }
 }

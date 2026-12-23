@@ -286,6 +286,9 @@ pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<()
     if !app.cap.wl.available() {
         return Err("the compositor offers no ext-image-copy-capture".into());
     }
+    if mode == Mode::Edit {
+        edit::check()?;
+    }
     if mode == Mode::Rec && video::running(app) {
         video::stop(app);
         return Ok(());
@@ -888,7 +891,7 @@ fn key(app: &mut App, k: &KeyIn) {
             bar_click(app, BarHit::Delay(d));
         }
         Keysym::s | Keysym::S => set_mode(app, Mode::Shot),
-        Keysym::e | Keysym::E => set_mode(app, Mode::Edit),
+        Keysym::e | Keysym::E if edit::on() => set_mode(app, Mode::Edit),
         Keysym::t | Keysym::T => set_mode(app, Mode::Text),
         Keysym::a | Keysym::A => set_mode(app, Mode::Ask),
         Keysym::x | Keysym::X => set_mode(app, Mode::Explain),
@@ -1178,8 +1181,11 @@ struct BarState {
 }
 
 /// Modes in the bar, in groups (picture · AI · video).
-const BAR_GROUPS: [&[Mode]; 3] =
-    [&[Mode::Shot, Mode::Edit, Mode::Text, Mode::Color], &[Mode::Ask, Mode::Explain, Mode::Translate], &[Mode::Rec]];
+fn bar_groups() -> [Vec<Mode>; 3] {
+    let mut picture = vec![Mode::Shot, Mode::Edit, Mode::Text, Mode::Color];
+    picture.retain(|m| *m != Mode::Edit || edit::on());
+    [picture, vec![Mode::Ask, Mode::Explain, Mode::Translate], vec![Mode::Rec]]
+}
 
 impl Mode {
     fn icon(self) -> &'static str {
@@ -1254,8 +1260,9 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarStat
     let icf = crate::panel::icon(20.0);
     let r = t.radius.min(10.0);
     let (padx, pady, tgap, ggap, glabel, opt_h) = (12.0, 10.0, 6.0, 14.0, 16.0, 22.0);
-    let n_tiles: usize = BAR_GROUPS.iter().map(|g| g.len()).sum();
-    let gaps = (n_tiles - BAR_GROUPS.len()) as f32 * tgap + (BAR_GROUPS.len() - 1) as f32 * ggap;
+    let groups = bar_groups();
+    let n_tiles: usize = groups.iter().map(|g| g.len()).sum();
+    let gaps = (n_tiles - groups.len()) as f32 * tgap + (groups.len() - 1) as f32 * ggap;
     // Tiles shrink on narrow screens (92 px down to 64).
     let tile_w = ((w - 32.0 - 2.0 * padx - gaps) / n_tiles as f32).clamp(64.0, 92.0);
     let tile_h = 70.0;
@@ -1294,7 +1301,7 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarStat
     // Tiles.
     let mut x = x0 + padx + (inner - tiles_w) / 2.0;
     let ty = y0 + pady + glabel;
-    for (gi, g) in BAR_GROUPS.iter().enumerate() {
+    for (gi, g) in groups.iter().enumerate() {
         if gi > 0 {
             x += ggap - tgap;
         }

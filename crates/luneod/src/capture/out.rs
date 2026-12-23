@@ -203,14 +203,17 @@ fn save(app: &mut App, shot: Shot, class: Option<String>, edit: bool) {
     );
 }
 
+/// Toast buttons; "edit" only while the editor is on.
+fn buttons(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter().filter(|(k, _)| *k != "edit" || super::edit::on()).map(|(k, l)| (k.to_string(), l.to_string())).collect()
+}
+
 fn saved(app: &mut App, path: PathBuf) {
     if let Err(e) = crate::clipboard::copy_file(app, "image/png", &path) {
         eprintln!("luneod: screenshot to clipboard: {e}");
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = [("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]
-        .map(|(k, l)| (k.to_string(), l.to_string()))
-        .to_vec();
+    let actions = buttons(&[("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]);
     let nid = toast(app, "Screenshot copied", &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
     if nid != 0 {
         app.cap.shots.insert(nid, path);
@@ -226,9 +229,7 @@ fn saved(app: &mut App, path: PathBuf) {
 /// The editor saved and closed: toast for the annotated file (same actions as a screenshot).
 pub fn edited(app: &mut App, path: PathBuf, copied: bool) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = [("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("delete", "Delete")]
-        .map(|(k, l)| (k.to_string(), l.to_string()))
-        .to_vec();
+    let actions = buttons(&[("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("delete", "Delete")]);
     let summary = if copied { "Annotated image copied" } else { "Annotated image saved" };
     let nid = toast(app, summary, &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
     if nid != 0 {

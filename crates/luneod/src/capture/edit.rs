@@ -4,6 +4,7 @@
 //! clipboard belongs to luneod, so a copy stays available after the editor window is gone.
 //! Entry points: screenshot toast action "Edit", overlay mode E, `capture.edit` (CLI `luneo
 //! edit`, palette, clipboard history), and `image.annotate` for agents (headless `--apply`).
+//! The editor is an optional app (`apps/edit`): while it is off none of these is offered ([`on`]).
 
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -28,14 +29,17 @@ pub struct Edits {
     list: Vec<Editor>,
 }
 
-/// The luneo-edit binary: next to luneod, else from PATH.
-pub fn binary() -> PathBuf {
-    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-edit")))
-        && p.exists()
-    {
-        return p;
-    }
-    PathBuf::from("luneo-edit")
+/// Whether the editor is switched on (Setup → Apps).
+pub fn on() -> bool {
+    crate::optional::is_on("edit")
+}
+
+pub fn check() -> Result<(), String> {
+    if on() { Ok(()) } else { Err("Edit is switched off (Setup → Apps)".into()) }
+}
+
+fn binary() -> PathBuf {
+    luneo_proto::apps::program("luneo-edit")
 }
 
 pub(crate) fn theme_args(app: &App) -> Vec<String> {
@@ -77,6 +81,7 @@ pub fn open_clipboard(app: &mut App, file: &Path, out: PathBuf) -> Result<u32, S
 }
 
 fn open_with(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Json>, clipboard: bool) -> Result<u32, String> {
+    check()?;
     if !file.is_file() {
         return Err(format!("{}: no such file", file.display()));
     }
@@ -218,6 +223,7 @@ pub fn last_screenshot(app: &App) -> Option<PathBuf> {
 /// written to `out`. Blocks briefly (the export of one image); returns the editor's reply.
 pub fn annotate(file: &Path, doc: &Json, out: &Path, theme: Vec<String>) -> Result<Json, String> {
     use std::io::Write;
+    check()?;
     let mut cmd = command(&binary());
     cmd.arg("--apply").arg(file).arg("--out").arg(out).args(theme);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());

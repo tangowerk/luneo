@@ -395,6 +395,7 @@ pub fn click(app: &mut App, out: &str, rect: [f32; 4]) {
     }
     match app.clip.current.clone() {
         Current::Entry { id, .. } => match app.clip.get(id).map(|e| e.kind) {
+            Some(EKind::Image) if !crate::capture::edit::on() => {}
             Some(EKind::Image) => {
                 let call = luneo_proto::Call { name: "capture.edit".into(), params: serde_json::json!({ "clipboard_id": id }) };
                 if let Err(e) = crate::actions::run(app, call, false, false, false) {

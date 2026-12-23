@@ -94,7 +94,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/lock` | `luneo-lock` | Lock screen and polkit dialog (the password never enters luneod) |
 | `crates/rec` | `luneo-rec` | Screen recorder and video encoder (Vulkan Video, Opus, MP4) |
 | `crates/stream` | `luneo-stream` | Moonlight host for network displays |
-| `crates/edit` | `luneo-edit` | Screenshot annotation editor |
+| `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `crates/chats` | `luneo-chats` | The Chats window |
 | `apps/*` | | Optional apps, switched on and off in Setup → Apps ([docs/apps.md](docs/apps.md)) |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |

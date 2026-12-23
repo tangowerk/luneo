@@ -136,7 +136,9 @@ pub(super) fn menu_entries(app: &App) -> Vec<Entry> {
         add("shot", "Screenshot".into(), "select".into(), cap("screenshot", "select", 0), "capture screen region window print");
         add("shot3", "Screenshot in 3 s".into(), "monitor".into(), cap("screenshot", "monitor", 3), "capture delay timer");
         add("shot5", "Screenshot in 5 s".into(), "monitor".into(), cap("screenshot", "monitor", 5), "capture delay timer");
-        add("edit", "Edit last screenshot".into(), String::new(), call("capture.edit", json!({})), "annotate draw arrow markup pixelate crop");
+        if crate::capture::edit::on() {
+            add("edit", "Edit last screenshot".into(), String::new(), call("capture.edit", json!({})), "annotate draw arrow markup pixelate crop");
+        }
         add("text", "Recognise text".into(), "select".into(), cap("text", "select", 0), "ocr text read copy capture");
         add("color", "Colour picker".into(), String::new(), cap("color", "select", 0), "color colour pick eyedropper hex");
         add("explain", "Explain screen region".into(), "select".into(), cap("explain", "select", 0), "ai what is this erklären explain capture");
@@ -501,8 +503,10 @@ pub(super) fn chat_entries(app: &App) -> Vec<Entry> {
 
 /// The optional apps that are on, and what they publish for the search.
 pub(super) fn optional_entries() -> Vec<Entry> {
-    let apps = crate::optional::on().map(|m| {
-        let open = m.actions.iter().find(|a| a.opens()).map_or(Run::None, |a| call(&format!("{}.{}", m.id, a.name), json!({})));
+    // One that is only offered elsewhere (the editor) has no row.
+    let opens = crate::optional::on().filter_map(|m| Some((m, m.actions.iter().find(|a| a.opens())?)));
+    let apps = opens.map(|(m, a)| {
+        let open = call(&format!("{}.{}", m.id, a.name), json!({}));
         let mut e = Entry::new(Kind::System, format!("app:{}", m.id), m.name.clone(), m.about.clone(), open).hay(format!("{} {}", m.name, m.words));
         e.glyph = Some(&m.glyph);
         e

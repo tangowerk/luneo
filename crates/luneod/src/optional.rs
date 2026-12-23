@@ -53,6 +53,9 @@ pub struct Manifest {
     /// The name `panel.show`, the hot corners and key binds knew its view by, when that isn't the id.
     #[serde(default)]
     mode: Option<String>,
+    /// It was a part of luneo before it became an app: it stays on for those who used luneo then (migrate.rs).
+    #[serde(default)]
+    core: bool,
     /// Its section of luneo.toml before it became an app: moved to `[app.ID]` once.
     #[serde(default)]
     was: Option<migrate::Was>,

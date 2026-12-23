@@ -77,7 +77,7 @@ check() {
 package() {
   cd "$_pkgname"
   local b
-  for b in luneod luneo luneo-lock luneo-rec luneo-edit luneo-chats luneo-wa luneo-games luneo-wm luneo-cast luneo-stream; do
+  for b in luneod luneo luneo-lock luneo-rec luneo-chats luneo-wa luneo-games luneo-wm luneo-cast luneo-stream; do
     install -Dm755 "target/dist/$b" "$pkgdir/usr/bin/$b"
   done
   # The optional apps: programs as their app.toml names them (docs/apps.md).

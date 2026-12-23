@@ -85,6 +85,7 @@ pub(super) fn capture_start(app: &mut App, p: Json, dry: bool) -> Result<Outcome
 pub(super) fn capture_edit(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     use crate::clipboard::Kind;
     let p: EditParams = params(p)?;
+    crate::capture::edit::check().map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     let (file, out) = if let Some(f) = &p.file {
         (std::path::PathBuf::from(crate::capture::expand_home(f)), None)
     } else if p.clipboard == Some(true) || p.clipboard_id.is_some() {
