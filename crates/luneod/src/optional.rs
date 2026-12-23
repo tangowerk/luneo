@@ -2,8 +2,11 @@
 //! start and offers the app's entries, actions, settings and timers without knowing any app. While an app is off
 //! nothing of it runs or shows. What changes while it lives comes from `publish.json` in the app's state folder.
 
+mod host;
+mod migrate;
+
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -16,6 +19,9 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
+pub use host::{State, clicked, ipc, replied};
+use host::{Toast, toast};
+pub use migrate::migrate;
 
 /// The first run of a timer after luneod's start: the network is up by then.
 const FIRST: Duration = Duration::from_secs(150);
@@ -38,6 +44,21 @@ pub struct Manifest {
     /// The program behind it: listens on its socket, runs only while needed.
     #[serde(default)]
     service: Option<String>,
+    /// The service runs for as long as the app is on, not only on demand.
+    #[serde(default)]
+    always: bool,
+    /// More programs of the app, which its service starts.
+    #[serde(default)]
+    programs: Vec<String>,
+    /// The name `panel.show`, the hot corners and key binds knew its view by, when that isn't the id.
+    #[serde(default)]
+    mode: Option<String>,
+    /// Its section of luneo.toml before it became an app: moved to `[app.ID]` once.
+    #[serde(default)]
+    was: Option<migrate::Was>,
+    /// Default key binds, as in assets/binds.toml; only there while the app is on.
+    #[serde(default, rename = "bind")]
+    binds: Vec<toml::Table>,
     #[serde(default, rename = "action")]
     pub actions: Vec<Action>,
     #[serde(default, rename = "setting")]
@@ -64,23 +85,82 @@ pub struct Action {
     /// Runs the service's program once with these arguments; it prints toasts.
     #[serde(default)]
     run: Option<Vec<String>>,
-    /// Whole numbers, all optional: name and what it is.
     #[serde(default)]
-    params: BTreeMap<String, String>,
+    params: BTreeMap<String, Param>,
     /// Whether a test guest may run it (it touches nothing real).
     #[serde(default = "yes")]
     pub guest: bool,
 }
 
-/// `[app.ID] key` in luneo.toml.
+/// What a parameter is: only a text for an optional whole number.
+#[derive(Deserialize, Debug)]
+#[serde(untagged, deny_unknown_fields)]
+enum Param {
+    Number(String),
+    Full {
+        about: String,
+        #[serde(rename = "type")]
+        kind: ParamKind,
+        #[serde(default)]
+        required: bool,
+    },
+}
+
+/// `texts`: a list of texts, `json`: anything (the app checks it).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum ParamKind {
+    Number,
+    Text,
+    Flag,
+    Texts,
+    Json,
+}
+
+impl Param {
+    fn parts(&self) -> (&str, ParamKind, bool) {
+        match self {
+            Param::Number(about) => (about, ParamKind::Number, false),
+            Param::Full { about, kind, required } => (about, *kind, *required),
+        }
+    }
+}
+
+impl ParamKind {
+    fn fits(self, v: &Json) -> bool {
+        match self {
+            ParamKind::Number => v.is_i64(),
+            ParamKind::Text => v.is_string(),
+            ParamKind::Flag => v.is_boolean(),
+            ParamKind::Texts => v.as_array().is_some_and(|a| a.iter().all(Json::is_string)),
+            ParamKind::Json => true,
+        }
+    }
+
+    fn schema(self) -> Json {
+        match self {
+            ParamKind::Number => json!({ "type": "integer" }),
+            ParamKind::Text => json!({ "type": "string" }),
+            ParamKind::Flag => json!({ "type": "boolean" }),
+            ParamKind::Texts => json!({ "type": "array", "items": { "type": "string" } }),
+            ParamKind::Json => json!({}),
+        }
+    }
+}
+
+/// `[app.ID] key` in luneo.toml, or with `action` a button.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Setting {
     pub key: String,
     pub label: String,
     pub about: String,
-    /// On/off or a whole number.
+    /// On/off, a whole number or a text.
+    #[serde(default)]
     pub default: Json,
+    /// One of the app's actions: the row runs it instead of holding a value.
+    #[serde(default)]
+    pub action: Option<String>,
     /// Values Setup steps through, with their names (numbers).
     #[serde(default)]
     pub choices: Vec<(i64, String)>,
@@ -120,7 +200,7 @@ impl Manifest {
             return Err(format!("id {:?}", self.id));
         }
         // Only luneo's own programs, never a path.
-        for p in std::iter::once(&self.window).chain(&self.service) {
+        for p in std::iter::once(&self.window).chain(&self.service).chain(&self.programs) {
             if !p.strip_prefix("luneo-").is_some_and(word) {
                 return Err(format!("program {p:?}"));
             }
@@ -132,9 +212,22 @@ impl Manifest {
             }
         }
         for s in &self.settings {
-            if !word(&s.key) || s.key == "on" || !(s.default.is_boolean() || s.default.is_i64()) {
+            let kind = match &s.action {
+                Some(a) => self.actions.iter().any(|x| x.name == *a) && s.default.is_null(),
+                None => s.default.is_boolean() || s.default.is_i64() || s.default.is_string(),
+            };
+            if !word(&s.key) || s.key == "on" || !kind {
                 return Err(format!("setting {:?}", s.key));
             }
+        }
+        for b in &self.binds {
+            let own = |v: &toml::Value| v.as_str().and_then(|c| c.strip_prefix(&format!("run {}.", self.id))).is_some();
+            if !b.get("luneo").is_some_and(own) || b.contains_key("exec") || b.contains_key("dsp") {
+                return Err(format!("bind {:?}: only `luneo = \"run {}.…\"`", b.get("keys"), self.id));
+            }
+        }
+        if self.always && self.service.is_none() {
+            return Err("always without a service".into());
         }
         for t in &self.timers {
             let runs = self.actions.iter().any(|a| a.name == t.action && a.run.is_some());
@@ -151,7 +244,9 @@ impl Manifest {
             let fits = match self.settings.iter().find(|s| s.key == *k) {
                 None if k == "on" => v.is_bool(),
                 None => return Err(format!("app.{}.{k}: no such setting", self.id)),
+                Some(s) if s.action.is_some() => false,
                 Some(s) if s.default.is_boolean() => v.is_bool(),
+                Some(s) if s.default.is_string() => v.is_str(),
                 Some(_) => v.as_integer().is_some_and(|n| n >= 0),
             };
             if !fits {
@@ -228,12 +323,28 @@ pub fn value(cfg: &crate::config::Config, m: &Manifest, s: &Setting) -> Json {
     match cfg.app.get(&m.id).and_then(|t| t.get(&s.key)) {
         Some(toml::Value::Boolean(b)) => json!(b),
         Some(toml::Value::Integer(n)) => json!(n),
+        Some(toml::Value::String(t)) => json!(t),
         _ => s.default.clone(),
     }
 }
 
 fn setting(app: &App, m: &Manifest, key: &str) -> Option<Json> {
     m.settings.iter().find(|s| s.key == key).map(|s| value(&app.core.config, m, s))
+}
+
+/// All settings of an app with their values, as its programs get them.
+fn settings(cfg: &crate::config::Config, m: &Manifest) -> Json {
+    m.settings.iter().filter(|s| s.action.is_none()).map(|s| (s.key.clone(), value(cfg, m, s))).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// The default key binds of the apps that are on.
+pub fn binds() -> impl Iterator<Item = &'static toml::Table> {
+    on().flat_map(|m| &m.binds)
+}
+
+/// The app that shows what `panel.show` calls `mode`, on or off.
+pub fn by_mode(mode: &str) -> Option<&'static Manifest> {
+    all().iter().find(|m| m.id == mode || m.mode.as_deref() == Some(mode))
 }
 
 /// The app whose window has this app_id.
@@ -253,6 +364,8 @@ pub struct Published {
     playing: Option<Playing>,
     /// False: there is nothing a timer could do.
     timer: Option<bool>,
+    /// A line on how it is, for Setup ("connected", "not linked").
+    pub status: String,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -283,7 +396,7 @@ pub struct Playing {
 }
 
 /// What app `m` published last (read again only when the file changed).
-fn published(m: &'static Manifest) -> Published {
+pub fn published(m: &'static Manifest) -> Published {
     type Seen = HashMap<&'static str, (Option<SystemTime>, Published)>;
     thread_local! {
         static SEEN: RefCell<Seen> = RefCell::new(Seen::new());
@@ -337,10 +450,27 @@ pub fn action(name: &str) -> Option<&'static (crate::actions::Def, &'static Mani
 
 /// The parameters as a JSON schema.
 pub fn schema(a: &Action) -> Json {
-    let props: serde_json::Map<String, Json> =
-        a.params.iter().map(|(k, what)| (k.clone(), json!({ "type": ["integer", "null"], "description": what }))).collect();
-    json!({ "type": "object", "properties": props, "additionalProperties": false })
+    let mut props = serde_json::Map::new();
+    let mut needed = Vec::new();
+    for (k, p) in &a.params {
+        let (about, kind, required) = p.parts();
+        let mut s = kind.schema();
+        s["description"] = json!(about);
+        if required {
+            needed.push(k);
+        } else if s["type"].is_string() {
+            s["type"] = json!([s["type"], "null"]);
+        }
+        props.insert(k.clone(), s);
+    }
+    let mut v = json!({ "type": "object", "properties": props, "additionalProperties": false });
+    if !needed.is_empty() {
+        v["required"] = json!(needed);
+    }
+    v
 }
+
+type Params = serde_json::Map<String, Json>;
 
 /// Runs an app's action; the text says what it does.
 pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json, dry: bool) -> Result<String, Error> {
@@ -348,29 +478,31 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
         return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
     }
     let bad = |e: String| Error::new(code::INVALID_PARAMS, e);
-    let params = match params {
+    let mut params: Params = match params {
         Json::Object(o) => o,
         Json::Null => Default::default(),
         _ => return Err(bad("expected an object".into())),
     };
-    let mut given: Vec<(String, i64)> = Vec::new();
-    for (k, v) in params {
-        match v.as_i64() {
-            _ if !a.params.contains_key(&k) => return Err(bad(format!("unknown field `{k}`"))),
-            Some(n) => given.push((k, n)),
-            None if v.is_null() => {}
-            None => return Err(bad(format!("{k}: expected a whole number"))),
+    params.retain(|_, v| !v.is_null());
+    for (k, v) in &params {
+        match a.params.get(k).map(|p| p.parts().1) {
+            None => return Err(bad(format!("unknown field `{k}`"))),
+            Some(kind) if !kind.fits(v) => return Err(bad(format!("{k}: expected {kind:?}").to_lowercase())),
+            Some(_) => {}
         }
+    }
+    if let Some((k, _)) = a.params.iter().find(|(k, p)| p.parts().2 && !params.contains_key(*k)) {
+        return Err(bad(format!("missing field `{k}`")));
     }
     if a.window {
         if !dry {
-            open(app, m, &given);
+            open(app, m, &params);
         }
         return Ok(format!("{} opened", m.name));
     }
     if let Some(cmd) = &a.send {
         if !dry {
-            tell(app, m, command(cmd, &given));
+            tell(app, m, command(cmd, &params));
         }
         return Ok(format!("{}: {}", m.name, a.name));
     }
@@ -378,24 +510,46 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
     Ok(format!("{}: {}", m.name, if runs { a.name.as_str() } else { "nothing to do, or it runs already" }))
 }
 
-fn command(cmd: &str, params: &[(String, i64)]) -> Json {
+fn command(cmd: &str, params: &Params) -> Json {
     let mut v = json!({ "cmd": cmd });
     for (k, n) in params {
-        v[k] = json!(n);
+        v[k] = n.clone();
     }
     v
 }
 
+/// Shows an app's window (`panel.show` with its mode, a hot corner); `toggle` closes one with the keyboard.
+/// Says whether it is open then.
+pub fn show(app: &mut App, m: &'static Manifest, toggle: bool, dry: bool) -> Result<bool, Error> {
+    if !is_on(&m.id) {
+        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
+    }
+    let st = &app.core.wm;
+    let front = st.windows.iter().find(|w| w.app_id == m.window && w.id == st.focus.0).map(|w| w.id).filter(|_| toggle);
+    match front {
+        _ if dry => {}
+        Some(id) => {
+            if let Some(wm) = &app.core.wm.wm {
+                wm.close_window(id);
+            }
+        }
+        None => open(app, m, &Params::new()),
+    }
+    Ok(front.is_none())
+}
+
 /// Shows the window: the open one, else a new one.
-fn open(app: &mut App, m: &'static Manifest, params: &[(String, i64)]) {
+fn open(app: &mut App, m: &'static Manifest, params: &Params) {
     if crate::palette::is_open(app) {
         crate::card::close(app);
     }
-    // A window that is there hears it through the service; a new one gets it as arguments.
-    if !params.is_empty() && m.service.is_some() && crate::wmc::recent_window(&app.core.wm, |a| a == m.window).is_some() {
+    // A window that is there hears it through the service; a new one gets numbers as arguments. Texts (a chat's id)
+    // never go into a command line: the service keeps them for the window that comes.
+    let there = crate::wmc::recent_window(&app.core.wm, |a| a == m.window).is_some();
+    if !params.is_empty() && m.service.is_some() && (there || !params.values().all(Json::is_i64)) {
         tell(app, m, command("show", params));
     }
-    let args: Vec<String> = params.iter().map(|(k, n)| format!("--{k} {n}")).collect();
+    let args: Vec<String> = params.iter().filter(|(_, v)| v.is_i64()).map(|(k, n)| format!("--{k} {n}")).collect();
     crate::wmc::open_own(app, &m.window, &args.join(" "));
 }
 
@@ -406,7 +560,7 @@ fn tell(app: &mut App, m: &'static Manifest, v: Json) {
         let sock = shared::socket(service)?;
         let mut s = UnixStream::connect(&sock);
         if s.is_err() {
-            shared::start(service)?;
+            shared::start(service, m.always)?;
             for _ in 0..100 {
                 s = UnixStream::connect(&sock);
                 if s.is_ok() {
@@ -461,7 +615,7 @@ fn run_once(app: &mut App, m: &'static Manifest, a: &'static Action) -> bool {
     if src.is_err() {
         return false;
     }
-    app.core.optional.running.insert(&m.id);
+    app.core.optional.running.insert(&*m.id);
     let thread = std::thread::Builder::new().name("app-run".into()).spawn(move || {
         match crate::spawn::command(shared::program(service)).args(args).stdin(std::process::Stdio::null()).output() {
             Ok(o) => {
@@ -479,88 +633,6 @@ fn run_once(app: &mut App, m: &'static Manifest, a: &'static Action) -> bool {
         }
     });
     thread.is_ok()
-}
-
-// ---------------------------------------------------------------------------------------------
-// Toasts
-
-/// A line a `run` action prints.
-#[derive(Deserialize, Debug)]
-#[serde(deny_unknown_fields)]
-struct Toast {
-    /// A later one with the same tag replaces it.
-    #[serde(default)]
-    tag: Option<String>,
-    title: String,
-    #[serde(default)]
-    body: String,
-    /// Icon name or image file.
-    #[serde(default)]
-    icon: String,
-    /// The first one is the click on the toast itself.
-    #[serde(default)]
-    buttons: Vec<Button>,
-}
-
-/// `send` goes to the service; `action` is one of the app's actions.
-#[derive(Deserialize, Debug, Clone)]
-#[serde(deny_unknown_fields)]
-struct Button {
-    label: String,
-    #[serde(default)]
-    send: Option<Json>,
-    #[serde(default)]
-    action: Option<String>,
-    #[serde(default)]
-    params: Json,
-}
-
-#[derive(Default)]
-pub struct State {
-    /// Toasts by number: whose, and their buttons.
-    toasts: HashMap<u32, (&'static str, Vec<Button>)>,
-    /// Apps with a `run` action at work.
-    running: HashSet<&'static str>,
-}
-
-fn toast(app: &mut App, m: &'static Manifest, t: Toast) {
-    // Switched off meanwhile; or the app has a setting `notify` and it is off.
-    if !is_on(&m.id) || setting(app, m, "notify") == Some(json!(false)) {
-        return;
-    }
-    let key = |i: usize| if i == 0 { "default".to_string() } else { format!("b{i}") };
-    let req = crate::notify::Request {
-        app: m.name.clone(),
-        summary: t.title,
-        body: crate::notify::markup::escape(&t.body),
-        actions: t.buttons.iter().enumerate().map(|(i, b)| (key(i), b.label.clone())).collect(),
-        tag: t.tag.map(|x| format!("{}:{x}", m.id)),
-        icon: t.icon,
-        ..Default::default()
-    };
-    let nid = crate::notify::notify(app, req);
-    let toasts = &mut app.core.optional.toasts;
-    toasts.insert(nid, (&m.id, t.buttons));
-    // Long gone notifications are forgotten.
-    if toasts.len() > 200 {
-        let min = toasts.keys().copied().max().unwrap_or(0).saturating_sub(100);
-        toasts.retain(|n, _| *n > min);
-    }
-}
-
-/// A click on one of the notifications above. False: not ours.
-pub fn clicked(app: &mut App, nid: u32, key: &str) -> bool {
-    let Some((id, buttons)) = app.core.optional.toasts.get(&nid) else { return false };
-    let i = key.strip_prefix('b').and_then(|n| n.parse().ok()).unwrap_or(0usize);
-    let (Some(b), Some(m)) = (buttons.get(i).cloned(), on().find(|m| m.id == *id)) else { return true };
-    if let Some(v) = b.send {
-        tell(app, m, v);
-    } else if let Some(a) = b.action.and_then(|n| m.actions.iter().find(|a| a.name == n))
-        && let Err(e) = run(app, m, a, b.params, false)
-    {
-        eprintln!("luneod: {}: {}", m.id, e.message);
-    }
-    true
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -588,7 +660,8 @@ pub fn start(app: &mut App) {
     }
 }
 
-/// After a change of the config: what was switched off ends.
+/// After a change of the config: what was switched off ends, what was switched on starts, and changed settings
+/// reach the running service.
 pub fn sync(app: &mut App) {
     let now: Vec<&'static str> = all().iter().filter(|m| wanted(&app.core.config, m)).map(|m| &*m.id).collect();
     let before = match ON.write() {
@@ -600,34 +673,41 @@ pub fn sync(app: &mut App) {
         if let Some(wm) = &app.core.wm.wm {
             windows.iter().for_each(|w| wm.close_window(*w));
         }
-        if let Some(service) = &m.service {
+        if m.service.is_some() {
             // A window on its way out may have started it once more.
             let end = move || {
-                shared::stop(service);
+                let all = || m.service.iter().chain(&m.programs).for_each(|p| shared::stop(p));
+                all();
                 std::thread::sleep(Duration::from_secs(4));
                 if !is_on(&m.id) {
-                    shared::stop(service);
+                    all();
                 }
             };
             let _ = std::thread::Builder::new().name("app-stop".into()).spawn(end);
         }
     }
-}
-
-/// The `app.…` methods of the apps' windows. None: answered later.
-pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, params: Json) -> Option<Result<Json, Error>> {
-    Some(match method {
-        "app.hello" => Ok(json!({ "theme": crate::capture::edit::theme_args(app) })),
-        "app.pick" => {
-            let done = move |app: &mut App, paths: Vec<PathBuf>| {
-                crate::ipc::reply(app, client, id, Ok(json!({ "files": paths })));
+    for m in on() {
+        let Some(service) = &m.service else { continue };
+        let set = settings(&app.core.config, m);
+        let old = app.core.optional.settings.insert(&*m.id, set.clone());
+        let fresh = !before.contains(&&*m.id);
+        if fresh && m.always {
+            let up = move || {
+                if let Err(e) = shared::start(service, true) {
+                    eprintln!("luneod: {service}: {e}");
+                }
             };
-            let text = |k: &str| params[k].as_str().unwrap_or("").to_string();
-            crate::filechooser::ask(app, &text("title"), &text("app"), false, Box::new(done));
-            return None;
+            let _ = std::thread::Builder::new().name("app-start".into()).spawn(up);
+        } else if !fresh && old.is_some_and(|o| o != set) {
+            // Only one that runs; another reads them when it starts.
+            let send = move || {
+                if let Ok(mut s) = shared::socket(service).and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string())) {
+                    let _ = writeln!(s, "{}", json!({ "cmd": "settings", "settings": set }));
+                }
+            };
+            let _ = std::thread::Builder::new().name("app-settings".into()).spawn(send);
         }
-        m => Err(Error::new(code::UNKNOWN_METHOD, format!("no method {m:?}"))),
-    })
+    }
 }
 
 #[cfg(test)]

@@ -839,7 +839,7 @@ pub fn reply(app: &mut App, id: &str, text: &str) -> Result<(), String> {
     if n.reply.is_none() {
         return Err(format!("notification {id} takes no reply"));
     }
-    if !crate::whatsapp::toast_reply(app, n.nid, text) {
+    if !crate::whatsapp::toast_reply(app, n.nid, text) && !crate::optional::replied(app, n.nid, text) {
         signal(app, "NotificationReplied", n.nid, text);
     }
     if !n.resident {
