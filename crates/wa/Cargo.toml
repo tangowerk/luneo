@@ -7,15 +7,15 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-whatsapp-rust = "0.8"
-wacore = "0.8"
-waproto = "0.8"
+whatsapp-rust = "0.9"
+wacore = "0.9"
+waproto = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "sync", "time", "signal", "net"] }
 rusqlite = "0.42"
 # SQLCipher instead of plain SQLite for both stores (encryption at rest; one libsqlite3-sys for rusqlite and
 # whatsapp-rust's diesel store). Links the system libcrypto, which luneo-wa needed already.
 libsqlite3-sys = { version = "0.40", features = ["bundled-sqlcipher"] }
-whatsapp-rust-sqlite-storage = "0.8"
+whatsapp-rust-sqlite-storage = "0.9"
 diesel = { version = "2.4", default-features = false, features = ["sqlite"] }
 dbus.workspace = true
 serde.workspace = true

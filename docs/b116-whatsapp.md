@@ -46,7 +46,7 @@ child and media in the panel; the WhatsApp facts below stay valid.
 # M17a – chats in the panel (2026-12-11)
 
 ## Pieces
-- `crates/wa` → `luneo-wa`: the only process that talks to WhatsApp (whatsapp-rust 0.8, Chrome
+- `crates/wa` → `luneo-wa`: the only process that talks to WhatsApp (whatsapp-rust 0.9, Chrome
   device row, `PresencePolicy::Manual`). JSON lines: commands on stdin (`link`, `unlink`,
   `status`, `chats`, `open {chat,limit,before}`, `send`, `read {chat,receipts}`, `media`, `thumb`,
   `quit`), events on stdout (`status`, `qr`, `history`, `chats_changed`, `chat`, `msg`,
