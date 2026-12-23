@@ -12,8 +12,10 @@
 - RetroArch adds `video_viewport_bias_y` (default 0.5) of the free lines to the viewport's place: always set it to 0.
 
 ## Window
-- `luneo-games` without a command. Systems left, covers right; a click opens the game's page (Start / Continue / Start again, settings). A game runs in its own
+- `luneo-games` without a command. Systems left, the games as a list right (last played, time, norm, screen; a click on a heading sorts); a click opens the game's page (Start / Continue / Start again, settings). A game runs in its own
   transient unit (`luneo-game-TIME`) and goes on when the window closes; "Save and quit" sends its launcher SIGTERM (`running.json` in the state folder).
+- Start while another game runs: a question in the middle of the window (quit and start the other, only quit, cancel). The other one starts once the old launcher
+  is gone, not when `running.json` is: the launcher still puts the TV set's mode back after that.
 - `~/.config/luneo/games.toml`: `folder` (default `~/Games/Retro`; everything in it is in the list), `collections` (folders the search looks into, e.g. on a NAS).
   "Add" and dropped files are copied into `folder/SYSTEM/`; a dropped folder becomes a collection.
 - `played.json`: last played, time, chosen norm. Covers: `covers/SYSTEM/`, from github.com/libretro-thumbnails (thumbnails.libretro.com was empty on 2026-12-23);

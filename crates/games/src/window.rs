@@ -1,4 +1,4 @@
-//! The window: systems left, covers right, a page per game. Games run in their own unit and stay when it closes.
+//! The window: systems left, the games as a list right, a page per game. Games run in their own unit and stay when it closes.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Write};
@@ -27,8 +27,6 @@ const SIDE_W: f32 = 320.0;
 const FIND_H: f32 = 60.0;
 const BAR_H: f32 = 76.0;
 const LABEL: f32 = 44.0;
-/// Cover, name and system.
-const UNDER: f32 = 52.0;
 const ROW: f32 = 64.0;
 /// Rows of the search in the collections.
 const MOST: usize = 60;
@@ -40,6 +38,13 @@ enum Page {
     /// What the controller's buttons do in a game.
     Pad(PathBuf),
     Find,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sort {
+    Title,
+    Last,
+    Time,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -66,6 +71,21 @@ enum Hit {
     PadReset(PathBuf),
     Add(PathBuf),
     ClearNote,
+    Sort(Sort),
+    /// Answers to "a game is running": quit it and start the other one, or only quit it, or neither.
+    Switch,
+    QuitOnly,
+    Stay,
+    /// The question itself: clicks on it do nothing.
+    Question,
+}
+
+/// Wanted while another game ran.
+struct Ask {
+    path: PathBuf,
+    resume: bool,
+    /// The launcher that was told to quit, and when: the other game starts once it is gone.
+    waits: Option<(i32, Instant)>,
 }
 
 struct Games {
@@ -79,6 +99,9 @@ struct Games {
     pad_open: Option<usize>,
     /// Asked to start, the launcher hasn't said it runs yet.
     starting: Option<(PathBuf, Instant)>,
+    ask: Option<Ask>,
+    /// Order of the list, and whether turned round.
+    sort: (Sort, bool),
     page: Page,
     trail: Vec<(Page, f32)>,
     find: Input,
@@ -135,6 +158,22 @@ fn ago(last: u64) -> String {
     }
 }
 
+/// `ago` for a column.
+fn when(last: u64) -> String {
+    match library::now().saturating_sub(last) {
+        _ if last == 0 => "never".into(),
+        s if s < 3600 => "just now".into(),
+        s if s < 86_400 => format!("{} h ago", s / 3600),
+        _ => ago(last),
+    }
+}
+
+/// What stands in brackets in a file's name: "(Europe) (En,Fr) [!]" → "Europe · En, Fr".
+fn tags(name: &str) -> String {
+    let all = name.split(['(', '[']).skip(1).map(|g| g.split([')', ']']).next().unwrap_or("").split(',').map(str::trim).collect::<Vec<_>>().join(", "));
+    all.filter(|g| g.chars().any(char::is_alphanumeric)).collect::<Vec<_>>().join(" · ")
+}
+
 fn norm_name(n: Norm) -> &'static str {
     match n {
         Norm::Pal => "PAL",
@@ -145,7 +184,7 @@ fn norm_name(n: Norm) -> &'static str {
 impl Games {
     fn new(page: Page) -> Games {
         Games {
-            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, page, trail: Vec::new(), find: Input::new(1), finding: false,
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
             collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
@@ -194,11 +233,12 @@ impl Games {
 
     /// While a game runs or starts, looks every second whether that is still so.
     fn tick(&mut self, cx: &mut Cx<Self>) {
-        if self.ticking || (self.now.is_none() && self.starting.is_none()) {
+        if self.ticking || (self.now.is_none() && self.starting.is_none() && self.ask.is_none()) {
             return;
         }
         self.ticking = true;
-        cx.after(Duration::from_secs(1), |a: &mut Games, cx| {
+        let switching = self.ask.as_ref().is_some_and(|a| a.waits.is_some());
+        cx.after(Duration::from_millis(if switching { 200 } else { 1000 }), |a: &mut Games, cx| {
             a.ticking = false;
             let (now, starting) = (library::running(), a.starting.is_some());
             let ended = a.now.is_some() && now.is_none();
@@ -211,8 +251,28 @@ impl Games {
             if ended {
                 a.reload(cx);
             }
+            a.asked(cx);
             a.tick(cx);
         });
+    }
+
+    /// Goes on with the question once the running game is gone.
+    fn asked(&mut self, cx: &mut Cx<Self>) {
+        match self.ask.as_ref().map(|a| a.waits) {
+            // Its launcher puts the TV set back after the game: the next one has to wait for that.
+            Some(Some((pid, _))) if !library::launcher(pid) => {
+                let Some(a) = self.ask.take() else { return };
+                self.now = None;
+                self.start(cx, a.path, a.resume);
+            }
+            Some(Some((_, at))) if at.elapsed() > Duration::from_secs(20) => {
+                self.ask = None;
+                self.say(cx, "The running game doesn't quit.".into());
+            }
+            Some(None) if self.now.is_none() => self.ask = None,
+            _ => return,
+        }
+        cx.redraw();
     }
 
     fn covers(&self, cx: &Cx<Self>) {
@@ -307,13 +367,20 @@ impl Games {
     }
 
     fn start(&mut self, cx: &mut Cx<Self>, p: PathBuf, resume: bool) {
-        if self.now.is_some() || self.starting.is_some() {
-            return self.say(cx, "A game is already running. Quit it first.".into());
+        if self.starting.is_some() {
+            return self.say(cx, "A game is just starting.".into());
+        }
+        // Asked again: it may have been started elsewhere.
+        self.now = library::running();
+        if self.now.is_some() {
+            self.ask = Some(Ask { path: p, resume, waits: None });
+            self.tick(cx);
+            return;
         }
         // Its own unit: it goes on when this window closes.
         let mut c = luneo_proto::spawn::command("systemd-run");
         c.args(["--user", "--quiet", "--collect", &format!("--unit=luneo-game-{}", library::now())]);
-        for k in ["WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "LUNEO_CONFIG"] {
+        for k in ["WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "LUNEO_CONFIG", "LUNEO_GAMES_EXTRA"] {
             if let Ok(v) = std::env::var(k) {
                 c.arg(format!("--setenv={k}={v}"));
             }
@@ -366,6 +433,21 @@ impl Games {
             Hit::Go(p) => self.go(p),
             Hit::Back => self.back(),
             Hit::Start(p, resume) => self.start(cx, p, resume),
+            Hit::Question => {}
+            Hit::Stay => self.ask = None,
+            Hit::Switch => {
+                let pid = library::running().map_or(0, |n| n.pid);
+                if let Some(a) = self.ask.as_mut().filter(|a| a.waits.is_none()) {
+                    a.waits = Some((pid, Instant::now()));
+                    self.click(cx, Hit::Quit);
+                    self.tick(cx);
+                }
+            }
+            Hit::QuitOnly => {
+                self.ask = None;
+                self.click(cx, Hit::Quit);
+            }
+            Hit::Sort(by) => self.sort = (by, self.sort.0 == by && !self.sort.1),
             Hit::Quit => {
                 // Asked again: the number may belong to something else by now.
                 if let Some(n) = library::running() {
@@ -468,52 +550,89 @@ impl Games {
         centred(c, x + w / 2.0, y + h / 2.0, &first.to_uppercase(), ui(t, (h * 0.34).round(), true), Rgba(0, 0, 0, 150));
     }
 
-    /// A cover with its name; `r`: place and width.
-    fn cell(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &Col, x: f32, w: f32, e: &Entry) {
-        let (y, h) = (k.y, w * 0.75);
-        let hit = Hit::Go(Page::Game(e.game.path.clone()));
-        self.cells.push((hit.clone(), x, y, y + h + UNDER));
-        if !k.sees(h + UNDER) {
-            return;
-        }
-        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
-            c.rrect(x - 8.0, y - 8.0, w + 16.0, h + UNDER + 8.0, 16.0, t.surface_hi);
-        }
-        self.cover(cx, c, t, [x, y, w, h], e.game.system, &e.game.name);
-        let runs = self.now.as_ref().is_some_and(|n| n.path == e.game.path);
-        if runs || e.saved {
-            let f = ui(t, 11.0, true);
-            let s = if runs { "running" } else { "saved" };
-            let sw = c.measure(s, f) + 16.0;
-            c.rrect(x + w - sw - 8.0, y + 8.0, sw, 18.0, 9.0, if runs { t.accent } else { Rgba(0, 0, 0, 200) });
-            c.text(x + w - sw, y + 17.0, s, f, if runs { t.on_accent } else { Rgba(236, 229, 216, 255) });
-        }
-        let f = ui(t, t.fs_body, false);
-        let name = fit(c, &e.title, f, w);
-        c.text(x, y + h + 18.0, &name, f, t.text);
-        c.text(x, y + h + 37.0, e.game.system.name, ui(t, t.fs_small, false), t.muted);
-        self.hits.push([x, y, w, h + UNDER], hit);
+    /// The columns right of the title that have room: heading, width, order.
+    fn columns(w: f32) -> &'static [(&'static str, f32, Option<Sort>)] {
+        const ALL: &[(&str, f32, Option<Sort>)] = &[("Last played", 124.0, Some(Sort::Last)), ("Time", 104.0, Some(Sort::Time)), ("Norm", 64.0, None), ("Screen", 72.0, None)];
+        &ALL[..match w {
+            w if w < 460.0 => 0,
+            w if w < 580.0 => 1,
+            w if w < 700.0 => 2,
+            _ => 4,
+        }]
     }
 
-    fn grid(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, list: &[Entry], rows: usize) {
-        let gap = 22.0;
-        let n = (((k.w - 20.0 + gap) / (176.0 + gap)) as usize).max(2);
-        let w = (k.w - 20.0 - gap * (n - 1) as f32) / n as f32;
-        for line in list.chunks(n).take(rows) {
-            for (i, e) in line.iter().enumerate() {
-                self.cell(cx, c, t, k, k.x + 10.0 + i as f32 * (w + gap), w, e);
+    fn head(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col) {
+        // Without columns the order can still be chosen.
+        let cols = if Self::columns(k.w).is_empty() { &Self::columns(500.0)[..1] } else { Self::columns(k.w) };
+        let f = ui(t, t.fs_small, false);
+        let mut x = k.x + k.w - 10.0 - cols.iter().map(|x| x.1).sum::<f32>();
+        for (name, w, by) in std::iter::once(&("Game", x - k.x - 96.0, Some(Sort::Title))).chain(cols) {
+            let at = if *name == "Game" { k.x + 86.0 } else { x };
+            let on = *by == Some(self.sort.0);
+            let hit = by.map(Hit::Sort);
+            let s = if on { format!("{name} {}", if self.sort.1 { "↑" } else { "↓" }) } else { name.to_string() };
+            c.text(at, k.y + 18.0, &s, f, if on || (hit.is_some() && hit == self.hover) { t.text } else { t.faint });
+            if let Some(h) = hit {
+                self.hits.push([at - 6.0, k.y, w.min(120.0), 34.0], h);
             }
-            k.y += w * 0.75 + UNDER + 20.0;
+            if *name != "Game" {
+                x += w;
+            }
         }
+        k.y += 36.0;
+        c.rect(k.x + 10.0, k.y - 1.0, k.w - 20.0, 1.0, t.line);
+        k.y += 4.0;
+    }
+
+    fn game_row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, e: &Entry) {
+        let (y, g) = (k.y, &e.game);
+        let hit = Hit::Go(Page::Game(g.path.clone()));
+        self.cells.push((hit.clone(), k.x, y, y + ROW));
+        let sees = k.sees(ROW);
+        k.y += ROW;
+        if !sees {
+            return;
+        }
+        let runs = self.now.as_ref().is_some_and(|n| n.path == g.path);
+        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+            c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
+        }
+        self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], g.system, &g.name);
+        let cols = Self::columns(k.w);
+        let mut x = k.x + k.w - 10.0 - cols.iter().map(|x| x.1).sum::<f32>();
+        let (bf, sf, left) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), k.x + 86.0);
+        let w = x - left - 14.0;
+        let title = fit(c, &e.title, bf, w);
+        c.text(left, y + 22.0, &title, bf, t.text);
+        let mut at = left;
+        if runs || e.saved {
+            let s = if runs { "Running" } else { "Saved" };
+            c.text(at, y + 42.0, s, sf, if runs { t.accent } else { t.ok });
+            at += c.measure(s, sf) + 8.0;
+        }
+        let mut under = vec![g.system.name.to_string(), tags(&g.name)];
+        if cols.is_empty() && e.played.last > 0 {
+            under.insert(1, when(e.played.last));
+        }
+        under.retain(|s| !s.is_empty());
+        let under = fit(c, &under.join(" · "), sf, w - (at - left));
+        c.text(at, y + 42.0, &under, sf, t.muted);
+        for (name, cw, _) in cols {
+            let s = match *name {
+                "Last played" => when(e.played.last),
+                "Time" if e.played.secs < 60 => "–".into(),
+                "Time" => span(e.played.secs),
+                "Norm" => norm_name(g.norm).into(),
+                _ => if e.played.monitor { "Monitor" } else { "TV set" }.into(),
+            };
+            c.text(x, y + ROW / 2.0, &s, sf, if s == "never" || s == "–" { t.faint } else { t.muted });
+            x += cw;
+        }
+        self.hits.push([k.x, y, k.w, ROW], hit);
     }
 
     fn list_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>, narrow: bool) {
-        let list: Vec<Entry> = self.list.iter().filter(|e| system.is_none_or(|s| e.game.system.id == s)).cloned().collect();
-        let known: Vec<Entry> = list.iter().filter(|e| e.played.last > 0).cloned().collect();
-        if !known.is_empty() {
-            label(c, t, k, "Continue");
-            self.grid(cx, c, t, k, &known, 1);
-        }
+        let mut list: Vec<Entry> = self.list.iter().filter(|e| system.is_none_or(|s| e.game.system.id == s)).cloned().collect();
         if narrow {
             self.chips(c, t, k, system);
         }
@@ -525,10 +644,12 @@ impl Games {
             }
             return;
         }
-        label(c, t, k, system.and_then(catalogue::by_id).map_or("All games", |s| s.name));
-        let mut all = list;
-        all.sort_by_key(|e| e.title.to_lowercase());
-        self.grid(cx, c, t, k, &all, usize::MAX);
+        k.y += 8.0;
+        self.head(c, t, k);
+        sort(&mut list, self.sort);
+        for e in &list {
+            self.game_row(cx, c, t, k, e);
+        }
     }
 
     fn chips(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>) {
@@ -834,6 +955,53 @@ impl Games {
         c.rect(SIDE_W - 1.0, 0.0, 1.0, h, t.line);
     }
 
+    /// In the middle, over everything: another game is running.
+    fn question(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, w: f32, h: f32) {
+        let (Some(a), Some(now)) = (&self.ask, self.now.clone().or_else(library::running)) else { return };
+        let (waits, wanted) = (a.waits.is_some(), self.entry(&a.path).map(|e| e.title.clone()).unwrap_or_default());
+        self.hits.push([0.0, 0.0, w, h], if waits { Hit::Question } else { Hit::Stay });
+        c.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 170));
+        let bw = (w - 32.0).min(520.0);
+        let slim = bw < 460.0;
+        let bh = if waits { 118.0 } else if slim { 262.0 } else { 178.0 };
+        let (x, y) = ((w - bw) / 2.0, (h - bh) / 2.0);
+        c.rrect(x, y, bw, bh, 18.0, t.surface_2);
+        c.border(x, y, bw, bh, 18.0, 1.0, t.line_strong);
+        self.hits.push([x, y, bw, bh], Hit::Question);
+        let file = now.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let (title, system) = self.entry(&now.path).map_or((library::title(&file), None), |e| (e.title.clone(), Some(e.game.system)));
+        let mut left = x + 24.0;
+        if let Some(s) = system {
+            self.cover(cx, c, t, [left, y + 24.0, 93.0, 70.0], s, &file);
+            left += 111.0;
+        }
+        let (hf, bf, tw) = (ui(t, 18.0, true), ui(t, t.fs_body, false), x + bw - 24.0 - left);
+        let head = fit(c, &title, hf, tw);
+        c.text(left, y + 38.0, &head, hf, t.text);
+        let place = if now.monitor { "monitor" } else { "TV set" };
+        let (one, two) = if waits {
+            ("Saving and quitting …".to_string(), format!("Then {wanted} starts."))
+        } else {
+            (format!("is running on the {place} for {}.", span(library::now().saturating_sub(now.since))), "Only one game can run. Quitting saves it.".into())
+        };
+        for (i, s) in [one, two].iter().enumerate() {
+            let s = fit(c, s, bf, tw);
+            c.text(left, y + 64.0 + 22.0 * i as f32, &s, bf, t.muted);
+        }
+        if waits {
+            return;
+        }
+        let (mut px, mut py) = (x + 24.0, y + 124.0);
+        for (s, on, hit) in [("Quit and start the other", true, Hit::Switch), ("Only quit", false, Hit::QuitOnly), ("Cancel", false, Hit::Stay)] {
+            let pw = self.pill(c, t, px, py, s, on, hit);
+            if slim {
+                py += 42.0;
+            } else {
+                px += pw + 10.0;
+            }
+        }
+    }
+
     fn bar(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, y: f32, w: f32, now: &Now) {
         c.rect(0.0, y, w, BAR_H, mix(t.surface, t.surface_2, 0.6));
         c.rect(0.0, y, w, 1.0, t.line);
@@ -845,12 +1013,29 @@ impl Games {
             x += 77.0;
         }
         let pw = c.measure("Save and quit", ui(t, 13.0, false)) + 28.0;
-        self.pill(c, t, w - pw - 20.0, y + 23.0, "Save and quit", false, Hit::Quit);
+        self.pill(c, t, w - pw - 20.0, y + 23.0, "Save and quit", true, Hit::Quit);
         let f = ui(t, t.fs_body, false);
         let shown = fit(c, &library::title(&name), f, w - x - pw - 40.0);
         c.text(x, y + 28.0, &shown, f, t.text);
+        c.text(x, y + 48.0, "Running", ui(t, t.fs_small, false), t.accent);
+        x += c.measure("Running", ui(t, t.fs_small, false)) + 6.0;
         let s = format!("on the {} · {}", if now.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(now.since)));
         c.text(x, y + 48.0, &s, ui(t, t.fs_small, false), t.muted);
+    }
+}
+
+/// Last played and most played first; what is equal by title.
+fn sort(list: &mut [Entry], (by, turned): (Sort, bool)) {
+    list.sort_by_cached_key(|e| {
+        let n = match by {
+            Sort::Title => 0,
+            Sort::Last => e.played.last,
+            Sort::Time => e.played.secs,
+        };
+        (std::cmp::Reverse(n), e.title.to_lowercase())
+    });
+    if turned {
+        list.reverse();
     }
 }
 
@@ -906,12 +1091,13 @@ impl luneo_kit::App for Games {
         c.rect(0.0, 0.0, w, h, t.surface);
         let narrow = w < NARROW;
         let bar = self.now.clone().filter(|n| self.page != Page::Game(n.path.clone()));
+        let full = h;
         let h = if bar.is_some() { h - BAR_H } else { h };
         let left = if narrow { 0.0 } else { SIDE_W };
         let game = matches!(self.page, Page::Game(_) | Page::Pad(_));
         let head = if narrow && !game { FIND_H } else { 0.0 };
         let pad = if narrow { 12.0 } else { 28.0 };
-        let most = if matches!(self.page, Page::List(_)) { 1500.0 } else { 900.0 };
+        let most = if matches!(self.page, Page::List(_)) { 1200.0 } else { 900.0 };
         let cw = (w - left - 2.0 * pad).min(most);
         let view = h - head;
         self.cells.clear();
@@ -970,11 +1156,19 @@ impl luneo_kit::App for Games {
             c.text(r[0] + 16.0, r[1] + 20.0, &s, f, t.text);
             self.hits.push(r, Hit::ClearNote);
         }
+        self.question(cx, c, &t, w, full);
     }
 
     fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
         cx.redraw();
         let m = cx.mods;
+        if self.ask.is_some() {
+            return match e.keysym {
+                Keysym::Return | Keysym::KP_Enter => self.click(cx, Hit::Switch),
+                Keysym::Escape if self.ask.as_ref().is_some_and(|a| a.waits.is_none()) => self.ask = None,
+                _ => {}
+            };
+        }
         match e.keysym {
             Keysym::f | Keysym::k if m.ctrl => {
                 self.finding = true;
@@ -997,7 +1191,7 @@ impl luneo_kit::App for Games {
             Keysym::Return | Keysym::KP_Enter => {
                 let first = (self.page == Page::Find).then_some(0);
                 let game = match &self.page {
-                    Page::Game(p) if self.now.is_none() => self.entry(p).map(|e| Hit::Start(p.clone(), e.saved)),
+                    Page::Game(p) if self.now.as_ref().is_none_or(|n| n.path != *p) => self.entry(p).map(|e| Hit::Start(p.clone(), e.saved)),
                     _ => None,
                 };
                 if let Some(h) = self.sel.or(first).and_then(|i| self.cells.get(i)).map(|c| c.0.clone()).or(game) {
@@ -1069,7 +1263,7 @@ impl luneo_kit::App for Games {
                     self.click(cx, h);
                 }
             }
-            Pointer::Scroll { dy, .. } => {
+            Pointer::Scroll { dy, .. } if self.ask.is_none() => {
                 self.scroll = (self.scroll + dy).clamp(0.0, self.max);
                 cx.redraw();
             }
@@ -1223,6 +1417,23 @@ mod tests {
             ("/nas/Business/x.zip", None),
         ] {
             assert_eq!(by_folder(Path::new(p)).map(|s| s.id), id, "{p}");
+        }
+    }
+
+    #[test]
+    fn list_order_and_tags() {
+        assert_eq!(tags("Mr. Nutz (Europe) (En,Fr) [!]"), "Europe · En, Fr");
+        assert_eq!((tags("Great Giana Sisters").as_str(), when(0).as_str(), when(library::now() - 7300).as_str()), ("", "never", "2 h ago"));
+        let entry = |title: &str, last, secs| Entry {
+            game: crate::game::Game { path: title.into(), name: title.into(), system: &SYSTEMS[0], norm: Norm::Pal },
+            title: title.into(),
+            played: library::Played { last, secs, ..Default::default() },
+            saved: false,
+        };
+        let mut l = vec![entry("b", 5, 100), entry("C", 0, 0), entry("a", 0, 0), entry("d", 9, 50)];
+        for (by, want) in [((Sort::Last, false), "dbaC"), ((Sort::Time, false), "bdaC"), ((Sort::Title, false), "abCd"), ((Sort::Title, true), "dCba")] {
+            sort(&mut l, by);
+            assert_eq!(l.iter().map(|e| e.title.as_str()).collect::<String>(), want, "{by:?}");
         }
     }
 

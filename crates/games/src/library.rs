@@ -139,8 +139,12 @@ impl Drop for Running {
 /// The game that runs, if its launcher is alive.
 pub fn running() -> Option<Now> {
     let now: Now = serde_json::from_slice(&std::fs::read(state_dir().join("running.json")).ok()?).ok()?;
-    let name = std::fs::read_to_string(format!("/proc/{}/comm", now.pid)).ok()?;
-    (name.trim() == "luneo-games").then_some(now)
+    launcher(now.pid).then_some(now)
+}
+
+/// Whether this process is a launcher that is still there.
+pub fn launcher(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim() == "luneo-games")
 }
 
 #[derive(Debug, Clone)]
