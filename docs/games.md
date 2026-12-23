@@ -30,3 +30,14 @@
   options of VICE (`vice_mapper_*`). Button 0 is the joystick's fire there, so a key on A goes over the unused L3.
 - RetroArch's network gamepad goes past the remap file: test buttons with a uinput pad and the real `autoconfig` folder.
 - `LUNEO_GAMES_EXTRA`: more lines for RetroArch's configuration, for checks (`audio_driver = "null"` for runs on the monitor).
+
+## Geometry of the desktop on a TV set
+- Setup → Monitors → the TV set → "Picture geometry", or `luneo-games geometry [--screen NAME]`: a test picture on the TV set, by arrow keys (Shift: larger
+  steps) or controller. Saved per mode as `[beam.geometry.<mode>]` in luneo.toml: `area = [left, top, width, height]`, `pincushion`, `trapezoid`, `slant`, `bow`.
+- luneo-wm (`beam.rs` `picture`) always sends the mode's whole picture. The screen has the size of the area, the rest is black: a pixel stays a pixel, the
+  receiver doesn't switch. The bends move the ends of each line (about 0.9 ms per picture); lines are never mixed, that would blur and flicker interlaced.
+- Rotation and bent upper/lower edges are left to the TV set for that reason. Games have modes of their own, without geometry.
+- Games nobody moved take the middle of the area as their position when the rate is the same (`shift_of`).
+- While it is open the mode's geometry is out of luneo.toml; `geometry-NAME` in the state folder keeps it for the next start after a crash.
+- A TV set left of a monitor keeps touching it whatever its width is (`screens.rs` `dock`), so the pointer always finds the way over.
+- A luneo-wm older than the setting would refuse the whole file: the command asks for `luneo restart-wm` when the running one was replaced.

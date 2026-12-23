@@ -1107,7 +1107,7 @@ impl luneo_kit::App for Games {
 }
 
 /// luneod's theme, as the podcasts window gets it; None when it doesn't answer at once.
-fn theme() -> Option<ThemeArgs> {
+pub fn theme() -> Option<ThemeArgs> {
     let mut s = UnixStream::connect(luneo_proto::socket_path().ok()?).ok()?;
     s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
     writeln!(s, "{}", json!({ "id": 1, "method": "podcasts.hello", "params": null })).ok()?;

@@ -14,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use luneo_wmconf::BeamGeometry;
+
 use luneo_beam_proto::{BlockInfo, Encoding, MAX_PACKET, Mode, PORT, Pacer, Packet, PixelFormat, RESERVE_US, SetMode, Vsync, fragments};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
@@ -54,6 +56,7 @@ struct Beam {
 struct Screen {
     output: Output,
     size: Size<i32, Physical>,
+    raster: (usize, usize),
     damage: Option<OutputDamageTracker>,
     texture: Option<GlesTexture>,
     fs_bg: Id,
@@ -90,6 +93,9 @@ struct Frame {
     pixels: Vec<u8>,
     width: usize,
     height: usize,
+    /// The whole picture of the mode, and how this one lies in it.
+    raster: (usize, usize),
+    geometry: BeamGeometry,
 }
 
 enum Msg {
@@ -138,6 +144,23 @@ fn mode_of(b: &luneo_wmconf::Beam) -> Result<Mode, String> {
     }
 }
 
+/// What the config says about the picture in the mode it asks for.
+fn geometry_of(b: &luneo_wmconf::Beam) -> BeamGeometry {
+    b.geometry.get(&b.mode).copied().unwrap_or_default()
+}
+
+/// Every width in logical pixels a TV set's screen can have, for its place in the layout; the other outputs: none.
+pub fn widths(wm: &Wm, output: &Output) -> Vec<i32> {
+    let Some(b) = wm.beams.list.iter().find(|b| b.screen.as_ref().is_some_and(|s| &s.output == output)) else { return Vec::new() };
+    let scale = output.current_scale().fractional_scale();
+    let areas = b.conf.geometry.values().map(|g| g.area[2] as usize).filter(|w| *w > 0);
+    let modes = Mode::PRESETS.iter().map(|(_, m)| m).filter(|m| m.is_scart()).map(|m| m.width());
+    let mut all: Vec<i32> = areas.chain(modes).map(|w| (w as f64 / scale).round() as i32).collect();
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    all.dedup();
+    all
+}
+
 /// At start and when `[[beam]]` changed.
 pub fn config_changed(wm: &mut Wm) {
     let wanted: Vec<luneo_wmconf::Beam> = wm.conf.cur.beams.iter().filter(|b| b.enabled).cloned().collect();
@@ -155,6 +178,7 @@ pub fn config_changed(wm: &mut Wm) {
             }
         }
     }
+    let mut again = Vec::new();
     for conf in wanted {
         let mode = match mode_of(&conf) {
             Ok(m) => m,
@@ -165,11 +189,19 @@ pub fn config_changed(wm: &mut Wm) {
         };
         match wm.beams.list.iter_mut().find(|b| b.conf.name == conf.name) {
             Some(b) => {
-                *b.link.mode.lock().unwrap() = mode;
+                let old = std::mem::replace(&mut *b.link.mode.lock().unwrap(), mode);
+                let moved = geometry_of(&b.conf) != geometry_of(&conf);
                 b.conf = conf;
+                // In another mode the receiver's answer does it.
+                if moved && old == mode && b.screen.is_some() {
+                    again.push((b.conf.name.clone(), mode));
+                }
             }
             None => start(wm, conf, mode),
         }
+    }
+    for (name, mode) in again {
+        heard(wm, &name, Msg::Up(mode));
     }
 }
 
@@ -203,10 +235,11 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
     let Some(i) = wm.beams.list.iter().position(|b| b.conf.name == name) else { return };
     match msg {
         Msg::Up(mode) => {
-            let (w, h) = (mode.width() as i32, mode.height() as i32);
+            let [_, _, w, h] = geometry_of(&wm.beams.list[i].conf).area_in(mode.width(), mode.height()).map(|v| v as i32);
             if wm.beams.list[i].screen.as_ref().is_some_and(|s| (s.size.w, s.size.h) == (w, h)) {
                 if let Some(s) = &mut wm.beams.list[i].screen {
                     s.damage = None;
+                    s.raster = (mode.width(), mode.height());
                 }
                 return;
             }
@@ -217,6 +250,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
             wm.beams.list[i].screen = made.map(|output| Screen {
                 output,
                 size: (w, h).into(),
+                raster: (mode.width(), mode.height()),
                 damage: None,
                 texture: None,
                 fs_bg: Id::new(),
@@ -333,7 +367,8 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     drop(fb);
     let pixels = renderer.map_texture(&mapping).map_err(|e| e.to_string())?.to_vec();
     let b = &wm.beams.list[i];
-    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize };
+    let raster = b.screen.as_ref().map_or((size.w as usize, size.h as usize), |s| s.raster);
+    let frame = Frame { tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf) };
     if stats_on() {
         let mut st = b.link.stats.lock().unwrap();
         st.app.push((drawn - tick.at).as_micros() as u32);
@@ -481,19 +516,20 @@ fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver
         let began = Instant::now();
         number = number.wrapping_add(1);
         rgb.clear();
-        rgb.extend(f.pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]));
-        for (i, block) in rgb.chunks(LINES * f.width * 3).enumerate() {
+        picture(&f, &mut rgb);
+        let (width, height) = f.raster;
+        for (i, block) in rgb.chunks(LINES * width * 3).enumerate() {
             let small = Some(lz4_flex::block::compress(block)).filter(|c| c.len() < block.len());
             let first = i * LINES;
             let info = BlockInfo {
                 session,
                 frame: number,
                 first_line: first as u16,
-                lines: LINES.min(f.height - first) as u16,
+                lines: LINES.min(height - first) as u16,
                 format: PixelFormat::Rgb888,
                 encoding: if small.is_some() { Encoding::Lz4 } else { Encoding::Raw },
                 odd_field: false,
-                last_block: first + LINES >= f.height,
+                last_block: first + LINES >= height,
                 len: 0,
             };
             for part in fragments(info, small.as_deref().unwrap_or(block)) {
@@ -516,6 +552,57 @@ fn transmit(socket: &UdpSocket, session: u32, link: &Link, queue: mpsc::Receiver
             st.flip |= bright != st.bright;
             st.bright = bright;
         }
+    }
+}
+
+/// The whole picture of the mode: the frame in its area, the lines' ends where the sides want them, black around it.
+fn picture(f: &Frame, rgb: &mut Vec<u8>) {
+    let (width, height) = f.raster;
+    let [left, top, w, h] = f.geometry.area_in(width, height);
+    let bends = f.geometry.bends();
+    let source = f.pixels.as_chunks::<4>().0;
+    if (w, h) != (f.width, f.height) || source.len() != w * h {
+        // Drawn before the area changed: the next one fits.
+        rgb.resize(width * height * 3, 0);
+        return;
+    }
+    if (w, h) == (width, height) && !bends {
+        rgb.extend(source.iter().flat_map(|p| [p[0], p[1], p[2]]));
+        return;
+    }
+    rgb.resize(width * height * 3, 0);
+    let sides = if bends { f.geometry.sides(w, h) } else { Vec::new() };
+    for (y, line) in source.chunks_exact(w).enumerate() {
+        let at = ((top + y) * width + left) * 3;
+        let to = rgb[at..at + w * 3].as_chunks_mut::<3>().0;
+        match sides.get(y) {
+            Some(&(l, r)) => stretch(line, to, l, r),
+            None => to.iter_mut().zip(line).for_each(|(t, p)| t.copy_from_slice(&p[..3])),
+        }
+    }
+}
+
+/// A line drawn from `l` to `r`, both within it. Its ends are blended with the black there, so bent sides have no steps.
+fn stretch(line: &[[u8; 4]], to: &mut [[u8; 3]], l: f32, r: f32) {
+    let last = line.len() as i64 - 1;
+    let step = line.len() as f64 / (r - l) as f64;
+    let (from, end) = (l as usize, (r.ceil() as usize).min(to.len()));
+    // Places in the line in 1/256 of a pixel, counted up in 1/2^32.
+    let mut at = (((from as f64 + 0.5 - l as f64) * step - 0.5) * 4294967296.0) as i64;
+    let by = (step * 4294967296.0) as i64;
+    for t in &mut to[from..end] {
+        let i = (at >> 32).clamp(0, last);
+        let part = if i == at >> 32 { (at >> 24 & 255) as u32 } else { 0 };
+        let (a, b) = (line[i as usize], line[(i + 1).min(last) as usize]);
+        for c in 0..3 {
+            t[c] = ((a[c] as u32 * (256 - part) + b[c] as u32 * part + 128) >> 8) as u8;
+        }
+        at += by;
+    }
+    let mut dim = |x: usize, cover: f32| to[x].iter_mut().for_each(|v| *v = (*v as f32 * cover + 0.5) as u8);
+    dim(from, 1.0 - l.fract());
+    if r.fract() > 0.0 {
+        dim(end - 1, r.fract());
     }
 }
 
@@ -576,8 +663,50 @@ mod tests {
     }
 
     #[test]
+    fn picture_in_its_area() {
+        let geometry = |area, pincushion| BeamGeometry { area, pincushion, ..Default::default() };
+        let make = |geometry: BeamGeometry| {
+            let [_, _, w, h] = geometry.area_in(720, 480);
+            // Red counts the columns, green the lines.
+            let pixels = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x % 251) as u8, (y % 251) as u8, 200, 255])).collect();
+            let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels, width: w, height: h, raster: (720, 480), geometry };
+            let mut rgb = Vec::new();
+            picture(&f, &mut rgb);
+            assert_eq!(rgb.len(), 720 * 480 * 3);
+            rgb
+        };
+        let at = |rgb: &[u8], x: usize, y: usize| { let i = (y * 720 + x) * 3; [rgb[i], rgb[i + 1], rgb[i + 2]] };
+        let all = make(geometry([0; 4], 0.0));
+        assert_eq!((at(&all, 0, 0), at(&all, 719, 479)), ([0, 0, 200], [(719 % 251) as u8, (479 % 251) as u8, 200]));
+        let part = make(geometry([50, 12, 660, 456], 0.0));
+        assert_eq!((at(&part, 49, 12), at(&part, 50, 11), at(&part, 710, 100)), ([0; 3], [0; 3], [0; 3]));
+        assert_eq!((at(&part, 50, 12), at(&part, 709, 467)), ([0, 0, 200], [(659 % 251) as u8, (455 % 251) as u8, 200]));
+        let bent = make(geometry([50, 12, 660, 456], 10.0));
+        // The middle reaches the edges, the corners don't.
+        assert!(at(&bent, 50, 240)[2] > 190 && at(&bent, 55, 12) == [0; 3] && at(&bent, 62, 12)[2] == 200);
+        // Without bends it is exact, and a stretch by nothing changes nothing.
+        let line: Vec<[u8; 4]> = (0..660).map(|x| [(x % 251) as u8, 7, 9, 255]).collect();
+        let mut to = vec![[0u8; 3]; 660];
+        stretch(&line, &mut to, 0.0, 660.0);
+        assert!(to.iter().zip(&line).all(|(t, p)| t[..] == p[..3]));
+    }
+
+    #[test]
+    #[ignore = "measures"]
+    fn time_of_a_picture() {
+        let geometry = BeamGeometry { area: [20, 12, 680, 552], pincushion: 6.0, ..Default::default() };
+        let f = Frame { tick: Tick { seq: 0, at: Instant::now() }, app: 0, pixels: vec![99; 680 * 552 * 4], width: 680, height: 552, raster: (720, 576), geometry };
+        let (mut rgb, start) = (Vec::new(), Instant::now());
+        for _ in 0..200 {
+            rgb.clear();
+            picture(&f, &mut rgb);
+        }
+        eprintln!("{:?} per picture", start.elapsed() / 200);
+    }
+
+    #[test]
     fn modes_from_the_config() {
-        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, enabled: true };
+        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, geometry: Default::default(), enabled: true };
         assert_eq!(mode_of(&beam("240p60-256", [0, 0])).unwrap().name(), Some("240p60-256"));
         let moved = mode_of(&beam("240p60-256", [22, 1])).unwrap();
         assert_eq!((moved.name(), moved.width()), (None, 256));

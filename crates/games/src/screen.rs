@@ -7,6 +7,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use luneo_beam_proto::Mode;
+use luneo_wmconf::BeamGeometry;
 use serde_json::Value;
 use toml_edit::DocumentMut;
 
@@ -36,10 +37,12 @@ fn places() -> BTreeMap<String, [i16; 2]> {
 }
 
 pub fn place(mode: &str) -> [i16; 2] {
-    places().get(mode).copied().unwrap_or_else(|| {
-        let text = std::fs::read_to_string(luneo_wmconf::default_path()).unwrap_or_default();
-        find(&text, None).ok().and_then(|(_, s)| s.shift).unwrap_or_default()
-    })
+    places().get(mode).copied().or_else(|| unset_place(mode)).unwrap_or_default()
+}
+
+fn unset_place(mode: &str) -> Option<[i16; 2]> {
+    let text = std::fs::read_to_string(luneo_wmconf::default_path()).ok()?;
+    Mode::from_name(mode).and_then(|m| shift_of(&text, m)).or_else(|| find(&text, None).ok()?.1.shift)
 }
 
 /// Moves the picture of a mode, at once if the TV set shows it. False: no room.
@@ -82,13 +85,13 @@ pub fn tv() -> bool {
     outputs().iter().any(|o| o.0.starts_with("NET-"))
 }
 
-/// Puts RetroArch's window on a monitor (a window rule may send it to the TV set) once it is there.
-pub fn to_monitor(output: String) {
+/// Puts an application's window on a screen and makes it fill that, once it is there (a window rule may send it elsewhere).
+pub fn to_output(app: &'static str, output: String) {
     std::thread::spawn(move || {
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(100));
             let Some(state) = state() else { continue };
-            let is = |w: &&Value| w["app_id"].as_str().is_some_and(|a| a.to_lowercase().contains("retroarch"));
+            let is = |w: &&Value| w["app_id"].as_str().is_some_and(|a| a.to_lowercase().contains(app));
             let Some(w) = state["windows"].as_array().and_then(|l| l.iter().find(is)) else { continue };
             let id = w["id"].to_string();
             // Off and on: a full screen window keeps its size when it changes the screen.
@@ -102,6 +105,84 @@ pub fn to_monitor(output: String) {
     });
 }
 
+/// The window a screen shows.
+pub fn window_on(output: &str) -> Option<u64> {
+    let state = state()?;
+    let view = state["workspaces"].as_array()?.iter().find(|w| w["output"] == output && w["shown"] == true)?["id"].as_u64()?;
+    state["windows"].as_array()?.iter().find(|w| w["workspace"] == view && w["hidden"] != true)?["id"].as_u64()
+}
+
+/// Shows it there again once the screen is back.
+pub fn bring_back(window: u64, output: &str) {
+    for _ in 0..30 {
+        std::thread::sleep(Duration::from_millis(100));
+        if outputs().iter().any(|o| o.0 == output) {
+            let _ = Command::new(crate::program("luneo-wm")).args(["msg", "show-app", &window.to_string(), output]).status();
+            return;
+        }
+    }
+}
+
+/// `[beam.geometry.<mode>]` of a TV set.
+pub fn geometry(text: &str, name: &str, mode: &str) -> Option<BeamGeometry> {
+    luneo_wmconf::parse(text).ok()?.beams.iter().find(|b| b.name == name)?.geometry.get(mode).copied()
+}
+
+/// Writes it, or takes it out.
+pub fn set_geometry(conf: &Path, name: &str, mode: &str, g: Option<&BeamGeometry>) -> Result<(), String> {
+    edit(conf, |text| with_geometry(text, name, mode, g))
+}
+
+fn with_geometry(text: &str, name: &str, mode: &str, g: Option<&BeamGeometry>) -> Result<String, String> {
+    let mut doc = parse(text)?;
+    let beam = beam_mut(&mut doc, name)?;
+    if let Some(g) = g {
+        let mut t = toml_edit::Table::new();
+        t["area"] = toml_edit::value(toml_edit::Array::from_iter(g.area.map(i64::from)));
+        for (key, v) in [("pincushion", g.pincushion), ("trapezoid", g.trapezoid), ("slant", g.slant), ("bow", g.bow)] {
+            if v != 0.0 {
+                t[key] = toml_edit::value(f64::from(v));
+            }
+        }
+        let all = beam.entry("geometry").or_insert_with(|| {
+            let mut t = toml_edit::Table::new();
+            t.set_implicit(true);
+            toml_edit::Item::Table(t)
+        });
+        let all = all.as_table_like_mut().ok_or("geometry isn't a table")?;
+        all.insert(mode, toml_edit::Item::Table(t));
+    } else if let Some(all) = beam.get_mut("geometry").and_then(|g| g.as_table_like_mut()) {
+        all.remove(mode);
+        if all.is_empty() {
+            beam.remove("geometry");
+        }
+    }
+    let new = doc.to_string();
+    luneo_wmconf::parse(&new).map_err(|e| e.to_string())?;
+    Ok(new)
+}
+
+/// The middle of the desktop's picture tells where the TV set has its own: as a `shift`, for games of the same rate.
+fn shift_of(text: &str, mode: Mode) -> Option<[i16; 2]> {
+    let conf = luneo_wmconf::parse(text).ok()?;
+    let b = conf.beams.iter().find(|b| b.enabled)?;
+    let rate = |m: Mode| (1e9 / m.period_ns() as f64).round() as i32;
+    let same = |(n, g): (&String, &BeamGeometry)| Some((Mode::from_name(n)?, *g)).filter(|(m, g)| m.is_scart() && rate(*m) == rate(mode) && g.area != [0; 4]);
+    let (m, g) = b.geometry.iter().find_map(same)?;
+    let [x, y, w, h] = g.area.map(i32::from);
+    let lines = m.height() as i32 / if m.height() > 300 { 2 } else { 1 };
+    let mut at = [(x + w / 2 - m.width() as i32 / 2) * 720 / m.width() as i32, (y + h / 2) * lines / m.height() as i32 - lines / 2];
+    let Mode::Scart(s) = mode else { return None };
+    // As far as the signal has room.
+    while s.shifted(at[0] as i16, at[1] as i16).is_none() {
+        if at == [0, 0] {
+            return None;
+        }
+        at = if s.shifted(at[0] as i16, 0).is_none() { [at[0] - at[0].signum(), at[1]] } else { [at[0], at[1] - at[1].signum()] };
+    }
+    Some(at.map(|v| v as i16))
+}
+
 impl Screen {
     /// Switches the TV set `name` (none: the first one) and waits until its screen has the size.
     pub fn switch(conf: PathBuf, state: &Path, name: Option<&str>, mode: &str) -> Result<Screen, String> {
@@ -111,7 +192,7 @@ impl Screen {
         let known = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice::<Setting>(&b).ok());
         let before = known.filter(|s| Mode::from_name(&s.mode).is_some()).unwrap_or(now);
         crate::library::write(&note, &serde_json::to_string(&before).map_err(|e| e.to_string())?)?;
-        let shift = places().get(mode).copied().or(before.shift);
+        let shift = places().get(mode).copied().or_else(|| Mode::from_name(mode).and_then(|m| shift_of(&text, m))).or(before.shift);
         let screen = Screen { conf, note, name, before, ours: Setting { mode: mode.into(), shift } };
         // From here on dropping it puts the mode back.
         write(&screen.conf, &screen.name, &screen.ours)?;
@@ -134,8 +215,12 @@ impl Screen {
 }
 
 fn write(conf: &Path, name: &str, s: &Setting) -> Result<(), String> {
+    edit(conf, |text| with(text, name, s))
+}
+
+fn edit(conf: &Path, change: impl Fn(&str) -> Result<String, String>) -> Result<(), String> {
     let text = std::fs::read_to_string(conf).map_err(|e| format!("{}: {e}", conf.display()))?;
-    let new = with(&text, name, s)?;
+    let new = change(&text)?;
     if new == text {
         return Ok(());
     }
@@ -147,6 +232,11 @@ fn write(conf: &Path, name: &str, s: &Setting) -> Result<(), String> {
         .and_then(|()| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(rights)))
         .and_then(|()| std::fs::rename(&tmp, &real))
         .map_err(|e| format!("{}: {e}", real.display()))
+}
+
+fn beam_mut<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut toml_edit::Table, String> {
+    let beams = doc.get_mut("beam").and_then(|b| b.as_array_of_tables_mut()).ok_or("no [[beam]]")?;
+    beams.iter_mut().find(|b| b.get("name").and_then(|n| n.as_str()) == Some(name)).ok_or_else(|| "no such [[beam]]".into())
 }
 
 impl Drop for Screen {
@@ -168,7 +258,7 @@ fn parse(text: &str) -> Result<DocumentMut, String> {
 }
 
 /// Name and setting of a [[beam]] that is on.
-fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String> {
+pub fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String> {
     let shift = |b: &toml_edit::Table| {
         let a = b.get("shift")?.as_array()?;
         let n = |i| a.get(i).and_then(|v: &toml_edit::Value| v.as_integer()).and_then(|v| i16::try_from(v).ok());
@@ -188,8 +278,7 @@ fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String> {
 /// Only mode and shift change; comments and the rest stay as they are.
 fn with(text: &str, name: &str, s: &Setting) -> Result<String, String> {
     let mut doc = parse(text)?;
-    let beams = doc.get_mut("beam").and_then(|b| b.as_array_of_tables_mut()).ok_or("no [[beam]]")?;
-    let beam = beams.iter_mut().find(|b| b.get("name").and_then(|n| n.as_str()) == Some(name)).ok_or("no such [[beam]]")?;
+    let beam = beam_mut(&mut doc, name)?;
     let value = beam.get_mut("mode").and_then(|m| m.as_value_mut()).ok_or("[[beam]] without mode")?;
     let decor = value.decor().clone();
     *value = s.mode.as_str().into();
@@ -220,7 +309,7 @@ fn state() -> Option<Value> {
     serde_json::from_slice(&out.stdout).ok()
 }
 
-fn shows(output: &str, size: &str) -> bool {
+pub fn shows(output: &str, size: &str) -> bool {
     let Some(state) = state() else { return false };
     state["outputs"].as_array().into_iter().flatten().any(|o| {
         o["name"] == output && o["enabled"] != false && o["modes"].as_str().is_some_and(|m| m.starts_with(size))
@@ -248,6 +337,21 @@ mod tests {
         assert_eq!(find(&moved, None).unwrap().1, set("288p50-320", Some([8, -1])));
         assert_eq!(luneo_wmconf::parse(&moved).unwrap().beams[1].shift, [8, -1]);
         assert_eq!(with(&moved, "tv", &set("240p60-256", None)).unwrap(), CONF);
+    }
+
+    #[test]
+    fn geometry_of_a_mode() {
+        let g = BeamGeometry { area: [50, 12, 664, 448], bow: -1.5, ..Default::default() };
+        let new = with_geometry(CONF, "tv", "480i60", Some(&g)).unwrap();
+        assert_eq!((geometry(&new, "tv", "480i60"), geometry(&new, "tv", "576i50")), (Some(g), None), "{new}");
+        assert_eq!(luneo_wmconf::parse(&new).unwrap().look, luneo_wmconf::parse(CONF).unwrap().look);
+        assert!(with_geometry(&new, "tv", "480i60", Some(&BeamGeometry { bow: 99.0, ..g })).is_err());
+        assert_eq!(with_geometry(&new, "tv", "480i60", None).unwrap(), CONF);
+        // Its middle is 22 to the right: also for games of 60 Hz, not for those of 50.
+        let m = |n| Mode::from_name(n).unwrap();
+        assert_eq!((shift_of(&new, m("240p60-256")), shift_of(&new, m("288p50-256"))), (Some([22, -2]), None));
+        // Less room in the signal there.
+        assert_eq!(shift_of(&new, m("240p60")).map(|s| s[0]), Some(18));
     }
 
     #[test]

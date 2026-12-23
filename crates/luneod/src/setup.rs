@@ -30,6 +30,8 @@ enum Kind {
     Text,
     /// Fixed values with their own labels; `true`: ←→ cycles through them.
     Pick(Vec<(String, Json)>, bool),
+    /// Opens something of its own.
+    Run,
     /// A search hit on one of luneo's own pages: its row there (Enter opens the page on it).
     Link(usize),
 }
@@ -328,6 +330,8 @@ fn mopt(m: &crate::monitors::Mon, field: &'static str, label: &str, sub: &str, d
     }
 }
 
+const GEOMETRY: &str = "__geometry";
+
 /// The rows of a monitor: what `[[output]]` has (mode, scale, rotation, VRR, on/off; the position
 /// comes from the arrangement), mirroring (B-156) when another monitor is on. Bit depth, colour
 /// and reserved areas don't exist on luneo-wm.
@@ -379,6 +383,9 @@ fn mon_opts(m: &crate::monitors::Mon, all: &[crate::monitors::Mon]) -> Vec<Opt> 
             items.extend(others);
             let cur = rule_s("mirror").unwrap_or(json!("none"));
             v.push(mopt(m, "mirror", "Mirror", &head, "Shows another monitor's picture, fitted whole; its windows move there until it stops. Asks “Keep?”.", Kind::Pick(items, false), cur, json!("none")));
+        }
+        if m.name.as_deref().is_some_and(|n| n.starts_with("NET-")) && m.desc.contains("beam-") {
+            v.push(mopt(m, GEOMETRY, "Picture geometry", &head, "A test picture on the TV set: position, size and sides, by arrow keys or controller.", Kind::Run, Json::Null, Json::Null));
         }
         v.push(mopt(m, "disabled", "Enabled", &head, "Turns the monitor off (the last one can't be). Asks “Keep?”.", Kind::Bool, json!(!m.disabled), json!(true)));
     } else {
@@ -834,7 +841,7 @@ pub(crate) fn note(app: &mut App, msg: &str, err: bool) {
 fn step(app: &mut App, idx: usize, dir: i64) -> bool {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return false };
     let v = match &o.kind {
-        Kind::Link(_) => return false,
+        Kind::Link(_) | Kind::Run => return false,
         Kind::Bool => json!(dir > 0),
         Kind::Pick(_, false) => return true,
         Kind::Pick(items, true) => {
@@ -848,12 +855,30 @@ fn step(app: &mut App, idx: usize, dir: i64) -> bool {
     true
 }
 
+/// The test picture of a TV set. It tells about its errors itself.
+fn open_geometry(tv: String) {
+    let beside = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-games"))).filter(|p| p.exists());
+    let mut c = crate::spawn::command("systemd-run");
+    c.args(["--user", "--quiet", "--collect"]).arg(beside.unwrap_or_else(|| "luneo-games".into())).args(["geometry", "--screen", &tv]);
+    std::thread::spawn(move || {
+        if let Err(e) = c.stdin(std::process::Stdio::null()).status() {
+            eprintln!("luneod: geometry: {e}");
+        }
+    });
+}
+
 /// Enter on the selected option: toggle, or open its editor.
 fn open_editor(app: &mut App, idx: usize) {
     let Some(o) = app.ui.setup.opts.get(idx).cloned() else { return };
     let edit = match &o.kind {
         Kind::Link(row) => {
             open_link(app, o.nav, *row);
+            return;
+        }
+        Kind::Run => {
+            let Some(name) = cur_mon(app).and_then(|m| m.name.clone()) else { return };
+            crate::palette::close(app);
+            open_geometry(name.trim_start_matches("NET-").to_string());
             return;
         }
         Kind::Bool => {
@@ -1721,6 +1746,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         let mf = num_font(t, t.fs_small);
         let desc = fit(c, &o.desc, df, lw - 40.0 - right_w);
         c.text(lx + 20.0, dy + 24.0, &desc, df, t.text);
+        if o.kind == Kind::Run {
+            c.text(lx + 20.0, dy + 50.0, "enter opens it on the TV set", mf, t.faint);
+            return;
+        }
         if let Kind::Link(_) = o.kind {
             let label = NAV.iter().find(|n| n.id == o.nav).map_or("", |n| n.label);
             c.text(lx + 20.0, dy + 50.0, &format!("enter opens {label} on this setting"), mf, t.faint);
@@ -1764,7 +1793,7 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
     let mut right = x + w - 20.0;
     // Value / editor preview.
     match &o.kind {
-        Kind::Link(_) => {
+        Kind::Link(_) | Kind::Run => {
             let sf = ui(t, t.fs_small, false);
             let lw = c.measure("open ›", sf);
             c.text(right - lw, cy, "open ›", sf, if sel { t.accent } else { t.muted });
@@ -2093,6 +2122,16 @@ pub fn state(app: &App) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_only_for_a_tv_set() {
+        let has = |name: &str, desc: &str| {
+            let m = crate::monitors::Mon { name: Some(name.into()), desc: desc.into(), w: 720, h: 480, ..Default::default() };
+            mon_opts(&m, &[]).iter().any(|o| o.kind == Kind::Run && o.mon == Some(GEOMETRY))
+        };
+        assert!(has("NET-tv", "luneo Network display beam-tv"));
+        assert!(!has("NET-tablet", "luneo Network display d4932817ddae16d4") && !has("DP-2", "QHX GF005"));
+    }
 
     #[test]
     fn nav_ids_unique_and_named_pages_exist() {

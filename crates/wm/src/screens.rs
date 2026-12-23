@@ -129,7 +129,28 @@ pub fn layout(wm: &Wm) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>
         .iter()
         .map(|s| (size_of(&s.output), output_conf(wm, &s.output).and_then(|o| o.position).map(|p| (p.x, p.y))))
         .collect();
-    layout_in(&items)
+    let (mut rects, bbox) = layout_in(&items);
+    let mut docked = false;
+    for (i, s) in wm.screens.iter().enumerate().filter(|(i, _)| items[*i].1.is_some()) {
+        docked |= dock(&mut rects, i, &crate::beam::widths(wm, &s.output));
+    }
+    let bbox = if docked { rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default() } else { bbox };
+    (rects, bbox)
+}
+
+/// A TV set changes its width with the mode. Left of a monitor it goes on touching that: when its right edge did so with
+/// one of its other `widths` at the configured place, the right edge stays and not the left one.
+fn dock(rects: &mut [Rectangle<i32, Logical>], i: usize, widths: &[i32]) -> bool {
+    let r = rects[i];
+    let touches = |x: i32| {
+        rects.iter().enumerate().any(|(j, o)| j != i && o.loc.x == x && o.loc.y < r.loc.y + r.size.h && r.loc.y < o.loc.y + o.size.h)
+    };
+    if touches(r.loc.x + r.size.w) {
+        return false;
+    }
+    let Some(w) = widths.iter().find(|w| touches(r.loc.x + **w)) else { return false };
+    rects[i].loc.x += w - r.size.w;
+    true
 }
 
 /// `layout` over (size, configured position): positioned outputs where they are put, the others
@@ -747,6 +768,11 @@ mod tests {
         // Beside the laptop (nothing below the ultrawide there): the ultrawide's bottom edge.
         assert_eq!(at(100.0, 1500.0), Some((1, 100.0, 1439.0)));
         // One without a position goes right of the rightmost edge.
+        // A TV set left of a monitor, placed when it was 720 wide.
+        let (mut rects, _) = layout_in(&[((1920, 1280), Some((256, 0))), ((256, 240), Some((-464, 520)))]);
+        assert!(!dock(&mut rects, 1, &[640]) && dock(&mut rects, 1, &[640, 720]));
+        assert_eq!(rects[1].loc.x, 0);
+        assert!(!dock(&mut rects, 1, &[640, 720]), "touches already");
         let (rects, _) = layout_in(&[((1000, 500), None), ((800, 600), Some((-800, 0)))]);
         assert_eq!(rects[0].loc, (0, 0).into());
         let (rects, _) = layout_in(&[((800, 600), Some((0, 0))), ((1000, 500), None), ((640, 480), None)]);

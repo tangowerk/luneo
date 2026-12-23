@@ -8,6 +8,7 @@
 mod catalogue;
 mod covers;
 mod game;
+mod geometry;
 mod library;
 mod pad;
 mod retroarch;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -108,7 +109,7 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
         let config = config(Some(rate))?;
         let _running = library::Running::begin(&game, true)?;
-        screen::to_monitor(output);
+        screen::to_output("retroarch", output);
         return play(&core, &config, &game.path, None);
     }
     let config = config(None)?;
@@ -167,6 +168,7 @@ fn main() -> ExitCode {
             }
             Ok(())
         }
+        "geometry" => geometry::run(it),
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
         c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" || c == "--find" || c == "--page" => window::run(std::env::args().skip(1)),
         _ => Err(USAGE.into()),
@@ -174,7 +176,7 @@ fn main() -> ExitCode {
     let Err(e) = done else { return ExitCode::SUCCESS };
     eprintln!("luneo-games: {e}");
     // Started from the menu nobody sees stderr.
-    if command == "run" {
+    if command == "run" || command == "geometry" {
         let _ = Command::new("notify-send").args(["-a", "luneo", "Games", &e]).status();
     }
     ExitCode::FAILURE

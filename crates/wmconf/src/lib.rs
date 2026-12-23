@@ -20,11 +20,15 @@
 pub mod binds;
 pub use binds::{BUILTIN_BINDS, BuiltinBind};
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::de::{self, Deserializer};
+
+mod beam;
+pub use beam::{BeamGeometry, MAX_BEND, MIN_AREA};
 use serde::{Deserialize, Serialize, Serializer};
 
 /// The four sections. Missing sections and keys take their defaults.
@@ -63,6 +67,9 @@ pub struct Beam {
     /// Moves the picture on the TV: [right in 1/720 of its width, down in lines]. Changes at once.
     #[serde(default)]
     pub shift: [i16; 2],
+    /// Mode → geometry of the picture; games bring modes of their own and stay as they are.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub geometry: BTreeMap<String, BeamGeometry>,
     #[serde(default = "yes")]
     pub enabled: bool,
 }
@@ -807,6 +814,9 @@ impl WmConfig {
             }
             if b.address.trim().is_empty() {
                 return err(format!("[[beam]] #{} ({:?}): address is empty", i + 1, b.name));
+            }
+            for (mode, g) in &b.geometry {
+                g.check().or_else(|e| err(format!("[[beam]] #{} ({:?}): geometry {mode}: {e}", i + 1, b.name)))?;
             }
         }
         for (key, v) in [("gap", self.look.gap), ("gap_out", self.look.gap_out)] {
