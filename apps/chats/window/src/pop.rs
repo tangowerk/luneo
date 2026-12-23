@@ -23,6 +23,8 @@ pub enum Pop {
     Emoji(Box<Picker>),
     View(Box<View>),
     Help,
+    /// The account: linking, unlinking (account.rs).
+    Account,
 }
 
 /// What a click on one of them hits.
@@ -43,6 +45,8 @@ pub enum PopHit {
     Toggle,
     Seek,
     Outer,
+    /// Link or Unlink.
+    Account,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -410,6 +414,7 @@ impl Chats {
             },
             Some(Pop::View(_)) => self.view_key(cx, k),
             Some(Pop::Help) => self.pop = None,
+            Some(Pop::Account) => self.account_key(cx, k),
             None => {}
         }
     }
@@ -417,6 +422,7 @@ impl Chats {
     pub fn pop_click(&mut self, cx: &mut Cx<Self>, h: PopHit, x: f32) {
         match (h, self.pop.as_mut()) {
             (PopHit::Panel, _) => {}
+            (PopHit::Account, _) => self.account_press(cx),
             (PopHit::Outside, _) => {
                 self.conv.mark = None;
                 self.close_pop(cx);
@@ -482,7 +488,7 @@ impl Chats {
 
 const ROW: f32 = 34.0;
 
-fn panel(c: &mut Canvas, t: &Theme, r: [f32; 4]) {
+pub fn panel(c: &mut Canvas, t: &Theme, r: [f32; 4]) {
     let [x, y, w, h] = r;
     c.rrect(x - 1.0, y + 5.0, w + 2.0, h, 14.0, Rgba(0, 0, 0, 110));
     c.rrect(x, y, w, h, 12.0, t.surface_2);
@@ -501,6 +507,7 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, area:
         Pop::Emoji(p) => picker(a, cx, c, t, p, area, input),
         Pop::View(v) => crate::view::paint(a, cx, c, t, v, [w, h]),
         Pop::Help => help(a, c, t, [w, h]),
+        Pop::Account => crate::account::paint(a, cx, c, t, [w, h]),
     }
     // Nothing painted here can have replaced it.
     a.pop = Some(pop);
@@ -649,7 +656,7 @@ fn picker(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, p: &mut 
     }
 }
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 15] = [
     ("Enter / Shift+Enter", "send / new line"),
     ("Tab", "suggest a reply"),
     ("Ctrl+E", "emoji"),
@@ -663,6 +670,7 @@ const KEYS: [(&str, &str); 14] = [
     ("Alt+↑ / ↓", "previous / next chat"),
     ("Ctrl+O", "newest picture or video"),
     ("PgUp / PgDn", "scroll"),
+    ("Ctrl+,", "account: link or unlink"),
     ("Esc", "back"),
 ];
 

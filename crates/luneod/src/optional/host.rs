@@ -141,7 +141,7 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             v["settings"] = settings(&app.core.config, m);
             // What can be asked for: the AI chosen for this app, speech to text.
             v["ai"] = json!(app.core.config.ai.for_fn(&m.id).map(|(n, _)| n));
-            v["speech"] = json!(app.core.config.dictation.enabled);
+            v["speech"] = json!(app.core.config.dictation.enabled && !crate::guest());
         }
         return Some(Ok(v));
     }
@@ -171,8 +171,10 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             }
             Ok(())
         }
-        // {system, prompt} → {text}: one question without tools
-        "app.ai" => match crate::ai::oneshot::ask(app, &m.id, text("system"), text("prompt"), later) {
+        // What `publish.json` holds, only in luneod's memory: for what must not be on the disk in the clear
+        "app.publish" => serde_json::from_value(p["publish"].clone()).map(|v| super::push(app, m, v)).map_err(|e| e.to_string()),
+        // {system, prompt, for} → {text}: one question without tools; `for`: another function of Setup → AI
+        "app.ai" => match crate::ai::oneshot::ask(app, p["for"].as_str().unwrap_or(&m.id), text("system"), text("prompt"), later) {
             Ok(()) => return None,
             Err(e) => Err(e),
         },
@@ -181,6 +183,13 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             Ok(()) => return None,
             Err(e) => Err(e),
         },
+        // The focused monitor → {path}; not while the screen is locked
+        "app.screenshot" => {
+            screenshot(app, move |app, r| {
+                crate::ipc::reply(app, client, id, r.map(|p| json!({ "path": p })).map_err(failed));
+            });
+            return None;
+        }
         // {params}: shows the window
         "app.open" => {
             super::open(app, m, p["params"].as_object().unwrap_or(&Default::default()));
@@ -194,4 +203,25 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
         _ => return Some(Err(Error::new(code::UNKNOWN_METHOD, format!("no method {method:?}")))),
     };
     Some(r.map(|()| json!({})).map_err(|e| Error::new(code::FAILED, e)))
+}
+
+/// Like a file pasted into a chat: in luneo's cache, which is swept.
+fn screenshot(app: &mut App, done: impl FnOnce(&mut App, Result<PathBuf, String>) + 'static) {
+    if crate::lock::is_locked(app) {
+        return done(app, Err("the screen is locked".into()));
+    }
+    let Some(out) = crate::wmc::active_output(app).or_else(|| app.output_names().into_iter().next()) else { return done(app, Err("no monitor".into())) };
+    let save = move |app: &mut App, r: Result<_, String>| {
+        let file = r.and_then(|s| crate::capture::out::png(&s)).and_then(|png| {
+            let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from);
+            let dir = cache.unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".cache")).join("luneo/pasted");
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let p = dir.join(format!("screenshot-{now}.png"));
+            std::fs::write(&p, png).map_err(|e| e.to_string())?;
+            Ok(p)
+        });
+        done(app, file);
+    };
+    crate::capture::wl::grab(app, crate::capture::wl::Source::Output(out), false, Box::new(save));
 }

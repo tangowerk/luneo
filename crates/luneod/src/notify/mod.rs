@@ -795,8 +795,8 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     if !known {
         return Err(format!("notification {id} has no action {key:?}"));
     }
-    // luneo's own toasts (screenshots, WhatsApp, the optional apps).
-    if crate::capture::out::action(app, n.nid, key) || crate::whatsapp::action(app, n.nid, key) || crate::optional::clicked(app, n.nid, key) || crate::sleepask::action(app, n.nid, key) || crate::quit::action(app, n.nid, key) {
+    // luneo's own toasts (screenshots, the optional apps).
+    if crate::capture::out::action(app, n.nid, key) || crate::optional::clicked(app, n.nid, key) || crate::sleepask::action(app, n.nid, key) || crate::quit::action(app, n.nid, key) {
         done(app, id, &n, keep);
         return Ok(());
     }
@@ -839,7 +839,7 @@ pub fn reply(app: &mut App, id: &str, text: &str) -> Result<(), String> {
     if n.reply.is_none() {
         return Err(format!("notification {id} takes no reply"));
     }
-    if !crate::whatsapp::toast_reply(app, n.nid, text) && !crate::optional::replied(app, n.nid, text) {
+    if !crate::optional::replied(app, n.nid, text) {
         signal(app, "NotificationReplied", n.nid, text);
     }
     if !n.resident {

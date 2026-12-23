@@ -273,13 +273,13 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, r: [f
     let Some(chat) = a.chat().cloned() else {
         let (s, setup) = match a.state.as_str() {
             "unlinked" => ("WhatsApp isn't linked with your phone yet", true),
-            "" if !a.wa.up() => ("WhatsApp isn't running", true),
+            "" if !a.wa.up() => ("WhatsApp isn't running", false),
             _ => ("Pick a chat", false),
         };
         let f = ui(t, t.fs_body, false);
         centred(c, x + w / 2.0, h / 2.0, s, f, t.muted);
-        if setup && a.desk.up() {
-            let s = "Open Setup → WhatsApp";
+        if setup {
+            let s = "Link this desktop …";
             let bw = c.measure(s, f) + 32.0;
             let (bx, by) = (x + (w - bw) / 2.0, h / 2.0 + 22.0);
             c.rrect(bx, by, bw, 36.0, 10.0, t.accent);

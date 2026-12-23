@@ -82,14 +82,9 @@ pub struct Core {
     pub dictate: crate::dictate::State,
     /// Curated state and its events (state/1, luneodeck H001).
     pub state: crate::state::Sync,
-    /// A voice message being recorded in a chat.
-    /// WhatsApp (B-116).
-    pub whatsapp: crate::whatsapp::State,
     pub optional: crate::optional::State,
     /// Moonlight host (B-183).
     pub stream: crate::stream::State,
-    /// Control from the phone through the own chat (M17c).
-    pub chatctl: crate::chatctl::Ctl,
     /// System updates (B-124).
     pub updates: crate::updates::State,
     /// Printers through CUPS (B-125).
@@ -125,9 +120,6 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     }
     if old.agents.preview != app.core.config.agents.preview {
         crate::pip::test_sync(app);
-    }
-    if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
-        crate::whatsapp::sync(app);
     }
     if old.app != app.core.config.app {
         crate::optional::sync(app);
@@ -391,7 +383,7 @@ pub fn introspect(app: &App) -> Json {
     v["viz"] = crate::viz::state(app);
     v["render"] = app.render_path().into();
     v["dictation"] = crate::dictate::state_json(app);
-    v["whatsapp"] = crate::whatsapp::state(app);
+    v["apps"] = crate::optional::state();
     v["stream"] = crate::stream::state(app);
     v["updates"] = crate::updates::state(app);
     v["printers"] = crate::printers::state(app);
@@ -470,7 +462,6 @@ pub fn run() -> Result<(), String> {
     crate::media::start(&mut app);
     crate::system::start(&mut app);
     crate::dictate::warm(&mut app);
-    crate::whatsapp::start(&mut app);
     crate::optional::start(&mut app);
     crate::stream::start(&mut app);
     crate::capture::agent::clean();

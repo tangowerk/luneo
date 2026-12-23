@@ -95,13 +95,13 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/rec` | `luneo-rec` | Screen recorder and video encoder (Vulkan Video, Opus, MP4) |
 | `crates/stream` | `luneo-stream` | Moonlight host for network displays |
 | `crates/edit` | `luneo-edit` | Screenshot annotation editor |
-| `crates/chats` | `luneo-chats` | The Chats window |
+| `apps/chats/window` | `luneo-chats` | The Chats window (WhatsApp) |
 | `apps/*` | | Optional apps, switched on and off in Setup → Apps ([docs/apps.md](docs/apps.md)) |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |
 | `apps/podcasts/service` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |
 | `crates/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |
 | `crates/kit` | | App kit: window, input, clipboard, drags, images and text fields of luneo's own apps |
-| `crates/wa` | `luneo-wa` | WhatsApp service (opt-in); luneod and Chats are its clients |
+| `apps/chats/service` | `luneo-wa` | The WhatsApp link behind it; off until the user turns Chats on |
 | `crates/wmconf`, `crates/proto` | | Shared config sections and IPC types |
 
 Helpers with their own crash domain run as separate processes. luneod talks to luneo-wm over a

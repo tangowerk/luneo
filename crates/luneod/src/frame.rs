@@ -760,7 +760,6 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     // luneo's own tools have no desktop entry: an icon every theme has (os-tester 0.7.0 F7).
     let own = match w.app_id.as_str() {
         "luneo-edit" => Some("image-x-generic".to_string()),
-        crate::chats::APP_ID => Some("\u{f0369}".to_string()),
         id => crate::optional::by_window(id).map(|m| m.glyph.clone()),
     };
     let icon = entry.as_ref().map(|e| e.1.clone()).filter(|i| !i.is_empty()).or(own).or_else(|| (!w.app_id.is_empty()).then(|| w.app_id.to_lowercase()));
@@ -1891,7 +1890,6 @@ pub fn state(app: &App) -> serde_json::Value {
 /// luneo's own apps by name (they have no desktop entry).
 fn own_name(app_id: &str) -> Option<&'static str> {
     match app_id {
-        crate::chats::APP_ID => Some("Chats"),
         id => crate::optional::by_window(id).map(|m| &*m.name),
     }
 }

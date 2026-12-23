@@ -1,16 +1,17 @@
-//! luneo-wa: luneo's WhatsApp link (B-116). A linked device over WhatsApp's unofficial multi-device protocol
-//! (whatsapp-rust); luneod starts it once the user linked the account in Setup and drives it over JSON lines:
-//! commands on stdin, events on stdout, diagnostics on stderr (never message text, names or numbers).
+//! luneo-wa: the service of luneo's chats (docs/b116-whatsapp.md). A linked device over WhatsApp's unofficial
+//! multi-device protocol (whatsapp-rust); luneod starts it while the app is on. The Chats window and luneod reach it
+//! over its socket (serve.rs, JSON lines); what it does on the desktop is in desk.rs. Diagnostics go to stderr, never
+//! message text, names or numbers. In a test guest it always shows invented chats, never the user's account.
 //!
-//! With `--socket PATH` the same lines go over a socket to several clients instead (serve.rs): luneod and the
-//! Chats window; it then runs as its own service (contrib/systemd/luneo-wa.service).
-//!
-//! Usage: luneo-wa [--dir DIR] [--socket PATH]   (DIR: default $XDG_STATE_HOME/luneo/whatsapp)
+//! Usage: luneo-wa [--dir DIR] [--demo | --demo-unlinked] [--stdio]   (DIR: default $XDG_STATE_HOME/luneo/whatsapp;
+//! --stdio: commands on stdin, events on stdout, without a desktop)
 //! Environment: LUNEO_WA_SELF_ONLY=1 refuses to send anywhere but the account's own chat (tests).
 
 mod body;
+mod control;
 mod crypt;
 mod demo;
+mod desk;
 mod outgoing;
 mod serve;
 mod store;
@@ -1229,7 +1230,7 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 sh.emit(json!({ "ev": "draft", "chat": chat, "text": text, "ai": ai, "from": from }));
             }
         }
-        // What the user set in Setup → WhatsApp; kept for starts without luneod.
+        // What the user set in Setup → Apps; kept for starts without luneod.
         "options" => {
             let f = sh.dir.join(NO_RECEIPTS);
             let r = match v["receipts"].as_bool() {
@@ -1277,7 +1278,7 @@ async fn demo_session(sh: &Arc<Shared>) {
     }
 }
 
-/// Exit code that asks systemd (luneo-wa.service) to start luneo-wa again at once (not counted as a crash).
+/// An exit systemd answers by starting luneo-wa again.
 const EXIT_RESTART: i32 = 75;
 
 /// A locked store: asks the keyring every 30 s (never making a key); once it has the key that opens the
@@ -1319,12 +1320,12 @@ fn main() {
     let mut dir = default_dir();
     // 0: real, 1: demo linked, 2: demo that starts unlinked (link shows a fake code).
     let mut demo = 0;
-    let mut socket: Option<PathBuf> = None;
+    let mut stdio = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--dir" => dir = args.next().map(PathBuf::from).unwrap_or(dir),
-            "--socket" => socket = args.next().map(PathBuf::from),
+            "--stdio" => stdio = true,
             "--demo" => demo = 1,
             "--demo-unlinked" => demo = 2,
             "--version" => {
@@ -1332,11 +1333,23 @@ fn main() {
                 return;
             }
             _ => {
-                eprintln!("usage: luneo-wa [--dir DIR] [--socket PATH] [--demo | --demo-unlinked]");
+                eprintln!("usage: luneo-wa [--dir DIR] [--demo | --demo-unlinked] [--stdio]");
                 std::process::exit(2);
             }
         }
     }
+    // A guest shares HOME with the user: never the real account.
+    if demo == 0 && std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0") {
+        demo = if std::env::var_os("LUNEO_WA_DEMO_UNLINKED").is_some() { 2 } else { 1 };
+    }
+    let socket = match luneo_proto::apps::socket("luneo-wa") {
+        _ if stdio => None,
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("luneo-wa: {e}");
+            std::process::exit(1);
+        }
+    };
     // Keys and messages: only the user may read them.
     unsafe { libc::umask(0o077) };
     if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -1376,6 +1389,8 @@ fn main() {
                 eprintln!("luneo-wa: {e}");
                 std::process::exit(1);
             }
+            let (me, heard) = hub.desk();
+            desk::start(sh.clone(), cmd_tx.clone(), me, heard);
             tokio::spawn(async move {
                 while let Some(line) = rx.recv().await {
                     hub.route(line);
@@ -1457,7 +1472,7 @@ fn main() {
     });
 }
 
-/// Commands as JSON lines on stdin (without `--socket`).
+/// Commands as JSON lines on stdin (`--stdio`).
 async fn stdin_commands(sh: Arc<Shared>, tx: mpsc::UnboundedSender<Value>) {
     let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
     while let Ok(Some(l)) = lines.next_line().await {

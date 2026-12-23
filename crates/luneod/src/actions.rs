@@ -19,7 +19,6 @@ mod apps;
 mod audio;
 mod bluetooth;
 mod capture;
-mod chats;
 mod settings;
 mod dictate;
 mod display;
@@ -107,7 +106,6 @@ const AREAS: &[&[Def]] = &[
     audio::ACTIONS,
     bluetooth::ACTIONS,
     capture::ACTIONS,
-    chats::ACTIONS,
     settings::ACTIONS,
     dictate::ACTIONS,
     display::ACTIONS,
@@ -388,25 +386,26 @@ fn wm_id(app: &App, address: &str) -> Result<u32, Error> {
     Ok(id)
 }
 
-/// Chats is an app of its own (luneo-chats); the panel's old names for it still open it.
-fn chats_mode(p: &PanelParams) -> bool {
-    matches!(p.mode.as_deref(), Some("chats" | "chat" | "whatsapp" | "wa"))
+/// An optional app is a window of its own; `mode` with its id opens it (`toggle`: or closes it).
+fn panel_app(app: &mut App, p: &PanelParams, toggle: bool, dry: bool) -> Option<Result<Outcome, Error>> {
+    let m = crate::optional::by_mode(p.mode.as_deref()?)?;
+    Some(crate::optional::show(app, m, toggle, dry).map(|open| {
+        let effect = format!("{} {}", m.name, if open { "opened" } else { "closed" });
+        Outcome { effect, inverse: None, key: None, state: json!({ "open": open }) }
+    }))
 }
 
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, chats, agents or folder, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, agents, folder or an app of Setup → Apps, got {m:?}"))),
     }
 }
 
 fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
-    if chats_mode(&p) {
-        if !dry {
-            crate::chats::open(app, None);
-        }
-        return Ok(Outcome { effect: "Chats opened".into(), inverse: None, key: None, state: json!({ "open": true }) });
+    if let Some(r) = panel_app(app, &p, false, dry) {
+        return r;
     }
     let mode = panel_mode(&p)?;
     let submit = p.submit.unwrap_or(false);
@@ -509,8 +508,8 @@ mod tests {
 
     #[test]
     fn real_system_areas_are_never_guest_safe() {
-        const AREAS: [&str; 12] =
-            ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents.", "dictate.", "whatsapp.", "idle."];
+        const AREAS: [&str; 11] =
+            ["audio.", "bluetooth.", "network.", "drive.", "media.", "music.", "system.", "session.", "agents.", "dictate.", "idle."];
         const NAMES: [&str; 4] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default"];
         for d in all().filter(|d| d.guest) {
             assert!(!AREAS.iter().any(|a| d.name.starts_with(a)) && !NAMES.contains(&d.name), "{} reaches the real system", d.name);

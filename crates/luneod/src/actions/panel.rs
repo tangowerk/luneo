@@ -166,20 +166,8 @@ pub(super) struct ItemRemoveParams {
 
 pub(super) fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: PanelParams = params(p)?;
-    if chats_mode(&p) {
-        let front = crate::chats::focused(app);
-        if !dry {
-            match front {
-                Some(id) => {
-                    if let Some(wm) = &app.core.wm.wm {
-                        wm.close_window(id);
-                    }
-                }
-                None => crate::chats::open(app, None),
-            }
-        }
-        let effect = if front.is_some() { "Chats closed" } else { "Chats opened" };
-        return Ok(Outcome { effect: effect.into(), inverse: None, key: None, state: json!({ "open": front.is_none() }) });
+    if let Some(r) = panel_app(app, &p, true, dry) {
+        return r;
     }
     let mode = panel_mode(&p)?;
     if crate::pages::is_page(mode) {

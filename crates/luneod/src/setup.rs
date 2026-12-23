@@ -87,7 +87,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 28] = [
+const NAV: [Nav; 27] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
@@ -104,7 +104,6 @@ const NAV: [Nav; 28] = [
     nav("ai", "AI", "Assistants"),
     nav("agents", "Agents", ""),
     nav("dictation", "Dictation", ""),
-    nav("whatsapp", "WhatsApp", ""),
     nav("optional", "Apps", "Apps"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),
@@ -171,7 +170,6 @@ pub struct State {
     /// Dictation page (B-061).
     pub dictate: crate::setup_dictate::Page,
     /// WhatsApp page (B-116).
-    pub whatsapp: crate::setup_whatsapp::Page,
     pub privacy: crate::setup_privacy::Page,
     pub ai: crate::setup_ai::Page,
 }
@@ -193,10 +191,6 @@ fn idle_page(app: &App) -> bool {
 
 fn dictate_page(app: &App) -> bool {
     unfiltered_page(app, &["dictation"])
-}
-
-fn whatsapp_page(app: &App) -> bool {
-    unfiltered_page(app, &["whatsapp"])
 }
 
 fn privacy_page(app: &App) -> bool {
@@ -266,7 +260,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || whatsapp_page(app) || privacy_page(app) || ai_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || privacy_page(app) || ai_page(app) || system_page(app)
 }
 
 impl State {
@@ -677,7 +671,7 @@ fn query(app: &App) -> String {
 
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
-const PAGE_WORDS: [(&str, &str); 16] = [
+const PAGE_WORDS: [(&str, &str); 15] = [
     ("optional", "apps optional switch on off install podcasts anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
@@ -685,7 +679,6 @@ const PAGE_WORDS: [(&str, &str); 16] = [
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
     ("dictation", "dictation dictate speech voice microphone mic whisper speak diktat sprache"),
     ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
-    ("whatsapp", "whatsapp chats messages link qr messenger nachrichten"),
     ("privacy", "privacy history delete clear browser verlauf löschen datenschutz"),
     ("battery", "battery charge limit threshold power"),
     ("fingerprint", "fingerprint fprint finger enroll"),
@@ -719,7 +712,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
             id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
             "idle" => crate::setup_idle::search(app),
             "dictation" => crate::setup_dictate::search(app),
-            "whatsapp" => crate::setup_whatsapp::search(app),
             "privacy" => crate::setup_privacy::search(app),
             "ai" => crate::setup_ai::search(app),
             "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
@@ -757,7 +749,6 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
         id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::select(app, row),
         "idle" => crate::setup_idle::select(app, row),
         "dictation" => crate::setup_dictate::select(app, row),
-        "whatsapp" => crate::setup_whatsapp::select(app, row),
         "privacy" => crate::setup_privacy::select(app, row),
         "ai" => crate::setup_ai::select(app, row),
         "battery" | "fingerprint" => crate::setup_device::select(app, row),
@@ -785,7 +776,6 @@ fn open_page(app: &mut App, i: usize) {
     s.desktop.reset_view();
     s.idle.reset_view();
     s.dictate.reset_view();
-    s.whatsapp.reset_view();
     s.privacy.reset_view();
     s.ai.reset_view();
     s.system.reset_view();
@@ -988,16 +978,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
-    if whatsapp_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left => true,
-            _ => return crate::setup_whatsapp::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
     if ai_page(app) && app.ui.setup.focus != Focus::Nav {
         let back = match k.sym {
             Keysym::Tab | Keysym::ISO_Left_Tab => true,
@@ -1150,7 +1130,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 s.desktop.reset_view();
                 s.idle.reset_view();
                 s.dictate.reset_view();
-                s.whatsapp.reset_view();
     s.privacy.reset_view();
                 s.ai.reset_view();
                 s.system.reset_view();
@@ -1291,11 +1270,6 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_privacy::click(app, hit);
         return;
     }
-    if whatsapp_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_whatsapp::click(app, hit);
-        return;
-    }
     if ai_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_ai::click(app, hit);
@@ -1427,9 +1401,6 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if privacy_page(app) {
         return crate::setup_privacy::scroll(app, rows_delta);
     }
-    if whatsapp_page(app) {
-        return crate::setup_whatsapp::scroll(app, rows_delta);
-    }
     if ai_page(app) {
         return crate::setup_ai::scroll(app, rows_delta);
     }
@@ -1515,7 +1486,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         ["autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let idle_counts = crate::setup_idle::counts(app);
     let dictate_counts = crate::setup_dictate::counts(app);
-    let whatsapp_counts = crate::setup_whatsapp::counts(app);
     let ai_counts = crate::setup_ai::counts(app);
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
@@ -1539,9 +1509,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "dictation" {
             return Some(dictate_counts);
-        }
-        if id == "whatsapp" {
-            return Some(whatsapp_counts);
         }
         if id == "ai" {
             return Some(ai_counts);
@@ -1680,10 +1647,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if dictate_page(app) {
         crate::setup_dictate::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if whatsapp_page(app) {
-        crate::setup_whatsapp::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if privacy_page(app) {
@@ -2036,13 +1999,6 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_ai::snapshot_state(app);
         return;
     }
-    if let Some(rest) = which.strip_prefix("whatsapp") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "whatsapp").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_whatsapp::snapshot_state(app, rest);
-        return;
-    }
     if let Some(rest) = which.strip_prefix("dictation") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "dictation").unwrap_or(0);
@@ -2134,9 +2090,6 @@ pub fn hint(app: &App) -> &'static str {
     if dictate_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_dictate::hint(app);
     }
-    if whatsapp_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_whatsapp::hint(app);
-    }
     if privacy_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_privacy::hint(app);
     }
@@ -2201,7 +2154,6 @@ pub fn state(app: &App) -> Json {
         "desktop": crate::setup_desktop::state(app),
         "idle": crate::setup_idle::state(app),
         "dictation": crate::setup_dictate::state(app),
-        "whatsapp": crate::setup_whatsapp::state(app),
         "privacy": crate::setup_privacy::state(app),
         "ai": crate::setup_ai::state(app),
         "system": crate::setup_system::state(app),

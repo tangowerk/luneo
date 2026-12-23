@@ -58,8 +58,6 @@ pub struct Config {
     pub focus: FocusCfg,
     /// Dictation (B-061): speech to text through a local transcription server.
     pub dictation: DictationCfg,
-    /// WhatsApp (B-116): chats in the panel through a linked device.
-    pub whatsapp: WhatsappCfg,
     /// The optional apps (`[app.ID]`, optional.rs): `on`, and the settings their app.toml names.
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub app: BTreeMap<String, toml::Table>,
@@ -629,7 +627,6 @@ mod tests {
         ("render", "luneo-wm's renderer name"),
         ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
         ("app", "the optional apps: on/off and numbers only (Manifest::check_table), no paths, no addresses"),
-        ("whatsapp", "the linked device (sensitive in ai::mcp)"),
         ("updates", "check interval; never runs pacman on its own"),
         ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),
         ("template", "reload: a shell command"),
@@ -775,7 +772,6 @@ mod tests {
         ("theme.icon_theme", false, "an icon theme name"),
         ("theme.name", false, "a theme name"),
         ("theme.overrides.*", false, "colour tokens, checked as #rrggbb at parse"),
-        ("whatsapp.control_word", false, "a word (whatsapp is sensitive in ai::mcp)"),
         ("beam[].name", false, "letters, digits, - _ . (wmconf checks it)"),
         ("beam[].address", false, "host or IP: gets a screen and sound (sensitive in ai::mcp)"),
         ("beam[].mode", false, "a mode's name (luneo-wm checks it)"),

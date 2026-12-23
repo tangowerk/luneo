@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds luneo and installs it for the current user (no root):
-#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-chats,luneo-wa,luneo-games} and the programs of apps/*, ~/.local/share/luneo/{apps/,sounds/,emoji/,themes/,templates/},
-#   ~/.config/systemd/user/luneod.service (enabled, restarted), luneo-wa.service (luneod starts it for WhatsApp).
+#   ~/.local/bin/{luneod,luneo,luneo-lock,luneo-rec,luneo-cast,luneo-stream,luneo-edit,luneo-games} and the programs of apps/*, ~/.local/share/luneo/{apps/,sounds/,emoji/,themes/,templates/},
+#   ~/.config/systemd/user/luneod.service (enabled, restarted).
 # The luneo session (luneo-wm, luneo's compositor) unless --no-wm:
 #   ~/.local/bin/{luneo-wm,luneo-session}, ~/.config/systemd/user/{luneo-wm.service,luneo-wm-shutdown.target}
 #   (pointing at ~/.local/bin; nothing is enabled: luneo-session starts luneo-wm), and the root-owned session files
@@ -154,14 +154,14 @@ apps=$(sed -nE 's/^(window|service) = "([a-z0-9_-]+)"$/\2/p' "$repo"/apps/*/app.
 
 # Every binary before anything is installed: a missing one must not leave half an install behind.
 need=()
-[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-games $apps)
+[ -z "$core" ] || need+=(luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-games $apps)
 [ -z "$wm" ] || need+=(luneo-wm)
 for b in "${need[@]}"; do
   [ -x "$rel/$b" ] || { echo "install-user.sh: $rel/$b is missing: build it first${wm:+ (or pass --no-wm for luneo-wm)}" >&2; exit 1; }
 done
 
 if [ -n "$core" ]; then
-  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-chats luneo-wa luneo-games $apps; do put 755 "$rel/$b" "$bin/$b"; done
+  for b in luneod luneo luneo-lock luneo-rec luneo-cast luneo-stream luneo-edit luneo-games $apps; do put 755 "$rel/$b" "$bin/$b"; done
   # The start menu's PATH lacks ~/.local/bin.
   sed "s|^Exec=|Exec=$bin/|" "$repo/contrib/games/luneo-games.desktop" > "$work/luneo-games.desktop"
   put 644 "$work/luneo-games.desktop" "${XDG_DATA_HOME:-$HOME/.local/share}/applications/luneo-games.desktop"
@@ -191,9 +191,13 @@ if [ -n "$core" ]; then
       "$repo/contrib/systemd/luneod.service" > "$work/luneod.service"
   put 644 "$work/luneod.service" "$unitdir/luneod.service"
 
-  # WhatsApp's link: luneod starts it while WhatsApp is on (and restarts one whose program was replaced).
-  sed "s|^ExecStart=/usr/bin/luneo-wa|ExecStart=$q$bin/luneo-wa$q|" "$repo/contrib/systemd/luneo-wa.service" > "$work/luneo-wa.service"
-  put 644 "$work/luneo-wa.service" "$unitdir/luneo-wa.service"
+  # Until 2026-12-23 the chats' service had a unit file; luneod starts it by itself now, which needs the name.
+  if [ -e "$unitdir/luneo-wa.service" ]; then
+    if [ -n "$dry" ]; then echo "would remove $unitdir/luneo-wa.service"; else
+      systemctl --user stop luneo-wa.service 2>/dev/null || true
+      rm -f "$unitdir/luneo-wa.service"
+    fi
+  fi
 
   # Speech to text for dictation (B-061): only where FastFlowLM is installed; enabled once the NPU
   # can lock memory (luneo doctor says what is missing).

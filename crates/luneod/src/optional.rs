@@ -56,6 +56,12 @@ pub struct Manifest {
     /// Its section of luneo.toml before it became an app: moved to `[app.ID]` once.
     #[serde(default)]
     was: Option<migrate::Was>,
+    /// Its folder beneath `$XDG_STATE_HOME/luneo`, when that isn't the id.
+    #[serde(default)]
+    data: Option<String>,
+    /// About people: agents can't change its settings.
+    #[serde(default)]
+    pub private: bool,
     /// Default key binds, as in assets/binds.toml; only there while the app is on.
     #[serde(default, rename = "bind")]
     binds: Vec<toml::Table>,
@@ -87,6 +93,9 @@ pub struct Action {
     run: Option<Vec<String>>,
     #[serde(default)]
     params: BTreeMap<String, Param>,
+    /// Parameters that are always the same.
+    #[serde(default)]
+    fixed: Params,
     /// Whether a test guest may run it (it touches nothing real).
     #[serde(default = "yes")]
     pub guest: bool,
@@ -191,6 +200,10 @@ impl Action {
 }
 
 impl Manifest {
+    fn dir(&self) -> std::path::PathBuf {
+        shared::dir(self.data.as_deref().unwrap_or(&self.id))
+    }
+
     fn check(&self) -> Result<(), String> {
         let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
         if self.api != shared::API {
@@ -200,6 +213,9 @@ impl Manifest {
             return Err(format!("id {:?}", self.id));
         }
         // Only luneo's own programs, never a path.
+        if self.data.as_ref().is_some_and(|d| !word(d)) {
+            return Err(format!("data {:?}: one word", self.data));
+        }
         for p in std::iter::once(&self.window).chain(&self.service).chain(&self.programs) {
             if !p.strip_prefix("luneo-").is_some_and(word) {
                 return Err(format!("program {p:?}"));
@@ -309,7 +325,7 @@ pub fn on() -> impl Iterator<Item = &'static Manifest> {
 fn wanted(cfg: &crate::config::Config, m: &Manifest) -> bool {
     match cfg.app.get(&m.id).and_then(|t| t.get("on")).and_then(toml::Value::as_bool) {
         Some(on) => on,
-        None => shared::dir(&m.id).is_dir(),
+        None => m.dir().is_dir(),
     }
 }
 
@@ -335,6 +351,12 @@ fn setting(app: &App, m: &Manifest, key: &str) -> Option<Json> {
 /// All settings of an app with their values, as its programs get them.
 fn settings(cfg: &crate::config::Config, m: &Manifest) -> Json {
     m.settings.iter().filter(|s| s.action.is_none()).map(|s| (s.key.clone(), value(cfg, m, s))).collect::<serde_json::Map<_, _>>().into()
+}
+
+/// Whether config key `key` lies in, or contains, the settings of an app about people.
+pub fn private_key(key: &str) -> bool {
+    let keys: Vec<String> = all().iter().filter(|m| m.private).map(|m| format!("app.{}", m.id)).collect();
+    crate::config::key_touches(key, &keys.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
 /// The default key binds of the apps that are on.
@@ -366,6 +388,8 @@ pub struct Published {
     timer: Option<bool>,
     /// A line on how it is, for Setup ("connected", "not linked").
     pub status: String,
+    /// The status needs the user.
+    pub warn: bool,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]
@@ -395,13 +419,37 @@ pub struct Playing {
     paused: bool,
 }
 
+thread_local! {
+    /// What apps handed over instead of writing `publish.json` (`app.publish`).
+    static PUSHED: RefCell<HashMap<&'static str, Published>> = RefCell::new(HashMap::new());
+}
+
+fn push(app: &mut App, m: &'static Manifest, v: Published) {
+    PUSHED.with(|p| p.borrow_mut().insert(&m.id, v));
+    if crate::card::is_open(app) {
+        crate::card::refresh_soon(app);
+    }
+}
+
+/// For introspect and the system check: how each app that is on is doing.
+pub fn state() -> Json {
+    let one = |m: &'static Manifest| {
+        let p = published(m);
+        (m.id.clone(), json!({ "name": m.name, "status": p.status, "warn": p.warn, "entries": p.entries.len() }))
+    };
+    on().map(one).collect::<serde_json::Map<_, _>>().into()
+}
+
 /// What app `m` published last (read again only when the file changed).
 pub fn published(m: &'static Manifest) -> Published {
     type Seen = HashMap<&'static str, (Option<SystemTime>, Published)>;
     thread_local! {
         static SEEN: RefCell<Seen> = RefCell::new(Seen::new());
     }
-    let p = shared::dir(&m.id).join("publish.json");
+    if let Some(p) = PUSHED.with(|p| p.borrow().get(&*m.id).cloned()) {
+        return p;
+    }
+    let p = m.dir().join("publish.json");
     let at = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
     SEEN.with(|s| {
         let mut s = s.borrow_mut();
@@ -494,6 +542,7 @@ pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json
     if let Some((k, _)) = a.params.iter().find(|(k, p)| p.parts().2 && !params.contains_key(*k)) {
         return Err(bad(format!("missing field `{k}`")));
     }
+    params.extend(a.fixed.clone());
     if a.window {
         if !dry {
             open(app, m, &params);
@@ -684,6 +733,7 @@ pub fn sync(app: &mut App) {
                 }
             };
             let _ = std::thread::Builder::new().name("app-stop".into()).spawn(end);
+            PUSHED.with(|p| p.borrow_mut().remove(&*m.id));
         }
     }
     for m in on() {

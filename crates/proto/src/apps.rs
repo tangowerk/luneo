@@ -42,6 +42,9 @@ pub fn program(name: &str) -> PathBuf {
 /// Starts `service` as a transient user service: it outlives the window and luneod and ends by itself when it
 /// has nothing to do. Does nothing when it runs already. `keep`: it comes back after a crash.
 pub fn start(service: &str, keep: bool) -> Result<(), String> {
+    if keep && replaced(service) {
+        stop(service);
+    }
     let mut c = crate::spawn::command("systemd-run");
     c.args(["--user", "--quiet", "--collect"]).arg(format!("--description={service}")).arg(format!("--unit={}", instance(service)));
     // What an app keeps is the user's alone, and never goes into a core dump.
@@ -63,6 +66,15 @@ pub fn start(service: &str, keep: bool) -> Result<(), String> {
     let out = c.arg("--").arg(program(service)).stdin(Stdio::null()).output().map_err(|e| format!("systemd-run: {e}"))?;
     let err = String::from_utf8_lossy(&out.stderr);
     if out.status.success() || err.contains("already") { Ok(()) } else { Err(err.trim().to_string()) }
+}
+
+/// Whether the program that runs as `service` was replaced by an update: the new one takes over.
+fn replaced(service: &str) -> bool {
+    let mut c = crate::spawn::command("systemctl");
+    c.args(["--user", "show", "--value", "-p", "MainPID"]).arg(format!("{}.service", instance(service)));
+    let Ok(out) = c.stdin(Stdio::null()).output() else { return false };
+    let pid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    pid != "0" && std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|p| p.to_string_lossy().ends_with(" (deleted)"))
 }
 
 /// Ends `service` in order (SIGTERM), when it runs.

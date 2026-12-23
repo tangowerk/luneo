@@ -1,5 +1,5 @@
-//! What Chats asks luneod for: the theme, AI reply suggestions, voice messages as text and the file dialog.
-//! Without luneod these are missing and everything else works.
+//! What Chats asks luneod for: the theme and the file dialog; and what luneo-wa offers through luneod: AI reply
+//! suggestions and voice messages as text. Without luneod these are missing and everything else works.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -10,12 +10,9 @@ use luneo_kit::{Cx, ThemeArgs};
 use serde_json::{Value, json};
 
 use crate::Chats;
-use crate::model::{self, Msg};
+use crate::model::Msg;
 
 type Answer = Box<dyn FnOnce(&mut Chats, &mut Cx<Chats>, Result<Value, String>)>;
-
-/// The history for a suggestion: luneod takes lines up to 64 KiB.
-const HISTORY: usize = 40_000;
 
 #[derive(Default)]
 pub struct Desk {
@@ -29,7 +26,8 @@ pub struct Desk {
     pub transcribe: bool,
     /// The suggestion being written: its number and chat.
     pub asking: Option<(u64, String)>,
-    /// Voice messages luneod was asked for.
+    asks: u64,
+    /// Voice messages the service was asked for.
     asked: std::collections::HashSet<String>,
 }
 
@@ -42,7 +40,7 @@ pub fn theme() -> ThemeArgs {
     let ask = || {
         let mut s = connect()?;
         s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
-        writeln!(s, "{}", json!({ "id": 1, "method": "chats.hello" })).ok()?;
+        writeln!(s, "{}", json!({ "id": 1, "method": "app.hello", "params": { "app": "chats" } })).ok()?;
         let mut l = String::new();
         BufReader::new(s).read_line(&mut l).ok()?;
         serde_json::from_str::<Value>(&l).ok()
@@ -88,8 +86,8 @@ pub fn start(cx: &Cx<Chats>) {
                     }
                 }
                 let down = |a: &mut Chats, cx: &mut Cx<Chats>| {
-                    let old = std::mem::take(&mut a.desk);
-                    for (_, f) in old.waiting {
+                    a.desk.out = None;
+                    for (_, f) in std::mem::take(&mut a.desk.waiting) {
                         f(a, cx, Err("luneo isn't running".into()));
                     }
                     cx.redraw();
@@ -117,35 +115,23 @@ impl Desk {
     }
 }
 
-/// The chat as text for the model: oldest first, "me" for the user.
-fn history(a: &Chats) -> String {
-    let name = a.chat().map(|c| c.name.clone()).unwrap_or_default();
-    let mut out: Vec<String> = Vec::new();
-    let mut size = 0;
-    for m in a.msgs.iter().filter(|m| !m.id.starts_with(crate::PENDING)).rev().take(40) {
-        let who = if m.mine { "me" } else if m.sender.is_empty() { &name } else { &m.sender };
-        let body: String = m.line().chars().take(600).collect::<String>().replace('\n', " / ");
-        let l = format!("[{} {}] {who}: {body}\n", model::date(m.ts), model::hm(m.ts));
-        size += l.len();
-        if size > HISTORY {
-            break;
-        }
-        out.push(l);
-    }
-    out.into_iter().rev().collect()
-}
-
 impl Chats {
-    /// Asks again what luneod offers: at the start and when the window gets the focus (settings may have changed).
+    /// The theme, and what the service offers: at the start and when the window gets the focus (settings may have changed).
     pub fn desk_hello(&mut self, _: &mut Cx<Self>) {
-        self.desk.ask("chats.hello", Value::Null, |a, cx, r| {
+        self.desk.ask("app.hello", json!({ "app": "chats" }), |a, cx, r| {
             let Ok(v) = r else { return };
-            a.desk.ai = v["suggest"].as_str().map(String::from);
-            a.desk.mark_ai = v["mark_ai"] == true;
-            a.desk.transcribe = v["transcribe"] == true;
             cx.theme = theme_of(&v).theme();
             a.conv.changed();
         });
+        self.wa.tell(json!({ "cmd": "desk" }));
+    }
+
+    /// The service's `desk` event.
+    pub fn offered(&mut self, v: &Value) {
+        self.desk.ai = v["suggest"].as_str().map(String::from);
+        self.desk.mark_ai = v["mark_ai"] == true;
+        self.desk.transcribe = v["transcribe"] == true;
+        self.conv.changed();
     }
 
     /// Asks for a reply; it goes into the input, nothing is sent.
@@ -159,39 +145,34 @@ impl Chats {
         let Some(c) = self.chat().cloned() else { return };
         let draft = self.write.text().trim().to_string();
         let same = !draft.is_empty() && self.ai_text.get(&c.id).is_some_and(|s| *s == draft);
-        let p = json!({
-            "name": c.name, "group": c.group, "history": history(self),
-            "draft": if same { "" } else { &draft }, "previous": if same { &draft } else { "" },
-        });
+        let (draft, previous) = if same { (String::new(), draft) } else { (draft, String::new()) };
         self.note = None;
         let chat = c.id.clone();
-        let n = self.desk.next + 1;
-        self.desk.asking = self
-            .desk
-            .ask("chats.suggest", p, move |a, _, r| {
-                if a.desk.asking.as_ref().is_none_or(|x| x.0 != n) {
-                    return;
-                }
-                a.desk.asking = None;
-                match r {
-                    Ok(v) => {
-                        let text = v["text"].as_str().unwrap_or("").trim().to_string();
-                        a.ai_text.insert(chat.clone(), text.clone());
-                        if a.open == chat {
-                            a.write.set(&text);
-                            a.keep_draft();
-                        }
-                    }
-                    Err(e) => a.note = Some(format!("No suggestion: {e}")),
-                }
-            })
-            .map(|n| (n, c.id));
+        self.desk.asks += 1;
+        let n = self.desk.asks;
+        let asked = self.wa.ask(json!({ "cmd": "suggest", "chat": c.id, "draft": draft, "previous": previous }), move |a, _, v| {
+            if a.desk.asking.as_ref().is_none_or(|x| x.0 != n) {
+                return;
+            }
+            a.desk.asking = None;
+            if v["ok"] != true {
+                a.note = Some(format!("No suggestion: {}", v["error"].as_str().unwrap_or("no answer")));
+                return;
+            }
+            let text = v["text"].as_str().unwrap_or("").trim().to_string();
+            a.ai_text.insert(chat.clone(), text.clone());
+            if a.open == chat {
+                a.write.set(&text);
+                a.keep_draft();
+            }
+        });
+        self.desk.asking = asked.then_some((n, c.id));
     }
 
-    /// A voice message on screen without its text: luneod writes it down (it arrives as a changed message).
+    /// A voice message on screen without its text: the service writes it down (it arrives as a changed message).
     pub fn want_text(&mut self, m: &Msg) {
         if self.desk.transcribe && m.kind == "voice" && m.transcript.is_empty() && !m.deleted && self.desk.asked.insert(m.id.clone()) {
-            self.desk.ask("chats.transcribe", json!({ "chat": m.chat, "id": m.id }), |_, _, _| {});
+            self.wa.tell(json!({ "cmd": "transcribe", "chat": m.chat, "id": m.id }));
         }
     }
 
@@ -200,7 +181,7 @@ impl Chats {
         if chat.is_empty() {
             return;
         }
-        let asked = self.desk.ask("chats.pick", Value::Null, move |a, cx, r| match r {
+        let asked = self.desk.ask("app.pick", json!({ "app": "chats", "title": "Attach files", "multiple": true }), move |a, cx, r| match r {
             Ok(v) => {
                 let f = v["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Into::into).collect();
                 a.attach(cx, &chat, f);
@@ -210,10 +191,5 @@ impl Chats {
         if asked.is_none() {
             self.note = Some("The file dialog needs luneod; files can be dropped or pasted here".into());
         }
-    }
-
-    /// Setup → WhatsApp: linking and options are there.
-    pub fn setup(&mut self) {
-        self.desk.ask("chats.setup", Value::Null, |_, _, _| {});
     }
 }

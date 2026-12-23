@@ -11,7 +11,7 @@ import json, subprocess, sys, time, threading
 
 if len(sys.argv) != 3:
     sys.exit(__doc__)
-p = subprocess.Popen([sys.argv[1], "--dir", sys.argv[2]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+p = subprocess.Popen([sys.argv[1], "--dir", sys.argv[2, "--stdio"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                      env={"LUNEO_WA_SELF_ONLY": "1", "PATH": "/usr/bin", "HOME": "/nonexistent"})
 evs = []
 

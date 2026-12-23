@@ -25,23 +25,24 @@ own chat only, SIGTERM stops.
   (set before the first connect) and only send `available` while the user reads a chat.
 - Don't retry a failed link in quick succession: WhatsApp rate-limits linking.
 
-# Since 2026-12-22: service + Chats window
+# Since 2026-12-23: an optional app (docs/apps.md)
 
-This replaces what the sections below say about the panel mode `chats`, voicenote.rs, luneod running luneo-wa as its
-child and media in the panel; the WhatsApp facts below stay valid.
+This replaces what the sections below say about the panel mode `chats`, voicenote.rs, luneod's `whatsapp.rs`, `chats.rs`,
+`chatctl.rs` and `setup_whatsapp.rs`, luneod running luneo-wa as its child and media in the panel; the WhatsApp facts
+below stay valid.
 
-- `luneo-wa --socket $XDG_RUNTIME_DIR/luneo-wa.sock` runs as the user unit `luneo-wa.service`. luneod starts it while
-  `[whatsapp] enabled`, stops it when that is turned off; it stays connected while luneod restarts. A luneo-wa whose
-  program was replaced (update) is restarted when luneod connects. A guest luneod runs the demo as its child instead.
-- Clients: luneod and `luneo-chats`, told apart and checked by `/proc/PID/exe` (same directory as luneo-wa, no `LD_*`
-  injection). Same JSON lines as on stdin; `link`, `unlink`, `options` are luneod's only. `viewing` (chat on screen: no
-  toast), `show` (open a chat, kept until a window connects), `draft`, `search`, `around`. `options {receipts}` keeps the
-  read receipt setting in the store's directory (`no-read-receipts`).
-- `crates/chats` (`luneo-chats`, on `crates/kit`): the window; it ends when closed. Opened by the palette row "Chats", a
-  chat name in Super+Space, a toast, `luneo panel show chats`; it runs in its own scope, so it outlives a luneod restart.
-- luneod keeps toasts, quick replies, chat names, reply suggestions, transcripts and phone commands. The window asks it
-  over the IPC socket (`crates/luneod/src/chats.rs`): `chats.hello`, `chats.suggest`, `chats.transcribe`, `chats.pick`,
-  `chats.setup`. Without luneod those parts are hidden, the rest works.
+- `apps/chats/service` → `luneo-wa`: while the app is on (`[app.chats] on`, off by default) luneod runs it as the
+  transient user unit `luneo-wa`; it stays connected while luneod restarts. In a guest it always shows the demo.
+- Clients of `$XDG_RUNTIME_DIR/luneo-wa.sock`: luneod and `luneo-chats`, told apart and checked by `/proc/PID/exe` (same
+  directory as luneo-wa, no `LD_*` injection), and the desk inside luneo-wa. JSON lines; `link` and `unlink` only from
+  the window, `settings` only from luneod. `viewing` (chat on screen: no toast), `show {chat|account}` (kept until a
+  window connects), `draft`, `search`, `around`.
+- The desk (`desk.rs`, a thread and one more client of the hub) does what luneod did before: toasts with quick reply,
+  reply drafts and suggestions, transcripts, the chats' names for the search (`app.publish`: memory only, the stores
+  are encrypted) and the phone's commands (`control.rs`). It uses luneod's socket; without luneod all that is off and
+  the rest works.
+- `apps/chats/window` → `luneo-chats`: the window; it ends when closed. Linking, the code, the state of the stored chats
+  and unlinking are its account view (`account.rs`: Ctrl+, or Setup → Apps → Chats → Account).
 
 # M17a – chats in the panel (2026-12-11)
 
@@ -53,7 +54,7 @@ child and media in the panel; the WhatsApp facts below stay valid.
   `changed`, `receipt`, `reply`). Store in `$XDG_STATE_HOME/luneo/whatsapp` (dir 0700, umask
   077): `session.db` (keys, whatsapp-rust's SQLite store) and `chats.db` (chats, messages, names,
   LID↔phone aliases). Without `session.db` it never touches the network until `link`.
-  `LUNEO_WA_SELF_ONLY=1` refuses sends outside the own chat (`scripts/wa-selftest.py`).
+  `LUNEO_WA_SELF_ONLY=1` refuses sends outside the own chat (`scripts/wa-selftest.py`, `--stdio`).
 - `--demo` / `--demo-unlinked`: invented chats in memory, no network; `link` shows a fake code
   and "pairs" after 8 s; sends are echoed and answered after 2 s. A guest luneod always runs the
   demo (`LUNEO_WA_DEMO_UNLINKED=1` in GUEST_ENV for the unlinked start).

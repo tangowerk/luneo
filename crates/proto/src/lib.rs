@@ -192,16 +192,6 @@ pub fn data_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// luneo-wa's socket (luneod and the Chats window connect to it). A guest has one of its own, for its demo chats.
-pub fn wa_socket() -> Result<PathBuf, String> {
-    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?);
-    if std::env::var_os("LUNEO_GUEST").is_none_or(|v| v.is_empty() || v == "0") {
-        return Ok(dir.join("luneo-wa.sock"));
-    }
-    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "guest".into());
-    Ok(dir.join(format!("luneo-wa-{}.sock", display.rsplit('/').next().unwrap_or("guest"))))
-}
-
 /// Where root helpers live: the package's dir first, then the manual install's (scripts/).
 pub const HELPER_DIRS: [&str; 2] = ["/usr/lib/luneo", "/usr/local/lib/luneo"];
 

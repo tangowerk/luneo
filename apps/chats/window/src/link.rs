@@ -48,8 +48,9 @@ impl Wa {
 pub fn start(cx: &Cx<Chats>) {
     let tx = cx.sender();
     let _ = std::thread::Builder::new().name("luneo-wa-link".into()).spawn(move || {
+        let mut tries = 0u32;
         loop {
-            let s = luneo_proto::wa_socket().and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string()));
+            let s = luneo_proto::apps::socket("luneo-wa").and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string()));
             if let Ok(s) = s
                 && let Ok(w) = s.try_clone()
             {
@@ -79,6 +80,13 @@ pub fn start(cx: &Cx<Chats>) {
                     return;
                 }
             }
+            // luneod keeps the service up; without luneod this window does.
+            if tries % 20 == 3
+                && let Err(e) = luneo_proto::apps::start("luneo-wa", true)
+            {
+                eprintln!("luneo-chats: {e}");
+            }
+            tries += 1;
             std::thread::sleep(RETRY);
         }
     });

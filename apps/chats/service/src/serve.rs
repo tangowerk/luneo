@@ -1,4 +1,4 @@
-//! The socket (`--socket PATH`): luneod and the Chats window are clients of one luneo-wa. Commands and events are
+//! The socket: luneod, the Chats window and the desk (desk.rs, inside luneo-wa) are clients of one luneo-wa. Commands and events are
 //! the same JSON lines as on stdin/stdout; an answer goes to the client that asked, events go to all of them.
 //!
 //! Who may connect: only `luneod` and `luneo-chats` from the directory luneo-wa itself runs from, without
@@ -6,7 +6,8 @@
 //! a program that debugs or replaces luneo's own binaries as the same user isn't stopped by it.
 //!
 //! Connection commands (answered here, not by the account): `viewing {chat|null}` (the chat on screen: luneod
-//! shows no toast for it), `show {chat}` (luneod asks the Chats window to open a chat; kept until one connects).
+//! shows no toast for it), `show {chat|account}` (luneod asks the
+//! Chats window to open a chat or the account; kept until one connects). `FOR_DESK` go to the desk.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,11 @@ pub struct Line {
 pub enum Kind {
     Luneod,
     Chats,
+    Desk,
 }
+
+/// Commands the desk answers.
+const FOR_DESK: &[&str] = &["desk", "settings", "suggest", "transcribe", "toast_send", "toast_read", "toast_reply"];
 
 struct Client {
     kind: Kind,
@@ -50,8 +55,8 @@ struct State {
     /// The last `status` event and the pairing code still valid: what a new client missed.
     status: Option<String>,
     qr: Option<(String, std::time::Instant)>,
-    /// A chat to open once a Chats window connects.
-    show: Option<String>,
+    /// What to open once a Chats window connects.
+    show: Option<Value>,
 }
 
 #[derive(Default)]
@@ -106,6 +111,24 @@ impl Hub {
         id
     }
 
+    /// The desk's place among the clients: its number, and what it hears.
+    pub fn desk(&self) -> (u64, mpsc::UnboundedReceiver<String>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (self.add(Kind::Desk, tx, Arc::default()), rx)
+    }
+
+    /// Hands a command to the desk, which answers it. False: it isn't the desk's.
+    fn to_desk(&self, id: u64, req: &Value, v: &Value) -> bool {
+        if !v["cmd"].as_str().is_some_and(|c| FOR_DESK.contains(&c)) {
+            return false;
+        }
+        let st = self.st.lock().unwrap();
+        if let Some(d) = st.clients.values().find(|c| c.kind == Kind::Desk) {
+            d.send(json!({ "ev": "ask", "from": id, "req": req, "v": v }).to_string());
+        }
+        true
+    }
+
     fn remove(&self, id: u64) {
         let mut st = self.st.lock().unwrap();
         if st.clients.remove(&id).is_some_and(|c| c.viewing.is_some()) {
@@ -128,13 +151,14 @@ impl Hub {
                 Some((true, json!({})))
             }
             "show" => {
+                let show = json!({ "chat": chat, "account": v["account"] == true });
                 let open: Vec<&Client> = st.clients.values().filter(|c| c.kind == Kind::Chats).collect();
                 for c in &open {
-                    c.send(json!({ "ev": "show", "chat": chat }).to_string());
+                    c.send(json!({ "ev": "show", "show": show }).to_string());
                 }
                 let n = open.len();
                 if n == 0 {
-                    st.show = chat;
+                    st.show = Some(show);
                 }
                 Some((true, json!({ "windows": n })))
             }
@@ -150,7 +174,7 @@ fn viewing(st: &State) -> Vec<&str> {
 
 fn tell_viewing(st: &State) {
     let l = json!({ "ev": "viewing", "chats": viewing(st) }).to_string();
-    for c in st.clients.values().filter(|c| c.kind == Kind::Luneod) {
+    for c in st.clients.values().filter(|c| c.kind == Kind::Desk) {
         c.send(l.clone());
     }
 }
@@ -162,11 +186,13 @@ impl Client {
     }
 }
 
-/// What a Chats window may not ask for: the account itself is luneod's (Setup).
+/// What a client may not ask for: only the user links and unlinks (in the window), settings come from luneod.
 fn allowed(kind: Kind, cmd: &str) -> bool {
     match cmd {
         "quit" => false,
-        "link" | "unlink" | "options" => kind == Kind::Luneod,
+        "link" | "unlink" => kind == Kind::Chats,
+        "settings" => kind == Kind::Luneod,
+        "options" => false,
         _ => true,
     }
 }
@@ -300,6 +326,8 @@ async fn client(s: UnixStream, kind: Kind, hub: Arc<Hub>, cmds: mpsc::UnboundedS
         let req = v["req"].clone();
         if !allowed(kind, v["cmd"].as_str().unwrap_or("")) {
             answer(&req, false, json!({ "error": "not allowed" }));
+        } else if hub.to_desk(id, &req, &v) {
+            // Answered by the desk.
         } else if let Some((ok, r)) = hub.command(id, &v) {
             answer(&req, ok, r);
         } else {
@@ -336,7 +364,7 @@ mod tests {
         assert_eq!(Kind::of(Path::new("/usr/bin/x/luneod"), dir), None);
         assert!(injects_code(b"HOME=/home/user\0LD_PRELOAD=/tmp/x.so\0"));
         assert!(!injects_code(b"HOME=/home/user\0LD_PRELOAD=\0MY_LD_PRELOAD=1\0"));
-        assert!(!allowed(Kind::Chats, "unlink") && allowed(Kind::Luneod, "unlink") && !allowed(Kind::Luneod, "quit"));
+        assert!(allowed(Kind::Chats, "unlink") && !allowed(Kind::Luneod, "unlink") && !allowed(Kind::Chats, "settings") && !allowed(Kind::Luneod, "quit"));
     }
 
     fn join(hub: &Hub, kind: Kind) -> (u64, mpsc::UnboundedReceiver<String>) {
@@ -368,14 +396,16 @@ mod tests {
     #[test]
     fn show_waits_for_a_window_and_viewing_ends_with_it() {
         let hub = Hub::default();
-        let (d, mut rd) = join(&hub, Kind::Luneod);
+        let (d, mut rd) = hub.desk();
         assert_eq!(hub.command(d, &json!({ "cmd": "show", "chat": "x" })).unwrap().1["windows"], 0);
         let (w, mut rw) = join(&hub, Kind::Chats);
-        assert_eq!(all(&mut rw)[0]["show"], "x");
+        assert_eq!(all(&mut rw)[0]["show"]["chat"], "x");
         hub.command(w, &json!({ "cmd": "viewing", "chat": "x" }));
         assert_eq!(all(&mut rd).last().unwrap()["chats"], json!(["x"]));
         hub.remove(w);
         assert_eq!(all(&mut rd).last().unwrap()["chats"], json!([]));
         assert!(hub.command(d, &json!({ "cmd": "chats" })).is_none());
+        assert!(!hub.to_desk(9, &json!(1), &json!({ "cmd": "chats" })) && hub.to_desk(9, &json!(1), &json!({ "cmd": "suggest" })));
+        assert_eq!(all(&mut rd)[0]["from"], 9);
     }
 }

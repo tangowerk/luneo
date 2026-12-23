@@ -1656,8 +1656,6 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("setup-idle-saver".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-dictation".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-dictation-replace".into(), palette::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-whatsapp".into(), palette::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-whatsapp-armed".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-system".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-updates".into(), palette::Mode::Setup, String::new(), (ow, oh)),
         ("setup-battery".into(), palette::Mode::Setup, String::new(), (ow, oh)),
