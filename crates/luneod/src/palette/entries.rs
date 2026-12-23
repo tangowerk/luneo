@@ -422,7 +422,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
     // The panel's own views, findable by name (they were only reachable by tile or key).
     for (mode, title, detail, hay) in [
         ("network", "Network", "Wi-Fi, wired, VPN: join, connect, forget", "network net wifi wlan wi-fi vpn netzwerk"),
-        ("chats", "Chats", "WhatsApp: your chats, read and answer", "chats chat whatsapp messages nachrichten"),
         ("audio", "Audio", "outputs, inputs and the volume of each app", "audio sound volume mixer lautstärke ton"),
         ("clipboard", "Clipboard", "history of copied text and images", "clipboard clip history zwischenablage"),
         ("emoji", "Emoji", "pick and copy an emoji", "emoji emojis smiley"),
@@ -442,7 +441,6 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
                 .hay(format!("{label} setup settings einstellungen")),
         );
     }
-    v.extend(chat_entries(app));
     v.extend(optional_entries());
     v.extend(page_entries(app));
     v.extend(app_entries(&app.ui.pal, &app.images));
@@ -481,26 +479,6 @@ pub(super) fn key_entries(app: &App, all: bool) -> Vec<Entry> {
 }
 
 /// Search results arrived or the player started / stopped: refresh an open music mode.
-/// Chats by name (B-116); Enter opens the chat. Message texts are not searched.
-pub(super) fn chat_entries(app: &App) -> Vec<Entry> {
-    let w = &app.core.whatsapp;
-    w.chats
-        .iter()
-        .filter(|c| !c.name.is_empty())
-        .take(400)
-        .map(|c| {
-            let name = if c.own { "You · notes to yourself".to_string() } else { c.name.clone() };
-            let detail = match (c.unread, c.group) {
-                (0, false) => "WhatsApp chat".to_string(),
-                (0, true) => "WhatsApp group".to_string(),
-                (n, _) => format!("WhatsApp · {n} unread"),
-            };
-            Entry::new(Kind::Chat, format!("chat:{}", c.id), name.clone(), detail, call("whatsapp.open", json!({ "chat": c.id })))
-                .hay(format!("{name} whatsapp chat"))
-        })
-        .collect()
-}
-
 /// The optional apps that are on, and what they publish for the search.
 pub(super) fn optional_entries() -> Vec<Entry> {
     // One that is only offered elsewhere (the editor) has no row.

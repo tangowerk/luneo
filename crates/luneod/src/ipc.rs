@@ -432,12 +432,6 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     if req.method == method::AGENT_PERMISSION {
         return Some(Response::ok(id, serde_json::json!({ "behavior": null })));
     }
-    if req.method.starts_with("chats.") {
-        return crate::chats::ipc(app, client, id, &req.method, req.params).map(|r| match r {
-            Ok(v) => Response::ok(id, v),
-            Err(e) => Response::err(id, e),
-        });
-    }
     if req.method.starts_with("app.") {
         return crate::optional::ipc(app, client, id, &req.method, req.params).map(|r| match r {
             Ok(v) => Response::ok(id, v),

@@ -26,7 +26,6 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("window_kill", "force quit is the person's: agents ask apps to close"),
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
-    ("whatsapp_open", "agents see WhatsApp counts only (SPEC M17a), never a chat"),
     ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
@@ -41,7 +40,7 @@ pub const READ_ONLY: &[&str] = &[
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
     "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
     "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printer_list",
-    "whatsapp_status", "wait", "app_list", "event_wait",
+    "wait", "app_list", "event_wait",
 ];
 
 /// Internal tools that may destroy something besides the actions without undo (MCP `destructiveHint`).
@@ -259,7 +258,6 @@ pub const GROUPS: &[Group] = &[
             ("item_add", "item_add"),
             ("item_remove", "item_remove"),
             ("item_clear", "item_clear"),
-            ("whatsapp", "whatsapp_status"),
         ],
     },
     Group {

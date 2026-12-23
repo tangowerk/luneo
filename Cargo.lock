@@ -2165,6 +2165,7 @@ dependencies = [
  "luneo-kit",
  "luneo-proto",
  "luneo-render",
+ "qrcode",
  "serde",
  "serde_json",
 ]
@@ -2318,6 +2319,7 @@ dependencies = [
  "diesel",
  "libc",
  "libsqlite3-sys",
+ "luneo-proto",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2376,7 +2378,6 @@ dependencies = [
  "nucleo-matcher",
  "pipewire",
  "png",
- "qrcode",
  "regex-lite",
  "rusqlite",
  "schemars",

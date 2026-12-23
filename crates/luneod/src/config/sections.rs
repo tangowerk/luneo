@@ -139,48 +139,6 @@ impl Default for DrivesCfg {
 
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
-pub struct WhatsappCfg {
-    /// Run the linked device (luneo-wa). WhatsApp's terms forbid third-party clients: Setup → WhatsApp
-    /// turns this on only after the user accepted that risk. Off: nothing connects, no port opens.
-    pub enabled: bool,
-    /// Toasts for new messages (muted and archived chats stay silent, like on the phone).
-    pub notify: bool,
-    /// Send read receipts when a chat is opened in the panel (off: the sender never sees "read").
-    pub read_receipts: bool,
-    /// Tab in a chat asks the AI provider for a reply suggestion (the chat's recent messages go to it).
-    pub suggest: bool,
-    /// Voice messages are transcribed by the dictation service ([dictation] endpoint) when they arrive or show.
-    pub transcribe: bool,
-    /// Commands from the phone: a message in the own chat ("Message yourself") starting with
-    /// `control_word` (e.g. `luneo status`) runs one of a fixed list; luneo answers there.
-    pub control: bool,
-    /// The word that starts a command in the own chat.
-    pub control_word: String,
-    /// A new message in a one-to-one chat gets an AI reply draft in its toast ("🤖 Send"): the chat's
-    /// recent messages go to the chats provider when it arrives; nothing is sent without the user's click.
-    pub drafts: bool,
-    /// Messages the AI wrote and the user sent unchanged start with 🤖.
-    pub mark_ai: bool,
-}
-
-impl Default for WhatsappCfg {
-    fn default() -> Self {
-        WhatsappCfg {
-            enabled: false,
-            notify: true,
-            read_receipts: true,
-            suggest: true,
-            transcribe: true,
-            control: false,
-            control_word: "luneo".into(),
-            drafts: false,
-            mark_ai: true,
-        }
-    }
-}
-
-#[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
 pub struct DictationCfg {
     /// Dictation on (the binds and the panel's microphone stay, but do nothing when off).
     pub enabled: bool,

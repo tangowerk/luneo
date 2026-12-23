@@ -20,16 +20,23 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 |---|---|
 | `api`, `id`, `name`, `about`, `words`, `glyph` | Version, id (state folder, config table, action prefix), texts, search words, Nerd Font glyph |
 | `window` | Program of the window, also its app_id: `luneo-…`, never a path. None: the app shows itself elsewhere (Beam) |
+| `service`, `always` | Optional program behind it (below); `always = true`: it runs as long as the app is on, and again after a crash |
+| `programs` | More programs its service starts; they end with the app |
+| `data` | Its folder beneath `$XDG_STATE_HOME/luneo`, when that isn't the id |
+| `mode` | A name `panel.show mode=…` and the hot corners know it by, besides the id |
+| `private` | About people: agents can't change its settings |
 | `used_by` | A section of luneo.toml (`beam`): with entries there the app is on without `on`. luneo-wm goes by the same rule |
 | `core` | It was a part of luneo before it became an app (above) |
-| `was` | Its section of luneo.toml before: `section`, `renamed` (old key = new key), `on`; with `keys` only these move and the section stays |
-| `service` | Optional program behind it (below) |
-| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (optional whole numbers), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; parameters become `--name value`, an open window gets the command `show`), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
-| `[[setting]]` | `key`, `label`, `about`, `default` (on/off or a whole number), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
+| `was` | `{ section, renamed, on, keys }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays |
+| `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
+| `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program once) |
+| `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## The service
 - Started on demand as a transient user unit (`luneo_proto::apps::start`); it ends by itself when it has nothing to do.
+  One with `always` stays, and starts again when an update replaced its program.
+- It hears `{"cmd": "settings", "settings": {…}}` when the user changed one, and `show` (above).
 - Socket `$XDG_RUNTIME_DIR/SERVICE.sock` (`apps::socket`), JSON lines: `{"cmd", "req", …}` is answered by
   `{"ev": "reply", "req", "ok", "error"}`. luneod shows an error as a notification.
 - Data in `$XDG_STATE_HOME/luneo/ID` (`apps::dir`).
@@ -44,11 +51,29 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 `timer: false`: a timer has nothing to do. `playing` names the media player's process: its row shows these texts, and it
 and music never play at once. `idle`: the entry is hidden while the app plays.
 
+`status` is a line for Setup → Apps and `luneo doctor`, `warn: true`: it needs the user. What must not be on the disk in
+the clear goes to luneod's memory instead, with `app.publish` (Chats: its stores are encrypted, so are the names).
+
 A `run` action prints toasts, one JSON line each; the first button is the click on the toast itself:
 
 ```json
 { "tag": "7", "title": "", "body": "", "icon": "/file", "buttons": [{ "label": "Open", "action": "open", "params": { "feed": 3 } }, { "label": "Play", "send": { "cmd": "play", "id": 7 } }] }
 ```
 
-## The window
-Asks luneod over its socket: `app.hello` (theme) and `app.pick` (`title`, `app`: the file dialog).
+`category`, and `reply: { "label", "send" }` (a field to answer in; the text goes to the service as `text` of `send`).
+
+## What luneod does for an app
+Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with `app: ID`; an app that is off gets nothing.
+
+| Method | |
+|---|---|
+| `app.hello` | `theme`, `settings`, `ai` (the provider's name for this app), `speech` (speech to text is there) |
+| `app.pick` `{title, multiple}` | `files`: the file dialog |
+| `app.toast` `{toast}`, `app.untoast` `{tag}` | A notification as above, and taking it away |
+| `app.publish` `{publish}` | What `publish.json` holds, in memory |
+| `app.ai` `{system, prompt, for}` | `text`: one question without tools; `for`: another function of Setup → AI |
+| `app.transcribe` `{path}` | `text`: speech in an audio file |
+| `app.screenshot` | `path`: the focused monitor; not while the screen is locked |
+| `app.open` `{params}`, `app.setup` | The app's window; Setup → Apps |
+
+Actions of luneod itself run with `action.run`, as for the CLI.

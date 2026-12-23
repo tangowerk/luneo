@@ -92,8 +92,6 @@ pub enum Kind {
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
     /// overlay keys) only inform.
     Key,
-    /// A chat (B-116): Enter opens it in the Chats mode.
-    Chat,
     /// What an optional app publishes (optional.rs): a podcast, an episode to go on with.
     Optional,
     /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
@@ -119,7 +117,6 @@ impl Kind {
             Kind::Ai => "ai",
             Kind::System => "system",
             Kind::Key => "keys",
-            Kind::Chat => "chat",
             Kind::File => "file",
             Kind::Bookmark => "bookmark",
             Kind::History => "history",
@@ -144,7 +141,6 @@ impl Kind {
             Kind::Sound => "Audio",
             Kind::Net => "Network",
             Kind::Undo => "Undo",
-            Kind::Chat => "Chats",
             Kind::File => "Files",
             Kind::Bookmark => "Bookmarks",
             Kind::History => "History",

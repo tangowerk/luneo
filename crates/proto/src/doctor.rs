@@ -530,24 +530,22 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         push("browser-ext", "Services", "Browser extension", "browser tabs as luneo apps (tabs, address, history in the search)", level, detail, None);
     }
 
-    // Secrets (B-120 API keys, B-116 WhatsApp store key): report only.
+    // Secrets (B-120 API keys, the key of the chats' store): report only.
     let (level, detail) = keyring_state();
     push("keyring", "Secrets", "Keyring (Secret Service)", "AI provider keys and the key of the WhatsApp store", level, detail, Some("gnome-keyring"));
     if Path::new("/etc/pam.d/greetd").is_file() && has("gnome-keyring-daemon") {
         let pam = std::fs::read_to_string("/etc/pam.d/greetd").is_ok_and(|t| t.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("pam_gnome_keyring.so")));
         push("keyring-pam", "Secrets", "Keyring unlocked at login", "the keyring opens with your login password", opt(pam), if pam { "pam_gnome_keyring in /etc/pam.d/greetd".into() } else { "sudo scripts/install-keyring-pam.sh (the keyring password must equal the login password)".into() }, None);
     }
-    if let Some(st) = daemon.and_then(|d| d.pointer("/whatsapp")).filter(|w| w["enabled"] == true).and_then(|w| w.get("store")).filter(|s| s.is_object()) {
-        let (level, detail) = if st["locked"] == true {
-            (Level::Warn, "encrypted, but the keyring is locked or lost the key: WhatsApp waits for it".to_string())
-        } else if st["encrypted"] == true {
-            (Level::Ok, "encrypted, key in the keyring".to_string())
-        } else if st["on_disk"] == true {
-            (Level::Warn, format!("not encrypted (keyring {}): encrypted at the next start once a keyring is unlocked", st["keyring"].as_str().unwrap_or("?")))
-        } else {
-            (Level::Ok, "nothing stored".to_string())
-        };
-        push("whatsapp-store", "Secrets", "WhatsApp store", "luneo's copy of your chats, encrypted with a key from the keyring", level, detail, None);
+
+    // The optional apps that are on, in their own words.
+    for (id, a) in daemon.and_then(|d| d.get("apps")?.as_object()).into_iter().flatten() {
+        let status = a["status"].as_str().unwrap_or("");
+        if !status.is_empty() {
+            let level = if a["warn"] == true { Level::Warn } else { Level::Ok };
+            let name = a["name"].as_str().unwrap_or(id);
+            push("app", "Services", "App", "one of Setup → Apps", level, format!("{name}: {status}"), None);
+        }
     }
 
     // Programs that take a role luneod plays: only a conflict in the luneo session (in Plasma or

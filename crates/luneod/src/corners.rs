@@ -89,6 +89,11 @@ pub fn wm_changed(app: &mut App) {
     }
 }
 
+/// The optional app a corner opens, while it is on.
+fn own(action: &str) -> Option<&'static crate::optional::Manifest> {
+    crate::optional::by_mode(action).filter(|m| crate::optional::is_on(&m.id))
+}
+
 /// Creates / removes corner surfaces to match monitors, config and fullscreen windows.
 pub fn sync(app: &mut App) {
     let mut want = Vec::new();
@@ -98,7 +103,7 @@ pub fn sync(app: &mut App) {
     let fullscreen = fullscreen_outputs(app);
     for m in all.iter().filter(|m| users.contains(&m.name) && !fullscreen.contains(&m.name)) {
         for i in 0..4 {
-            if (mode(cfg.get(i)).is_some() || cfg.get(i) == "chats") && free(m, i, &all) {
+            if (mode(cfg.get(i)).is_some() || own(cfg.get(i)).is_some()) && free(m, i, &all) {
                 want.push(Role::Corner(m.name.clone(), i as u8));
             }
         }
@@ -176,9 +181,9 @@ fn fullscreen_on(app: &App, output: &str) -> bool {
 fn fire(app: &mut App, role: &Role) {
     let Role::Corner(output, i) = role else { return };
     let action = app.core.config.corners.get(*i as usize).to_string();
-    let chats = action == "chats";
+    let own = own(&action);
     let mode = mode(&action);
-    if mode.is_none() && !chats {
+    if mode.is_none() && own.is_none() {
         return;
     }
     if app.ui.corners.quiet_until.is_some_and(|t| std::time::Instant::now() < t) {
@@ -187,7 +192,12 @@ fn fire(app: &mut App, role: &Role) {
     if !app.core.config.corners.fullscreen && fullscreen_on(app, output) {
         return;
     }
-    let Some(mode) = mode else { return crate::chats::open(app, None) };
+    let Some(mode) = mode else {
+        if let Some(m) = own {
+            let _ = crate::optional::show(app, m, false, false);
+        }
+        return;
+    };
     // Already showing that mode: leave it (a second hit would only flicker).
     if (palette::is_open(app) && app.ui.pal.open.as_ref().is_some_and(|p| p.mode == mode)) || crate::pages::focused(app) == Some(mode) {
         return;

@@ -1,0 +1,80 @@
+# What luneo knows of this app (docs/apps.md).
+api = 1
+id = "chats"
+name = "Chats"
+about = "WhatsApp in its own window: read, answer, voice messages"
+words = "chats chat whatsapp messages messenger nachrichten link qr"
+glyph = "\U000F0369"
+window = "luneo-chats"
+service = "luneo-wa"
+# It hears new messages while no window is open.
+always = true
+data = "whatsapp"
+private = true
+was = { section = "whatsapp", renamed = { enabled = "on" }, on = false }
+
+[[action]]
+name = "open"
+summary = "Open the Chats window (at a chat by its id); the chat counts as read"
+window = true
+params.chat = { about = "Id of a chat", type = "text" }
+
+[[action]]
+name = "account"
+summary = "Open Chats at the account: link this desktop with the phone, or unlink it"
+window = true
+fixed.account = true
+
+[[setting]]
+key = "account"
+label = "Account"
+about = "link this desktop with your phone, or unlink it"
+action = "account"
+
+[[setting]]
+key = "notify"
+label = "Notifications"
+about = "one per new message, with Reply; muted and archived chats stay quiet"
+default = true
+
+[[setting]]
+key = "read_receipts"
+label = "Read receipts"
+about = "senders see that you opened the chat"
+default = true
+
+[[setting]]
+key = "suggest"
+label = "Reply suggestions"
+about = "Tab in a chat: its last 40 messages go to the AI chosen in Setup → AI; you send"
+default = true
+
+[[setting]]
+key = "drafts"
+label = "Drafts in notifications"
+about = "one-to-one chats go to that AI when a message arrives; sent only on your click"
+default = false
+
+[[setting]]
+key = "mark_ai"
+label = "Mark AI replies"
+about = "messages the AI wrote and you sent unchanged start with 🤖"
+default = true
+
+[[setting]]
+key = "transcribe"
+label = "Voice messages as text"
+about = "by the speech to text of the dictation, when they arrive or show"
+default = true
+
+[[setting]]
+key = "control"
+label = "Control from your phone"
+about = "\"luneo help\" in your own chat lists the commands; nothing irreversible"
+default = false
+
+[[setting]]
+key = "control_word"
+label = "Its first word"
+about = "what a command from the phone starts with (luneo.toml)"
+default = "luneo"

@@ -4,6 +4,7 @@
 //! `luneo-chats [--theme T] [--override K=V]… [--scale120 N]` · `--snapshot FILE WxH [CHAT-NAME]` writes one
 //! frame as PAM, for checks without a screen.
 
+mod account;
 mod attach;
 mod conv;
 mod desk;
@@ -111,6 +112,7 @@ pub struct Chats {
     pub press: Option<(f32, f32, Hit)>,
     pub pop: Option<Pop>,
     pub desk: desk::Desk,
+    pub account: account::Account,
     pub rec: Option<voice::Rec>,
     /// Files on the chips, by chat, and the chats that send them once their videos are small enough.
     pub files: HashMap<String, Vec<attach::File>>,
@@ -158,6 +160,7 @@ impl Chats {
             press: None,
             pop: None,
             desk: desk::Desk::default(),
+            account: account::Account::default(),
             rec: None,
             files: HashMap::new(),
             send_after: Default::default(),
@@ -235,14 +238,14 @@ impl Chats {
         let msg = || serde_json::from_value::<Msg>(v["msg"].clone()).ok();
         match v["ev"].as_str().unwrap_or("") {
             "hello" => {
-                if let Some(id) = v["show"].as_str() {
-                    self.go(cx, id);
-                }
+                self.show(cx, &v["show"]);
+                self.wa.tell(json!({ "cmd": "desk" }));
             }
-            "show" => {
-                if let Some(id) = v["chat"].as_str() {
-                    self.go(cx, id);
-                }
+            "show" => self.show(cx, &v["show"]),
+            "desk" => self.offered(&v),
+            "qr" => {
+                self.account.code(&v);
+                self.state = "linking".into();
             }
             "status" => {
                 let s = v["state"].as_str().unwrap_or("").to_string();
@@ -254,6 +257,7 @@ impl Chats {
                     self.write.set("");
                 }
                 self.state = s;
+                self.account.status(&v);
             }
             "chats_changed" => {
                 self.load_chats();
@@ -340,6 +344,15 @@ impl Chats {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// What luneod asks for: a chat or the account.
+    fn show(&mut self, cx: &mut Cx<Self>, v: &Value) {
+        if v["account"] == true {
+            self.show_account(cx);
+        } else if let Some(id) = v["chat"].as_str() {
+            self.go(cx, id);
         }
     }
 
@@ -692,7 +705,7 @@ impl Chats {
             Hit::Mic => self.record(cx),
             Hit::DropVoice => self.rec = None,
             Hit::Suggest => self.suggest(cx),
-            Hit::Setup => self.setup(),
+            Hit::Setup => self.show_account(cx),
             Hit::Pop(h) => self.pop_click(cx, h, x),
         }
     }
@@ -807,6 +820,7 @@ impl luneo_kit::App for Chats {
                 return;
             }
             Keysym::Up | Keysym::Down if empty && !m.alt => return self.pick(e.keysym == Keysym::Down),
+            Keysym::comma if m.ctrl => return self.show_account(cx),
             Keysym::Tab if writing => return self.suggest(cx),
             Keysym::e if m.ctrl && writing => return self.emoji(None),
             Keysym::u if m.ctrl && writing => return self.pick_files(cx),
@@ -1025,6 +1039,11 @@ pub fn avatar(c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f32, chat: &Chat)
     c.rrect(x, y, size, size, size / 2.0, col);
     let l = chat.title().chars().find(|c| c.is_alphanumeric()).map_or("#".into(), |c| c.to_uppercase().to_string());
     centred(c, x + size / 2.0, y + size / 2.0, &l, ui(t, (size * 0.4).round(), true), Rgba::hex(0x000000));
+}
+
+fn sentence(e: &str) -> String {
+    let mut c = e.chars();
+    c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
 fn run() -> Result<(), String> {

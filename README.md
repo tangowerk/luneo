@@ -94,7 +94,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/lock` | `luneo-lock` | Lock screen and polkit dialog (the password never enters luneod) |
 | `crates/rec` | `luneo-rec` | Screen recorder and video encoder (Vulkan Video, Opus, MP4) |
 | `crates/stream` | `luneo-stream` | Moonlight host for network displays |
-| `crates/chats` | `luneo-chats` | The Chats window |
+| `apps/chats/window` | `luneo-chats` | The Chats window (WhatsApp) |
 | `apps/*` | | Optional apps, switched on and off in Setup → Apps ([docs/apps.md](docs/apps.md)) |
 | `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
@@ -102,7 +102,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |
 | `apps/podcasts/service` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |
 | `crates/kit` | | App kit: window, input, clipboard, drags, images and text fields of luneo's own apps |
-| `crates/wa` | `luneo-wa` | WhatsApp service (opt-in); luneod and Chats are its clients |
+| `apps/chats/service` | `luneo-wa` | The WhatsApp link behind it; off until the user turns Chats on |
 | `crates/wmconf`, `crates/proto` | | Shared config sections and IPC types |
 
 Helpers with their own crash domain run as separate processes. luneod talks to luneo-wm over a

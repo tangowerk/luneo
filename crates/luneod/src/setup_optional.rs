@@ -47,9 +47,17 @@ fn step(choices: &[(i64, String)], cur: i64, d: i64) -> Option<i64> {
 fn change(app: &mut App, i: usize, d: i64) {
     match rows().get(i) {
         Some(Row::App(m)) => set(app, format!("app.{}.on", m.id), json!(!optional::is_on(&m.id))),
+        Some(Row::Setting(m, s)) if s.action.is_some() => {
+            let Some(a) = m.actions.iter().find(|a| Some(&a.name) == s.action.as_ref()) else { return };
+            if let Err(e) = optional::run(app, m, a, Json::Null, false) {
+                note(app, &e.message, true);
+            }
+        }
         Some(Row::Setting(m, s)) => {
             let new = match optional::value(&app.core.config, m, s) {
                 Json::Bool(b) => Some(json!(!b)),
+                // Texts are for luneo.toml.
+                Json::String(_) => None,
                 v => step(&s.choices, v.as_i64().unwrap_or(0), d).map(|n| json!(n)),
             };
             if let Some(v) = new {
@@ -114,6 +122,8 @@ pub fn select(app: &mut App, i: usize) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows().get(app.ui.setup.optional.sel) {
+        Some(Row::Setting(_, s)) if s.action.is_some() => "enter open · tab sections",
+        Some(Row::Setting(_, s)) if s.default.is_string() => "changed in luneo.toml · tab sections",
         Some(Row::Setting(_, s)) if !s.default.is_boolean() => "‹ › change · tab sections",
         _ => "enter switch · tab sections",
     }
@@ -152,14 +162,23 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(lx + 34.0, ly, &m.glyph, f, if optional::is_on(&m.id) { t.accent } else { t.faint });
         }
         c.text(tx, ly, label, f, t.text);
-        let about = fit(c, about, sf, vx - tx - 14.0);
-        c.text(tx, dy, &about, sf, t.faint);
+        // While it is on, how it is doing says more than what it is for.
+        let p = if let Row::App(m) = r { optional::is_on(&m.id).then(|| optional::published(m)).filter(|p| !p.status.is_empty()) } else { None };
+        let (about, col) = p.as_ref().map_or((about, t.faint), |p| (&*p.status, if p.warn { t.warn } else { t.faint }));
+        let about = fit(c, about, sf, lx + lw - tx - 20.0);
+        c.text(tx, dy, &about, sf, col);
         let value = match r {
             Row::App(m) => json!(optional::is_on(&m.id)),
             Row::Setting(m, s) => optional::value(&app.core.config, m, s),
         };
         match (value, r) {
             (Json::Bool(on), _) => crate::setup_desktop::toggle(c, t, vx, ly, on),
+            (_, Row::Setting(_, s)) if s.action.is_some() => {
+                c.text(vx, ly, "Open …", f, if is_sel { t.text } else { t.muted });
+            }
+            (Json::String(v), _) => {
+                c.text(vx, ly, &v, f, if is_sel { t.text } else { t.muted });
+            }
             (v, Row::Setting(_, s)) => {
                 let n = v.as_i64().unwrap_or(0);
                 let name = s.choices.iter().find(|x| x.0 == n).map_or(n.to_string(), |x| x.1.clone());
