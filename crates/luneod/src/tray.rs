@@ -94,6 +94,8 @@ struct Menu {
 #[derive(Default)]
 struct Item {
     uid: u32,
+    /// Taken over from the last luneod, not registered with this one.
+    old: bool,
     /// The connection's unique name, the name it registered with, the object.
     owner: String,
     service: String,
@@ -232,6 +234,7 @@ fn serving(app: &mut App) {
     for (owner, service, path) in old {
         add(app, owner, service, path);
     }
+    app.core.tray.items.iter_mut().for_each(|i| i.old = true);
 }
 
 /// The registered apps, for the next luneod on this bus.
@@ -438,6 +441,8 @@ fn heard(app: &mut App, m: &Message) {
 fn answer(app: &mut App, op: Op, m: &Message) {
     let ok = m.msg_type() == MessageType::MethodReturn;
     match op {
+        // An app from the last luneod's list that ended meanwhile, or whose name another program has now.
+        Op::Props(uid) | Op::Pid(uid) if !ok && item(app, uid).is_some_and(|i| i.old) => gone(app, |i| i.uid != uid),
         Op::Props(uid) => {
             let p = if ok { m.read1::<PropMap>().unwrap_or_default() } else { PropMap::new() };
             describe(app, uid, &p);
