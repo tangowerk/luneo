@@ -1923,6 +1923,7 @@ dependencies = [
 name = "luneo-games"
 version = "0.7.1"
 dependencies = [
+ "calloop 0.14.5",
  "libc",
  "luneo-beam-proto",
  "luneo-kit",
@@ -1931,9 +1932,12 @@ dependencies = [
  "luneo-wmconf",
  "serde",
  "serde_json",
+ "smithay-client-toolkit 0.21.1",
  "toml",
  "toml_edit",
  "ureq",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

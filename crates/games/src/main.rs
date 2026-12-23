@@ -3,12 +3,15 @@
 //! `luneo-games`               the window
 //! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]`
 //! `luneo-games show FILE …`   says what `run` would do
+//! `luneo-games geometry`      puts the desktop's picture on the TV set right
+//! `luneo-games lag`           measures with a camera how much later than a monitor the TV set is
 //! `luneo-games systems`       lists the systems
 
 mod catalogue;
 mod covers;
 mod game;
 mod geometry;
+mod lag;
 mod library;
 mod pad;
 mod retroarch;
@@ -25,7 +28,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -169,6 +172,7 @@ fn main() -> ExitCode {
             Ok(())
         }
         "geometry" => geometry::run(it),
+        "lag" => lag::run(it),
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
         c if c.is_empty() || c == "--theme" || c == "--override" || c == "--snapshot" || c == "--clicks" || c == "--find" || c == "--page" => window::run(std::env::args().skip(1)),
         _ => Err(USAGE.into()),
@@ -176,7 +180,7 @@ fn main() -> ExitCode {
     let Err(e) = done else { return ExitCode::SUCCESS };
     eprintln!("luneo-games: {e}");
     // Started from the menu nobody sees stderr.
-    if command == "run" || command == "geometry" {
+    if ["run", "geometry", "lag"].contains(&command.as_str()) {
         let _ = Command::new("notify-send").args(["-a", "luneo", "Games", &e]).status();
     }
     ExitCode::FAILURE

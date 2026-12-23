@@ -43,3 +43,12 @@
 - While it is open the mode's geometry is out of luneo.toml; `geometry-NAME` in the state folder keeps it for the next start after a crash.
 - A TV set left of a monitor keeps touching it whatever its width is (`screens.rs` `dock`), so the pointer always finds the way over.
 - A luneo-wm older than the setting would refuse the whole file: the command asks for `luneo restart-wm` when the running one was replaced.
+
+## Lag test
+- Setup → Monitors → the TV set → "Lag test", or `luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]`: how much later than a monitor the TV set
+  shows a change. Needs a camera with 90 or more uncompressed (YUYV) pictures per second that sees both screens; the fastest size is taken, C takes the next one.
+- Both screens light up in turns until their patches are found in the picture (`lag/measure.rs` `find`), then together with one flush, at random times.
+  The patch is a one-pixel subsurface, so nothing is drawn for a change. The windows call themselves games: real full screen, no flicker filter, VRR.
+- Flat screen: the brightness of the first frame tells the time within it. Tube: the centre of the light of its first field. Good to about 2 ms after 60 changes.
+  The monitor's patch gets darker when it dazzles the camera. The times "until the light" have the camera's own delay in them, the difference doesn't.
+- `--simulate 15,32` makes up a camera and two screens with these latencies in ms (checks without hardware).
