@@ -123,10 +123,15 @@ pub fn serve(host: Arc<Host>, bind: IpAddr) -> Result<(), String> {
         .spawn(move || {
             let mut conns: Vec<Conn> = Vec::new();
             let mut pads = crate::pad::Pads::default();
+            // ENet works by the clock (resends, timeouts) while somebody is there or was just now; else a packet wakes it.
+            let mut busy = std::time::Instant::now();
             loop {
                 let mut fds: Vec<libc::pollfd> = std::iter::once(fd).chain(pads.fds()).map(|fd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 }).collect();
+                let wait = if conns.is_empty() && busy.elapsed().as_secs() >= 20 { -1 } else { 10 };
                 // SAFETY: valid pollfds.
-                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, 10) };
+                if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) } > 0 || !conns.is_empty() {
+                    busy = std::time::Instant::now();
+                }
                 for (device, payload) in pads.poll() {
                     let Some(c) = conns.iter_mut().find(|c| c.device == device) else { continue };
                     if let Ok(m) = seal_message(&c.key, c.seq, RUMBLE, &payload) {
