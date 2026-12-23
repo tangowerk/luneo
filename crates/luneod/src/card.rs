@@ -932,6 +932,11 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::Clip => ("clipboard".into(), "Clipboard card".into(), "click: edit the clipboard's content"),
                 FHit::ClipAct => ("clipboard:act".into(), "Clipboard card button (open / folder / text / edit)".into(), ""),
                 FHit::ClipCopy => ("clipboard:copy".into(), "Copy (in the window with the keyboard)".into(), ""),
+                FHit::Tray(id) => (format!("background:{id}"), format!("Background app {}", crate::tray::name(app, *id)), "click: open it; right-click: its menu"),
+                FHit::TrayMore => ("background:more".into(), "All background apps".into(), ""),
+                FHit::TrayMenu => continue,
+                FHit::TrayBack => ("background:menu-back".into(), "Back (background app's menu)".into(), ""),
+                FHit::TrayEntry(id) => (format!("background:menu:{id}"), format!("{} (background app's menu)", crate::tray::entry_name(app, *id)), ""),
                 FHit::ClipPaste => ("clipboard:paste".into(), "Paste (in the window with the keyboard)".into(), ""),
             };
             let rf = format!("panel:frame:{key}{suffix}");

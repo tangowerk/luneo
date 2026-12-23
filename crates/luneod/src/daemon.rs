@@ -65,6 +65,8 @@ pub struct Core {
     /// Game mode (W10b).
     pub games: crate::games::State,
     pub guide: crate::guide::State,
+    /// Background apps with a tray icon.
+    pub tray: crate::tray::State,
     /// Crash watch (B-051).
     pub crash: crate::crash::State,
     /// Wired network health (adapter reset).
@@ -372,6 +374,7 @@ pub fn introspect(app: &App) -> Json {
     v["digest"] = crate::notify::digest::state(app);
     v["notes"] = crate::appinfo::notes::state(app);
     v["frame"] = crate::frame::state(app);
+    v["tray"] = crate::tray::state(app);
     v["pip"] = crate::pip::state(app);
     v["file_chooser"] = crate::filechooser::state(app);
     v["wm"] = crate::wmc::state(app);
@@ -443,6 +446,7 @@ pub fn run() -> Result<(), String> {
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
     crate::guide::start(&mut app);
+    crate::tray::start(&mut app);
     crate::setup_system::welcome(&mut app);
     crate::updates::start(&mut app);
     crate::drives::start(&mut app);

@@ -888,6 +888,8 @@ pub struct PanelCfg {
     /// The panel shows the files used last before anything is typed (their names are visible to
     /// everybody who sees the screen, recordings included).
     pub recent_files: bool,
+    /// Programs that run without a window but with a tray icon show under the app list.
+    pub background_apps: bool,
 }
 
 impl Default for PanelCfg {
@@ -900,6 +902,7 @@ impl Default for PanelCfg {
             vpn_devices: Vec::new(),
             visualizer: true,
             recent_files: true,
+            background_apps: true,
             toast_ms: 4000,
             toast_max: 3,
         }

@@ -53,6 +53,7 @@ enum Row {
     PanelViz,
     /// `[panel] recent_files`.
     PanelRecent,
+    PanelTray,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
     Notif(usize),
     /// A remembered agent grant (B-187): del revokes it.
@@ -262,6 +263,7 @@ fn rows_of(app: &App, page: &str) -> Vec<Row> {
             Row::CornerDelay,
             Row::CornerFull,
             Row::PanelRecent,
+            Row::PanelTray,
             Row::PanelViz,
             Row::Notif(0),
             Row::Notif(1),
@@ -301,6 +303,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Game(i) => game_on(&app.core.config.games, i) != game_on(&Default::default(), i),
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelRecent => app.core.config.panel.recent_files != crate::config::PanelCfg::default().recent_files,
+        Row::PanelTray => !app.core.config.panel.background_apps,
         Row::PanelViz => app.core.config.panel.visualizer != crate::config::PanelCfg::default().visualizer,
         Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
@@ -350,6 +353,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Grant(_) => s("Remembered agent access", "an agent that doesn't ask again; del revokes"),
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelRecent => s("Recent files in the panel", "the files and folders used last, before you type; privacy, zuletzt benutzte Dateien"),
+        Row::PanelTray => s("Background apps under the app list", "programs that run without a window but with a tray icon (Steam, messengers); Infobereich, Tray, Hintergrund"),
         Row::PanelViz => s("Music visualizer", "a synthwave horizon: the sun breathes with the bass, mountains follow the sound, the floor runs on"),
         Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
         Row::Notif(1) => s("Right click on a notification", "in the panel"),
@@ -465,6 +469,10 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::Game(i) => {
             let v = !game_on(&app.core.config.games, i);
             set(app, &format!("games.{}", GAME_KEYS[i]), (v != game_on(&Default::default(), i)).then_some(json!(v)));
+        }
+        Row::PanelTray => {
+            let v = !app.core.config.panel.background_apps;
+            set(app, "panel.background_apps", (!v).then_some(json!(v)));
         }
         Row::PanelRecent => {
             let v = !app.core.config.panel.recent_files;
@@ -587,6 +595,11 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::PanelTray => {
+            set(app, "panel.background_apps", None);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::PanelRecent => {
             set(app, "panel.recent_files", None);
             note(app, "back to luneo's default", false);
@@ -676,7 +689,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
+        Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) | Row::Grant(_) => false,
         _ => {
             change(app, r, -1);
             true
@@ -712,7 +725,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Agent(_) | Row::Crash | Row::PanelViz | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         Some(Row::Grant(_)) => "del revokes · tab sections · esc back",
         _ => "←→ change · del default · tab sections · esc back",
     }
@@ -759,7 +772,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Pip(0) => Some("Picture-in-picture · Super+P"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
-        Row::PanelRecent => Some("Panel"),
+        Row::PanelRecent | Row::PanelTray => Some("Panel"),
         Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
@@ -1020,6 +1033,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                     _ => "it stays, dimmed; × or Clear all remove it",
                 });
             }
+            Row::PanelTray => {
+                c.text(lx + 36.0, ly, "Background apps", label_f, t.text);
+                what_wide(c, "programs without a window but with a tray icon show under the app list");
+                toggle(c, t, vx, ly, app.core.config.panel.background_apps);
+            }
             Row::PanelRecent => {
                 c.text(lx + 36.0, ly, "Recent files", label_f, t.text);
                 what_wide(c, "the panel shows the files and folders used last before you type");
@@ -1099,6 +1117,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ choose · del: luneo's default",
         ),
 
+        Some(Row::PanelTray) => (
+            "On: programs that go on running after their window is closed (Steam, messengers, sync tools) show under the app list. A click opens them, a right-click shows their own menu, where they can be quit.",
+            "space on/off · del: luneo's default (on)",
+        ),
         Some(Row::PanelRecent) => (
             "On: Super shows the files and folders you used last (from luneo and other apps). Their names are visible to everybody who sees the screen, recordings and shared screens included.",
             "space on/off · del: luneo's default (on)",

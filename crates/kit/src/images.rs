@@ -143,6 +143,15 @@ impl Images {
         k
     }
 
+    /// Key of raw pixels as an app tile of the frame.
+    pub fn raw_glyph(&mut self, raw: Raw) -> u64 {
+        let k = self.raw(raw);
+        if let Some(e) = self.reg.borrow_mut().get_mut(&k) {
+            e.1 = Fit::Glyph;
+        }
+        k
+    }
+
     /// Drops raw images whose key `keep` rejects (their notifications are gone).
     pub fn retain_raw(&mut self, keep: impl Fn(u64) -> bool) {
         self.reg.borrow_mut().retain(|k, _| !is_raw(*k) || keep(*k));

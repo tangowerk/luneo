@@ -36,3 +36,13 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
 ## Testing
 `luneo --json introspect | jq .frame` lists the surfaces and every app entry with its global
 rectangle (click its centre with the MCP `mouse:click … "global": true`).
+
+## Background apps (`tray.rs`, 2026-12-23)
+- Programs without a window but with a tray icon show under the app list ("Background", four rows, "+ N more"). `[panel] background_apps`, Setup → Panel.
+- luneod is watcher and host of StatusNotifierItem (`org.kde.StatusNotifierWatcher`) on a connection of its own; every call is asynchronous, so a hanging app holds nothing up.
+- Click: `Activate`; an app without it (libappindicator) shows its menu instead. Right-click: its menu (`com.canonical.dbusmenu`), submenus replace the entries, drawn in the
+  column. An app with a window has no row; its menu opens by a right-click on its entry in the app list.
+- Name and icon: the desktop entry (by Id, program, title), else what the app says. Icon pixels only when there is no entry icon.
+- The registered apps are kept in `$XDG_RUNTIME_DIR/luneo-tray-*.json`: Chromium based programs don't register again after a restart of luneod.
+- Not covered: programs without any tray icon, and old X11 tray icons (XEmbed).
+

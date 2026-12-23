@@ -56,6 +56,7 @@ pub struct Ui {
     pub corners: crate::corners::State,
     /// The frame: the column with the app list (B-199).
     pub frame: crate::frame::State,
+    pub tray: crate::tray::Ui,
     /// Picture-in-picture of apps (crate::pip) and a drag's drop outline (global logical).
     pub pip: crate::pip::State,
     pub pip_drop: Option<(i32, i32, u32, u32)>,

@@ -1361,8 +1361,8 @@ impl App {
 
     /// Frees raw notification images whose notification is gone.
     pub fn gc_raw_images(&mut self) {
-        let keep: std::collections::HashSet<u64> =
-            self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key)).collect();
+        let notes = self.core.items.all().iter().filter_map(|i| i.notif.as_ref()?.image.map(|m| m.key));
+        let keep: std::collections::HashSet<u64> = notes.chain(crate::tray::images(self)).collect();
         self.images.retain_raw(|k| keep.contains(&k));
         if let Some(r) = self.renderer.as_mut() {
             for k in r.image_keys() {

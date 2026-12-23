@@ -53,6 +53,8 @@ const I_BELL: &str = "\u{f009a}";
 const I_NOTE: &str = "\u{f039e}";
 /// A note or checklist line under the focused app (B-199 S4).
 const NOTE_H: f32 = 20.0;
+/// A background app's menu reaches up to here.
+const MENU_TOP: f32 = PAD + CLOCK_H + 4.0;
 /// Notes and checklist items shown under the focused app (the rest: count, search).
 const NOTES_MAX: usize = 3;
 const ITEMS_MAX: usize = 5;
@@ -132,6 +134,12 @@ pub enum FHit {
     /// Its foot: copy / paste in the window that has the keyboard.
     ClipCopy,
     ClipPaste,
+    /// A background app (crate::tray), "+ N more" of them; its open menu: the box, back, an entry.
+    Tray(u32),
+    TrayMore,
+    TrayMenu,
+    TrayBack,
+    TrayEntry(i32),
 }
 
 /// Whether an app shows, and where.
@@ -425,7 +433,10 @@ fn draw(app: &mut App, role: &Role) {
     let mut v = list_view(app, &o);
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
     let pills = pills_h(app, &o);
-    let lay = app.measure(1.0, |_, c| layout(c, &t, &top, w, h, pills));
+    let mut tray = crate::tray::view(app, &o);
+    let mut lay = app.measure(1.0, |_, c| layout(c, &t, &top, w, h, pills));
+    // The background apps between the list and the pills.
+    lay.list_bottom -= tray.as_mut().map_or(0.0, |v| crate::tray::height(v, lay.list_bottom - lay.list_top));
     fit_tabs(&mut v, lay.list_bottom - lay.list_top);
     let extra: f32 = v.iter().map(|a| a.height() - ROW_H).sum();
     app.ui.frame.extra.insert(o.clone(), extra);
@@ -433,10 +444,17 @@ fn draw(app: &mut App, role: &Role) {
     let bottom = h - lay.bottom_top;
     let moved = app.ui.frame.bottoms.insert(o.clone(), bottom).is_none_or(|b| (b - bottom).abs() > 0.5);
     let scroll = app.ui.frame.scroll.get(&o).copied().unwrap_or(0.0);
-    let fp = fingerprint(&(&top, &v), &t, app.surface_size(role), scroll.to_bits() ^ pills.to_bits());
+    let fp = fingerprint(&(&top, &v, &tray), &t, app.surface_size(role), scroll.to_bits() ^ pills.to_bits());
     if app.ui.frame.drawn.get(role) != Some(&fp) {
         let compact = small(app, &o);
-        if app.present(role, move |app, c, w, h| paint_col(app, c, &t, &top, &v, &lay, compact, scroll, w, h)) {
+        if app.present(role, move |app, c, w, h| {
+            let mut hits = paint_col(app, c, &t, &top, &v, &lay, compact, scroll, w, h);
+            if let Some(v) = &tray {
+                crate::tray::paint(app, c, &t, v, PAD, lay.list_bottom, w - 2.0 * PAD, &mut hits);
+                crate::tray::paint_menu(c, &t, v, w, MENU_TOP, lay.bottom_top, &mut hits);
+            }
+            hits
+        }) {
             app.ui.frame.drawn.insert(role.clone(), fp);
         }
     }
@@ -1613,6 +1631,14 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Click(r, x, y) if output_of(r).is_some() => {
             let out = output_of(r).unwrap_or_default().to_string();
             let h = hit_at(app, r, *x, *y);
+            if crate::tray::menu_open(app, &out) {
+                match h {
+                    Some(h @ (FHit::TrayEntry(_) | FHit::TrayBack)) => crate::tray::act(app, &out, &h),
+                    Some(FHit::TrayMenu) => {}
+                    _ => crate::tray::close_menu(app),
+                }
+                return true;
+            }
             // An open tab menu: its entries act, a click anywhere else only closes it.
             if crate::tabdrag::menu(app, &out).is_some() {
                 match h {
@@ -1636,7 +1662,17 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::RightClick(r, x, y) if output_of(r).is_some() => {
             let out = output_of(r).unwrap_or_default().to_string();
             match hit_at(app, r, *x, *y) {
+                Some(FHit::TrayMenu | FHit::TrayBack | FHit::TrayEntry(_)) => {}
+                _ if crate::tray::menu_open(app, &out) => crate::tray::close_menu(app),
                 Some(FHit::WebTab(w) | FHit::WebTabClose(w)) => crate::tabdrag::open_menu(app, &out, w),
+                Some(FHit::Tray(uid)) => crate::tray::open_menu(app, &out, uid),
+                // An app with a window: the menu of its tray icon.
+                Some(FHit::App(id)) if crate::tray::of_window(app, id).is_some() => {
+                    crate::tabdrag::close_menu(app);
+                    if let Some(uid) = crate::tray::of_window(app, id) {
+                        crate::tray::open_menu(app, &out, uid);
+                    }
+                }
                 _ => {
                     crate::tabdrag::close_menu(app);
                 }
@@ -1651,6 +1687,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 _ => None,
             };
             crate::clipcard::set_hover(app, &o, matches!(hit, Some(FHit::Clip | FHit::ClipAct | FHit::ClipCopy | FHit::ClipPaste)));
+            crate::tray::set_hover(app, &o, hit.as_ref());
             set_hover(app, &o, over);
             if !crate::tabdrag::motion(app, &o, *x, *y) {
                 crate::dualview::motion(app, &o, *x, *y);
@@ -1662,6 +1699,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             set_hover(app, &o, None);
             crate::clipcard::set_hover(app, &o, false);
             crate::tabdrag::close_menu(app);
+            crate::tray::left(app);
             true
         }
         Input::Release(r, ..) if output_of(r).is_some() => {
@@ -1676,6 +1714,11 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         }
         Input::Scroll(r @ Role::FrameList(o), dy) => {
             let o = o.clone();
+            if crate::tray::menu_open(app, &o) {
+                let room = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - app.ui.frame.bottoms.get(&o).copied().unwrap_or(0.0) - MENU_TOP;
+                crate::tray::scroll(app, &o, *dy as f32, room);
+                return true;
+            }
             let n = list_len(app);
             let avail = app.ui.frame.lists.get(&o).map_or(0.0, |(t, b)| b - t);
             let extra = app.ui.frame.extra.get(&o).copied().unwrap_or(0.0);
@@ -1785,6 +1828,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
                 eprintln!("luneod: frame: {e}");
             }
         }
+        FHit::Tray(_) | FHit::TrayMore | FHit::TrayMenu | FHit::TrayBack | FHit::TrayEntry(_) => crate::tray::act(app, out, &h),
         FHit::Agents => crate::pages::open(app, Mode::Agents, Some(out.to_string())),
         FHit::Question => crate::approve::recall(app),
         FHit::Clock | FHit::Chip("battery" | "notify") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
@@ -1824,12 +1868,17 @@ pub fn state(app: &App) -> serde_json::Value {
         })
         .collect();
     let mut apps = Vec::new();
+    let mut tray = Vec::new();
     for r in app.roles() {
         if let Role::FrameList(o) = &r
             && let Some(hits) = app.hits(&r)
             && let Some((gx, gy)) = app.surface_global(&r)
         {
             for (rect, h) in hits.regions() {
+                if let Hit::Frame(f @ (FHit::Tray(_) | FHit::TrayMore | FHit::TrayBack | FHit::TrayEntry(_))) = h {
+                    let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
+                    tray.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
+                }
                 if let Hit::Frame(FHit::App(id)) = h {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     apps.push(serde_json::json!({ "output": o, "id": id, "rect": g }));
@@ -1837,7 +1886,7 @@ pub fn state(app: &App) -> serde_json::Value {
             }
         }
     }
-    serde_json::json!({ "surfaces": surfaces, "apps": apps })
+    serde_json::json!({ "surfaces": surfaces, "apps": apps, "tray": tray })
 }
 
 /// luneo's own apps by name (they have no desktop entry).
