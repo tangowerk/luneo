@@ -1,11 +1,11 @@
+# A workspace of its own: it only builds for aarch64-unknown-none (scripts/build.sh), with its own profile.
 [package]
 name = "luneo-beam-kernel"
 description = "Bare metal luneo-beam receiver for the Raspberry Pi 4"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-authors.workspace = true
-repository.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+repository = "https://github.com/tangowerk/luneo"
 publish = false
 
 [dependencies]
@@ -30,3 +30,11 @@ name = "luneo-beam-kernel"
 path = "src/main.rs"
 test = false
 bench = false
+
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

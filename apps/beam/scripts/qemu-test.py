@@ -383,7 +383,8 @@ def test_key(name):
                    check=True)
 
 
-subprocess.run(["cargo", "build", "--quiet", "--release", "--bins", "--example", "send"], cwd=ROOT, check=True)
+subprocess.run(["cargo", "build", "--quiet", "--release", "--package", "luneo-beam-tool", "--package", "luneo-beam-proto",
+                "--bins", "--example", "send", "--target-dir", "target"], cwd=ROOT, check=True)
 test_key("other")
 test_key("test")
 os.environ["LUNEO_BEAM_UPDATE_PUB"] = str(ROOT / "target/test.pub")

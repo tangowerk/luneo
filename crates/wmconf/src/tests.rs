@@ -242,6 +242,8 @@ fn beams() {
     for bad in ["name = \"a b\"\naddress = \"x\"", "name = \"\"\naddress = \"x\"", "name = \"tv\"\naddress = \" \""] {
         assert!(parse(&format!("[[beam]]\nmode = \"576i50\"\n{bad}\n")).is_err(), "{bad}");
     }
+    let off = |on: bool| parse(&format!("[app.beam]\non = {on}\n[[beam]]\nname = \"tv\"\naddress = \"x\"\nmode = \"576i50\"\n")).unwrap().beams.len();
+    assert_eq!((off(true), off(false)), (1, 0));
     let twice = "[[beam]]\nname = \"tv\"\naddress = \"x\"\nmode = \"576i50\"\n".repeat(2);
     assert!(parse(&twice).is_err());
 }

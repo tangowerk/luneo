@@ -8,7 +8,7 @@ repository.workspace = true
 
 [dependencies]
 # As in luneo-wm: the modes of the receiver.
-luneo-beam-proto = { path = "../../../luneo-beam/crates/proto" }
+luneo-beam-proto = { path = "../beam/crates/proto" }
 luneo-wmconf = { path = "../../crates/wmconf" }
 luneo-render = { path = "../../crates/render" }
 luneo-kit = { path = "../../crates/kit" }

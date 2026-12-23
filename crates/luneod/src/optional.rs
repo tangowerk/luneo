@@ -39,8 +39,12 @@ pub struct Manifest {
     #[serde(default)]
     pub words: String,
     pub glyph: String,
-    /// The window's program, which is its app_id too.
-    pub window: String,
+    /// The window's program, which is its app_id too. None: the app shows itself elsewhere.
+    #[serde(default)]
+    pub window: Option<String>,
+    /// The section of luneo.toml it works from: with entries there it is on where `[app.ID] on` is missing.
+    #[serde(default)]
+    used_by: Option<String>,
     /// The program behind it: listens on its socket, runs only while needed.
     #[serde(default)]
     service: Option<String>,
@@ -203,14 +207,14 @@ impl Manifest {
             return Err(format!("id {:?}", self.id));
         }
         // Only luneo's own programs, never a path.
-        for p in std::iter::once(&self.window).chain(&self.service).chain(&self.programs) {
+        for p in self.window.iter().chain(&self.service).chain(&self.programs) {
             if !p.strip_prefix("luneo-").is_some_and(word) {
                 return Err(format!("program {p:?}"));
             }
         }
         for a in &self.actions {
             let kinds = a.window as u8 + a.send.is_some() as u8 + a.run.is_some() as u8;
-            if !word(&a.name) || kinds != 1 || (self.service.is_none() && !a.window) || !a.params.keys().all(|k| word(k)) {
+            if !word(&a.name) || kinds != 1 || (a.window && self.window.is_none()) || (self.service.is_none() && !a.window) || !a.params.keys().all(|k| word(k)) {
                 return Err(format!("action {:?}", a.name));
             }
         }
@@ -228,6 +232,9 @@ impl Manifest {
             if !b.get("luneo").is_some_and(own) || b.contains_key("exec") || b.contains_key("dsp") {
                 return Err(format!("bind {:?}: only `luneo = \"run {}.…\"`", b.get("keys"), self.id));
             }
+        }
+        if self.used_by.as_deref().is_some_and(|s| s != "beam") {
+            return Err("used_by: only \"beam\"".into());
         }
         if self.always && self.service.is_none() {
             return Err("always without a service".into());
@@ -308,10 +315,12 @@ pub fn on() -> impl Iterator<Item = &'static Manifest> {
     all().iter().filter(|m| is_on(&m.id))
 }
 
-/// `[app.ID] on`; without it an app is on where it was in use already.
+/// `[app.ID] on`; without it an app is on where it was in use already. luneo-wm goes by the same rule for `[[beam]]`
+/// (luneo_wmconf::beam_off).
 fn wanted(cfg: &crate::config::Config, m: &Manifest) -> bool {
     match cfg.app.get(&m.id).and_then(|t| t.get("on")).and_then(toml::Value::as_bool) {
         Some(on) => on,
+        None if m.used_by.is_some() => !cfg.beam.is_empty(),
         None => shared::dir(&m.id).is_dir(),
     }
 }
@@ -357,7 +366,7 @@ pub fn by_mode(mode: &str) -> Option<&'static Manifest> {
 
 /// The app whose window has this app_id.
 pub fn by_window(app_id: &str) -> Option<&'static Manifest> {
-    all().iter().find(|m| m.window == app_id)
+    all().iter().find(|m| m.window.as_deref() == Some(app_id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -532,8 +541,9 @@ pub fn show(app: &mut App, m: &'static Manifest, toggle: bool, dry: bool) -> Res
     if !is_on(&m.id) {
         return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
     }
+    let Some(window) = m.window.as_deref() else { return Err(Error::new(code::UNAVAILABLE, format!("{} has no window", m.name))) };
     let st = &app.core.wm;
-    let front = st.windows.iter().find(|w| w.app_id == m.window && w.id == st.focus.0).map(|w| w.id).filter(|_| toggle);
+    let front = st.windows.iter().find(|w| w.app_id == window && w.id == st.focus.0).map(|w| w.id).filter(|_| toggle);
     match front {
         _ if dry => {}
         Some(id) => {
@@ -548,17 +558,18 @@ pub fn show(app: &mut App, m: &'static Manifest, toggle: bool, dry: bool) -> Res
 
 /// Shows the window: the open one, else a new one.
 fn open(app: &mut App, m: &'static Manifest, params: &Params) {
+    let Some(window) = m.window.as_deref() else { return };
     if crate::palette::is_open(app) {
         crate::card::close(app);
     }
     // A window that is there hears it through the service; a new one gets numbers as arguments. Texts (a chat's id)
     // never go into a command line: the service keeps them for the window that comes.
-    let there = crate::wmc::recent_window(&app.core.wm, |a| a == m.window).is_some();
+    let there = crate::wmc::recent_window(&app.core.wm, |a| a == window).is_some();
     if !params.is_empty() && m.service.is_some() && (there || !params.values().all(Json::is_i64)) {
         tell(app, m, command("show", params));
     }
     let args: Vec<String> = params.iter().filter(|(_, v)| v.is_i64()).map(|(k, n)| format!("--{k} {n}")).collect();
-    crate::wmc::open_own(app, &m.window, &args.join(" "));
+    crate::wmc::open_own(app, window, &args.join(" "));
 }
 
 /// Sends the service a command, starting it when it isn't there. Off the loop; an error is shown.
@@ -677,7 +688,7 @@ pub fn sync(app: &mut App) {
         Err(_) => return,
     };
     for m in all().iter().filter(|m| before.contains(&&*m.id) && !now.contains(&&*m.id)) {
-        let windows: Vec<u32> = app.core.wm.windows.iter().filter(|w| w.app_id == m.window).map(|w| w.id).collect();
+        let windows: Vec<u32> = app.core.wm.windows.iter().filter(|w| m.window.as_deref() == Some(&*w.app_id)).map(|w| w.id).collect();
         if let Some(wm) = &app.core.wm.wm {
             windows.iter().for_each(|w| wm.close_window(*w));
         }
@@ -745,6 +756,24 @@ mod tests {
         assert!(m("/tmp/luneo-x", 1).is_err());
         assert!(m("luneo-x; true", 1).is_err());
         assert!(m("sh", 1).is_err());
+    }
+
+    #[test]
+    fn an_app_may_have_no_window() {
+        let m = |more: &str| {
+            let t = format!("api = 1\nid = \"x\"\nname = \"X\"\nabout = \"\"\nglyph = \"x\"\n{more}");
+            toml::from_str::<Manifest>(&t).unwrap().check()
+        };
+        assert!(m("").is_ok() && m("used_by = \"beam\"").is_ok() && m("used_by = \"other\"").is_err());
+        assert!(m("[[action]]\nname = \"open\"\nsummary = \"\"\nwindow = true").is_err());
+    }
+
+    #[test]
+    fn beam_is_on_with_a_receiver() {
+        let on = |t: &str| wanted(&crate::config::Config::parse(t).unwrap(), all().iter().find(|m| m.id == "beam").unwrap());
+        let tv = "[[beam]]\nname = \"tv\"\naddress = \"x\"\nmode = \"576i50\"\n";
+        assert!(on(tv) && !on("") && on("[app.beam]\non = true"));
+        assert!(!on(&format!("[app.beam]\non = false\n{tv}")));
     }
 
     #[test]

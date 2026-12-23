@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/chats", "crates/wa", "crates/wm", "crates/cast", "crates/wmconf", "crates/stream", "apps/edit", "apps/games", "apps/podcasts/service", "apps/podcasts/window"]
-exclude = ["spike"]
+members = ["crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/chats", "crates/wa", "crates/wm", "crates/cast", "crates/wmconf", "crates/stream", "apps/beam/crates/intro", "apps/beam/crates/proto", "apps/beam/crates/tool", "apps/beam/crates/update", "apps/edit", "apps/games", "apps/podcasts/service", "apps/podcasts/window"]
+exclude = ["spike", "apps/beam/crates/kernel"]
 
 [workspace.package]
 version = "0.7.1"
@@ -36,6 +36,13 @@ codegen-units = 16
 incremental = true
 strip = true
 panic = "abort"
+
+# The signatures of apps/beam are very slow without.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
 
 # Packages and CI releases: whole-program optimisation (`cargo build --profile dist`, output in
 # target/dist).

@@ -96,6 +96,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/stream` | `luneo-stream` | Moonlight host for network displays |
 | `crates/chats` | `luneo-chats` | The Chats window |
 | `apps/*` | | Optional apps, switched on and off in Setup → Apps ([docs/apps.md](docs/apps.md)) |
+| `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `apps/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |

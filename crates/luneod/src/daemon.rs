@@ -129,7 +129,7 @@ pub fn apply_config(app: &mut App, cfg: Config, text: String) {
     if old.whatsapp.enabled != app.core.config.whatsapp.enabled {
         crate::whatsapp::sync(app);
     }
-    if old.app != app.core.config.app {
+    if old.app != app.core.config.app || old.beam.is_empty() != app.core.config.beam.is_empty() {
         crate::optional::sync(app);
     }
     if old.stream.enabled != app.core.config.stream.enabled {

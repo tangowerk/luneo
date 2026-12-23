@@ -281,6 +281,9 @@ pub(super) fn autostart_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome
 /// The flicker filter of a TV set (Setup → Monitors).
 pub(super) fn wm_beam(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WmBeamParams = params(p)?;
+    if !crate::optional::is_on("beam") {
+        return Err(Error::new(code::UNAVAILABLE, "Beam is switched off (Setup → Apps)"));
+    }
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;
     let (new_text, old) = config::set_flicker_filter(&text, &p.name, p.flicker_filter).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;

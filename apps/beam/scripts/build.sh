@@ -14,7 +14,7 @@ if [ -n "$song" ] && [ -f "$song" ]; then
     song_size=$(stat -c %s "$song")
     [ ! -f "${song%.xm}.txt" ] || export LUNEO_BEAM_SONG_CREDIT="${LUNEO_BEAM_SONG_CREDIT-$(cat "${song%.xm}.txt")}"
 fi
-cargo build --quiet --release --package luneo-beam-kernel --target $target "$@"
+cargo build --quiet --release --manifest-path crates/kernel/Cargo.toml --target-dir target --target $target "$@"
 objcopy=$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin/llvm-objcopy
 "$objcopy" -O binary target/$target/release/luneo-beam-kernel target/kernel8.img
 ls -l target/kernel8.img

@@ -758,7 +758,18 @@ pub fn parse(text: &str) -> Result<WmConfig, Error> {
         c.look.header = "hidden".into();
     }
     c.validate()?;
+    if beam_off(text) {
+        c.beams.clear();
+    }
     Ok(c)
+}
+
+/// The Beam app is switched off (`[app.beam] on = false`): its `[[beam]]` entries stay in the file and give no screen.
+/// Without that key the entries count.
+pub fn beam_off(text: &str) -> bool {
+    let t = toml::from_str::<toml::Table>(text).ok();
+    let on = t.as_ref().and_then(|t| t.get("app")?.get("beam")?.get("on")?.as_bool());
+    on == Some(false)
 }
 
 /// Reads and parses a file; a missing file is the default config.

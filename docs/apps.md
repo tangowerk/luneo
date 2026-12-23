@@ -19,7 +19,8 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | Key | Meaning |
 |---|---|
 | `api`, `id`, `name`, `about`, `words`, `glyph` | Version, id (state folder, config table, action prefix), texts, search words, Nerd Font glyph |
-| `window` | Program of the window, also its app_id: `luneo-…`, never a path |
+| `window` | Program of the window, also its app_id: `luneo-…`, never a path. None: the app shows itself elsewhere (Beam) |
+| `used_by` | A section of luneo.toml (`beam`): with entries there the app is on without `on`. luneo-wm goes by the same rule |
 | `core` | It was a part of luneo before it became an app (above) |
 | `was` | Its section of luneo.toml before: `section`, `renamed` (old key = new key), `on`; with `keys` only these move and the section stays |
 | `service` | Optional program behind it (below) |

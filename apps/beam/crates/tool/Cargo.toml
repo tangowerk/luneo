@@ -1,10 +1,9 @@
 [package]
 name = "luneo-beam-tool"
 description = "Makes, signs and sends updates for luneo-beam receivers"
-version.workspace = true
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
-authors.workspace = true
 repository.workspace = true
 publish = false
 

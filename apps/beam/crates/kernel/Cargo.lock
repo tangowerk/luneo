@@ -233,32 +233,12 @@ dependencies = [
 [[package]]
 name = "luneo-beam-proto"
 version = "0.1.0"
-dependencies = [
- "lz4_flex",
-]
-
-[[package]]
-name = "luneo-beam-tool"
-version = "0.1.0"
-dependencies = [
- "luneo-beam-proto",
- "luneo-beam-update",
-]
 
 [[package]]
 name = "luneo-beam-update"
 version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
-]
-
-[[package]]
-name = "lz4_flex"
-version = "0.11.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
-dependencies = [
- "twox-hash",
 ]
 
 [[package]]
@@ -383,12 +363,6 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
-
-[[package]]
-name = "twox-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "typenum"
