@@ -735,6 +735,11 @@ impl Store {
             .filter(|a: &(String, bool, i64)| self.oldest(chat).is_some_and(|o| o.0 != a.0))
     }
 
+    /// How many of a chat's messages quote another one.
+    pub fn quotes(&self, chat: &str) -> u32 {
+        self.row("SELECT count(*) FROM msgs WHERE chat = ?1 AND q_id != ''", [chat], |r| r.get(0)).unwrap_or(0)
+    }
+
     /// The phone sent messages back to `from` again (None: it has no more).
     pub fn quotes_checked(&self, chat: &str, from: Option<i64>) {
         let oldest = self.oldest(chat).map_or(0, |o| o.2);

@@ -56,6 +56,8 @@ struct Shared {
     asked_groups: Mutex<std::collections::HashMap<String, std::collections::HashSet<String>>>,
     /// Chats whose messages the phone is asked for again (their quotes are missing): pages left, asked when.
     refill: Mutex<std::collections::HashMap<String, (u8, std::time::Instant)>>,
+    /// Chats with an open `history` question.
+    older: Mutex<std::collections::HashSet<String>>,
 }
 
 /// The stores' encryption, as `status` reports it.
@@ -154,7 +156,10 @@ fn history(sh: &Shared, hs: &wa::HistorySync) -> Vec<(String, u8)> {
     };
     let mut next = Vec::new();
     for (chat, from) in again {
-        sh.store.lock().unwrap().quotes_checked(&chat, from);
+        let st = sh.store.lock().unwrap();
+        st.quotes_checked(&chat, from);
+        eprintln!("luneo-wa: messages sent again, the chat now has {} quotes", st.quotes(&chat));
+        drop(st);
         let mut r = sh.refill.lock().unwrap();
         if let Some((left, _)) = r.remove(&chat)
             && left > 1
@@ -165,6 +170,11 @@ fn history(sh: &Shared, hs: &wa::HistorySync) -> Vec<(String, u8)> {
         sh.emit(json!({ "ev": "changed", "chat": chat }));
     }
     for (chat, n) in older {
+        // Nobody asked for older ones: the phone has none of the messages it was asked for again.
+        if !sh.older.lock().unwrap().remove(&chat) && sh.refill.lock().unwrap().remove(&chat).is_some() {
+            sh.store.lock().unwrap().quotes_checked(&chat, None);
+            continue;
+        }
         sh.emit(json!({ "ev": "older", "chat": chat, "count": n }));
     }
     let mut h = sh.hist.lock().unwrap();
@@ -885,6 +895,7 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
             match (anchor, chat.parse::<Jid>()) {
                 (Some((id, mine, ts)), Ok(jid)) => match client.fetch_message_history(&jid, &id, mine, ts * 1000, 50).await {
                     Ok(_) => {
+                        sh.older.lock().unwrap().insert(chat.clone());
                         eprintln!("luneo-wa: asked the phone for older messages");
                         reply(true, json!({ "chat": chat }))
                     }
@@ -1354,6 +1365,7 @@ fn main() {
             crypt: Mutex::new(Crypt { use_keyring, demo_store, ..Default::default() }),
             asked_groups: Mutex::default(),
             refill: Mutex::default(),
+            older: Mutex::default(),
         });
         let _ = SHARED.set(sh.clone());
         // The commands of every client (or of stdin), handled one after the other below.
@@ -1480,6 +1492,7 @@ mod tests {
             crypt: Mutex::new(Crypt::default()),
             asked_groups: Mutex::default(),
             refill: Mutex::default(),
+            older: Mutex::default(),
         };
         (Arc::new(sh), rx)
     }
@@ -1550,6 +1563,12 @@ mod tests {
         assert_eq!(sh.store.lock().unwrap().messages(chat, 10, 0, None).len(), 3, "none twice");
         let ev: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok()).map(|l| l.text).collect();
         assert!(ev.iter().any(|e| e.contains("\"changed\"")) && !ev.iter().any(|e| e.contains("\"older\"")), "{ev:?}");
+        // Only messages older than all stored ones, and nobody asked for those: done with this chat.
+        let mut old = hs.clone();
+        old.conversations[0].messages = vec![wmi(chat, "z", 5, false, wa::Message::text("z"))];
+        sh.refill.lock().unwrap().insert(chat.into(), (4, std::time::Instant::now()));
+        assert!(history(&sh, &old).is_empty() && sh.refill.lock().unwrap().is_empty());
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|l| l.text.contains("\"older\"")));
         // Not waiting for any: an answer to `history` as before.
         history(&sh, &hs);
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|l| l.text.contains("\"older\"")));
