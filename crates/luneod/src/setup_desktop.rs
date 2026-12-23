@@ -171,7 +171,7 @@ fn fx_json(i: usize, v: u32) -> Json {
     }
 }
 
-const GAME_KEYS: [&str; 5] = ["mode", "quiet", "power_profile", "gamemode", "tearing"];
+const GAME_KEYS: [&str; 6] = ["mode", "quiet", "power_profile", "gamemode", "tearing", "guide_button"];
 
 /// A `[games]` switch (all but power_profile, 2).
 fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
@@ -179,16 +179,18 @@ fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
         0 => c.mode,
         1 => c.quiet,
         3 => c.gamemode,
-        _ => c.tearing,
+        4 => c.tearing,
+        _ => c.guide_button,
     }
 }
 
-const GAME_TEXTS: [(&str, &str); 5] = [
+const GAME_TEXTS: [(&str, &str); 6] = [
     ("Game mode", "while a game fills a monitor and has the focus (Steam games, apps that say they are games)"),
     ("Keep quiet", "no toasts and no luneo sounds during a game; do not disturb stays as it is"),
     ("Power profile during a game", "the one before comes back when the game ends or loses the focus"),
     ("Feral GameMode", "gamemoded tunes CPU, GPU and I/O for the game (needs the gamemode package)"),
     ("Tearing when a game asks", "frames go on screen at once instead of at the next refresh (less lag, may tear); window rules per game"),
+    ("Xbox button opens Games", "with a controller; turn off \"Guide Button Focuses Steam\" in Steam > Settings > Controller, else Steam opens too"),
 ];
 
 const AGENT_KEYS: [&str; 6] = ["toast_waiting", "toast_done", "sound", "show_pointer", "preview", "test_monitor_free"];

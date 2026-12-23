@@ -118,6 +118,13 @@ pub struct Now {
 pub struct Running(Now);
 
 impl Running {
+    /// RetroArch without a game.
+    pub fn menu() -> Result<Running, String> {
+        let now = Now { path: "RetroArch".into(), since: now(), pid: std::process::id() as i32, monitor: true, menu: false };
+        write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
+        Ok(Running(now))
+    }
+
     pub fn begin(game: &Game, monitor: bool) -> Result<Running, String> {
         let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor, menu: true };
         write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
@@ -129,6 +136,9 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(state_dir().join("running.json"));
+        if self.0.path.is_relative() {
+            return;
+        }
         let secs = now().saturating_sub(self.0.since);
         if let Err(e) = change(&self.0.path, |p| p.secs += secs) {
             eprintln!("luneo-games: {e}");

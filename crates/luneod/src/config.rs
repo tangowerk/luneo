@@ -546,11 +546,13 @@ pub struct GamesCfg {
     /// A fullscreen game that asks for tearing gets its frames on screen at once (luneo-wm reads
     /// this key too, W10c); `[[window_rule]] tearing` decides per game.
     pub tearing: bool,
+    /// The Xbox (guide) button of a controller opens the Games window, unless a game is in front.
+    pub guide_button: bool,
 }
 
 impl Default for GamesCfg {
     fn default() -> Self {
-        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false, tearing: true }
+        GamesCfg { mode: true, quiet: true, power_profile: "performance".into(), gamemode: false, tearing: true, guide_button: true }
     }
 }
 

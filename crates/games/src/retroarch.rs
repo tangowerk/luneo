@@ -8,7 +8,7 @@ use luneo_beam_proto::Mode;
 
 use crate::catalogue::{Cut, Way};
 use crate::game::Game;
-use crate::pad;
+use crate::{engine, pad};
 
 /// Where RetroArch's own files are (saves, states, controller profiles): shared with a RetroArch started by hand.
 pub fn home() -> PathBuf {
@@ -38,8 +38,37 @@ pub fn prepare(dir: &Path, game: &Game, way: &Way, cut: Option<&Cut>, resume: bo
     let old = std::fs::read_to_string(&options).unwrap_or_default();
     std::fs::write(&options, merged(&old, game.system.first, &fixed)).map_err(|e| fail(&options, e))?;
     let path = dir.join("retroarch.cfg");
-    std::fs::write(&path, config(&home(), &options, way, cut, resume, monitor)? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display())).map_err(|e| fail(&path, e))?;
+    let ours = config(&home(), &options, way, cut, resume, monitor, engine::settings())? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display());
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, ours.clone() + &kept(&old, &ours)).map_err(|e| fail(&path, e))?;
     Ok(path)
+}
+
+/// RetroArch's own menu without a game, on the monitor: what is changed there counts for all games.
+pub fn prepare_menu(dir: &Path, monitor: u32) -> Result<PathBuf, String> {
+    let way = crate::catalogue::SYSTEMS[0].pal.as_ref().ok_or("no norm")?;
+    let ours = config(&home(), &dir.join("options/menu.opt"), way, None, false, Some(monitor), engine::settings())?;
+    let path = dir.join("retroarch.cfg");
+    let old = std::fs::read_to_string(&path).unwrap_or_default();
+    std::fs::write(&path, ours.clone() + &kept(&old, &ours)).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// Forgets what was changed in RetroArch's menu, except the options of single games.
+pub fn reset() -> Result<(), String> {
+    let path = crate::state_dir().join("retroarch.cfg");
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        _ => Ok(()),
+    }
+}
+
+/// What RetroArch saved at its end and isn't ours. The controllers' buttons are set in the window and by RetroArch's profiles.
+fn kept(old: &str, ours: &str) -> String {
+    let key = |l: &str| l.split_once('=').map(|(k, _)| k.trim().to_string());
+    let have: std::collections::BTreeSet<String> = ours.lines().filter_map(key).collect();
+    let player = |k: &str| k.strip_prefix("input_player").is_some_and(|r| r.starts_with(|c: char| c.is_ascii_digit()));
+    old.lines().filter(|l| !l.starts_with('#') && key(l).is_some_and(|k| !have.contains(&k) && !player(&k) && k != "input_remapping_directory")).fold(String::new(), |s, l| s + l + "\n")
 }
 
 /// `first` fills in what isn't there, `fixed` always wins.
@@ -56,8 +85,9 @@ fn merged(old: &str, first: &[(&str, &str)], fixed: &[(&str, &str)]) -> String {
     })
 }
 
-fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: bool, monitor: Option<u32>) -> Result<String, String> {
+fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: bool, monitor: Option<u32>, all: engine::Settings) -> Result<String, String> {
     let mode = Mode::from_name(way.mode).ok_or_else(|| format!("unknown mode {}", way.mode))?;
+    let on = |b: bool| if b { "true" } else { "false" };
     let [x, y, w, h] = cut.map_or(way.picture, |c| c.picture);
     // The whole picture is 4:3 on the monitor; without its borders the pixels keep their shape.
     let shape = |p: [u16; 4]| f64::from(p[2]) / f64::from(p[3]);
@@ -74,9 +104,11 @@ fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: boo
         ("video_max_swapchain_images", "2"),
         ("video_frame_delay", "10"),
         ("video_threaded", "false"),
-        ("video_smooth", "false"),
-        ("video_scale_integer", "false"),
-        ("video_font_enable", "false"),
+        ("video_smooth", on(monitor.is_some() && all.smooth)),
+        ("video_scale_integer", on(monitor.is_some() && all.whole)),
+        ("fps_show", on(all.fps)),
+        // Messages are off, but the number of frames is one.
+        ("video_font_enable", on(all.fps)),
         // 23: the viewport below; 20: video_aspect_ratio, as large as the monitor allows.
         ("aspect_ratio_index", if monitor.is_some() { "20" } else { "23" }),
         ("video_aspect_ratio_auto", "false"),
@@ -98,7 +130,8 @@ fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: boo
         ("sort_savestates_enable", "true"),
         // Quitting keeps the state, the next start can go on from there.
         ("savestate_auto_save", "true"),
-        ("config_save_on_exit", "false"),
+        // What is changed in the menu stays (`kept`).
+        ("config_save_on_exit", "true"),
         // Files in RetroArch's config folder must not change what the catalogue says.
         ("auto_overrides_enable", "false"),
         ("global_core_options", "true"),
@@ -132,9 +165,15 @@ mod tests {
     }
 
     #[test]
+    fn changes_in_the_menu_stay() {
+        let old = "# x\nvideo_smooth = \"true\"\nvideo_shader_enable = \"true\"\ninput_player1_a_btn = \"3\"\ninput_players = \"2\"\n";
+        assert_eq!(kept(old, "video_smooth = \"false\"\n"), "video_shader_enable = \"true\"\ninput_players = \"2\"\n");
+    }
+
+    #[test]
     fn configuration() {
         let way = by_id("c64").unwrap().way(Norm::Pal).unwrap();
-        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, None, true, None).unwrap();
+        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, None, true, None, Default::default()).unwrap();
         for line in [
             "video_refresh_rate = \"50.080",
             "custom_viewport_width = \"320\"",
@@ -145,7 +184,7 @@ mod tests {
             assert!(c.contains(line), "{line}\n{c}");
         }
         let cut = way.cut(true, true);
-        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, cut, false, Some(60_000)).unwrap();
+        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, cut, false, Some(60_000), Default::default()).unwrap();
         assert!(c.contains("custom_viewport_height = \"200\"") && c.contains("video_aspect_ratio = \"1.8133\""), "{c}");
         let sega = by_id("megadrive").unwrap().way(Norm::Pal).unwrap();
         assert!(sega.cut(true, false).is_none() && sega.cut(true, true).is_some() && sega.cut(false, true).is_none());

@@ -75,7 +75,7 @@ pub fn reset(s: &System, game: Option<&Path>) -> Result<(), String> {
 /// RetroArch's remap file, and options of the core for keys.
 pub fn files(s: &System, layout: &[&str; 10]) -> (String, Vec<(String, String)>) {
     let (mut remap, mut options) = (String::new(), Vec::new());
-    let keys = s.does.iter().any(|d| matches!(d.1, Does::Key(_)));
+    let keys = !s.keys.is_empty();
     for ((_, name, id), does) in BUTTONS.iter().zip(layout) {
         let does = s.does.iter().find(|d| d.0 == *does).map(|d| d.1);
         let (to, key) = match does {
@@ -83,14 +83,14 @@ pub fn files(s: &System, layout: &[&str; 10]) -> (String, Vec<(String, String)>)
             Some(Does::Pad(n)) => (n, "---"),
             // Button 0 stays the joystick's fire for whoever is mapped to it: its key moves to a button nobody has.
             Some(Does::Key(k)) if *id == 0 => {
-                options.push(("vice_mapper_l3".to_string(), k.to_string()));
+                options.push((format!("{}_l3", s.keys), k.to_string()));
                 (14, "---")
             }
             Some(Does::Key(k)) => (*id, k),
         };
         remap += &format!("input_player1_btn_{name} = \"{to}\"\n");
         if keys {
-            options.push((format!("vice_mapper_{name}"), key.to_string()));
+            options.push((format!("{}_{name}", s.keys), key.to_string()));
         }
     }
     (remap, options)

@@ -5,10 +5,12 @@
 //! `luneo-games show FILE …`   says what `run` would do
 //! `luneo-games geometry`      puts the desktop's picture on the TV set right
 //! `luneo-games lag`           measures with a camera how much later than a monitor the TV set is
+//! `luneo-games retroarch`     RetroArch's own menu, for its settings
 //! `luneo-games systems`       lists the systems
 
 mod catalogue;
 mod covers;
+mod engine;
 mod game;
 mod geometry;
 mod lag;
@@ -29,7 +31,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]\n       luneo-games retroarch\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -90,6 +92,32 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
+/// One RetroArch at a time; signals end it in order.
+fn alone(state: &Path) -> Result<std::fs::File, String> {
+    let lock = std::fs::File::create(state.join("lock")).map_err(|e| e.to_string())?;
+    // SAFETY: plain syscall on an open file.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("A game is already running. Quit it first.".into());
+    }
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: the handler only sets a flag.
+        unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
+    }
+    Ok(lock)
+}
+
+/// RetroArch itself, for its settings.
+fn retroarch_menu() -> Result<(), String> {
+    let state = state_dir();
+    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let _lock = alone(&state)?;
+    let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
+    let config = retroarch::prepare_menu(&state, rate)?;
+    let _running = library::Running::menu()?;
+    screen::to_output("retroarch", output);
+    play(None, &config, None)
+}
+
 fn start(a: &Args, dry: bool) -> Result<(), String> {
     let file = a.file.as_deref().ok_or(USAGE)?;
     let known = file.canonicalize().ok().and_then(|p| library::played().remove(&p)).unwrap_or_default();
@@ -102,18 +130,14 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         println!("core: {}", core.as_deref().map_or("missing".into(), |p| p.display().to_string()));
         return Ok(());
     }
-    let core = core.ok_or_else(|| format!("The core {} for {} is missing.", game.system.core, game.system.name))?;
+    let core = core.ok_or_else(|| format!("The core for {} is missing. The game's page can download it.", game.system.name))?;
+    let missing = engine::files(game.system, &library::Conf::load().unwrap_or_default().collections());
+    if !missing.is_empty() {
+        return Err(format!("{} needs {}: put the file into {}.", game.system.name, missing.join(" and "), retroarch::home().join("system").display()));
+    }
     let state = state_dir();
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let lock = std::fs::File::create(state.join("lock")).map_err(|e| e.to_string())?;
-    // SAFETY: plain syscall on an open file.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-        return Err("A game is already running. Quit it first.".into());
-    }
-    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
-        // SAFETY: the handler only sets a flag.
-        unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
-    }
+    let _lock = alone(&state)?;
     // SAFETY: as above.
     unsafe { libc::signal(libc::SIGUSR1, menu as *const () as libc::sighandler_t) };
     let cut = way.cut(known.cut, monitor);
@@ -123,18 +147,22 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         let config = config(Some(rate))?;
         let _running = library::Running::begin(&game, true)?;
         screen::to_output("retroarch", output);
-        return play(&core, &config, &game.path, None);
+        return play(Some((&core, &game.path)), &config, None);
     }
     let config = config(None)?;
     let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
     let _running = library::Running::begin(&game, false)?;
-    play(&core, &config, &game.path, Some(&screen.name))
+    play(Some((&core, &game.path)), &config, Some(&screen.name))
 }
 
 /// Runs RetroArch until it ends or we are asked to stop.
-fn play(core: &Path, config: &Path, game: &Path, screen: Option<&str>) -> Result<(), String> {
+fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>) -> Result<(), String> {
     let mut cmd = Command::new("retroarch");
-    cmd.arg("-c").arg(config).arg("-L").arg(core).arg(game);
+    cmd.arg("-c").arg(config);
+    match game {
+        Some((core, game)) => cmd.arg("-L").arg(core).arg(game),
+        None => cmd.arg("--menu"),
+    };
     // The sound output of the TV set (luneo-wm).
     let sound = config.with_file_name("sound.cfg");
     // LUNEO_GAMES_EXTRA: more lines for RetroArch, for checks.
@@ -188,6 +216,7 @@ fn main() -> ExitCode {
             }
             Ok(())
         }
+        "retroarch" => retroarch_menu(),
         "geometry" => geometry::run(it),
         "lag" => lag::run(it),
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
@@ -197,7 +226,7 @@ fn main() -> ExitCode {
     let Err(e) = done else { return ExitCode::SUCCESS };
     eprintln!("luneo-games: {e}");
     // Started from the menu nobody sees stderr.
-    if ["run", "geometry", "lag"].contains(&command.as_str()) {
+    if ["run", "retroarch", "geometry", "lag"].contains(&command.as_str()) {
         let _ = Command::new("notify-send").args(["-a", "luneo", "Games", &e]).status();
     }
     ExitCode::FAILURE

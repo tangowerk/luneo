@@ -22,6 +22,25 @@
   only the list of a system's names and the chosen pictures are fetched, `LUNEO_GAMES_OFFLINE=1` turns that off.
 - Checks: `--snapshot FILE WxH [find:WORDS|game:TITLE|pad:TITLE]`, `--find WORDS`, `--page game:TITLE`, `--clicks MS:X,Y;…` (a headless luneo-wm takes no virtual clicks).
 
+## RetroArch (page of the window, `engine.rs`)
+- Cores: a package's (`/usr/lib/libretro`) or downloaded ones in `~/.config/retroarch/cores`, which go first. From buildbot.libretro.com (nightly), checked against the
+  CRC of the unpacked file in `.index-extended`; a checksum that differs from the server's means "newer". The one before stays in `cores/previous`.
+- A missing core is offered on the game's page. RetroArch itself: `pkexec pacman -S retroarch libretro-core-info`.
+- Files of the machines (`System.files`, Kickstarts): copied into RetroArch's `system` folder from `_bios`, `bios`, `BIOS` or `system` beside or up to two levels above a collection.
+- `retroarch.cfg` is written at every start: our lines first, then whatever RetroArch saved at its last end (`kept`), except the players' buttons. So changes in its
+  menu stay and count for all games, but never what luneo sets. "Reset" deletes the file. `engine.json`: soft pixels, whole steps (monitor only), frames per second.
+- `luneo-games retroarch`: its menu without a game, on the monitor.
+
+## Amiga
+- Core PUAE; WHDLoad archives (`.lha`) start by themselves, it needs Kickstart 1.3 (A500) and 3.1 (A1200). Mode `288p50` / `240p60` with 720 pixels: hires, low
+  resolution doubled. The core draws 287 (PAL) and 242 (NTSC) lines, the viewport has to have the same.
+- Controller: LT/RT are the mouse buttons, both sticks move the mouse, View shows a keyboard (copy protection questions), Y is "up" for jumping.
+
+## Xbox button
+- luneod (`guide.rs`) listens to BTN_MODE alone (EVIOCSMASK: nothing else wakes it) and opens the Games window; `[games] guide_button`, Setup → Games.
+  While one of our games runs it is RetroArch's menu; full screen games keep it. Steam reads the controller too: its "Guide Button Focuses Steam" has to be off.
+- Don't press it on a uinput pad in tests while the user's Steam runs: Big Picture opens on their screen. A guest listens only with `LUNEO_GUEST_PADS=1`.
+
 ## Settings of a game
 - Screen: TV set or monitor (`monitor` in `played.json`). On the monitor the picture is 4:3 and as large as fits, the sound goes to the default output,
   the TV's mode stays. A window rule may send RetroArch to the TV set, so the launcher moves the window itself. Full screen goes off and on again

@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use crate::catalogue::{self, Norm, SYSTEMS, System};
 use crate::library::{self, Conf, Entry, Now};
 use crate::pad::{self, BUTTONS, NOTHING};
-use crate::{covers, program, screen};
+use crate::engine::{self, Index, Settings, State};
+use crate::{covers, program, retroarch, screen};
 
 const NARROW: f32 = 700.0;
 const SIDE_W: f32 = 320.0;
@@ -38,6 +39,8 @@ enum Page {
     /// What the controller's buttons do in a game.
     Pad(PathBuf),
     Find,
+    /// RetroArch: its cores, files and settings.
+    Engine,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -72,6 +75,15 @@ enum Hit {
     Add(PathBuf),
     ClearNote,
     Sort(Sort),
+    /// A core: fetch it (again), all that are old, swap it with the one before, throw it away.
+    Fetch(&'static str),
+    FetchAll,
+    Before(&'static str),
+    Remove(&'static str),
+    Install,
+    Settings(Settings),
+    OpenRetroArch,
+    ResetRetroArch,
     /// Answers to "a game is running": quit it and start the other one, or only quit it, or neither.
     Switch,
     QuitOnly,
@@ -100,6 +112,11 @@ struct Games {
     /// Asked to start, the launcher hasn't said it runs yet.
     starting: Option<(PathBuf, Instant)>,
     ask: Option<Ask>,
+    engine: Engine,
+    /// Cores on their way.
+    fetching: HashSet<&'static str>,
+    installing: bool,
+    settings: Settings,
     /// Order of the list, and whether turned round.
     sort: (Sort, bool),
     page: Page,
@@ -124,6 +141,22 @@ struct Games {
     note: Option<String>,
     note_at: Instant,
     ticking: bool,
+}
+
+/// What the RetroArch page shows, read off the drawing thread.
+#[derive(Default)]
+struct Engine {
+    version: Option<String>,
+    cores: Vec<(&'static str, Vec<&'static str>, State)>,
+    /// `None`: not asked yet or no answer.
+    server: Option<Index>,
+    ready: bool,
+}
+
+impl Engine {
+    fn old(&self, core: &str, state: &State) -> bool {
+        matches!((state, self.server.as_ref().and_then(|s| s.get(core))), (State::Own { crc, .. }, Some((_, new))) if crc != new)
+    }
 }
 
 /// Where a page is written.
@@ -184,7 +217,7 @@ fn norm_name(n: Norm) -> &'static str {
 impl Games {
     fn new(page: Page) -> Games {
         Games {
-            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
             collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
@@ -385,7 +418,12 @@ impl Games {
                 c.arg(format!("--setenv={k}={v}"));
             }
         }
-        c.arg(program("luneo-games")).arg("run").arg(&p);
+        c.arg(program("luneo-games"));
+        if p.is_relative() {
+            c.arg("retroarch");
+        } else {
+            c.arg("run").arg(&p);
+        }
         if resume {
             c.arg("--resume");
         }
@@ -397,6 +435,44 @@ impl Games {
             }
         });
         self.tick(cx);
+    }
+
+    /// Reads what is installed, then asks the server what it has.
+    fn look(&mut self, cx: &mut Cx<Self>, ask: bool) {
+        let dirs = self.conf.collections();
+        let read = move || {
+            // Files of the machines that are there are fetched at once.
+            SYSTEMS.iter().for_each(|s| _ = engine::files(s, &dirs));
+            (engine::version(), engine::cores().into_iter().map(|(c, s)| (c, s, engine::state(c))).collect())
+        };
+        cx.spawn(read, |a: &mut Games, cx, (version, cores)| {
+            (a.engine.version, a.engine.cores, a.engine.ready) = (version, cores, true);
+            cx.redraw();
+        });
+        if ask && self.engine.server.is_none() && std::env::var_os("LUNEO_GAMES_OFFLINE").is_none() {
+            cx.spawn(engine::index, |a: &mut Games, cx, r| {
+                match r {
+                    Ok(l) => a.engine.server = Some(l),
+                    Err(e) => a.say(cx, format!("libretro's server doesn't answer: {e}")),
+                }
+                cx.redraw();
+            });
+        }
+    }
+
+    fn fetch(&mut self, cx: &mut Cx<Self>, core: &'static str) {
+        if !self.fetching.insert(core) {
+            return;
+        }
+        cx.spawn(move || engine::download(core), move |a: &mut Games, cx, r| {
+            a.fetching.remove(core);
+            let names = engine::cores().into_iter().find(|c| c.0 == core).map_or(String::new(), |c| c.1.join(" and "));
+            a.say(cx, match r {
+                Ok(()) => format!("The core for {names} is ready"),
+                Err(e) => format!("Core for {names}: {e}"),
+            });
+            a.look(cx, false);
+        });
     }
 
     fn add(&mut self, cx: &mut Cx<Self>, p: PathBuf) {
@@ -430,10 +506,45 @@ impl Games {
         match h {
             Hit::Find => {}
             Hit::ClearFind => self.clear_find(),
-            Hit::Go(p) => self.go(p),
+            Hit::Go(p) => {
+                self.go(p);
+                if self.page == Page::Engine {
+                    self.look(cx, true);
+                }
+            }
             Hit::Back => self.back(),
             Hit::Start(p, resume) => self.start(cx, p, resume),
             Hit::Question => {}
+            Hit::Fetch(core) => self.fetch(cx, core),
+            Hit::FetchAll => {
+                let old: Vec<_> = self.engine.cores.iter().filter(|c| self.engine.old(c.0, &c.2)).map(|c| c.0).collect();
+                old.into_iter().for_each(|c| self.fetch(cx, c));
+            }
+            Hit::Before(core) | Hit::Remove(core) => {
+                let done = if matches!(h, Hit::Before(_)) { engine::back(core) } else { engine::remove(core) };
+                if let Err(e) = done {
+                    self.say(cx, e);
+                }
+                self.look(cx, false);
+            }
+            Hit::Install => {
+                if !std::mem::replace(&mut self.installing, true) {
+                    cx.spawn(engine::install, |a: &mut Games, cx, r| {
+                        a.installing = false;
+                        a.say(cx, r.map_or_else(|e| e, |()| "RetroArch is installed".into()));
+                        a.look(cx, false);
+                    });
+                }
+            }
+            Hit::Settings(s) => match engine::set(s) {
+                Ok(()) => self.settings = s,
+                Err(e) => self.say(cx, e),
+            },
+            Hit::OpenRetroArch => self.start(cx, "RetroArch".into(), false),
+            Hit::ResetRetroArch => match retroarch::reset() {
+                Ok(()) => self.say(cx, "RetroArch has its default settings again".into()),
+                Err(e) => self.say(cx, e),
+            },
             Hit::Stay => self.ask = None,
             Hit::Switch => {
                 let pid = library::running().map_or(0, |n| n.pid);
@@ -657,12 +768,13 @@ impl Games {
         let (mut x, x0, right) = (k.x + 10.0, k.x + 10.0, k.x + k.w - 10.0);
         k.y += 14.0;
         let all = std::iter::once((None, "All games")).chain(SYSTEMS.iter().filter(|s| counts.contains_key(s.id)).map(|s| (Some(s.id), s.name)));
-        for (id, name) in all {
+        let all = all.map(|(id, name)| (name, id == system, Page::List(id))).chain([("RetroArch", false, Page::Engine)]);
+        for (name, on, page) in all {
             let w = c.measure(name, ui(t, 13.0, false)) + 28.0;
             if x > x0 && x + w > right {
                 (x, k.y) = (x0, k.y + 38.0);
             }
-            x += self.pill(c, t, x, k.y, name, id == system, Hit::Go(Page::List(id))) + 8.0;
+            x += self.pill(c, t, x, k.y, name, on, Hit::Go(page)) + 8.0;
         }
         k.y += 38.0;
     }
@@ -710,19 +822,28 @@ impl Games {
         let line = fit(c, &format!("{} · {} · {state}", g.system.name, norm_name(g.norm)), bf, w);
         c.text(x, y + 30.0, &line, bf, t.muted);
         y += 56.0;
+        // The program for this system.
+        let gone = retroarch::core(g.system.core).is_none();
         let first = if runs.is_some() {
             let w = self.pill(c, t, x, y, "Save and quit", true, Hit::Quit);
             let menu = runs.as_ref().is_some_and(|n| n.menu);
             w + if menu { 10.0 + self.pill(c, t, x + w + 10.0, y, "RetroArch menu", false, Hit::Menu) } else { 0.0 }
         } else if starts {
             0.0
+        } else if gone {
+            if self.fetching.contains(g.system.core) { 0.0 } else { self.pill(c, t, x, y, "Download the core", true, Hit::Fetch(g.system.core)) }
         } else if e.saved {
             let w = self.pill(c, t, x, y, "Continue", true, Hit::Start(g.path.clone(), true));
             w + 10.0 + self.pill(c, t, x + w + 10.0, y, "Start again", false, Hit::Start(g.path.clone(), false))
         } else {
             self.pill(c, t, x, y, "Start", true, Hit::Start(g.path.clone(), false))
         };
-        let hint = if runs.is_some() {
+        if gone && first == 0.0 {
+            c.text(x, y + 14.0, "Downloading the core …", bf, t.muted);
+        }
+        let hint = if gone {
+            "The emulator for this system, from libretro's server."
+        } else if runs.is_some() {
             "The Xbox button opens the menu too."
         } else if e.saved {
             "Continue goes on where you quit."
@@ -786,6 +907,8 @@ impl Games {
             self.typed(cx);
         } else if let Some(e) = page.strip_prefix("game:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
             self.page = Page::Game(e.game.path.clone());
+        } else if page == "retroarch" {
+            self.click(cx, Hit::Go(Page::Engine));
         } else if let Some(e) = page.strip_prefix("pad:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
             (self.page, self.pad_open) = (Page::Pad(e.game.path.clone()), Some(0));
         }
@@ -805,6 +928,74 @@ impl Games {
         c.text(k.x + 10.0, mid - 10.0, &name, bf, t.text);
         c.text(k.x + 10.0, mid + 10.0, &why, sf, t.muted);
         k.y += 60.0;
+    }
+
+    fn engine_page(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col) {
+        c.text(k.x + 10.0, k.y + 14.0, "RetroArch", ui(t, 24.0, true), t.text);
+        k.y += 40.0;
+        if !self.engine.ready {
+            return lines(c, t, k, "Looking …", "");
+        }
+        let small = |c: &mut Canvas, k: &mut Col, s: &str| lines(c, t, k, "", s);
+        match self.engine.version.clone() {
+            None if self.installing => self.setting(c, t, k, "Not installed", "Installing …", &[]),
+            None => self.setting(c, t, k, "Not installed", "The program that runs the games, from Arch's packages", &[("Install".into(), true, Hit::Install)]),
+            Some(v) => self.setting(c, t, k, &format!("Version {v}"), "Updated with the system", &[]),
+        }
+        label(c, t, k, "Cores: one per system, from libretro's server");
+        let cores = self.engine.cores.clone();
+        if cores.iter().filter(|x| self.engine.old(x.0, &x.2)).count() > 1 {
+            self.setting(c, t, k, "Newer ones are there", "The versions you have now are kept", &[("Update all".into(), true, Hit::FetchAll)]);
+        }
+        for (core, systems, state) in cores {
+            let day = self.engine.server.as_ref().and_then(|s| s.get(core)).map(|s| s.0.clone());
+            let old = self.engine.old(core, &state);
+            let mut can = Vec::new();
+            let why = match (&state, day) {
+                _ if self.fetching.contains(core) => "downloading …".to_string(),
+                (State::Missing, _) => {
+                    can.push(("Download".to_string(), true, Hit::Fetch(core)));
+                    "not there yet".into()
+                }
+                (State::Package, _) => "from Arch's packages, updated with the system".into(),
+                (State::Own { previous, .. }, day) => {
+                    if *previous {
+                        can.push(("Swap with the one before".into(), false, Hit::Before(core)));
+                    }
+                    can.push(("Remove".into(), false, Hit::Remove(core)));
+                    if old {
+                        can.push(("Update".into(), true, Hit::Fetch(core)));
+                    }
+                    match day {
+                        Some(d) if old => format!("downloaded, a newer one is from {d}"),
+                        Some(_) => "downloaded, up to date".into(),
+                        None => "downloaded".into(),
+                    }
+                }
+            };
+            self.setting(c, t, k, &systems.join(", "), &format!("{core} · {why}"), &can);
+        }
+        for s in SYSTEMS.iter().filter(|s| !s.files.is_empty()) {
+            label(c, t, k, &format!("{}: files of the machine", s.name));
+            for (name, what, needed, there) in engine::present(s) {
+                let why = match (there, needed) {
+                    (true, _) => "there",
+                    (false, true) => "missing, games need it",
+                    (false, false) => "missing, few games need it",
+                };
+                self.setting(c, t, k, what, &format!("{name} · {why}"), &[]);
+            }
+            small(c, k, "They come from a folder \"_bios\" or \"bios\" beside your collection at a game's start, or put them into RetroArch's system folder yourself.");
+        }
+        label(c, t, k, "For all games");
+        let s = self.settings;
+        let two = |now: bool, a: &str, b: &str, f: &dyn Fn(bool) -> Settings| [(a.to_string(), !now, Hit::Settings(f(false))), (b.to_string(), now, Hit::Settings(f(true)))];
+        self.setting(c, t, k, "Pixels on the monitor", "The TV set always shows them as they are", &two(s.smooth, "Sharp", "Soft", &|v| Settings { smooth: v, ..s }));
+        self.setting(c, t, k, "Size on the monitor", "Whole steps make every pixel the same size", &two(s.whole, "As large as fits", "Whole steps", &|v| Settings { whole: v, ..s }));
+        self.setting(c, t, k, "Frames per second", "In the corner of the picture", &two(s.fps, "Hidden", "Shown", &|v| Settings { fps: v, ..s }));
+        label(c, t, k, "Everything else");
+        self.setting(c, t, k, "RetroArch's own menu", "What you change there stays, for all games", &[("Reset".into(), false, Hit::ResetRetroArch), ("Open".into(), false, Hit::OpenRetroArch)]);
+        small(c, k, "Picture, sound delay and folders are luneo's: it sets them at every start, so that they fit the screen.");
     }
 
     fn pad_page(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, path: &Path) {
@@ -952,6 +1143,15 @@ impl Games {
             self.hits.push([8.0, y, SIDE_W - 16.0, 44.0], hit);
             y += 44.0;
         }
+        let (hit, y) = (Hit::Go(Page::Engine), h - 52.0);
+        let on = self.page == Page::Engine;
+        if on || self.hover.as_ref() == Some(&hit) {
+            c.rrect(8.0, y, SIDE_W - 16.0, 44.0, 10.0, if on { t.surface_hi } else { t.surface_2 });
+        }
+        c.text(20.0, y + 22.0, "RetroArch", f, t.text);
+        let w = c.measure("cores, settings", ui(t, t.fs_small, false));
+        c.text(SIDE_W - 20.0 - w, y + 22.0, "cores, settings", ui(t, t.fs_small, false), t.faint);
+        self.hits.push([8.0, y, SIDE_W - 16.0, 44.0], hit);
         c.rect(SIDE_W - 1.0, 0.0, 1.0, h, t.line);
     }
 
@@ -1046,6 +1246,7 @@ fn by_folder(p: &Path) -> Option<&'static System> {
         ("nes", &["nes", "nintendo entertainment system", "famicom"]),
         ("c64", &["c64", "commodore 64", "commodore - 64"]),
         ("megadrive", &["mega drive", "megadrive", "genesis"]),
+        ("amiga", &["amiga"]),
         ("mastersystem", &["master system", "mastersystem", "sms"]),
     ];
     p.ancestors().skip(1).filter_map(|d| d.file_name()).find_map(|d| {
@@ -1094,7 +1295,7 @@ impl luneo_kit::App for Games {
         let full = h;
         let h = if bar.is_some() { h - BAR_H } else { h };
         let left = if narrow { 0.0 } else { SIDE_W };
-        let game = matches!(self.page, Page::Game(_) | Page::Pad(_));
+        let game = matches!(self.page, Page::Game(_) | Page::Pad(_) | Page::Engine);
         let head = if narrow && !game { FIND_H } else { 0.0 };
         let pad = if narrow { 12.0 } else { 28.0 };
         let most = if matches!(self.page, Page::List(_)) { 1200.0 } else { 900.0 };
@@ -1118,6 +1319,7 @@ impl luneo_kit::App for Games {
             Page::Game(p) => self.game_page(cx, c, &t, &mut k, &p, narrow),
             Page::Pad(p) => self.pad_page(c, &t, &mut k, &p),
             Page::Find => self.find_page(cx, c, &t, &mut k),
+            Page::Engine => self.engine_page(c, &t, &mut k),
         }
         c.unclip();
         self.hits.clip_since(0, [left, head, w - left, view]);
@@ -1173,7 +1375,7 @@ impl luneo_kit::App for Games {
             Keysym::f | Keysym::k if m.ctrl => {
                 self.finding = true;
                 self.find.field.select_all();
-                if matches!(self.page, Page::Game(_) | Page::Pad(_)) {
+                if matches!(self.page, Page::Game(_) | Page::Pad(_) | Page::Engine) {
                     self.go(Page::List(None));
                     self.finding = true;
                 }
@@ -1398,7 +1600,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         a.open_at(cx, &page);
         Ok(a)
     };
-    let (_, w, h, px) = luneo_kit::snapshot(o, (w, h), make, |a| a.ready && !a.collecting)?;
+    let (_, w, h, px) = luneo_kit::snapshot(o, (w, h), make, |a| a.ready && !a.collecting && (a.page != Page::Engine || a.engine.ready))?;
     luneo_kit::draw::write_pam(&file, w, h, &px).map_err(|e| e.to_string())
 }
 

@@ -82,3 +82,5 @@ is offered (opt-in where it changes behaviour), done by luneo itself, and undone
 | GTK settings (gsettings color-scheme, gtk-theme, accent-color) | app theming | applied on theme switch, last value in `apptheme.json` | previous values |
 | `@import` of `~/.local/state/luneo/theme/gtk/gtk-{3,4}.0.css` at the top of `~/.config/gtk-{3,4}.0/gtk.css` | GTK window backgrounds from the theme | luneod adds it when app theming is on (file created if missing, backup otherwise) | remove the comment + import line |
 | `statusLine` in `~/.claude/settings.json` → `luneo claude-statusline` | KI-Abo gauges (B-096) | switch in Setup; an existing status line command is kept and chained (its output is shown) | put the previous `statusLine` back |
+
+- RetroArch for `luneo-games` (optional): `retroarch`, `libretro-core-info` from Arch. The RetroArch page offers it when missing (`pkexec pacman -S`, asks for the password). Cores go into the home folder, no root. Check: `retroarch --version`.

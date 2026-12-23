@@ -19,6 +19,8 @@ toml_edit.workspace = true
 toml.workspace = true
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default", "gzip"] }
 libc = "0.2"
+# The cores come as zip files.
+flate2 = "1"
 # The lag test draws two windows itself.
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true

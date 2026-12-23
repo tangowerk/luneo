@@ -22,7 +22,7 @@ fn agent() -> ureq::Agent {
         .into()
 }
 
-fn get(url: &str) -> Result<Vec<u8>, String> {
+pub fn get(url: &str) -> Result<Vec<u8>, String> {
     let mut r = agent().get(url).call().map_err(|e| e.to_string())?;
     r.body_mut().with_config().limit(24 << 20).read_to_vec().map_err(|e| e.to_string())
 }

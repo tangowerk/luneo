@@ -136,6 +136,7 @@ pub mod notify;
 pub mod journal;
 pub mod kbd;
 pub mod launch;
+pub mod guide;
 pub mod lock;
 pub mod quit;
 pub mod sleepask;

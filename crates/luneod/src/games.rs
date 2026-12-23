@@ -53,6 +53,11 @@ fn focused_game(st: &crate::wmc::State) -> Option<Game> {
     Some(Game { window: w.id, pid: w.pid, app_id: w.app_id.clone(), output: output_of(st, w) })
 }
 
+/// The focused window is a full screen game.
+pub fn in_game(app: &App) -> bool {
+    focused_game(&app.core.wm).is_some()
+}
+
 /// Game mode is on.
 pub fn active(app: &App) -> bool {
     app.core.games.active.is_some()

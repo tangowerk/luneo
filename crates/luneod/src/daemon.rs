@@ -64,6 +64,7 @@ pub struct Core {
     pub power: crate::power::State,
     /// Game mode (W10b).
     pub games: crate::games::State,
+    pub guide: crate::guide::State,
     /// Crash watch (B-051).
     pub crash: crate::crash::State,
     /// Wired network health (adapter reset).
@@ -441,6 +442,7 @@ pub fn run() -> Result<(), String> {
     }
     crate::agents::start(&mut app);
     crate::crash::start(&mut app);
+    crate::guide::start(&mut app);
     crate::setup_system::welcome(&mut app);
     crate::updates::start(&mut app);
     crate::drives::start(&mut app);

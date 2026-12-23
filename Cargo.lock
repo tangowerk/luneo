@@ -2113,6 +2113,7 @@ name = "luneo-games"
 version = "0.7.1"
 dependencies = [
  "calloop 0.14.5",
+ "flate2",
  "libc",
  "luneo-beam-proto",
  "luneo-kit",

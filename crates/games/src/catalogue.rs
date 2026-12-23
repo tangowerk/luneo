@@ -61,6 +61,10 @@ pub struct System {
     /// What a button can do, and what the buttons of `pad::BUTTONS` do by default.
     pub does: &'static [(&'static str, Does)],
     pub pad: [&'static str; 10],
+    /// How the core's options for keys on buttons begin ("" if it has none).
+    pub keys: &'static str,
+    /// Files of the machine itself (ROMs) in RetroArch's system folder: name, what it is, whether games need it.
+    pub files: &'static [(&'static str, &'static str, bool)],
 }
 
 impl System {
@@ -92,6 +96,9 @@ const NES_CUT: &[(&str, &str)] = &[
     ("nestopia_overscan_v_bottom", "8"),
     ("nestopia_overscan_v_top", "8"),
 ];
+/// Always the whole picture of the Amiga's lines, 2 hires pixels per low one; a game's own rate changes don't reach the TV set.
+const AMIGA_PAL: &[(&str, &str)] = &[("puae_video_standard", "PAL"), ("puae_video_resolution", "hires"), ("puae_video_vresolution", "single"), ("puae_video_allow_hz_change", "disabled"), ("puae_crop", "disabled")];
+const AMIGA_NTSC: &[(&str, &str)] = &[("puae_video_standard", "NTSC"), ("puae_video_resolution", "hires"), ("puae_video_vresolution", "single"), ("puae_video_allow_hz_change", "disabled"), ("puae_crop", "disabled")];
 /// The core fills up the lines above and below, so its picture is exactly the screen.
 const SEGA_PAL: &[(&str, &str)] = &[("genesis_plus_gx_overscan", "top/bottom"), ("genesis_plus_gx_region_detect", "pal")];
 const SEGA_NTSC: &[(&str, &str)] = &[("genesis_plus_gx_overscan", "top/bottom"), ("genesis_plus_gx_region_detect", "ntsc-u")];
@@ -115,6 +122,8 @@ pub const SYSTEMS: &[System] = &[
         ],
         does: &[("A", Does::Pad(8)), ("B", Does::Pad(0)), ("Turbo A", Does::Pad(9)), ("Turbo B", Does::Pad(1)), ("Select", Does::Pad(2)), ("Start", Does::Pad(3))],
         pad: ["B", "A", "Turbo B", "Turbo A", NOTHING, NOTHING, NOTHING, NOTHING, "Select", "Start"],
+        keys: "",
+        files: &[],
     },
     System {
         id: "snes",
@@ -150,6 +159,8 @@ pub const SYSTEMS: &[System] = &[
             ("Start", Does::Pad(3)),
         ],
         pad: ["B", "A", "Y", "X", "L", "R", NOTHING, NOTHING, "Select", "Start"],
+        keys: "",
+        files: &[],
     },
     System {
         id: "c64",
@@ -198,6 +209,8 @@ pub const SYSTEMS: &[System] = &[
             ("Keyboard", Does::Key("TOGGLE_VKBD")),
         ],
         pad: ["Fire", NOTHING, NOTHING, "Space", NOTHING, NOTHING, "Run/Stop", "Return", "Keyboard", "Key 1"],
+        keys: "vice_mapper",
+        files: &[],
     },
     System {
         id: "megadrive",
@@ -221,6 +234,8 @@ pub const SYSTEMS: &[System] = &[
             ("Start", Does::Pad(3)),
         ],
         pad: ["B", "C", "A", "Y", "X", "Z", NOTHING, NOTHING, "Mode", "Start"],
+        keys: "",
+        files: &[],
     },
     System {
         id: "mastersystem",
@@ -235,6 +250,49 @@ pub const SYSTEMS: &[System] = &[
         first: SEGA_FIRST,
         does: &[("Button 1", Does::Pad(0)), ("Button 2", Does::Pad(8)), ("Pause", Does::Pad(3))],
         pad: ["Button 1", "Button 2", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "Pause"],
+        keys: "",
+        files: &[],
+    },
+    System {
+        id: "amiga",
+        name: "Amiga",
+        core: "puae",
+        folder: "PUAE",
+        covers: "Commodore_-_Amiga",
+        types: &["lha", "adf", "adz", "dms", "ipf", "hdf", "hdz"],
+        prefers: Norm::Pal,
+        // Hires pixels, so low and high resolution fill the same screen; at the rate of 13.5 MHz they have nearly the Amiga's shape.
+        pal: Some(Way { mode: "288p50", picture: [0, 0, 720, 287], audio_ms: 48, fixed: AMIGA_PAL, cut: None }),
+        // The core has 242 lines: the last two hang over rather than squeezing the picture.
+        ntsc: Some(Way { mode: "240p60", picture: [0, 0, 720, 242], audio_ms: 32, fixed: AMIGA_NTSC, cut: None }),
+        first: &[("puae_statusbar_startup", "disabled"), ("puae_floppy_speed", "100"), ("puae_analogmouse", "both")],
+        does: &[
+            ("Fire", Does::Pad(0)),
+            ("Fire 2", Does::Pad(8)),
+            ("Left mouse button", Does::Key("MOUSE_LEFT_BUTTON")),
+            ("Right mouse button", Does::Key("MOUSE_RIGHT_BUTTON")),
+            ("Up (jump)", Does::Key("JOYSTICK_UP")),
+            ("Space", Does::Key("RETROK_SPACE")),
+            ("Return", Does::Key("RETROK_RETURN")),
+            ("Esc", Does::Key("RETROK_ESCAPE")),
+            ("F1", Does::Key("RETROK_F1")),
+            ("F2", Does::Key("RETROK_F2")),
+            ("F10", Does::Key("RETROK_F10")),
+            ("Key 1", Does::Key("RETROK_1")),
+            ("Key 2", Does::Key("RETROK_2")),
+            ("Key P", Does::Key("RETROK_p")),
+            ("Keyboard", Does::Key("TOGGLE_VKBD")),
+        ],
+        pad: ["Fire", "Fire 2", "Space", "Up (jump)", "F1", "Esc", "Left mouse button", "Right mouse button", "Keyboard", "Return"],
+        keys: "puae_mapper",
+        files: &[
+            ("kick34005.A500", "Kickstart 1.3 (A500)", true),
+            ("kick40068.A1200", "Kickstart 3.1 (A1200)", true),
+            ("kick33180.A500", "Kickstart 1.2 (A500)", false),
+            ("kick37175.A500", "Kickstart 2.04 (A500+)", false),
+            ("kick40063.A600", "Kickstart 3.1 (A600)", false),
+            ("kick39106.A1200", "Kickstart 3.0 (A1200)", false),
+        ],
     },
 ];
 
@@ -282,7 +340,7 @@ mod tests {
                 let Some(way) = way else { continue };
                 let mode = Mode::from_name(way.mode).unwrap_or_else(|| panic!("{}: {}", s.id, way.mode));
                 let [x, y, w, h] = way.picture.map(usize::from);
-                assert!(x + w <= mode.width() && y + h <= mode.height(), "{} {}", s.id, way.mode);
+                assert!(x + w <= mode.width() && y + h <= mode.height() + 2, "{} {}", s.id, way.mode);
                 if let Some(c) = &way.cut {
                     let [cx, cy, cw, ch] = c.picture.map(usize::from);
                     assert!(cx >= x && cy >= y && cx + cw <= x + w && cy + ch <= y + h, "{} {}", s.id, way.mode);
