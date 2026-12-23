@@ -26,6 +26,10 @@
   after that: luneo-wm leaves a full screen window its old size when it changes the screen.
 - Picture position: `picture.json`, a `shift` per mode, because a TV set needs another one at 50 and at 60 Hz. While a game runs the arrows change the
   `[[beam]]` at once. A mode nobody moved has the `shift` of luneo.toml. One step sideways is 3/720 of the width (one or two pixels).
+- Borders (`cut` in `played.json`, `Way.cut` in the catalogue): the C64's frame, the outer 8 pixels of the NES. The rest keeps its place on the TV set and its
+  shape on the monitor. Mega Drive, Master System and SNES PAL only on the monitor: black on the TV set anyway, and games choose their number of lines.
+- "RetroArch menu" while a game runs: SIGUSR1 to the launcher (`menu` in `running.json`: it knows the signal), which writes `MENU_TOGGLE` to RetroArch's
+  stdin (`stdin_cmd_enable`; the network interface would be open to the whole network). Core options changed there stay with the game.
 - Controller: `pad.rs`, `pads.json`: default per system, changes per system, then per game. Written as RetroArch's remap file (`remaps/`); keys of the C64 are
   options of VICE (`vice_mapper_*`). Button 0 is the joystick's fire there, so a key on A goes over the unused L3.
 - RetroArch's network gamepad goes past the remap file: test buttons with a uinput pad and the real `autoconfig` folder.

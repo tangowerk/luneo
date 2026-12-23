@@ -50,9 +50,13 @@ enum Hit {
     Back,
     Start(PathBuf, bool),
     Quit,
+    /// RetroArch's own menu, in the game.
+    Menu,
     Norm(PathBuf, Norm),
     /// On the monitor?
     Screen(PathBuf, bool),
+    /// Without the borders?
+    Cut(PathBuf, bool),
     /// Moves the picture of a mode; by nothing: back to the middle.
     Move(&'static str, [i16; 2]),
     /// Change the buttons for all games of the system?
@@ -369,6 +373,20 @@ impl Games {
                     unsafe { libc::kill(n.pid, libc::SIGTERM) };
                 }
             }
+            Hit::Menu => {
+                if let Some(n) = library::running().filter(|n| n.menu) {
+                    // SAFETY: plain syscall; our launcher passes it on to RetroArch.
+                    unsafe { libc::kill(n.pid, libc::SIGUSR1) };
+                }
+            }
+            Hit::Cut(p, cut) => {
+                if let Err(e) = library::change(&p, |x| x.cut = cut) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.played.cut = cut;
+                }
+            }
             Hit::Norm(p, norm) => {
                 if let Err(e) = library::change(&p, |x| x.norm = Some(norm)) {
                     return self.say(cx, e);
@@ -572,7 +590,9 @@ impl Games {
         c.text(x, y + 30.0, &line, bf, t.muted);
         y += 56.0;
         let first = if runs.is_some() {
-            self.pill(c, t, x, y, "Save and quit", true, Hit::Quit)
+            let w = self.pill(c, t, x, y, "Save and quit", true, Hit::Quit);
+            let menu = runs.as_ref().is_some_and(|n| n.menu);
+            w + if menu { 10.0 + self.pill(c, t, x + w + 10.0, y, "RetroArch menu", false, Hit::Menu) } else { 0.0 }
         } else if starts {
             0.0
         } else if e.saved {
@@ -582,7 +602,7 @@ impl Games {
             self.pill(c, t, x, y, "Start", true, Hit::Start(g.path.clone(), false))
         };
         let hint = if runs.is_some() {
-            "The Xbox button opens the menu."
+            "The Xbox button opens the menu too."
         } else if e.saved {
             "Continue goes on where you quit."
         } else {
@@ -625,6 +645,10 @@ impl Games {
                 moves.insert(0, ("Reset".into(), false, Hit::Move(mode, [0, 0])));
             }
             self.setting(c, t, k, "Picture position", &format!("{x}, {y} · for all games of this size"), &moves);
+        }
+        if way.is_some_and(|w| w.cut(true, monitor).is_some()) {
+            let cuts = [(false, "Shown"), (true, "Cut off")].map(|(v, s)| (s.to_string(), e.played.cut == v, Hit::Cut(g.path.clone(), v)));
+            self.setting(c, t, k, "Borders", &later("What lies around the game's picture"), &cuts);
         }
         self.setting(c, t, k, "Controller", &later("What the buttons do"), &[("Change".into(), false, Hit::Go(Page::Pad(g.path.clone())))]);
         label(c, t, k, "File");

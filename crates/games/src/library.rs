@@ -87,6 +87,9 @@ pub struct Played {
     /// On the monitor instead of the TV set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// Without the borders around the picture.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cut: bool,
 }
 
 pub fn played() -> BTreeMap<PathBuf, Played> {
@@ -107,13 +110,16 @@ pub struct Now {
     pub pid: i32,
     #[serde(default)]
     pub monitor: bool,
+    /// Its launcher opens RetroArch's menu on SIGUSR1; an older one would end by it.
+    #[serde(default)]
+    pub menu: bool,
 }
 
 pub struct Running(Now);
 
 impl Running {
     pub fn begin(game: &Game, monitor: bool) -> Result<Running, String> {
-        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor };
+        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor, menu: true };
         write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
         change(&now.path, |p| p.last = now.since)?;
         Ok(Running(now))

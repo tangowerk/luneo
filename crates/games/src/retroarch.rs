@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use luneo_beam_proto::Mode;
 
-use crate::catalogue::Way;
+use crate::catalogue::{Cut, Way};
 use crate::game::Game;
 use crate::pad;
 
@@ -22,7 +22,7 @@ pub fn core(name: &str) -> Option<PathBuf> {
 }
 
 /// Writes the configuration into `dir` and returns its path.
-pub fn prepare(dir: &Path, game: &Game, way: &Way, resume: bool, monitor: Option<u32>) -> Result<PathBuf, String> {
+pub fn prepare(dir: &Path, game: &Game, way: &Way, cut: Option<&Cut>, resume: bool, monitor: Option<u32>) -> Result<PathBuf, String> {
     let fail = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let options = dir.join("options").join(game.system.id);
     std::fs::create_dir_all(&options).map_err(|e| fail(&options, e))?;
@@ -33,11 +33,12 @@ pub fn prepare(dir: &Path, game: &Game, way: &Way, resume: bool, monitor: Option
     let file = remaps.join(format!("{}.rmp", game.system.folder));
     std::fs::create_dir_all(&remaps).and_then(|()| std::fs::write(&file, remap)).map_err(|e| fail(&file, e))?;
     let mut fixed = way.fixed.to_vec();
+    fixed.extend(cut.into_iter().flat_map(|c| c.fixed));
     fixed.extend(keys.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     let old = std::fs::read_to_string(&options).unwrap_or_default();
     std::fs::write(&options, merged(&old, game.system.first, &fixed)).map_err(|e| fail(&options, e))?;
     let path = dir.join("retroarch.cfg");
-    std::fs::write(&path, config(&home(), &options, way, resume, monitor)? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display())).map_err(|e| fail(&path, e))?;
+    std::fs::write(&path, config(&home(), &options, way, cut, resume, monitor)? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display())).map_err(|e| fail(&path, e))?;
     Ok(path)
 }
 
@@ -55,9 +56,12 @@ fn merged(old: &str, first: &[(&str, &str)], fixed: &[(&str, &str)]) -> String {
     })
 }
 
-fn config(home: &Path, options: &Path, way: &Way, resume: bool, monitor: Option<u32>) -> Result<String, String> {
+fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: bool, monitor: Option<u32>) -> Result<String, String> {
     let mode = Mode::from_name(way.mode).ok_or_else(|| format!("unknown mode {}", way.mode))?;
-    let [x, y, w, h] = way.picture;
+    let [x, y, w, h] = cut.map_or(way.picture, |c| c.picture);
+    // The whole picture is 4:3 on the monitor; without its borders the pixels keep their shape.
+    let shape = |p: [u16; 4]| f64::from(p[2]) / f64::from(p[3]);
+    let aspect = 4.0 / 3.0 * shape([x, y, w, h]) / shape(way.picture);
     let dir = |d: &str| home.join(d).display().to_string();
     let mut s = String::from("# Written by luneo-games at every start.\n");
     let mut set = |k: &str, v: &str| {
@@ -73,12 +77,15 @@ fn config(home: &Path, options: &Path, way: &Way, resume: bool, monitor: Option<
         ("video_smooth", "false"),
         ("video_scale_integer", "false"),
         ("video_font_enable", "false"),
-        // 23: the viewport below; 0: 4:3, as large as the monitor allows.
-        ("aspect_ratio_index", if monitor.is_some() { "0" } else { "23" }),
+        // 23: the viewport below; 20: video_aspect_ratio, as large as the monitor allows.
+        ("aspect_ratio_index", if monitor.is_some() { "20" } else { "23" }),
+        ("video_aspect_ratio_auto", "false"),
+        // MENU_TOGGLE from the launcher; the network interface would be open to everybody.
+        ("stdin_cmd_enable", "true"),
         ("auto_remaps_enable", "true"),
-        // The default 0.5 adds half of the free space to the viewport's place.
-        ("video_viewport_bias_x", "0.000000"),
-        ("video_viewport_bias_y", "0.000000"),
+        // 0.5 (the middle) would add half of the free space to the viewport's place on the TV set.
+        ("video_viewport_bias_x", if monitor.is_some() { "0.500000" } else { "0.000000" }),
+        ("video_viewport_bias_y", if monitor.is_some() { "0.500000" } else { "0.000000" }),
         ("menu_driver", "rgui"),
         ("input_driver", "wayland"),
         ("input_joypad_driver", "udev"),
@@ -98,6 +105,7 @@ fn config(home: &Path, options: &Path, way: &Way, resume: bool, monitor: Option<
     ] {
         set(k, v);
     }
+    set("video_aspect_ratio", &format!("{aspect:.4}"));
     set("savestate_auto_load", if resume { "true" } else { "false" });
     set("audio_latency", &monitor.map_or(way.audio_ms, |_| 64).to_string());
     set("video_refresh_rate", &format!("{:.6}", monitor.map_or(1e9 / mode.period_ns() as f64, |mhz| f64::from(mhz) / 1000.0)));
@@ -126,7 +134,7 @@ mod tests {
     #[test]
     fn configuration() {
         let way = by_id("c64").unwrap().way(Norm::Pal).unwrap();
-        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, true, None).unwrap();
+        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, None, true, None).unwrap();
         for line in [
             "video_refresh_rate = \"50.080",
             "custom_viewport_width = \"320\"",
@@ -136,5 +144,10 @@ mod tests {
         ] {
             assert!(c.contains(line), "{line}\n{c}");
         }
+        let cut = way.cut(true, true);
+        let c = config(Path::new("/r"), Path::new("/o/x.opt"), way, cut, false, Some(60_000)).unwrap();
+        assert!(c.contains("custom_viewport_height = \"200\"") && c.contains("video_aspect_ratio = \"1.8133\""), "{c}");
+        let sega = by_id("megadrive").unwrap().way(Norm::Pal).unwrap();
+        assert!(sega.cut(true, false).is_none() && sega.cut(true, true).is_some() && sega.cut(false, true).is_none());
     }
 }

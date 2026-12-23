@@ -20,6 +20,24 @@ pub struct Way {
     pub audio_ms: u32,
     /// Options of the core that belong to the norm or the picture: always set.
     pub fixed: &'static [(&'static str, &'static str)],
+    /// The same without what lies around the game's own picture.
+    pub cut: Option<Cut>,
+}
+
+#[derive(Debug)]
+pub struct Cut {
+    /// As in `Way`, every pixel in its old place.
+    pub picture: [u16; 4],
+    pub fixed: &'static [(&'static str, &'static str)],
+    /// Also on the TV set. Not where the border is black anyway or a game chooses its own number of lines.
+    pub tv: bool,
+}
+
+impl Way {
+    /// The cut that counts, if it is wanted.
+    pub fn cut(&self, wanted: bool, monitor: bool) -> Option<&Cut> {
+        self.cut.as_ref().filter(|c| wanted && (monitor || c.tv))
+    }
 }
 
 #[derive(Debug)]
@@ -54,9 +72,30 @@ impl System {
     }
 }
 
+const NES_PAL: &[(&str, &str)] = &[
+    ("nestopia_favored_system", "pal"),
+    ("nestopia_overscan_h_left", "0"),
+    ("nestopia_overscan_h_right", "0"),
+    ("nestopia_overscan_v_bottom", "0"),
+    ("nestopia_overscan_v_top", "0"),
+];
+const NES_NTSC: &[(&str, &str)] = &[
+    ("nestopia_favored_system", "ntsc"),
+    ("nestopia_overscan_h_left", "0"),
+    ("nestopia_overscan_h_right", "0"),
+    ("nestopia_overscan_v_bottom", "0"),
+    ("nestopia_overscan_v_top", "0"),
+];
+const NES_CUT: &[(&str, &str)] = &[
+    ("nestopia_overscan_h_left", "8"),
+    ("nestopia_overscan_h_right", "8"),
+    ("nestopia_overscan_v_bottom", "8"),
+    ("nestopia_overscan_v_top", "8"),
+];
 /// The core fills up the lines above and below, so its picture is exactly the screen.
 const SEGA_PAL: &[(&str, &str)] = &[("genesis_plus_gx_overscan", "top/bottom"), ("genesis_plus_gx_region_detect", "pal")];
 const SEGA_NTSC: &[(&str, &str)] = &[("genesis_plus_gx_overscan", "top/bottom"), ("genesis_plus_gx_region_detect", "ntsc-u")];
+const SEGA_CUT: &[(&str, &str)] = &[("genesis_plus_gx_overscan", "disabled")];
 const SEGA_FIRST: &[(&str, &str)] = &[("genesis_plus_gx_blargg_ntsc_filter", "disabled"), ("genesis_plus_gx_lcd_filter", "disabled")];
 
 pub const SYSTEMS: &[System] = &[
@@ -68,14 +107,10 @@ pub const SYSTEMS: &[System] = &[
         covers: "Nintendo_-_Nintendo_Entertainment_System",
         types: &["nes", "unf", "unif", "fds"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-256", picture: [0, 24, 256, 240], audio_ms: 48, fixed: &[("nestopia_favored_system", "pal")] }),
-        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: &[("nestopia_favored_system", "ntsc")] }),
+        pal: Some(Way { mode: "288p50-256", picture: [0, 24, 256, 240], audio_ms: 48, fixed: NES_PAL, cut: Some(Cut { picture: [8, 32, 240, 224], fixed: NES_CUT, tv: true }) }),
+        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: NES_NTSC, cut: Some(Cut { picture: [8, 8, 240, 224], fixed: NES_CUT, tv: true }) }),
         first: &[
             ("nestopia_blargg_ntsc_filter", "disabled"),
-            ("nestopia_overscan_h_left", "0"),
-            ("nestopia_overscan_h_right", "0"),
-            ("nestopia_overscan_v_bottom", "0"),
-            ("nestopia_overscan_v_top", "0"),
             ("nestopia_palette", "royaltea"),
         ],
         does: &[("A", Does::Pad(8)), ("B", Does::Pad(0)), ("Turbo A", Does::Pad(9)), ("Turbo B", Does::Pad(1)), ("Select", Does::Pad(2)), ("Start", Does::Pad(3))],
@@ -94,12 +129,14 @@ pub const SYSTEMS: &[System] = &[
             picture: [0, 24, 256, 239],
             audio_ms: 48,
             fixed: &[("snes9x_overscan", "disabled"), ("snes9x_region", "pal")],
+            cut: Some(Cut { picture: [0, 32, 256, 224], fixed: &[("snes9x_overscan", "enabled")], tv: false }),
         }),
         ntsc: Some(Way {
             mode: "240p60-256",
             picture: [0, 8, 256, 224],
             audio_ms: 32,
             fixed: &[("snes9x_overscan", "enabled"), ("snes9x_region", "ntsc")],
+            cut: None,
         }),
         first: &[("snes9x_blargg", "disabled"), ("snes9x_hires_blend", "disabled")],
         does: &[
@@ -137,6 +174,7 @@ pub const SYSTEMS: &[System] = &[
                 ("vice_manual_crop_top", "0"),
                 ("vice_manual_crop_bottom", "0"),
             ],
+            cut: Some(Cut { picture: [0, 43, 320, 200], fixed: &[("vice_manual_crop_top", "35"), ("vice_manual_crop_bottom", "37")], tv: true }),
         }),
         ntsc: None,
         first: &[
@@ -169,8 +207,8 @@ pub const SYSTEMS: &[System] = &[
         covers: "Sega_-_Mega_Drive_-_Genesis",
         types: &["md", "gen", "smd", "bin"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL }),
-        ntsc: Some(Way { mode: "240p60-320", picture: [0, 0, 320, 240], audio_ms: 32, fixed: SEGA_NTSC }),
+        pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 32, 320, 224], fixed: SEGA_CUT, tv: false }) }),
+        ntsc: Some(Way { mode: "240p60-320", picture: [0, 0, 320, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 8, 320, 224], fixed: SEGA_CUT, tv: false }) }),
         first: SEGA_FIRST,
         does: &[
             ("A", Does::Pad(1)),
@@ -192,8 +230,8 @@ pub const SYSTEMS: &[System] = &[
         covers: "Sega_-_Master_System_-_Mark_III",
         types: &["sms"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL }),
-        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: SEGA_NTSC }),
+        pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 48, 256, 192], fixed: SEGA_CUT, tv: false }) }),
+        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 24, 256, 192], fixed: SEGA_CUT, tv: false }) }),
         first: SEGA_FIRST,
         does: &[("Button 1", Does::Pad(0)), ("Button 2", Does::Pad(8)), ("Pause", Does::Pad(3))],
         pad: ["Button 1", "Button 2", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "Pause"],
@@ -245,6 +283,10 @@ mod tests {
                 let mode = Mode::from_name(way.mode).unwrap_or_else(|| panic!("{}: {}", s.id, way.mode));
                 let [x, y, w, h] = way.picture.map(usize::from);
                 assert!(x + w <= mode.width() && y + h <= mode.height(), "{} {}", s.id, way.mode);
+                if let Some(c) = &way.cut {
+                    let [cx, cy, cw, ch] = c.picture.map(usize::from);
+                    assert!(cx >= x && cy >= y && cx + cw <= x + w && cy + ch <= y + h, "{} {}", s.id, way.mode);
+                }
                 assert_eq!((1_000_000_000 + mode.period_ns() / 2) / mode.period_ns(), hz, "{}", s.id);
             }
         }

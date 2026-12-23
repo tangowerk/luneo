@@ -18,10 +18,11 @@ mod retroarch;
 mod screen;
 mod window;
 
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,12 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
+}
+
+static MENU: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn menu(_: libc::c_int) {
+    MENU.store(true, Ordering::Relaxed);
 }
 
 #[derive(Default)]
@@ -107,7 +114,10 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         // SAFETY: the handler only sets a flag.
         unsafe { libc::signal(signal, stop as *const () as libc::sighandler_t) };
     }
-    let config = |rate| retroarch::prepare(&state, &game, way, a.resume, rate);
+    // SAFETY: as above.
+    unsafe { libc::signal(libc::SIGUSR1, menu as *const () as libc::sighandler_t) };
+    let cut = way.cut(known.cut, monitor);
+    let config = |rate| retroarch::prepare(&state, &game, way, cut, a.resume, rate);
     if monitor {
         let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
         let config = config(Some(rate))?;
@@ -132,6 +142,8 @@ fn play(core: &Path, config: &Path, game: &Path, screen: Option<&str>) -> Result
     let device = screen.map_or(String::new(), |s| format!("audio_device = \"luneo-beam-{s}\"\n"));
     std::fs::write(&sound, format!("{device}{extra}\n")).map_err(|e| e.to_string())?;
     cmd.arg("--appendconfig").arg(&sound);
+    // Its commands come from here.
+    cmd.stdin(Stdio::piped());
     // SAFETY: prctl is async-signal-safe. RetroArch must not outlive us, nobody would put the mode back.
     unsafe {
         cmd.pre_exec(|| {
@@ -144,6 +156,11 @@ fn play(core: &Path, config: &Path, game: &Path, screen: Option<&str>) -> Result
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return if status.success() || asked.is_some() { Ok(()) } else { Err(format!("RetroArch ended with {status}.")) };
+        }
+        if MENU.swap(false, Ordering::Relaxed)
+            && let Some(Err(e)) = child.stdin.as_mut().map(|i| i.write_all(b"MENU_TOGGLE\n"))
+        {
+            eprintln!("luneo-games: {e}");
         }
         match asked {
             None if STOP.load(Ordering::Relaxed) => {
