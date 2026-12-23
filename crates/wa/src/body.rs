@@ -3,6 +3,19 @@
 use wacore::proto_helpers::MessageExt;
 use waproto::whatsapp as wa;
 
+/// The message another one answers, as it was when it was quoted.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Quote {
+    pub id: String,
+    /// Who wrote it (JID).
+    pub from: String,
+    /// What it said, in one string (`preview`, all lines of a text).
+    pub text: String,
+}
+
+/// Longest quoted text kept, in characters.
+const QUOTE_MAX: usize = 300;
+
 /// A message's visible content.
 #[derive(Debug, Default, Clone)]
 pub struct Body {
@@ -18,6 +31,8 @@ pub struct Body {
     pub size: Option<(u32, u32)>,
     /// The message can be downloaded (`media` command).
     pub media: bool,
+    /// It answers this message.
+    pub quote: Option<Quote>,
 }
 
 /// What a message does to another one, instead of being shown itself.
@@ -56,7 +71,7 @@ pub fn effect(m: &wa::Message) -> Effect {
         }
         return Effect::React(target, r.text.clone().unwrap_or_default());
     }
-    let b = body(m);
+    let b = Body { quote: quote(m), ..body(m) };
     if b.kind == "other" && b.text.is_empty() { Effect::Skip } else { Effect::Show(b) }
 }
 
@@ -89,6 +104,7 @@ pub fn body(m: &wa::Message) -> Body {
             thumb: v.jpeg_thumbnail.clone().map(|b| b.to_vec()),
             size: dims(v.width, v.height),
             media: true,
+            ..Default::default()
         };
     }
     if let Some(a) = m.audio_message.as_option() {
@@ -117,6 +133,26 @@ pub fn body(m: &wa::Message) -> Body {
         return Body { kind: "poll", text: p.name.clone().unwrap_or_default(), ..Default::default() };
     }
     Body { kind: "other", ..Default::default() }
+}
+
+/// The message `m` answers.
+pub fn quote(m: &wa::Message) -> Option<Quote> {
+    let c = m.context_info()?;
+    let id = c.stanza_id.clone().filter(|s| !s.is_empty())?;
+    let b = body(c.quoted_message.as_option()?);
+    Some(Quote { id, from: c.participant.clone().unwrap_or_default(), text: quote_text(b.kind, &b.text, b.secs) })
+}
+
+/// The quote in a stored protobuf.
+pub fn quote_in(raw: &[u8]) -> Option<Quote> {
+    use waproto::protobuf::Message as _;
+    quote(&wa::Message::decode_from_slice(raw).ok()?)
+}
+
+/// What a quote of such a message says.
+pub fn quote_text(kind: &str, text: &str, secs: u32) -> String {
+    let s = if kind == "text" { text.trim().to_string() } else { preview(kind, text, secs) };
+    if s.chars().count() > QUOTE_MAX { s.chars().take(QUOTE_MAX).chain(['…']).collect() } else { s }
 }
 
 /// Facts of a stored voice message or document: loudness over time, file size, pages.
@@ -151,5 +187,25 @@ pub fn preview(kind: &str, text: &str, secs: u32) -> String {
         "contact" => format!("👤 {t}"),
         "poll" => format!("📊 {t}"),
         _ => t.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wacore::proto_helpers::{MessageBuilderExt, build_quote_context};
+
+    #[test]
+    fn answers_carry_what_they_quote() {
+        let ctx = build_quote_context("Q1", "4900000000001@s.whatsapp.net", &wa::Message::text("first\nsecond"));
+        let Effect::Show(b) = effect(&wa::Message::text_with_context("yes", ctx)) else { panic!("not shown") };
+        let q = b.quote.unwrap();
+        assert_eq!((b.text.as_str(), q.id.as_str(), q.from.as_str()), ("yes", "Q1", "4900000000001@s.whatsapp.net"));
+        assert_eq!(q.text, "first\nsecond");
+        // Context without a quoted message (forwarded, mentions) is no quote.
+        assert_eq!(quote(&wa::Message::text_with_context("hi", wa::ContextInfo::default())), None);
+        assert_eq!(quote(&wa::Message::text("hi")), None);
+        assert_eq!(quote_text("voice", "", 24), "🎤 0:24");
+        assert_eq!(quote_text("text", &"ä".repeat(400), 0).chars().count(), 301);
     }
 }

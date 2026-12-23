@@ -315,6 +315,11 @@ Mockup `mockups/c1-chat-actions` (KC picked B, F, D, L).
 - **Delete**: Del on a picked message asks first; for own messages "for everyone" is preselected
   (Enter), M deletes for me only. WhatsApp's time limit for "for everyone" is the server's: a refusal
   comes back as a notification ("Couldn't delete the message for everyone").
+- **Reply** (R, first in the menu, 2026-12-23): the quoted message sits above the input until it is sent; Esc or × drops
+  it. Text, files (the first one) and voice messages can answer. `send`/`send_file` take `quote: <message id>` of the same
+  chat; luneo-wa builds the context from its store. Quotes are stored with the message (`q_id`, `q_from`, `q_text`) and
+  come as `quote {id, mine, sender, text}`; a click on one goes to the message. Texts stored before 2026-12-23 have no
+  quote (their protobuf wasn't kept); files got theirs when the store was upgraded.
 - **Forward**: a chat list over the messages; typing filters, Space marks (several), Enter sends to the
   marked ones (or the highlighted one). Media go from the stored protobuf (`forward_message`: same CDN
   blob, no upload), texts as forwarded texts. The copy lands in the target chat as an own message.
@@ -407,3 +412,10 @@ Guest-tested with a mock OpenAI-compatible provider:
 - toast with draft, then "🤖 Send" sends "🤖 …";
 - draft in the input, edited, goes out without 🤖;
 - sent unchanged from the panel, it goes out with 🤖.
+
+## Video player (2026-12-23)
+
+ffmpeg delivers frames in bursts (measured gaps 7 to 51 ms at 30 fps), so showing each on arrival stutters. The viewer
+keeps 3 to 8 frames and shows frame n at n / fps of its own clock; the full queue is what slows ffmpeg down. The sound is
+a second ffmpeg, started with the first frame; the clock waits 85 ms for it. Frames have at most the video's own size,
+the GPU scales them up. Measured after: gaps 32 to 36 ms, about a third of ffmpeg's CPU time.

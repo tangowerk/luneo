@@ -48,6 +48,25 @@ pub struct Msg {
     pub wave: Vec<u8>,
     pub bytes: u64,
     pub pages: u64,
+    /// The message it answers.
+    pub quote: Option<Quote>,
+}
+
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Quote {
+    pub id: String,
+    pub mine: bool,
+    /// Its author in groups (empty for one's own and in 1:1 chats).
+    pub sender: String,
+    pub text: String,
+}
+
+impl Quote {
+    /// Whose it is, in a chat called `chat`.
+    pub fn who<'a>(&'a self, chat: &'a str) -> &'a str {
+        if self.mine { "You" } else if self.sender.is_empty() { chat } else { &self.sender }
+    }
 }
 
 impl Msg {
@@ -73,6 +92,21 @@ impl Msg {
             "poll" => format!("📊 {}", self.text),
             _ => self.text.clone(),
         }
+    }
+
+    /// What an answer to it quotes (luneo-wa makes the one that is sent).
+    pub fn as_quote(&self) -> Quote {
+        let w = self.words();
+        let text = match self.kind.as_str() {
+            "image" => format!("📷 {}", if w.is_empty() { "Photo" } else { &w }),
+            "video" => format!("🎥 {}", if w.is_empty() { "Video" } else { &w }),
+            "sticker" => "Sticker".into(),
+            "voice" => format!("🎤 {}", dur(self.secs as f64)),
+            "audio" => format!("🎵 Audio {}", dur(self.secs as f64)),
+            "document" => format!("📄 {w}"),
+            _ => w,
+        };
+        Quote { id: self.id.clone(), mine: self.mine, sender: self.sender.clone(), text }
     }
 
     /// One line about it, for copying several messages and for the AI.

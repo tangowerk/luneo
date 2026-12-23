@@ -6,10 +6,12 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 use serde::Serialize;
 
-use crate::body::{Body, preview};
+use crate::body::{Body, Quote, preview};
 
 pub struct Store {
     db: Connection,
+    /// The account's own addresses, once connected.
+    pub own: std::cell::RefCell<Vec<String>>,
 }
 
 /// A chat for the list.
@@ -66,6 +68,19 @@ pub struct Msg {
     pub bytes: u64,
     #[serde(skip_serializing_if = "is_zero")]
     pub pages: u64,
+    /// The message it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quote: Option<Quoted>,
+}
+
+/// A quoted message for the chat view.
+#[derive(Serialize, Debug, Clone, PartialEq)]
+pub struct Quoted {
+    pub id: String,
+    pub mine: bool,
+    /// The author's name in groups (empty for one's own and in 1:1 chats).
+    pub sender: String,
+    pub text: String,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -184,8 +199,29 @@ impl Store {
         if db.prepare("SELECT my_react FROM msgs LIMIT 0").is_err() {
             db.execute_batch("ALTER TABLE msgs ADD COLUMN my_react TEXT NOT NULL DEFAULT ''")?;
         }
+        // Quotes: files keep their protobuf, so what older ones answer is read from it; older texts don't.
+        if db.prepare("SELECT q_id FROM msgs LIMIT 0").is_err() {
+            let tx = db.unchecked_transaction()?;
+            for c in ["q_id", "q_from", "q_text"] {
+                tx.execute_batch(&format!("ALTER TABLE msgs ADD COLUMN {c} TEXT NOT NULL DEFAULT ''"))?;
+            }
+            let mut found = Vec::new();
+            {
+                let mut st = tx.prepare("SELECT rowid, raw FROM msgs WHERE raw IS NOT NULL")?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    if let Some(q) = crate::body::quote_in(&r.get::<_, Vec<u8>>(1)?) {
+                        found.push((r.get::<_, i64>(0)?, q));
+                    }
+                }
+            }
+            for (row, q) in found {
+                tx.execute("UPDATE msgs SET q_id = ?2, q_from = ?3, q_text = ?4 WHERE rowid = ?1", params![row, q.id, q.from, q.text])?;
+            }
+            tx.commit()?;
+        }
         db.set_prepared_statement_cache_capacity(48);
-        Ok(Store { db })
+        Ok(Store { db, own: Default::default() })
     }
 
     /// Runs a statement through the statement cache; the number of changed rows (0 on errors).
@@ -337,12 +373,18 @@ impl Store {
     #[allow(clippy::too_many_arguments)]
     pub fn put(&self, chat: &str, id: &str, ts: i64, mine: bool, sender: &str, b: &Body, raw: Option<&[u8]>, status: u8, unread: bool) -> bool {
         let (w, h) = b.size.map_or((None, None), |(w, h)| (Some(w), Some(h)));
+        let q = b.quote.clone().unwrap_or_default();
         let n = self.exec(
-            "INSERT OR IGNORE INTO msgs (chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, raw, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-            params![chat, id, ts, mine, sender, b.kind, b.text, b.secs, w, h, b.media, b.thumb, raw, status],
+            "INSERT OR IGNORE INTO msgs (chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, raw, status, q_id, q_from, q_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![chat, id, ts, mine, sender, b.kind, b.text, b.secs, w, h, b.media, b.thumb, raw, status, q.id, q.from, q.text],
         );
         if n == 0 {
+            // Stored before quotes were kept and sent again by the phone.
+            if !q.id.is_empty() {
+                let sql = "UPDATE msgs SET q_id = ?3, q_from = ?4, q_text = ?5 WHERE chat = ?1 AND id = ?2 AND q_id = '' AND deleted = 0";
+                self.exec(sql, params![chat, id, q.id, q.from, q.text]);
+            }
             return false;
         }
         self.exec("INSERT OR IGNORE INTO chats (id) VALUES (?1)", [chat]);
@@ -363,7 +405,7 @@ impl Store {
 
     /// Edits, revokes and reactions: true when the target message changed.
     pub fn revoke(&self, chat: &str, id: &str) -> bool {
-        self.exec("UPDATE msgs SET deleted = 1, text = '', thumb = NULL, raw = NULL WHERE chat = ?1 AND id = ?2", params![chat, id]) > 0
+        self.exec("UPDATE msgs SET deleted = 1, text = '', thumb = NULL, raw = NULL, q_id = '', q_from = '', q_text = '' WHERE chat = ?1 AND id = ?2", params![chat, id]) > 0
     }
 
     /// Only the author edits a message: `mine`/`sender` are those of the edit itself. In a 1:1 chat the
@@ -512,8 +554,8 @@ impl Store {
         let mine: bool = r.get(3)?;
         let raw: Option<Vec<u8>> = r.get(18)?;
         let (wave, bytes, pages) = raw.map(|b| crate::body::facts(&b)).unwrap_or_default();
+        let chat: String = r.get(0)?;
         Ok(Msg {
-            chat: r.get(0)?,
             id: r.get(1)?,
             ts: r.get(2)?,
             mine,
@@ -533,12 +575,46 @@ impl Store {
             wave,
             bytes,
             pages,
+            quote: self.quoted(&chat, r.get(19)?, r.get(20)?, r.get(21)?),
+            chat,
         })
+    }
+
+    fn quoted(&self, chat: &str, id: String, from: String, text: String) -> Option<Quoted> {
+        if id.is_empty() {
+            return None;
+        }
+        let group = chat.ends_with("@g.us");
+        let who = self.canon(&from);
+        let mine = match self.key(chat, &id) {
+            Some((mine, _, _)) => mine,
+            None => self.own.borrow().iter().any(|o| *o == from || self.canon(o) == who),
+        };
+        let sender = if mine || !group || from.is_empty() { String::new() } else { self.name_of(&from) };
+        Some(Quoted { id, mine, sender, text })
+    }
+
+    /// The quote an answer to the stored message `id` carries.
+    pub fn quote(&self, chat: &str, id: &str) -> Option<Quote> {
+        let m = self.message(chat, id).filter(|m| !m.deleted)?;
+        let (_, sender, _) = self.key(chat, id)?;
+        // One's own under the kind of address (LID or number) the chat's others have.
+        let from = if m.mine {
+            let sql = "SELECT count(*) > 0 FROM msgs WHERE chat = ?1 AND sender LIKE '%@lid'";
+            let lid = chat.ends_with("@lid") || self.row(sql, [chat], |r| r.get(0)).unwrap_or(false);
+            let own = self.own.borrow();
+            own.iter().find(|o| o.ends_with("@lid") == lid).or(own.first()).cloned().unwrap_or_default()
+        } else if sender.is_empty() {
+            chat.to_string()
+        } else {
+            sender
+        };
+        Some(Quote { id: id.into(), from, text: crate::body::quote_text(&m.kind, &m.text, m.secs) })
     }
 
     const MSG_COLS: &str =
         "chat, id, ts, from_me, sender, kind, text, secs, w, h, media, thumb, status, reaction, edited, deleted, transcript, my_react,
-         CASE WHEN kind IN ('voice', 'document') THEN raw END";
+         CASE WHEN kind IN ('voice', 'document') THEN raw END, q_id, q_from, q_text";
 
     /// The newest `limit` messages older than the cursor, oldest first. The cursor is the oldest shown
     /// message: `before` its ts (0 = from the newest) and `before_id` its id. Without an id only the second
@@ -690,6 +766,57 @@ mod tests {
         let ch = s.chat(c, &[]).unwrap();
         assert_eq!((ch.unread, ch.preview.as_str(), ch.preview_mine), (0, "answer", true));
         assert_eq!(ch.name, "+4900000000001", "no name known: the number");
+    }
+
+    #[test]
+    fn quotes_name_their_author() {
+        let s = mem();
+        let (g, a, b, me) = ("1@g.us", "201@lid", "202@lid", "900@lid");
+        *s.own.borrow_mut() = vec!["49@s.whatsapp.net".into(), me.into()];
+        s.set_name(a, "Ada", 1);
+        s.put(g, "1", 10, false, a, &text("one\ntwo"), None, 0, false);
+        s.put(g, "2", 11, true, "", &text("mine"), None, 1, false);
+        let answer = |id: &str, q: Quote| s.put(g, id, 12, false, b, &Body { quote: Some(q), ..text("ok") }, None, 0, false);
+        let q = s.quote(g, "1").unwrap();
+        assert_eq!((q.from.as_str(), q.text.as_str()), (a, "one\ntwo"));
+        assert!(answer("3", q));
+        let q = s.quote(g, "2").unwrap();
+        assert_eq!(q.from, me, "the own address of the group's kind");
+        answer("4", q);
+        answer("5", Quote { id: "gone".into(), from: me.into(), text: "old".into() });
+        let get = |id: &str| s.message(g, id).unwrap().quote;
+        assert_eq!(get("3"), Some(Quoted { id: "1".into(), mine: false, sender: "Ada".into(), text: "one\ntwo".into() }));
+        assert!(get("4").unwrap().mine && get("5").unwrap().mine && get("1").is_none());
+        // Stored without its quote, then sent again with it.
+        s.put(g, "6", 13, false, b, &text("ok"), None, 0, false);
+        assert!(!answer("6", s.quote(g, "1").unwrap()) && get("6").is_some());
+        s.revoke(g, "3");
+        assert_eq!(get("3"), None);
+        s.revoke(g, "1");
+        assert!(s.quote(g, "1").is_none(), "deleted messages aren't quoted");
+    }
+
+    #[test]
+    fn an_older_store_learns_the_quotes_of_its_files() {
+        use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context};
+        use waproto::{protobuf::Message as _, whatsapp as wa};
+        let dir = std::env::temp_dir().join(format!("luneo-wa-quotes-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.db");
+        let c = "4900000000001@s.whatsapp.net";
+        let mut m = wa::Message::default();
+        m.audio_message = waproto::protobuf::MessageField::some(Default::default());
+        assert!(m.set_context_info(build_quote_context("Q", c, &wa::Message::text("asked"))));
+        {
+            let s = Store::open(&p).unwrap();
+            s.put(c, "v", 1, false, c, &Body { kind: "voice", media: true, ..Default::default() }, Some(&m.encode_to_vec()), 0, false);
+            s.put(c, "t", 2, false, c, &text("plain"), None, 0, false);
+            s.db.execute_batch("ALTER TABLE msgs DROP COLUMN q_id; ALTER TABLE msgs DROP COLUMN q_from; ALTER TABLE msgs DROP COLUMN q_text").unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.message(c, "v").unwrap().quote.unwrap().text, "asked");
+        assert!(s.message(c, "t").unwrap().quote.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

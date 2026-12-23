@@ -1,5 +1,5 @@
 //! The viewer over the window: pictures, videos and documents of the chat. Videos play through ffmpeg: raw
-//! frames at exactly the drawn size over a pipe, the sound to PipeWire's pulse server. PDFs become pages
+//! frames over a pipe into a short queue, shown by a clock (`Play`); a second ffmpeg plays the sound. PDFs become pages
 //! (pdftoppm, in the runtime dir), text files are shown as text; the rest opens in another app on Enter.
 
 use std::collections::HashMap;
@@ -7,7 +7,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use luneo_kit::Cx;
@@ -31,6 +31,12 @@ const PAGE_PX: u32 = 1600;
 const MAX_TEXT: u64 = 512 * 1024;
 const MAX_LINE: usize = 4000;
 const SEEK: f64 = 10.0;
+/// From starting the sound's ffmpeg until it is heard (measured: 70 to 110 ms).
+const SOUND_LEAD: Duration = Duration::from_millis(85);
+/// Frames waiting for their time: this many bytes, but 3 to 8 frames.
+const QUEUE: usize = 24 << 20;
+/// A frame this close to its time is shown with the picture being drawn now.
+const EARLY: f64 = 0.004;
 const WHITE: Rgba = Rgba(255, 255, 255, 255);
 const GREY: Rgba = Rgba(255, 255, 255, 150);
 
@@ -43,12 +49,55 @@ enum Doc {
     Outside(String),
 }
 
+/// A playing video. Frame `n` belongs at `n / fps` after the start: ffmpeg delivers them in bursts, so
+/// showing each as it comes stutters. A full queue makes ffmpeg wait, nothing else paces it.
 struct Play {
     seq: u64,
+    /// The clock's run: a new one after each pause, so the timer of an old one ends.
+    run: u64,
     child: Child,
+    sound: Option<Child>,
     size: (u32, u32),
-    /// The newest whole frame that isn't shown yet.
-    slot: Arc<Mutex<Option<Vec<u8>>>>,
+    fps: f64,
+    frames: Receiver<Vec<u8>>,
+    next: Option<Vec<u8>>,
+    /// Number of the frame that comes next.
+    n: u64,
+    /// Where in the video frame 0 is.
+    from: f64,
+    /// ffmpeg delivered its last frame.
+    done: bool,
+}
+
+impl Play {
+    /// Seconds from position `at` until the next frame's time; none while there is no frame. Of several
+    /// late ones only the newest stays, also while the window isn't drawn.
+    fn wait(&mut self, at: f64) -> Option<f64> {
+        loop {
+            let wait = self.from + self.n as f64 / self.fps - at;
+            if self.next.is_some() && wait + 1.0 / self.fps > EARLY {
+                return Some(wait);
+            }
+            match self.frames.try_recv() {
+                Ok(f) => {
+                    if self.next.replace(f).is_some() {
+                        self.n += 1;
+                    }
+                }
+                Err(e) => {
+                    self.done |= e == TryRecvError::Disconnected;
+                    return self.next.as_ref().map(|_| wait);
+                }
+            }
+        }
+    }
+
+    /// The frame to show at `at`.
+    fn take(&mut self, at: f64) -> Option<Vec<u8>> {
+        self.wait(at).filter(|w| *w <= EARLY)?;
+        self.n += 1;
+        self.next.take()
+    }
 }
 
 #[derive(Default)]
@@ -66,6 +115,7 @@ pub struct View {
     dur: f64,
     src: Option<(u32, u32)>,
     sound: bool,
+    fps: f64,
     frame: Option<(u32, u32)>,
     /// Start at this position once a frame placed the picture.
     from: Option<f64>,
@@ -82,6 +132,7 @@ struct Probe {
     dur: f64,
     src: Option<(u32, u32)>,
     sound: bool,
+    fps: f64,
 }
 
 enum Ready {
@@ -94,17 +145,32 @@ pub fn showable(m: &Msg) -> bool {
     m.media && !m.deleted && matches!(m.kind.as_str(), "image" | "sticker" | "video" | "document")
 }
 
+/// ffprobe's frame rate ("30000/1001"), at most 60.
+fn rate(s: &str) -> Option<f64> {
+    let (a, b) = s.split_once('/')?;
+    let f = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
+    (f.is_finite() && f > 0.0).then_some(f.clamp(1.0, 60.0))
+}
+
+fn kill(mut c: Child) {
+    crate::media::signal(&c, libc::SIGKILL);
+    let _ = c.wait();
+}
+
 fn probe(p: &Path) -> Probe {
     let out = luneo_proto::spawn::command("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_type,width,height:stream_side_data=rotation:format=duration", "-of", "json"])
+        .args(["-v", "error", "-show_entries", "stream=codec_type,width,height,avg_frame_rate:stream_side_data=rotation:format=duration", "-of", "json"])
         .arg(p)
         .stdin(Stdio::null())
         .output();
     let j: serde_json::Value = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
-    let mut r = Probe { dur: j["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0), src: None, sound: false };
+    let mut r = Probe { dur: j["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0), src: None, sound: false, fps: 30.0 };
     for s in j["streams"].as_array().into_iter().flatten() {
         match s["codec_type"].as_str() {
             Some("video") => {
+                if let Some(f) = s["avg_frame_rate"].as_str().and_then(rate) {
+                    r.fps = f;
+                }
                 let turned = s["side_data_list"].as_array().into_iter().flatten().any(|d| d["rotation"].as_i64().is_some_and(|r| r % 180 != 0));
                 r.src = s["width"].as_u64().zip(s["height"].as_u64()).map(|(w, h)| if turned { (h as u32, w as u32) } else { (w as u32, h as u32) });
             }
@@ -179,10 +245,9 @@ impl View {
     }
 
     fn stop(&mut self) {
-        if let Some(mut p) = self.play.take() {
-            crate::media::signal(&p.child, libc::SIGCONT);
-            crate::media::signal(&p.child, libc::SIGTERM);
-            let _ = p.child.wait();
+        if let Some(p) = self.play.take() {
+            kill(p.child);
+            p.sound.map(kill);
         }
     }
 
@@ -237,15 +302,14 @@ impl View {
             self.error = Some("nothing to play".into());
             return;
         };
-        let k = (self.rect[2] / sw as f32).min(self.rect[3] / sh as f32) * cx.scale();
-        let even = |v: f32| (v as u32 & !1).max(2);
+        // At most the drawn size; smaller videos are scaled up by the GPU.
+        let k = ((self.rect[2] / sw as f32).min(self.rect[3] / sh as f32) * cx.scale()).min(1.0);
+        let even = |v: f32| (v.round() as u32 & !1).max(2);
         let size = (even(sw as f32 * k), even(sh as f32 * k));
+        let filter = format!("fps={},scale={}:{},format=rgba", self.fps, size.0, size.1);
         let mut cmd = luneo_proto::spawn::command("ffmpeg");
-        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-re", "-i"]).arg(path);
-        cmd.args(["-map", "0:v:0", "-vf", &format!("scale={}:{},format=rgba", size.0, size.1), "-f", "rawvideo", "pipe:1"]);
-        if self.sound {
-            cmd.args(["-map", "0:a:0", "-f", "pulse", "Chats"]);
-        }
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{from:.2}"), "-i"]).arg(path);
+        cmd.args(["-map", "0:v:0", "-vf", &filter, "-f", "rawvideo", "pipe:1"]);
         let mut child = match cmd.stdin(Stdio::null()).stdout(Stdio::piped()).spawn() {
             Ok(c) => c,
             Err(e) => {
@@ -254,61 +318,81 @@ impl View {
             }
         };
         let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-        let slot = Arc::new(Mutex::new(None));
+        let n = (size.0 * size.1 * 4) as usize;
+        let (put, frames) = sync_channel((QUEUE / n).clamp(3, 8));
         if let Some(mut out) = child.stdout.take() {
-            let (tx, slot) = (cx.sender(), slot.clone());
+            let tx = cx.sender();
             let _ = std::thread::Builder::new().name("luneo-video".into()).spawn(move || {
-                let n = (size.0 * size.1 * 4) as usize;
+                let mut first = true;
                 loop {
                     let mut buf = vec![0u8; n];
-                    if out.read_exact(&mut buf).is_err() {
+                    if out.read_exact(&mut buf).is_err() || put.send(buf).is_err() {
                         break;
                     }
-                    // A frame nobody took yet is replaced: the picture never lags behind the sound.
-                    let waiting = slot.lock().unwrap().replace(buf).is_some();
-                    if !waiting && tx.send(Box::new(|_, cx: &mut Cx<Chats>| cx.redraw())).is_err() {
+                    if std::mem::take(&mut first) && tx.send(Box::new(move |a: &mut Chats, cx| a.view_runs(cx, seq))).is_err() {
                         return;
                     }
                 }
-                let _ = tx.send(Box::new(move |a: &mut Chats, cx| {
-                    if let Some(Pop::View(v)) = a.pop.as_mut()
-                        && v.play.as_ref().is_some_and(|p| p.seq == seq)
-                    {
-                        v.stop();
-                        v.ended = true;
-                        v.paused = false;
-                        v.since = None;
-                        v.pos = v.dur;
-                        cx.redraw();
-                    }
-                }));
+                drop(put);
+                if first {
+                    // Not one frame: the end, or nothing ffmpeg can play.
+                    let _ = tx.send(Box::new(move |a: &mut Chats, cx| a.view_runs(cx, seq)));
+                }
             });
         }
-        self.play = Some(Play { seq, child, size, slot });
+        self.play = Some(Play { seq, run: 0, child, sound: None, size, fps: self.fps, frames, next: None, n: 0, from, done: false });
         self.pos = from;
-        self.since = Some(Instant::now());
+        // The clock starts with the first frame (`view_runs`).
+        self.since = None;
         self.paused = false;
         self.ended = false;
-        tick(cx, seq);
+    }
+
+    /// Starts the clock at `pos`, with the sound.
+    fn run(&mut self, cx: &Cx<Chats>) {
+        let (Some(p), Some(path)) = (self.play.as_mut(), &self.path) else { return };
+        let mut start = Instant::now();
+        if self.sound {
+            let mut cmd = luneo_proto::spawn::command("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-ss", &format!("{:.2}", self.pos), "-i"]).arg(path);
+            cmd.args(["-map", "0:a:0", "-f", "pulse", "Chats"]).stdin(Stdio::null()).stdout(Stdio::null());
+            if let Some(old) = std::mem::replace(&mut p.sound, cmd.spawn().ok()) {
+                kill(old);
+            }
+            start += SOUND_LEAD;
+        }
+        self.since = Some(start);
+        p.run = SEQ.fetch_add(1, Ordering::Relaxed);
+        pump(cx, p.run, Duration::ZERO);
+    }
+
+    fn end(&mut self) {
+        self.stop();
+        self.ended = true;
+        self.paused = false;
+        self.since = None;
+        self.pos = self.dur;
     }
 
     fn toggle(&mut self, cx: &mut Cx<Chats>) {
         let at = self.at();
-        let Some(p) = &self.play else {
+        let Some(p) = self.play.as_mut() else {
             if self.path.is_some() && self.kind == "video" {
                 self.start(cx, if self.ended { 0.0 } else { at });
             }
             return;
         };
-        if self.paused {
-            crate::media::signal(&p.child, libc::SIGCONT);
-            self.since = Some(Instant::now());
-            tick(cx, p.seq);
-        } else {
-            crate::media::signal(&p.child, libc::SIGSTOP);
-            self.pos = at;
-        }
         self.paused = !self.paused;
+        if self.paused {
+            // The sound starts anew at this place; the picture's ffmpeg waits at its full queue.
+            if let Some(s) = p.sound.take() {
+                kill(s);
+            }
+            self.pos = at;
+            self.since = None;
+        } else {
+            self.run(cx);
+        }
     }
 
     fn seek(&mut self, cx: &mut Cx<Chats>, to: f64) {
@@ -318,16 +402,33 @@ impl View {
     }
 }
 
-/// Keeps the progress moving between the frames (also of a video with a still picture).
-fn tick(cx: &Cx<Chats>, seq: u64) {
-    cx.after(Duration::from_millis(250), move |a: &mut Chats, cx| {
-        if let Some(Pop::View(v)) = &a.pop
-            && !v.paused
-            && v.play.as_ref().is_some_and(|p| p.seq == seq)
-        {
-            cx.redraw();
-            tick(cx, seq);
-        }
+/// Asks for a redraw whenever a frame's time comes, and now and then for the progress.
+fn pump(cx: &Cx<Chats>, run: u64, after: Duration) {
+    cx.after(after, move |a: &mut Chats, cx| {
+        let Some(Pop::View(v)) = a.pop.as_mut() else { return };
+        let at = v.at();
+        // Before its start the clock stands still.
+        let early = v.since.map_or(Duration::ZERO, |s| s.saturating_duration_since(Instant::now()));
+        let Some(p) = v.play.as_mut().filter(|p| p.run == run && !v.paused) else { return };
+        let step = 1.0 / p.fps;
+        let wait = match p.wait(at) {
+            Some(w) if w <= EARLY => {
+                cx.redraw();
+                w + step
+            }
+            Some(w) => w,
+            // The last frame stays while the sound goes on.
+            None if p.done && at >= v.dur.min(p.from + p.n as f64 * step + if v.sound { f64::MAX } else { 0.0 }) => {
+                v.end();
+                return cx.redraw();
+            }
+            None if p.done => {
+                cx.redraw();
+                0.25
+            }
+            None => 0.008,
+        };
+        pump(cx, run, early + Duration::from_secs_f64(wait.clamp(0.003, 0.25)));
     });
 }
 
@@ -373,7 +474,7 @@ impl Chats {
                 match r {
                     Ready::Doc(d) => v.doc = Some(d),
                     Ready::Video(p) => {
-                        (v.src, v.sound) = (p.src, p.sound);
+                        (v.src, v.sound, v.fps) = (p.src, p.sound, p.fps);
                         if p.dur > 0.0 {
                             v.dur = p.dur;
                         }
@@ -383,6 +484,22 @@ impl Chats {
                 cx.redraw();
             },
         );
+    }
+
+    /// The first frame is there (or there is none): the video runs.
+    fn view_runs(&mut self, cx: &mut Cx<Self>, seq: u64) {
+        let Some(Pop::View(v)) = self.pop.as_mut() else { return };
+        let at = v.pos;
+        let Some(p) = v.play.as_mut().filter(|p| p.seq == seq) else { return };
+        cx.redraw();
+        if p.wait(at).is_none() && p.done {
+            v.end();
+            if v.frame.is_none() {
+                v.error = Some("ffmpeg can't play it".into());
+            }
+        } else if !v.paused {
+            v.run(cx);
+        }
     }
 
     /// Before a frame: starts what waits for its place, uploads the newest video picture.
@@ -396,7 +513,8 @@ impl Chats {
                 cx.redraw();
             }
         }
-        let Some((px, size)) = v.play.as_ref().and_then(|p| Some((p.slot.lock().unwrap().take()?, p.size))) else { return };
+        let at = v.at();
+        let Some((px, size)) = v.play.as_mut().and_then(|p| Some((p.take(at)?, p.size))) else { return };
         if let Some((w, h)) = v.frame.filter(|f| *f != size) {
             cx.drop_image((FRAME, w, h));
         }
@@ -488,7 +606,7 @@ pub fn paint(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, v: &m
         let drawn = v.frame.is_some_and(|(pw, ph)| {
             let k = (r[2] / pw as f32).min(r[3] / ph as f32);
             let (fw, fh) = (pw as f32 * k, ph as f32 * k);
-            c.image(mid.0 - fw / 2.0, mid.1 - fh / 2.0, fw, fh, 0.0, FRAME)
+            c.image_scaled(mid.0 - fw / 2.0, mid.1 - fh / 2.0, fw, fh, 0.0, FRAME, (pw, ph))
         });
         if !drawn && !small(a, cx, c) {
             centred(c, mid.0, mid.1, "loading …", bf, GREY);
@@ -597,5 +715,36 @@ fn document(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, v: &mu
             centred(c, mid, by + 17.0, s, bf, t.on_accent);
             a.hits.push([mid - bw / 2.0, by, bw, 34.0], Hit::Pop(PopHit::Outer));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_wait_for_their_time_and_late_ones_are_skipped() {
+        let (put, frames) = sync_channel(8);
+        let child = std::process::Command::new("true").spawn().unwrap();
+        let mut p = Play { seq: 1, run: 0, child, sound: None, size: (1, 1), fps: 10.0, frames, next: None, n: 0, from: 5.0, done: false };
+        assert!(p.take(5.0).is_none() && !p.done);
+        for i in 0..5 {
+            put.send(vec![i]).unwrap();
+        }
+        assert_eq!(p.take(5.0), Some(vec![0]));
+        assert_eq!(p.take(5.05), None);
+        assert!((p.wait(5.05).unwrap() - 0.05).abs() < 1e-9);
+        assert_eq!(p.take(5.31), Some(vec![3]), "1 and 2 were late");
+        drop(put);
+        assert_eq!(p.take(5.4), Some(vec![4]));
+        assert!(p.take(9.0).is_none() && p.done);
+        let _ = p.child.wait();
+    }
+
+    #[test]
+    fn frame_rates() {
+        assert_eq!(rate("30/1"), Some(30.0));
+        assert!((rate("30000/1001").unwrap() - 29.97).abs() < 0.01);
+        assert_eq!((rate("240/1"), rate("0/0"), rate("x")), (Some(60.0), None, None));
     }
 }

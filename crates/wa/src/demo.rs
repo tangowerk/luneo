@@ -19,6 +19,7 @@ pub fn seed(sh: &Shared) {
     *sh.own.lock().unwrap() = vec![OWN.to_string()];
     let now = crate::now_s();
     let st = sh.store.lock().unwrap();
+    *st.own.borrow_mut() = vec![OWN.to_string()];
     let people = [
         ("4900000000001@s.whatsapp.net", "Lena"),
         ("4900000000002@s.whatsapp.net", "Jonas"),
@@ -54,6 +55,10 @@ pub fn seed(sh: &Shared) {
     st.put(fam, "f3", now - 3500, false, lid_known, &text("Ich bringe Kuchen mit"), None, 0, true);
     st.put(fam, "f4", now - 3400, false, lid_pushed, &text("Wir kommen gegen drei"), None, 0, true);
     st.put(fam, "f5", now - 3300, false, lid_unknown, &text("Wer holt Oma ab?"), None, 0, true);
+    // Answers: to a text, a picture, and with a voice message.
+    st.put(fam, "f6", now - 3200, true, "", &Body { quote: st.quote(fam, "f5"), ..text("Ich!") }, None, 3, false);
+    st.put(fam, "f7", now - 3100, false, lid_pushed, &Body { quote: st.quote(fam, "f2"), ..text("Schöne Bilder, die nehme ich für das Album. Hast du noch mehr davon?") }, None, 0, true);
+    st.put(fam, "f8", now - 3000, false, people[6].0, &Body { kind: "voice", secs: 5, media: true, quote: st.quote(fam, "f6"), ..Default::default() }, None, 0, true);
 
     let jonas = people[1].0;
     st.put(jonas, "j1", now - 5400, false, jonas, &text("Donnerstag 19 Uhr passt dir?"), None, 0, false);
@@ -150,9 +155,13 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             if text.is_empty() {
                 return Some(json!({ "ok": false, "error": "empty" }));
             }
+            let quote = match crate::quoting(sh, &chat, v) {
+                Ok((_, q)) => q,
+                Err(e) => return Some(json!({ "ok": false, "error": e })),
+            };
             let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
             let reply_id = id.clone();
-            sh.store.lock().unwrap().put(&chat, &id, crate::now_s(), true, "", &text_body(&text), None, 1, false);
+            sh.store.lock().unwrap().put(&chat, &id, crate::now_s(), true, "", &Body { quote, ..text_body(&text) }, None, 1, false);
             if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
                 sh.emit(json!({ "ev": "msg", "msg": m }));
             }
@@ -163,8 +172,10 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
                     tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                     let rid = format!("demo{}", crate::now_s() * 1000 + rand_ms());
                     let st = s.store.lock().unwrap();
+                    let quote = st.quote(&chat, &id);
                     st.status(&chat, &[id], 3);
-                    st.put(&chat, &rid, crate::now_s(), false, &chat, &text_body(&format!("(demo) Antwort auf: {text}")), None, 0, true);
+                    let b = Body { quote, ..text_body(&format!("(demo) Antwort auf: {text}")) };
+                    st.put(&chat, &rid, crate::now_s(), false, &chat, &b, None, 0, true);
                     let m = st.message(&chat, &rid);
                     drop(st);
                     if let Some(m) = m {
@@ -187,7 +198,11 @@ pub fn command(sh: &Arc<Shared>, cmd: &str, v: &Value) -> Option<Value> {
             let thumb = p.thumb.as_ref().map_or(0, Vec::len);
             eprintln!("luneo-wa demo: send_file kind={} mime={} {w}x{h} bytes={} thumb={thumb} gif={}", p.kind, p.mime, p.data.len(), p.gif);
             let id = format!("demo{}", crate::now_s() * 1000 + rand_ms());
-            let cached = crate::stored_sent(sh, &chat, &id, &p, &caption, None);
+            let quote = match crate::quoting(sh, &chat, v) {
+                Ok((_, q)) => q,
+                Err(e) => return Some(json!({ "ok": false, "error": e })),
+            };
+            let cached = crate::stored_sent(sh, &chat, &id, &p, &caption, None, quote);
             if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
                 sh.emit(json!({ "ev": "msg", "msg": m }));
             }

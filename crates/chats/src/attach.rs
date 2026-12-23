@@ -261,14 +261,18 @@ impl Chats {
         self.send_after.remove(chat);
         let open = self.open == chat;
         let mut caption = if open { self.write.text().trim().to_string() } else { self.drafts.get(chat).map(|d| d.text.trim().to_string()).unwrap_or_default() };
+        // The first file is the answer.
+        let mut quote = self.replies.remove(chat);
         for f in self.files.remove(chat).unwrap_or_default() {
+            let q = quote.take();
             let (c2, p2, cap) = (chat.to_string(), f.path.clone(), caption.clone());
             let name = f.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let id = self.pending(chat, if caption.is_empty() { format!("📎 {name}") } else { format!("📎 {name}\n{caption}") });
-            let v = json!({ "cmd": "send_file", "chat": chat, "path": f.path, "caption": caption });
+            let id = self.pending(chat, if caption.is_empty() { format!("📎 {name}") } else { format!("📎 {name}\n{caption}") }, q.clone());
+            let v = json!({ "cmd": "send_file", "chat": chat, "path": f.path, "caption": caption, "quote": q.as_ref().map(|q| &q.id) });
             self.wa.ask(v, move |a, cx, v| {
                 a.sent(&id);
                 if v["ok"] != true {
+                    a.not_answered(&c2, q);
                     // Back on the chips, the caption back in the input.
                     a.attach(cx, &c2, vec![p2]);
                     a.not_sent(&c2, &cap, &v);

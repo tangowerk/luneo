@@ -162,11 +162,13 @@ impl Chats {
             }
         };
         let chat = self.open.clone();
-        let id = self.pending(&chat, format!("🎤 {}", model::dur(secs)));
-        let v = json!({ "cmd": "send_file", "chat": chat, "path": path, "voice": true });
+        let q = self.replies.remove(&chat);
+        let v = json!({ "cmd": "send_file", "chat": chat, "path": path, "voice": true, "quote": q.as_ref().map(|q| &q.id) });
+        let id = self.pending(&chat, format!("🎤 {}", model::dur(secs)), q.clone());
         self.wa.ask(v, move |a, _, v| {
             a.sent(&id);
             if v["ok"] != true {
+                a.not_answered(&chat, q);
                 a.note = Some(format!("Voice message not sent: {}", v["error"].as_str().unwrap_or("unknown error")));
             }
         });

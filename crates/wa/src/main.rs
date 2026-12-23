@@ -265,6 +265,7 @@ fn on_event(sh: &Shared, ev: &Event, client: &Arc<Client>) {
             if own.len() == 2 {
                 sh.store.lock().unwrap().alias(&own[0], &own[1]);
             }
+            *sh.store.lock().unwrap().own.borrow_mut() = own.clone();
             *sh.own.lock().unwrap() = own;
             sh.status("connected");
         }
@@ -544,9 +545,9 @@ async fn media(sh: &Arc<Shared>, client: &Arc<Client>, chat: &str, id: &str) -> 
 
 /// A sent file: stored like a received message (its proto kept for later downloads), the
 /// bytes cached under media/ so luneod shows it at once. Returns the cached file.
-fn stored_sent(sh: &Shared, chat: &str, id: &str, p: &outgoing::Prepared, caption: &str, raw: Option<&[u8]>) -> Option<PathBuf> {
+fn stored_sent(sh: &Shared, chat: &str, id: &str, p: &outgoing::Prepared, caption: &str, raw: Option<&[u8]>, quote: Option<body::Quote>) -> Option<PathBuf> {
     let text = if caption.is_empty() && p.kind == "document" { p.name.clone() } else { caption.to_string() };
-    let b = body::Body { kind: p.kind, text, secs: p.secs, thumb: p.thumb.clone(), size: p.size, media: true };
+    let b = body::Body { kind: p.kind, text, secs: p.secs, thumb: p.thumb.clone(), size: p.size, media: true, quote };
     sh.store.lock().unwrap().put(chat, id, now_s(), true, "", &b, raw, 1, false);
     let dir = sh.dir.join("media");
     std::fs::create_dir_all(&dir).ok()?;
@@ -556,7 +557,7 @@ fn stored_sent(sh: &Shared, chat: &str, id: &str, p: &outgoing::Prepared, captio
 }
 
 /// Uploads a prepared file and sends it.
-async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, caption: &str) -> Result<(String, wa::Message), String> {
+async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, caption: &str, ctx: Option<wa::ContextInfo>) -> Result<(String, wa::Message), String> {
     use whatsapp_rust::media as m;
     let ty = match p.kind {
         "image" => wacore::download::MediaType::Image,
@@ -611,6 +612,9 @@ async fn send_file(client: &Arc<Client>, to: &Jid, p: &outgoing::Prepared, capti
     if let (Some((w, h)), Some(v)) = (p.size, msg.video_message.as_option_mut()) {
         v.width = Some(w);
         v.height = Some(h);
+    }
+    if let Some(c) = ctx {
+        msg.set_context_info(c);
     }
     let r = client.send(whatsapp_rust::SendRequest::new(to, msg.clone())).await.map_err(|e| err(&e))?;
     Ok((r.message_id.to_string(), msg))
@@ -840,12 +844,16 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
             } else if sh.self_only && !sh.own().contains(&chat) {
                 reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
             } else {
-                match chat.parse::<Jid>() {
-                    Err(_) => reply(false, json!({ "error": "bad chat id" })),
-                    Ok(to) => match client.send(whatsapp_rust::SendRequest::new(&to, wa::Message::text(text.clone()))).await {
+                match (chat.parse::<Jid>(), quoting(sh, &chat, &v)) {
+                    (Err(_), _) => reply(false, json!({ "error": "bad chat id" })),
+                    (_, Err(e)) => reply(false, json!({ "error": e })),
+                    (Ok(to), Ok((ctx, quote))) => match client.send(whatsapp_rust::SendRequest::new(&to, match ctx {
+                        Some(c) => wa::Message::text_with_context(text.clone(), c),
+                        None => wa::Message::text(text.clone()),
+                    })).await {
                         Ok(r) => {
                             let id = r.message_id.to_string();
-                            let b = body::Body { kind: "text", text, ..Default::default() };
+                            let b = body::Body { kind: "text", text, quote, ..Default::default() };
                             sh.store.lock().unwrap().put(&chat, &id, now_s(), true, "", &b, None, 1, false);
                             reply(true, json!({ "id": id }));
                             if let Some(msg) = sh.store.lock().unwrap().message(&chat, &id) {
@@ -868,13 +876,13 @@ async fn slow(sh: Arc<Shared>, client: Option<Arc<Client>>, v: Value, _busy: Arc
                 reply(false, json!({ "error": "LUNEO_WA_SELF_ONLY: only the own chat" }));
             } else {
                 let prep = tokio::task::spawn_blocking(move || if voice { outgoing::prepare_voice(&path) } else { outgoing::prepare(&path) }).await.map_err(|e| e.to_string()).and_then(|r| r);
-                match (prep, chat.parse::<Jid>()) {
-                    (Err(e), _) => reply(false, json!({ "error": e })),
-                    (_, Err(_)) => reply(false, json!({ "error": "bad chat id" })),
-                    (Ok(p), Ok(to)) => match send_file(&client, &to, &p, &caption).await {
+                match (prep, chat.parse::<Jid>(), quoting(sh, &chat, &v)) {
+                    (Err(e), _, _) | (_, _, Err(e)) => reply(false, json!({ "error": e })),
+                    (_, Err(_), _) => reply(false, json!({ "error": "bad chat id" })),
+                    (Ok(p), Ok(to), Ok((ctx, quote))) => match send_file(&client, &to, &p, &caption, ctx).await {
                         Ok((id, msg)) => {
                             let raw = msg.encode_to_vec();
-                            let cached = stored_sent(sh, &chat, &id, &p, &caption, Some(&raw));
+                            let cached = stored_sent(sh, &chat, &id, &p, &caption, Some(&raw), quote);
                             eprintln!("luneo-wa: sent a file ({}, {} kB)", p.kind, p.data.len() / 1024);
                             reply(true, json!({ "id": id, "path": cached, "kind": p.kind }));
                             if let Some(m) = sh.store.lock().unwrap().message(&chat, &id) {
@@ -983,6 +991,16 @@ async fn act(sh: &Shared, client: &Client, cmd: &str, chat: &str, v: &Value) -> 
         }
         _ => Err("unknown command".into()),
     }
+}
+
+/// The quote a `send` or `send_file` asks for (`quote`: the id of a message of the same chat): what goes
+/// out with the message, and what is stored with it.
+fn quoting(sh: &Shared, chat: &str, v: &Value) -> Result<(Option<wa::ContextInfo>, Option<body::Quote>), String> {
+    let Some(id) = v["quote"].as_str().filter(|s| !s.is_empty()) else { return Ok((None, None)) };
+    let q = sh.store.lock().unwrap().quote(chat, id).ok_or("the quoted message is gone")?;
+    // Places, contacts and polls aren't kept whole: quoted as their text.
+    let m = forwardable(sh, chat, id).unwrap_or_else(|_| wa::Message::text(q.text.clone()));
+    Ok((Some(wacore::proto_helpers::build_quote_context(id, q.from.clone(), &m)), Some(q)))
 }
 
 /// What forwarding sends: the stored protobuf of a media message, a text as a text.

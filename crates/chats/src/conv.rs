@@ -71,6 +71,9 @@ struct Bub {
     pic: (f32, f32),
     text: String,
     lines: Vec<(usize, usize)>,
+    /// The quote's lines and the height it takes above the rest (0: none).
+    quote: Vec<String>,
+    qh: f32,
 }
 
 struct Row {
@@ -92,6 +95,12 @@ impl Conv {
 
     pub fn to_newest(&mut self) {
         self.up = 0.0;
+    }
+
+    /// The message aimed at isn't there.
+    pub fn miss(&mut self) {
+        self.aim = None;
+        self.mark = None;
     }
 
     pub fn aim(&mut self, id: &str) {
@@ -131,6 +140,47 @@ impl Conv {
 
 fn small(t: &Theme) -> luneo_render::Font {
     ui(t, 13.0, false)
+}
+
+const QUOTE_LINES: usize = 3;
+const QUOTE_LH: f32 = 17.0;
+
+/// Adds the quote on top of a bubble; only a text's bubble gets wider for it.
+fn quote_size(c: &mut Canvas, t: &Theme, m: &Msg, b: &mut Bub, chat: &str, max: f32) {
+    let Some(q) = m.quote.as_ref().filter(|_| !m.deleted) else { return };
+    let f = small(t);
+    let grows = !m.picture() && !m.sound() && m.kind != "document";
+    // Inside: 6 beside the block, in it the bar and 10 on both sides.
+    let pad = 12.0 + 3.0 + 20.0;
+    let w = if grows { max } else { b.w } - pad;
+    let cut = wrap_by(&q.text, w, |s| c.measure(s, f));
+    b.quote = cut.iter().take(QUOTE_LINES).map(|&(s, e)| q.text[s..e].trim_end().to_string()).collect();
+    if cut.len() > QUOTE_LINES
+        && let Some(l) = b.quote.last_mut()
+    {
+        *l = fit(c, &format!("{l} …"), f, w);
+    }
+    if grows {
+        let name = c.measure(q.who(chat), ui(t, 13.0, true));
+        let need = b.quote.iter().map(|l| c.measure(l, f)).fold(name, f32::max) + pad;
+        b.w = b.w.max(need.min(max)).ceil();
+    }
+    b.qh = 6.0 + 28.0 + b.quote.len() as f32 * QUOTE_LH;
+    b.h += b.qh;
+}
+
+/// A quote: a bar, whose it is, what it said. `r`: the block.
+fn quote_block(c: &mut Canvas, t: &Theme, q: &model::Quote, lines: &[String], chat: &str, r: [f32; 4]) {
+    let [x, y, w, h] = r;
+    let col = if q.mine || q.sender.is_empty() { t.accent } else { tint(&q.sender) };
+    c.rrect(x, y, w, h, 8.0, mix(t.surface, t.surface_2, 0.35));
+    c.rrect(x, y + 4.0, 3.0, h - 8.0, 1.5, col);
+    let nf = ui(t, 13.0, true);
+    let name = fit(c, q.who(chat), nf, w - 23.0);
+    c.text(x + 13.0, y + 14.0, &name, nf, col);
+    for (i, l) in lines.iter().enumerate() {
+        c.text(x + 13.0, y + 31.0 + i as f32 * QUOTE_LH, l, small(t), t.muted);
+    }
 }
 
 /// Size and line breaks of a message's bubble, at most `max` wide.
@@ -179,15 +229,21 @@ fn lay(a: &mut Chats, c: &mut Canvas, t: &Theme, col: f32) {
     let max = BUBBLE.min(col * 0.82);
     let now = model::now();
     let group = a.chat().is_some_and(|c| c.group);
+    let title = a.chat().map(|c| c.title().to_string()).unwrap_or_default();
     let mut rows = Vec::with_capacity(a.msgs.len());
     let mut laid = std::mem::take(&mut a.conv.laid);
     let mut y = 0.0;
     for (i, m) in a.msgs.iter().enumerate() {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (&m.text, &m.transcript, &m.kind, m.deleted, m.size, max as u32).hash(&mut h);
+        if let Some(q) = &m.quote {
+            (&q.text, q.who(&title)).hash(&mut h);
+        }
         let h = h.finish();
         if laid.get(&m.id).is_none_or(|l| l.0 != h) {
-            laid.insert(m.id.clone(), (h, bubble(c, t, m, max)));
+            let mut b = bubble(c, t, m, max);
+            quote_size(c, t, m, &mut b, &title, max);
+            laid.insert(m.id.clone(), (h, b));
         }
         let b = &laid[&m.id].1;
         let same = |x: &Msg| x.mine == m.mine && x.sender == m.sender && (x.ts - m.ts).abs() < GROUP && model::day(x.ts) == model::day(m.ts);
@@ -359,6 +415,14 @@ fn message(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, m: &Msg
     a.hits.push([bx, y, b.w, b.h], Hit::Bubble(m.id.clone()));
     a.conv.boxes.push((m.id.clone(), [bx, y, b.w, b.h]));
     let ink = if m.deleted { t.muted } else { t.text };
+    let top = y;
+    let y = y + b.qh;
+    if let Some(q) = m.quote.as_ref().filter(|_| b.qh > 0.0) {
+        let r = [bx + 6.0, top + 6.0, b.w - 12.0, b.qh - 6.0];
+        let title = a.chat().map(|c| c.title().to_string()).unwrap_or_default();
+        quote_block(c, t, q, &b.quote, &title, r);
+        a.hits.push(r, Hit::Quote(q.id.clone()));
+    }
     if m.picture() {
         picture(a, cx, c, t, m, [bx + 4.0, y + 4.0, b.w - 8.0, b.pic.1]);
         a.hits.push([bx, y, b.w, b.pic.1 + 8.0], Hit::Media(m.id.clone()));
@@ -368,7 +432,7 @@ fn message(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, m: &Msg
         voice(a, c, t, m, [bx + 13.0, y + 8.0, b.w - 26.0, 34.0]);
         text(a, c, t, m, &b, [bx + 13.0, y + 48.0], 13.0, 19.0, t.muted, msgs);
     } else if m.kind == "document" && !m.deleted {
-        a.hits.push([bx, y, b.w, b.h], Hit::Media(m.id.clone()));
+        a.hits.push([bx, y, b.w, b.h - b.qh], Hit::Media(m.id.clone()));
         c.text(bx + 13.0, y + 28.0, doc_icon(&m.text), icon(26.0), t.accent);
         let w = b.w - 26.0 - 38.0;
         let f = ui(t, t.fs_body, false);
@@ -384,7 +448,7 @@ fn message(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, m: &Msg
     } else {
         text(a, c, t, m, &b, [bx + 13.0, y + 8.0], FS, LH, ink, msgs);
     }
-    let mut below = y + b.h;
+    let mut below = top + b.h;
     if !m.reaction.is_empty() {
         let f = small(t);
         let w = c.measure(&m.reaction, f) + 16.0;
@@ -548,6 +612,9 @@ fn doc_facts(m: &Msg) -> String {
     if v.is_empty() { "File".into() } else { v.join(" · ") }
 }
 
+/// The message being answered, above the input's text.
+const STRIP: f32 = 44.0;
+
 /// Draws the input at the bottom; returns where the messages end and the box's top.
 fn input_box(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, at: [f32; 3]) -> (f32, f32) {
     let [x, w, h] = at;
@@ -563,17 +630,20 @@ fn input_box(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, at: [
     let tw = w - left - right;
     let th = a.write.height(c, f, tw);
     let chips = if a.has_files() { crate::attach::CHIP + 10.0 } else { 0.0 };
-    let bh = (th + 24.0).max(46.0) + chips;
+    let reply = a.replies.get(&a.open).cloned();
+    let strip = if reply.is_some() { STRIP + 6.0 } else { 0.0 };
+    let bh = (th + 24.0).max(46.0) + chips + strip;
     let y = h - 16.0 - bh;
     c.rrect(x, y, w, bh, R, mix(t.surface, t.surface_2, 0.6));
     let on = a.focus == Focus::Write && cx.focused && a.pop.is_none();
     c.border(x, y, w, bh, R, 1.0, if on { t.accent } else { t.line_strong });
     if a.rec.is_some() {
-        crate::voice::paint(a, c, t, [x, y, w, bh]);
+        crate::voice::paint(a, c, t, [x, y + strip, w, bh - strip]);
     } else {
         a.hits.push([x, y, w, bh], Hit::Input);
-        crate::attach::paint(a, cx, c, t, x + 10.0, y + 10.0, w - 20.0);
-        let ty = y + chips + (bh - chips - th) / 2.0;
+        crate::attach::paint(a, cx, c, t, x + 10.0, y + strip + 10.0, w - 20.0);
+        let above = chips + strip;
+        let ty = y + above + (bh - above - th) / 2.0;
         a.write.paint(c, t, f, x + left, ty, tw, on, "Message", t.text);
         let cy = y + bh - 23.0;
         let mut button = |a: &mut Chats, bx: f32, g: &str, hit: Hit| {
@@ -596,6 +666,17 @@ fn input_box(a: &mut Chats, cx: &mut Cx<Chats>, c: &mut Canvas, t: &Theme, at: [
             c.text(px + 10.0, cy, s, sf, t.accent);
             a.hits.push([px, cy - 15.0, pw, 30.0], Hit::Suggest);
         }
+    }
+    if let Some(q) = reply {
+        let title = a.chat().map(|c| c.title().to_string()).unwrap_or_default();
+        let r = [x + 6.0, y + 6.0, w - 12.0, STRIP];
+        let words = fit(c, &q.text.replace('\n', " "), sf, w - 80.0);
+        quote_block(c, t, &q, &[words], &title, r);
+        a.hits.push(r, Hit::Quote(q.id.clone()));
+        let hit = Hit::Unreply;
+        let col = if a.hover.as_ref() == Some(&hit) { t.text } else { t.muted };
+        centred(c, x + w - 24.0, y + 6.0 + STRIP / 2.0, "\u{f0156}", icon(18.0), col);
+        a.hits.push([x + w - 42.0, y + 6.0, 36.0, STRIP], hit);
     }
     let mut top = y - 6.0;
     let line = match &a.note {

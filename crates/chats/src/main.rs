@@ -53,6 +53,9 @@ pub enum Hit {
     Found(usize),
     Back,
     Bubble(String),
+    /// A quoted message: goes to it.
+    Quote(String),
+    Unreply,
     Play(String),
     Wave(String),
     Link(String),
@@ -112,6 +115,8 @@ pub struct Chats {
     /// Files on the chips, by chat, and the chats that send them once their videos are small enough.
     pub files: HashMap<String, Vec<attach::File>>,
     pub send_after: std::collections::HashSet<String>,
+    /// The message the next one answers, by chat.
+    pub replies: HashMap<String, model::Quote>,
     /// The AI's last words for a chat: unchanged ones are marked.
     pub ai_text: HashMap<String, String>,
     /// On their way out, shown until luneo-wa answers.
@@ -156,6 +161,7 @@ impl Chats {
             rec: None,
             files: HashMap::new(),
             send_after: Default::default(),
+            replies: HashMap::new(),
             ai_text: HashMap::new(),
             out: Vec::new(),
             out_n: 0,
@@ -289,6 +295,7 @@ impl Chats {
             }
             "deleted" => {
                 let id = v["id"].as_str().unwrap_or("");
+                self.replies.retain(|_, q| q.id != id);
                 if v["chat"] == self.open.as_str() {
                     self.msgs.retain(|m| m.id != id);
                     self.conv.changed();
@@ -490,12 +497,27 @@ impl Chats {
     }
 
     /// Shows a message on its way out; returns its id for [`Self::sent`].
-    pub fn pending(&mut self, chat: &str, text: String) -> String {
+    pub fn pending(&mut self, chat: &str, text: String, quote: Option<model::Quote>) -> String {
         self.out_n += 1;
         let id = format!("{PENDING}{}", self.out_n);
-        self.out.push(Msg { chat: chat.into(), id: id.clone(), ts: model::now(), mine: true, kind: "text".into(), text, ..Default::default() });
+        self.out.push(Msg { chat: chat.into(), id: id.clone(), ts: model::now(), mine: true, kind: "text".into(), text, quote, ..Default::default() });
         self.show_out();
         id
+    }
+
+    /// The answer wasn't sent: it is still one when it is tried again.
+    pub fn not_answered(&mut self, chat: &str, q: Option<model::Quote>) {
+        if let Some(q) = q {
+            self.replies.entry(chat.into()).or_insert(q);
+        }
+    }
+
+    /// The next message answers this one.
+    pub fn reply(&mut self, id: &str) {
+        let Some(q) = self.msg(id).filter(|m| !m.deleted && !m.id.starts_with(PENDING)).map(|m| m.as_quote()) else { return };
+        self.replies.insert(self.open.clone(), q);
+        self.conv.mark = None;
+        self.focus = Focus::Write;
     }
 
     pub fn sent(&mut self, id: &str) {
@@ -544,11 +566,14 @@ impl Chats {
         let chat = self.open.clone();
         let mark = self.is_ai(&text) && self.desk.mark_ai && !text.starts_with('🤖');
         let words = if mark { format!("🤖 {text}") } else { text.clone() };
-        let id = self.pending(&chat, words.clone());
+        let quote = self.replies.remove(&chat);
+        let ask = json!({ "cmd": "send", "chat": chat, "text": words, "quote": quote.as_ref().map(|q| &q.id) });
+        let id = self.pending(&chat, words, quote.clone());
         let c2 = chat.clone();
-        self.wa.ask(json!({ "cmd": "send", "chat": chat, "text": words }), move |a, _, v| {
+        self.wa.ask(ask, move |a, _, v| {
             a.sent(&id);
             if v["ok"] != true {
+                a.not_answered(&c2, quote);
                 a.not_sent(&c2, &text, &v);
             }
         });
@@ -614,11 +639,15 @@ impl Chats {
             if a.open == chat
                 && v["ok"] == true
                 && let Ok(m) = serde_json::from_value::<Vec<Msg>>(v["messages"].clone())
+                && m.iter().any(|m| m.id == id)
             {
                 a.all = false;
                 a.msgs = m;
                 a.show_out();
                 a.conv.aim(&id);
+            } else if a.open == chat {
+                a.conv.miss();
+                a.note = Some("That message isn't on this computer".into());
             }
         });
     }
@@ -647,6 +676,11 @@ impl Chats {
                     self.xdg_open(cx, u.into());
                 }
             }
+            Hit::Quote(id) => {
+                let chat = self.open.clone();
+                self.jump(cx, &chat, &id);
+            }
+            Hit::Unreply => drop(self.replies.remove(&self.open)),
             Hit::Bubble(_) | Hit::Input => {}
             Hit::Send => self.send(cx),
             Hit::Newest => self.conv.to_newest(),
@@ -791,6 +825,9 @@ impl luneo_kit::App for Chats {
                 return;
             }
             Keysym::Escape => {
+                if self.focus == Focus::Write && self.replies.remove(&self.open).is_some() {
+                    return;
+                }
                 if self.focus == Focus::Find || !self.find.text().is_empty() {
                     self.clear_find();
                 } else if self.media.playing() {

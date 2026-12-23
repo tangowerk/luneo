@@ -1,4 +1,4 @@
-//! What lies over the conversation: a message's menu (six quick reactions, React…, Forward…, Copy,
+//! What lies over the conversation: a message's menu (six quick reactions, Reply, React…, Forward…, Copy,
 //! Delete), the forward list, the emoji grid, the media viewer (view.rs) and the key help.
 
 use luneo_kit::emoji::{self, Emoji};
@@ -47,6 +47,7 @@ pub enum PopHit {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Entry {
+    Reply,
     React,
     Forward,
     Copy,
@@ -58,6 +59,7 @@ enum Entry {
 impl Entry {
     fn label(self) -> (&'static str, &'static str) {
         match self {
+            Entry::Reply => ("Reply", "R"),
             Entry::React => ("React…", "E"),
             Entry::Forward => ("Forward…", "F"),
             Entry::Copy => ("Copy", "C"),
@@ -220,7 +222,7 @@ impl Chats {
             e.extend(all.then_some(Entry::DeleteAll));
             e.extend([Entry::DeleteMe, Entry::Cancel]);
         } else {
-            e.extend((!m.deleted).then_some(Entry::React));
+            e.extend((!m.deleted).then_some([Entry::Reply, Entry::React]).into_iter().flatten());
             e.extend(forwardable(m).then_some(Entry::Forward));
             e.extend((!m.words().is_empty() || m.media).then_some(Entry::Copy));
             e.push(Entry::DeleteMe);
@@ -281,6 +283,7 @@ impl Chats {
         self.close_pop(cx);
         let chat = self.open.clone();
         match e {
+            Entry::Reply => self.reply(id),
             Entry::React => self.emoji(Some(id.into())),
             Entry::Forward => self.forward(id),
             Entry::Copy => self.copy_msg(cx, id),
@@ -359,6 +362,7 @@ impl Chats {
                         return self.pop_click(cx, PopHit::Quick(i as usize), 0.0);
                     }
                     _ => match typed.as_str() {
+                        "r" => has(Entry::Reply),
                         "e" => has(Entry::React),
                         "f" => has(Entry::Forward),
                         "c" => has(Entry::Copy),
@@ -654,7 +658,7 @@ const KEYS: [(&str, &str); 14] = [
     ("↑ in an empty input", "pick a message (↑ ↓)"),
     ("Enter / Space on it", "menu / open or play"),
     ("Delete on it", "delete …"),
-    ("Right click", "react, forward, copy, delete"),
+    ("Right click", "reply, react, forward, copy, delete"),
     ("Ctrl+F", "search chats and messages"),
     ("Alt+↑ / ↓", "previous / next chat"),
     ("Ctrl+O", "newest picture or video"),
