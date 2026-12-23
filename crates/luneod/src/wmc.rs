@@ -324,6 +324,12 @@ pub fn minimized(st: &State, addr: &str) -> bool {
     st.windows.iter().any(|w| w.id == id && w.minimized)
 }
 
+/// Whether window `addr` is minimized or an app no monitor shows (v28: hidden, its place is only its last one).
+pub fn off_stage(st: &State, addr: &str) -> bool {
+    let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
+    st.windows.iter().any(|w| w.id == id && (w.minimized || w.hidden))
+}
+
 /// Whether luneo-wm takes the window requests of luneo_wm_v1 v7 and later (set_minimized,
 /// set_window_geometry, query_pointer, focus_window_quiet): always since v18.
 pub fn v7(app: &App) -> bool {
@@ -950,6 +956,10 @@ mod tests {
         assert!(minimized(&st, "0x5"));
         assert!(!minimized(&st, "0x6"));
         assert!(!minimized(&st, "0x7"));
+        let mut st = st;
+        apply_flags(&mut st.windows[1], FLAG_HIDDEN);
+        assert!(!minimized(&st, "0x6") && off_stage(&st, "0x6"), "an app no monitor shows isn't on screen");
+        assert!(off_stage(&st, "0x5") && !off_stage(&st, "0x7"));
     }
 
     #[test]

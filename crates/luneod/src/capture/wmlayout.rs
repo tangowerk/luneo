@@ -40,7 +40,7 @@ fn camera(app: &App, output: &str) -> Option<(i32, i32, i32, i32)> {
 }
 
 /// luneo-wm's windows as Hyprland clients in layout coordinates (`hidden`: no camera shows it,
-/// or it is minimized; `monitor`: the index of the output that does).
+/// the stage hides it or it is minimized; `monitor`: the index of the output that does).
 pub fn wm_clients(app: &App) -> Vec<Client> {
     let outs = outputs(app);
     let mut v = crate::wmc::placed_clients(app);
@@ -62,8 +62,8 @@ pub fn wm_clients(app: &App) -> Vec<Client> {
         v.push(c);
     }
     for c in &mut v {
-        // A minimized window stays hidden at its last place.
-        if crate::wmc::minimized(st, &c.address) {
+        // A minimized window and an app the stage doesn't show keep their last place, under the one shown there.
+        if crate::wmc::off_stage(st, &c.address) {
             c.hidden = true;
             c.output = outs.first().map(|o| o.name.clone()).unwrap_or_default();
             continue;
