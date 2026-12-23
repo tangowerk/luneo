@@ -268,14 +268,35 @@ impl Lag {
         self.phase = Phase::Aim { start: 0, slot: 0 };
     }
 
+    fn next_size(&mut self) {
+        self.size += 1;
+        self.grey = 0;
+        // The old one lets go of the camera first.
+        self.watch.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.watch.thread.take() {
+            let _ = t.join();
+        }
+        self.watch = Watch::start(&self.eye, self.size);
+        self.results = Results::default();
+        self.aim();
+    }
+
     /// The next step of the measurement; returns how long until the one after it.
     fn step(&mut self) -> Duration {
         if !self.ready() {
             return Duration::from_millis(20);
         }
-        if let Some(e) = self.watch.seen.error.lock().unwrap().take() {
-            self.error = Some(e);
-            self.exit = true;
+        let error = self.watch.seen.error.lock().unwrap().take();
+        if let Some(e) = error {
+            let sizes = if let Eye::Camera(_, s) = &self.eye { s.len() } else { 0 };
+            // Not every size a camera offers fits through its cable.
+            if self.watch.seen.frames.lock().unwrap().is_empty() && self.size + 1 < sizes {
+                eprintln!("luneo-games: {e} Trying a smaller size.");
+                self.next_size();
+            } else {
+                self.error = Some(e);
+                self.exit = true;
+            }
         }
         let until = |t: i64| Duration::from_micros((t - now()).max(0) as u64);
         match self.phase {
@@ -553,16 +574,7 @@ impl KeyboardHandler for Lag {
                 self.aim();
             }
             Keysym::c => {
-                self.size += 1;
-                self.grey = 0;
-                // The old one lets go of the camera first.
-                self.watch.stop.store(true, Ordering::Relaxed);
-                if let Some(t) = self.watch.thread.take() {
-                    let _ = t.join();
-                }
-                self.watch = Watch::start(&self.eye, self.size);
-                self.results = Results::default();
-                self.aim();
+                self.next_size();
             }
             _ => {}
         }
@@ -754,7 +766,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     WaylandSource::new(conn, queue).insert(events.handle()).map_err(|e| s(&e))?;
     let timer = Timer::from_duration(Duration::from_millis(300));
     events.handle().insert_source(timer, |_, _, lag: &mut Lag| TimeoutAction::ToDuration(lag.step())).map_err(|e| s(&e))?;
-    while !lag.exit && !crate::STOP.load(Ordering::Relaxed) {
+    while !lag.exit {
         events.dispatch(Some(Duration::from_millis(500)), &mut lag).map_err(|e| s(&e))?;
     }
     if let Some(r) = lag.results.summary().filter(|r| r.count >= 5) {

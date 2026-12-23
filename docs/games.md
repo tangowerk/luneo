@@ -46,7 +46,7 @@
 
 ## Lag test
 - Setup → Monitors → the TV set → "Lag test", or `luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]`: how much later than a monitor the TV set
-  shows a change. Needs a camera with 90 or more uncompressed (YUYV) pictures per second that sees both screens; the fastest size is taken, C takes the next one.
+  shows a change. Needs a camera with 90 or more uncompressed (YUYV) pictures per second that sees both screens; the fastest size is taken (the next one if it fails), C takes the next one.
 - Both screens light up in turns until their patches are found in the picture (`lag/measure.rs` `find`), then together with one flush, at random times.
   The patch is a one-pixel subsurface, so nothing is drawn for a change. The windows call themselves games: real full screen, no flicker filter, VRR.
 - Flat screen: the brightness of the first frame tells the time within it. Tube: the centre of the light of its first field. Good to about 2 ms after 60 changes.
