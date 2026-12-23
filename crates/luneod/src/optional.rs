@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(ids.len(), dirs, "an app.toml is missing or refused: {ids:?}");
         assert!(ids.contains(&"podcasts"));
         for d in defs() {
-            assert!(!crate::actions::ACTIONS.iter().any(|a| a.name == d.0.name), "{} exists twice", d.0.name);
+            assert!(!crate::actions::all().any(|a| a.name == d.0.name), "{} exists twice", d.0.name);
         }
     }
 

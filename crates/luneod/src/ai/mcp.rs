@@ -466,7 +466,7 @@ const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).
-/// A guest refuses what reaches the real system (one policy for every caller: actions::GUEST_SAFE).
+/// A guest refuses what reaches the real system (one policy for every caller: actions::Def::guest).
 fn guest_blocked(name: &str) -> bool {
     actions::guest_refuses(name)
 }
