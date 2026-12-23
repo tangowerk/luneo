@@ -307,6 +307,11 @@ pub fn wants_keyboard(app: &App) -> bool {
     is_open(app) && app.ui.card.aside
 }
 
+/// The panel is open on another monitor than the active one, where a window has the keyboard: the hotkey opens it here.
+pub fn elsewhere(app: &App) -> bool {
+    is_open(app) && !app.ui.card.aside && app.kb_role != Some(Role::Card) && app.output.is_some() && app.ui.card.output != app.output
+}
+
 /// Shared mode, a window has the keyboard: a fresh map of the on-demand card gets it back
 /// (Hyprland gives a newly mapped on-demand layer the keyboard; it has no dispatcher for it).
 pub fn take_keyboard(app: &mut App) {

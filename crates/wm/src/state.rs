@@ -69,6 +69,9 @@ impl ClientData for ClientState {
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
 
+/// Namespace of luneo's panel (luneod, card.rs).
+const PANEL: &str = "luneo-panel";
+
 pub struct Wm {
     pub start: Instant,
     pub dh: DisplayHandle,
@@ -663,16 +666,17 @@ impl Wm {
         let outputs: Vec<Output> = std::iter::once(output.clone())
             .chain(self.screens.iter().map(|s| s.output.clone()).filter(|o| *o != output))
             .collect();
-        let wanting: Vec<(WlSurface, KeyboardInteractivity)> = {
+        let wanting: Vec<(WlSurface, KeyboardInteractivity, bool)> = {
             // Overlay before top, newest first within a layer.
             let mut v = Vec::new();
-            for map in outputs.iter().map(layer_map_for_output) {
+            for output in &outputs {
+                let map = layer_map_for_output(output);
                 for layer in [Layer::Overlay, Layer::Top] {
                     for l in crate::layers::stack(&map, layer, &self.mapped_layers).iter().rev() {
                         let k = l.cached_state().keyboard_interactivity;
                         let mapped = with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false);
                         if mapped && k != KeyboardInteractivity::None {
-                            v.push((l.wl_surface().clone(), k));
+                            v.push((l.wl_surface().clone(), k, self.layer_holds(l, output)));
                         }
                     }
                 }
@@ -681,11 +685,11 @@ impl Wm {
         };
         let keyboard = self.seat.get_keyboard().expect("seat keyboard");
         let focus = keyboard.current_focus();
-        let exclusive = wanting.iter().find(|(_, k)| *k == KeyboardInteractivity::Exclusive).map(|(s, _)| s.clone());
-        let new = wanting.iter().find(|(s, _)| !self.focusable_layers.contains(s)).map(|(s, _)| s.clone());
+        let exclusive = wanting.iter().find(|(_, _, holds)| *holds).map(|(s, ..)| s.clone());
+        let new = wanting.iter().find(|(s, ..)| !self.focusable_layers.contains(s)).map(|(s, ..)| s.clone());
         let focus_is_layer = focus.as_ref().is_some_and(|f| crate::screens::layer_output(self, f).is_some());
-        let focus_still_wants = focus.as_ref().is_some_and(|f| wanting.iter().any(|(s, _)| s == f));
-        self.focusable_layers = wanting.into_iter().map(|(s, _)| s).collect();
+        let focus_still_wants = focus.as_ref().is_some_and(|f| wanting.iter().any(|(s, ..)| s == f));
+        self.focusable_layers = wanting.into_iter().map(|(s, ..)| s).collect();
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(s) = exclusive.or(new) {
             if focus.as_ref() != Some(&s) {
@@ -710,6 +714,26 @@ impl Wm {
             .map(|w| w.window.clone())
     }
 
+    /// Whether `l` keeps the keyboard whatever is clicked. luneo's panel does so only while its monitor is the active
+    /// one: on another one the keyboard follows the mouse, and the panel gets it back with the pointer.
+    fn layer_holds(&self, l: &smithay::desktop::LayerSurface, output: &Output) -> bool {
+        l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+            && (l.namespace() != PANEL || crate::screens::key_of(output) == self.active_key)
+    }
+
+    /// luneo's panel when it is open: its surface and monitor.
+    pub fn panel(&self) -> Option<(WlSurface, Output)> {
+        self.screens.iter().find_map(|s| {
+            let map = layer_map_for_output(&s.output);
+            let l = map.layers_on(Layer::Overlay).find(|l| {
+                l.namespace() == PANEL
+                    && l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                    && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
+            })?;
+            Some((l.wl_surface().clone(), s.output.clone()))
+        })
+    }
+
     /// An exclusive top/overlay layer holds the keyboard: clicks on windows must not take it.
     pub fn exclusive_layer(&self) -> bool {
         // On any output: layer_focus gives an exclusive one the keyboard wherever it sits, so a
@@ -718,7 +742,7 @@ impl Wm {
             let map = layer_map_for_output(&s.output);
             [Layer::Overlay, Layer::Top].into_iter().any(|layer| {
                 map.layers_on(layer).any(|l| {
-                    l.cached_state().keyboard_interactivity == KeyboardInteractivity::Exclusive
+                    self.layer_holds(l, &s.output)
                         && with_renderer_surface_state(l.wl_surface(), |s| s.buffer().is_some()).unwrap_or(false)
                 })
             })

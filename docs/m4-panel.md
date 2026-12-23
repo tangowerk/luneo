@@ -15,6 +15,8 @@ toasts at the column's spot, and the marker in the top-right corner while someth
   click outside; ↑/↓/Tab move, Enter jumps, Delete dismisses, Esc closes. *Pointer* (hot
   corner): no keyboard, closes 400 ms after the pointer left panel and corner. Enter/leave
   animation per theme (stepped for Ember). Keys are xkb keysyms (sctk `xkbcommon`).
+- Several monitors (2026-12-23): the panel holds the keyboard only while its monitor is the active one (luneo-wm `layer_holds`). On another monitor the
+  keyboard follows the mouse; the panel stays open and gets it back with the pointer. The hotkey pressed there opens the panel there.
 - **Items** (`items.rs`): `needs` (until the source removes them) and `notice` (dismissable),
   urgency normal/urgent, jump target (window, workspace or command, run via `hl.dsp.exec_cmd`).
   In memory only. Actions `item.add` / `item.remove` / `item.clear`, CLI `luneo item …`.

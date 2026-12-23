@@ -568,7 +568,7 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
 /// Focus follows the mouse (`[input] focus_follows_mouse`, luneo's default): a person's pointer
 /// coming over a window gives it the keyboard. Not while a button or a drag holds the pointer,
 /// a layer surface has the keyboard (panel, palette) or lies under the pointer
-/// above the windows, nor for a window only partly in sight (a column at the edge would scroll
+/// above the windows (the panel lets go of it on the other monitors), nor for a window only partly in sight (a column at the edge would scroll
 /// under the pointer): a click takes that one. Warps (a focus moving the pointer) don't count:
 /// only real motion calls this (screens::pointer_to_global). The monitor the pointer comes onto
 /// becomes the active one (keys, new windows); with no window to take under the pointer there,
@@ -579,9 +579,6 @@ pub fn hover_focus(wm: &mut Wm) {
         || wm.drag.is_some()
         || crate::divider::holds(wm)
         || wm.keycap.is_some()
-        || wm.keyboard_on_layer()
-        || wm.exclusive_layer()
-        || wm.fullscreen_shown().is_some()
     {
         return;
     }
@@ -592,9 +589,32 @@ pub fn hover_focus(wm: &mut Wm) {
     let pos = pointer.current_location();
     let Some(output) = wm.output.clone() else { return };
     let crossed = crate::screens::key_of(&output) != wm.active_key;
+    // The panel holds the keyboard only on its own monitor.
+    let panel = wm.panel();
+    let on_panel = panel.as_ref().is_some_and(|(s, _)| wm.seat.get_keyboard().and_then(|k| k.current_focus()).as_ref() == Some(s));
+    let left_panel = on_panel && panel.as_ref().is_some_and(|(_, o)| *o != output);
+    if (wm.keyboard_on_layer() && !left_panel) || (!crossed && wm.exclusive_layer()) {
+        return;
+    }
     if crossed && let Some(i) = wm.active_screen() {
+        let before = std::mem::take(&mut wm.active_key);
+        // Nothing but the panel can still hold it with no monitor active: a question elsewhere keeps the keyboard.
+        if wm.exclusive_layer() {
+            wm.active_key = before;
+            return;
+        }
         crate::screens::set_active(wm, i);
         crate::proto::changed(wm);
+        if panel.is_some_and(|(_, o)| o == output) {
+            wm.layer_focus();
+            return;
+        }
+    }
+    if let Some(w) = wm.fullscreen_shown().map(|w| w.window.clone()) {
+        if left_panel {
+            wm.focus_window(Some(w), SERIAL_COUNTER.next_serial());
+        }
+        return;
     }
     let geo = wm.space.output_geometry(&output).unwrap_or_default();
     let above = {
@@ -607,12 +627,15 @@ pub fn hover_focus(wm: &mut Wm) {
         .filter(|w| wm.win_by_window(w).is_some() && wm.space.element_geometry(w).is_some_and(|r| geo.contains_rect(r)));
     match hovered {
         Some(window) => {
-            if wm.win_by_window(&window).map(|w| w.id) != wm.focused {
+            // While the panel had the keyboard the window may have stayed the focused one.
+            if left_panel || wm.win_by_window(&window).map(|w| w.id) != wm.focused {
                 wm.focus_window(Some(window), SERIAL_COUNTER.next_serial());
             }
         }
         None if crossed => match wm.ws_now.and_then(|ws| wm.stage.view(ws)).and_then(|v| v.front(&wm.stage.apps)) {
             Some(f) => wm.focus_id(f),
+            // Nothing there takes keys: the panel keeps them.
+            None if left_panel => {}
             None if wm.focused.is_some() => wm.focus_window(None, SERIAL_COUNTER.next_serial()),
             None => {}
         },
@@ -781,8 +804,11 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
             return;
         }
     }
-    if wm.fullscreen_shown().is_some() {
+    if let Some(w) = wm.fullscreen_shown().map(|w| w.window.clone()) {
         // Nothing but the fullscreen window (and overlays, above) is on screen.
+        if wm.keyboard_on_layer() && !wm.exclusive_layer() {
+            wm.focus_window(Some(w), serial);
+        }
         return;
     }
     if let Some((window, _, _)) = wm.window_under(pos) {
