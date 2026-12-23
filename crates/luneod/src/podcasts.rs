@@ -1,4 +1,4 @@
-//! Podcasts: `luneo-pod` (crates/pod) keeps and plays them, `luneo-podcasts` (crates/podcasts) is the window.
+//! Podcasts: `luneo-pod` (apps/podcasts/service) keeps and plays them, `luneo-podcasts` (apps/podcasts/window) is the window.
 //! luneod opens the window, looks for new episodes once an hour by a short run of luneo-pod and tells of them,
 //! and shows what plays. What it knows comes from `index.json`, which luneo-pod writes.
 

@@ -7,9 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-luneo-render = { path = "../render" }
-luneo-kit = { path = "../kit" }
-luneo-proto = { path = "../proto" }
+luneo-render = { path = "../../../crates/render" }
+luneo-kit = { path = "../../../crates/kit" }
+luneo-proto = { path = "../../../crates/proto" }
 serde.workspace = true
 serde_json.workspace = true
 libc = "0.2"

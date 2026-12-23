@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-luneo-proto = { path = "../proto" }
+luneo-proto = { path = "../../../crates/proto" }
 quick-xml = "0.41"
 rusqlite = "0.42"
 serde_json.workspace = true

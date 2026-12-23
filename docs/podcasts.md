@@ -1,7 +1,7 @@
 # Podcasts (2026-12-22)
 
-Two programs, like Chats: `luneo-podcasts` (`crates/podcasts`, on `crates/kit`) is the window, `luneo-pod`
-(`crates/pod`) the service that holds the data and plays. Nothing runs while no podcast plays and no window is open.
+Two programs, like Chats: `luneo-podcasts` (`apps/podcasts/window`, on `crates/kit`) is the window, `luneo-pod`
+(`apps/podcasts/service`) the service that holds the data and plays. Nothing runs while no podcast plays and no window is open.
 
 ## Service
 - Started by the window or luneod (`luneo_proto::pod_start`) as the transient user unit `luneo-pod`; nothing to
