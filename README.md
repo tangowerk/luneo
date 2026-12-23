@@ -136,3 +136,6 @@ scripts/wm-guest.sh start        # luneo-wm nested in a window, for tests
 ## License
 
 GPL-3.0-only, see [LICENSE](LICENSE).
+
+The Wopr theme's font is [VT323](https://fonts.google.com/specimen/VT323) by Peter Hull (SIL Open Font License 1.1,
+`crates/render/fonts/VT323-OFL.txt`); its coastlines come from [Natural Earth](https://www.naturalearthdata.com) (public domain).

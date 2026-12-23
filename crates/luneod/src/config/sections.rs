@@ -439,7 +439,7 @@ impl Default for ScreensaverCfg {
 #[derive(Deserialize, Serialize, JsonSchema, Debug, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ThemeCfg {
-    /// ember, lunar, glass or a user theme (`~/.config/luneo/themes/<name>/theme.toml`).
+    /// ember, lunar, glass, wopr or a user theme (`~/.config/luneo/themes/<name>/theme.toml`).
     pub name: String,
     /// Token overrides on top of the named theme (`accent = "#ff8800"`).
     #[schemars(with = "BTreeMap<String, Json>")]

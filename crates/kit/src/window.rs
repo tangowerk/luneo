@@ -119,6 +119,8 @@ pub trait App: Sized + 'static {
     fn pointer(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Pointer) {}
     /// Keyboard focus came or went.
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {}
+    /// The desktop's theme changed ([`Cx::theme`] is the new one already): what was laid out with the old one is void.
+    fn themed(&mut self, cx: &mut Cx<Self>) {}
     /// The window has a new size or scale (also before the first frame).
     fn resized(&mut self, cx: &mut Cx<Self>) {}
     /// The window is to be closed; false keeps it.
@@ -726,6 +728,7 @@ impl<A: App> Win<A> {
         // The canvas borrows the renderer, the app gets both.
         let Some(mut r) = self.cx.renderer.take() else { return };
         let (w, h) = self.cx.size();
+        r.set_square(self.cx.theme.radius == 0.0);
         let mut c = r.canvas(self.cx.scale());
         self.app.paint(&mut self.cx, &mut c, w, h);
         self.cx.kept = None;
@@ -883,6 +886,21 @@ pub fn run<A: App>(o: Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String
     w.set_min_size(o.min_size);
     w.commit();
     win.cx.window = Some(w);
+    let tx = win.cx.jobs.clone();
+    let follow = move || {
+        crate::desk::follow_theme(|t| {
+            let t = t.theme();
+            tx.send(Box::new(move |a: &mut A, cx: &mut Cx<A>| {
+                cx.theme = t;
+                a.themed(cx);
+                cx.redraw();
+            }))
+            .is_ok()
+        })
+    };
+    if let Err(e) = std::thread::Builder::new().name("luneo-theme".into()).stack_size(128 << 10).spawn(follow) {
+        eprintln!("{}: thread: {e}", o.app_id);
+    }
     while !win.cx.exit {
         event_loop.dispatch(None, &mut win).map_err(|e| e.to_string())?;
         win.flush();

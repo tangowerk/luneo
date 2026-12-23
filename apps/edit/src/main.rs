@@ -59,6 +59,7 @@ struct Opts {
 
 fn parse_args() -> Result<Opts, String> {
     let mut theme = ThemeArgs::default();
+    let mut given = false;
     let mut o = Opts {
         file: None,
         out: None,
@@ -72,6 +73,7 @@ fn parse_args() -> Result<Opts, String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if theme.take(&a, || args.next())? {
+            given = true;
             continue;
         }
         let mut val = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
@@ -92,6 +94,10 @@ fn parse_args() -> Result<Opts, String> {
             s if !s.starts_with("--") && o.file.is_none() => o.file = Some(s.into()),
             _ => return Err(format!("unknown argument {a}")),
         }
+    }
+    // Started by hand: the desktop's theme.
+    if !given && !o.apply && o.snapshot.is_none() {
+        theme = luneo_kit::desk::theme().unwrap_or_default();
     }
     o.theme = theme.theme();
     Ok(o)
@@ -1137,6 +1143,10 @@ impl luneo_kit::App for Editor {
             self.update_cursor();
             self.settle(cx);
         }
+    }
+
+    fn themed(&mut self, cx: &mut Cx<Self>) {
+        self.theme = cx.theme;
     }
 
     fn focus(&mut self, _: &mut Cx<Self>, on: bool) {

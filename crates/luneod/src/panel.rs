@@ -434,13 +434,15 @@ fn needs_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits:
         right = button(c, t, right, cy, it.action.as_deref().unwrap_or("Jump"), false) - 10.0;
     }
     let tx = x + pad + 28.0;
-    let _ = right;
     let title_col = if urgent { t.warn } else { t.text };
+    let (tf, bf) = (ui(t, t.fs_body, false), num(t, t.fs_small, false));
+    let title = fit(c, &it.title, tf, right - tx);
     if it.body.is_empty() {
-        c.text(tx, cy, &it.title, ui(t, t.fs_body, false), title_col);
+        c.text(tx, cy, &title, tf, title_col);
     } else {
-        c.text(tx, cy - 9.0, &it.title, ui(t, t.fs_body, false), title_col);
-        c.text(tx, cy + 9.0, &it.body, num(t, t.fs_small, false), t.muted);
+        c.text(tx, cy - 9.0, &title, tf, title_col);
+        let body = fit(c, &it.body, bf, right - tx);
+        c.text(tx, cy + 9.0, &body, bf, t.muted);
     }
     rh
 }

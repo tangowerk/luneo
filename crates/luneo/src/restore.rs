@@ -173,6 +173,9 @@ fn root_notes(notes: &mut Vec<String>) {
     }
 }
 
+/// The services of the optional apps (`service` in apps/*/app.toml): they outlive luneod.
+const APP_SERVICES: [&str; 7] = ["luneo-wa", "luneo-ear", "luneo-lookout", "luneo-pod", "luneo-tunes", "luneo-mind", "luneo-stream"];
+
 fn plan() -> (Vec<Step>, Vec<String>) {
     let mut steps: Vec<Step> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -188,7 +191,7 @@ fn plan() -> (Vec<Step>, Vec<String>) {
                 let _ = systemctl_user(&["stop", "luneod-dev.service"]);
                 let r = systemctl_user(&["disable", "--now", "luneod.service"]);
                 // The apps' services too (they outlive luneod).
-                for s in ["luneo-wa", "luneo-ear", "luneo-lookout", "luneo-pod", "luneo-tunes"] {
+                for s in APP_SERVICES {
                     let _ = systemctl_user(&["stop", &format!("{s}.service")]);
                 }
                 r
@@ -542,6 +545,19 @@ mod tests {
         assert!(drop_theme_include("include other.conf\n").is_none());
         // A line that only mentions the path in a comment-like value stays.
         assert_eq!(drop_theme_include("# see /x/luneo/theme/kitty.conf\n").unwrap(), "# see /x/luneo/theme/kitty.conf\n");
+    }
+
+    #[test]
+    fn every_apps_service_is_stopped() {
+        let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+        let mut n = 0;
+        for d in std::fs::read_dir(apps).unwrap().flatten() {
+            let Ok(t) = std::fs::read_to_string(d.path().join("app.toml")) else { continue };
+            let Some(s) = t.lines().find_map(|l| l.strip_prefix("service = ")) else { continue };
+            assert!(APP_SERVICES.contains(&s.trim().trim_matches('"')), "{s} is missing");
+            n += 1;
+        }
+        assert_eq!(n, APP_SERVICES.len());
     }
 
     #[test]

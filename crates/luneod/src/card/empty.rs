@@ -1,6 +1,6 @@
 //! The calm surface of a monitor without apps (2026-12-22: there is no start page any more): the
-//! theme's surface colour in the app area, one pixel stretched by the compositor. A click opens
-//! the panel there.
+//! theme's surface colour in the app area, one pixel stretched by the compositor; a theme with a picture
+//! there (Wopr's chart of the world) draws it once, at full size. A click opens the panel there.
 
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
@@ -38,9 +38,10 @@ pub fn sync(app: &mut App) {
             app.destroy(&r);
         }
     }
+    let tiny = crate::background::procedural(&app.theme).chart.is_none();
     for o in want {
         let role = Role::Empty(o.clone());
-        if app.has_surface(&role) {
+        if app.has_surface(&role) && app.is_tiny(&role) == tiny {
             continue;
         }
         app.place(
@@ -55,7 +56,7 @@ pub fn sync(app: &mut App) {
                 input: true,
                 namespace: "luneo-empty",
                 output: Some(o.clone()),
-                tiny: true,
+                tiny,
             },
         );
         keep_out_of_frame(app, role, Some(&o));
@@ -64,14 +65,20 @@ pub fn sync(app: &mut App) {
 
 pub fn redraw(app: &mut App, role: &Role) {
     let col = app.theme.surface;
+    let chart = crate::background::procedural(&app.theme).chart;
     app.present(role, |_, c, w, h| {
         c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), col);
+        if let Some((coast, grid)) = chart {
+            let m = w * 0.05;
+            luneo_render::wopr::chart(c, m, m, w - 2.0 * m, h - 2.0 * m, coast, grid);
+        }
         Hits::default()
     });
 }
 
 /// The theme changed: the surfaces take its colour.
 pub fn recolour(app: &mut App) {
+    sync(app);
     for r in app.roles() {
         if matches!(r, Role::Empty(_)) {
             redraw(app, &r);

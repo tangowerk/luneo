@@ -92,7 +92,7 @@ pub fn load(name: &str) -> Result<Def, String> {
     if let Some(base) = ThemeName::parse(name) {
         let own = match base {
             ThemeName::Ember => Some("city.jpg".to_string()),
-            ThemeName::Lunar | ThemeName::Glass => Some("procedural".to_string()),
+            ThemeName::Lunar | ThemeName::Glass | ThemeName::Wopr => Some("procedural".to_string()),
         };
         let background = file.and_then(|f| parse_toml(&f).ok()).and_then(|d| d.background).or(own);
         return Ok(Def { name: name.into(), base, tokens: Vec::new(), background, palette: Vec::new() });
@@ -126,7 +126,7 @@ fn parse_toml(file: &Path) -> Result<Def, String> {
                 }
             }
             ("base", toml::Value::String(s)) => {
-                base = ThemeName::parse(s).ok_or_else(|| e(format!("base: expected ember, lunar or glass, got {s:?}")))?
+                base = ThemeName::parse(s).ok_or_else(|| e(format!("base: expected ember, lunar, glass or wopr, got {s:?}")))?
             }
             ("background", toml::Value::String(s)) => background = Some(s.clone()),
             ("base" | "background" | "palette", _) => return Err(e(format!("{k}: expected a string"))),

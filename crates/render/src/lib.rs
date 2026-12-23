@@ -14,6 +14,8 @@
 mod atlas;
 pub mod theme;
 pub mod saver;
+pub mod wopr;
+mod land;
 mod gpu;
 mod probe;
 mod shm;
@@ -119,6 +121,8 @@ struct ImgEntry {
 
 /// Everything a frame's content touches (borrowed by [`Canvas`]).
 struct Content {
+    /// Every corner is square ([`Renderer::set_square`]).
+    square: bool,
     fonts: FontSystem,
     swash: SwashCache,
     vector: vector::GlyphCache,
@@ -273,6 +277,7 @@ impl Renderer {
                 eprintln!("luneo-render: font {f}: {e}");
             }
         }
+        db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(theme::TERMINAL_FONT_DATA)));
         Ok(Renderer {
             gpu,
             c: Content {
@@ -290,6 +295,7 @@ impl Renderer {
                 color_fonts: HashMap::new(),
                 color_glyphs: HashMap::new(),
                 next_color: 0,
+                square: false,
             },
             glyph_buf: None,
             glyphs_uploaded: 0,
@@ -299,6 +305,11 @@ impl Renderer {
             texs: (0..gpu::MAX_TEX).map(|_| None).collect(),
             graves: Vec::new(),
         })
+    }
+
+    /// Draws every corner square from now on, whatever radius is asked for (a theme with radius 0).
+    pub fn set_square(&mut self, on: bool) {
+        self.c.square = on;
     }
 
     /// The device and the way frames reach the compositor.
@@ -744,6 +755,12 @@ pub struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    /// Square corners from here on, or round ones as asked for; gives what was before. For what must look the same in
+    /// every theme (see [`Renderer::set_square`]).
+    pub fn square(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.c.square, on)
+    }
+
     pub fn scale(&self) -> f32 {
         self.s
     }
@@ -845,6 +862,8 @@ impl Canvas<'_> {
             return;
         }
         let s = self.s;
+        // Soft ones (shadows, glows) keep their shape.
+        let r = if self.c.square && blur == 0.0 { 0.0 } else { r };
         let b = [(x + self.dx) * s, (y + self.dy) * s, w * s, h * s];
         let g = blur * s;
         let rect = [b[0] - g, b[1] - g, b[2] + 2.0 * g, b[3] + 2.0 * g];
@@ -878,6 +897,7 @@ impl Canvas<'_> {
         };
         e.used = now;
         let s = self.s;
+        let r = if self.c.square { 0.0 } else { r };
         let b = [((x + self.dx) * s).round(), ((y + self.dy) * s).round(), pw as f32, ph as f32];
         let a = self.alpha;
         self.c.insts.push(Inst { rect: b, color: [a, a, a, a], a: [3.0, r * s, e.slot as f32, vhs.max(0.0)], b });
@@ -1055,7 +1075,7 @@ impl Canvas<'_> {
     fn layout(&mut self, text: &str, f: Font, wrap: Option<f32>, line_h: f32) -> Buffer {
         let s = self.s;
         let fonts = &mut self.c.fonts;
-        let mut buf = Buffer::new(fonts, Metrics::new(f.size * s, f.size * line_h * s));
+        let mut buf = Buffer::new(fonts, Metrics::new(f.size * theme::font_scale(f.family) * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
         let attrs = base_attrs(f);
         if text.bytes().any(|b| b.is_ascii_digit()) {
@@ -1103,7 +1123,7 @@ impl Canvas<'_> {
         line_h: f32,
     ) -> (f32, f32, Vec<(usize, [f32; 4])>) {
         let s = self.s;
-        let mut buf = Buffer::new(&mut self.c.fonts, Metrics::new(f.size * s, f.size * line_h * s));
+        let mut buf = Buffer::new(&mut self.c.fonts, Metrics::new(f.size * theme::font_scale(f.family) * s, f.size * line_h * s));
         buf.set_size(wrap.map(|w| w * s), None);
         let base = base_attrs(f);
         let attrs = spans.iter().enumerate().flat_map(|(i, (t, st))| {
@@ -1155,7 +1175,7 @@ impl Canvas<'_> {
     fn draw_buffer(&mut self, buf: &Buffer, x: f32, top: f32, f: Font, colors: &[[f32; 4]]) -> (f32, f32) {
         let s = self.s;
         let (ox, oy) = (((x + self.dx) * s).round(), ((top + self.dy) * s).round());
-        let bitmap = f.size <= atlas_max_px();
+        let bitmap = f.size * theme::font_scale(f.family) <= atlas_max_px();
         let Content { fonts, swash, vector, atlas, insts, color_fonts, color_glyphs, next_color, free_slots, uploads, images, canvases, .. } =
             &mut *self.c;
         let (mut wmax, mut hmax) = (0.0f32, 0.0f32);

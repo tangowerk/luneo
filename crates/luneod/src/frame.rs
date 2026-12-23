@@ -756,6 +756,10 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     if let Some(id) = crate::browser::identity(app, w) {
         return id;
     }
+    // Nothing else reads the desktop entries before the panel opens: the tiles were letters till then.
+    if app.ui.pal.apps.apps.is_empty() {
+        app.ui.pal.apps.refresh();
+    }
     let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     // luneo's own tools have no desktop entry: an icon every theme has (os-tester 0.7.0 F7).
     let own = match w.app_id.as_str() {

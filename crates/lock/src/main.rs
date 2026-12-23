@@ -183,7 +183,7 @@ fn parse_args() -> Result<Opts, String> {
             "--snapshot" => o.snapshot = Some(args.next().ok_or("--snapshot needs a directory")?.into()),
             "-h" | "--help" => {
                 println!(
-                    "usage: luneo-lock [--theme ember|lunar|glass] [--override KEY=VALUE]… [--saver A,C,D,FPS,CLOCK] [--saver-after S] [--saver-now] [--cpu] [--demo] [--polkit] [--snapshot DIR]"
+                    "usage: luneo-lock [--theme ember|lunar|glass|wopr] [--override KEY=VALUE]… [--saver A,C,D,FPS,CLOCK] [--saver-after S] [--saver-now] [--cpu] [--demo] [--polkit] [--snapshot DIR]"
                 );
                 std::process::exit(0);
             }
@@ -231,7 +231,7 @@ struct Surf {
     shm_pool: Option<SlotPool>,
     shm_buf: Option<smithay_client_toolkit::shm::slot::Buffer>,
     /// Screensaver network of this output and its pacing.
-    sim: Option<saver::Synapse>,
+    sim: Option<saver::Saver>,
     frame_pending: bool,
     frame_seen: Instant,
     last_paint: Option<Instant>,
@@ -662,7 +662,7 @@ impl App {
                 let s = &mut self.surfs[i];
                 let (fw, fh) = (lw as f32, lh as f32);
                 if s.sim.as_ref().is_none_or(|x| x.size() != (fw, fh)) {
-                    s.sim = Some(saver::Synapse::new(fw, fh, o.params, seed()));
+                    s.sim = Some(saver::Saver::new(&theme, fw, fh, o.params, seed()));
                 }
                 let dt = s.last_paint.map_or(33.0, |t| t.elapsed().as_secs_f32() * 1000.0);
                 s.last_paint = Some(Instant::now());
@@ -675,6 +675,7 @@ impl App {
         match self.draw.as_mut() {
             Some(Draw::Gpu(r)) => {
                 {
+                    r.set_square(theme.radius == 0.0);
                     let mut c = r.canvas(scale as f32);
                     let (fw, fh) = (w as f32 / scale as f32, h as f32 / scale as f32);
                     match &sim {
@@ -1193,6 +1194,7 @@ impl App {
         for (label, paint) in &all {
             if let Some(Draw::Gpu(r)) = self.draw.as_mut() {
                 {
+                    r.set_square(theme.radius == 0.0);
                     let mut c = r.canvas(scale);
                     paint(&mut c, lw, lh);
                 }

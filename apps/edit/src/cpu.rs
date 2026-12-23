@@ -18,6 +18,7 @@ impl Fonts {
         for f in files {
             db.load_font_file(f).ok();
         }
+        db.load_font_source(fontdb::Source::Binary(std::sync::Arc::new(luneo_render::theme::TERMINAL_FONT_DATA)));
         Fonts { fonts: FontSystem::new_with_locale_and_db("en-US".into(), db), glyphs: SwashCache::new() }
     }
 }
@@ -54,7 +55,7 @@ fn rpath(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
 impl Canvas<'_> {
     fn layout(&mut self, text: &str, f: Font) -> Buffer {
         let fonts = &mut self.fonts.fonts;
-        let mut buf = Buffer::new(fonts, Metrics::new(f.size, f.size * 1.25));
+        let mut buf = Buffer::new(fonts, Metrics::new(f.size * luneo_render::theme::font_scale(f.family), f.size * 1.25));
         buf.set_size(None, None);
         let attrs = Attrs::new().family(Family::Name(f.family)).weight(Weight(f.weight));
         buf.set_text(text, &attrs, Shaping::Advanced, None);

@@ -181,10 +181,16 @@ impl Paint for luneo_render::Canvas<'_> {
         luneo_render::Canvas::rect(self, x, y, w, h, c)
     }
     fn rrect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgba) {
-        luneo_render::Canvas::rrect(self, x, y, w, h, r, c)
+        // The picture is the same in every theme, as the export draws it.
+        let was = self.square(false);
+        luneo_render::Canvas::rrect(self, x, y, w, h, r, c);
+        self.square(was);
     }
     fn border(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, bw: f32, c: Rgba) {
-        luneo_render::Canvas::border(self, x, y, w, h, r, bw, c)
+        // The picture is the same in every theme, as the export draws it.
+        let was = self.square(false);
+        luneo_render::Canvas::border(self, x, y, w, h, r, bw, c);
+        self.square(was);
     }
     fn line(&mut self, a: (f32, f32), b: (f32, f32), w: f32, c: Rgba) {
         luneo_render::Canvas::line(self, a.0, a.1, b.0, b.1, w, c)

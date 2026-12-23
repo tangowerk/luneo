@@ -166,7 +166,7 @@ fn settings_doc() -> String {
             for (k, v) in m {
                 if matches!(v, Json::Bool(_) | Json::Number(_) | Json::String(_)) {
                     let note = match (sec.as_str(), k.as_str()) {
-                        ("theme", "name") => " (ember, lunar or glass)",
+                        ("theme", "name") => " (ember, lunar, glass or wopr)",
                         ("ai", "mode") => " (auto or plan)",
                         _ => "",
                     };

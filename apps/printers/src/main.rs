@@ -422,17 +422,9 @@ impl luneo_kit::App for Printers {
     }
 
     fn focus(&mut self, cx: &mut C, on: bool) {
-        if on {
-            // The theme may have changed, and a printer may have been switched on.
-            cx.spawn(desk::theme, |_: &mut Printers, cx, t| {
-                if let Some(t) = t {
-                    cx.theme = t.theme();
-                    cx.redraw();
-                }
-            });
-            if self.known && self.read_at.elapsed() > Duration::from_secs(10) {
-                self.read(cx);
-            }
+        // A printer may have been switched on.
+        if on && self.known && self.read_at.elapsed() > Duration::from_secs(10) {
+            self.read(cx);
         }
         cx.redraw();
     }

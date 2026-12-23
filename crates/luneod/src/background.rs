@@ -23,6 +23,8 @@ pub struct Proc {
     pub top: Rgba,
     pub bottom: Rgba,
     pub glow: Rgba,
+    /// The chart of the world where no app is (coast and grid): the Wopr theme. Drawn by crate::card::empty.
+    pub chart: Option<(Rgba, Rgba)>,
 }
 
 #[derive(Default)]
@@ -38,7 +40,8 @@ pub struct Bg {
 /// covers the whole screen, apps have their place inside it; no picture, no gradient).
 pub fn procedural(t: &Theme) -> Proc {
     let base = Rgba(t.surface.0, t.surface.1, t.surface.2, 255);
-    Proc { top: base, bottom: base, glow: Rgba(0, 0, 0, 0) }
+    let chart = (t.name == crate::theme::ThemeName::Wopr).then(|| (t.line_strong.with_alpha(0.55), t.line.with_alpha(0.45)));
+    Proc { top: base, bottom: base, glow: Rgba(0, 0, 0, 0), chart }
 }
 
 pub fn expand(path: &str) -> PathBuf {

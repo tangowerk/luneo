@@ -36,7 +36,7 @@ usage: luneo [--json] <command>   (luneo --version)
   agent stop                                kill switch: end every agent's screen and input access
   media <play-pause|next|prev>              media player that started playing last (MPRIS)
   awake [on|off]                            stay awake: no idle lock/suspend (default: toggle)
-  theme <name>                              config.set theme.name (ember, lunar, glass, user themes)
+  theme <name>                              config.set theme.name (ember, lunar, glass, wopr, user themes)
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
   panel [toggle|show|hide] [MODE] [QUERY]   the panel (default: toggle); MODE: themes |
@@ -575,7 +575,7 @@ fn main() -> ExitCode {
         },
         "theme" => match a(1) {
             Some(t) => act(Ok(("config.set", json!({ "key": "theme.name", "value": t })))),
-            None => Err("theme <name> (ember, lunar, glass or a user theme)".into()),
+            None => Err("theme <name> (ember, lunar, glass, wopr or a user theme)".into()),
         },
         "set" => match (a(1), a(2)) {
             (Some(k), Some(v)) => act(Ok(("config.set", json!({ "key": k, "value": value(v) })))),

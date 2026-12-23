@@ -537,26 +537,13 @@ impl luneo_kit::App for Agents {
         cx.redraw();
     }
 
-    fn focus(&mut self, cx: &mut C, on: bool) {
-        if on {
-            theme(cx);
-        }
+    fn focus(&mut self, cx: &mut C, _: bool) {
         cx.redraw();
     }
 
     fn first_size(&self, _: f32) -> (u32, u32) {
         (1100, 720)
     }
-}
-
-/// luneod's theme; it may have changed.
-fn theme(cx: &C) {
-    cx.spawn(desk::theme, |_: &mut Agents, cx, t| {
-        if let Some(t) = t {
-            cx.theme = t.theme();
-            cx.redraw();
-        }
-    });
 }
 
 /// "for 3 min" goes on without news.

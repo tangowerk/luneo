@@ -870,9 +870,12 @@ impl luneo_kit::App for Ai {
         cx.redraw();
     }
 
+    fn themed(&mut self, _: &mut C) {
+        self.laid.clear();
+    }
+
     fn focus(&mut self, cx: &mut C, on: bool) {
         if on {
-            theme(cx);
             self.look(cx);
         }
         cx.redraw();
@@ -944,17 +947,6 @@ impl Ai {
             },
         }
     }
-}
-
-/// luneod's theme; it may have changed.
-fn theme(cx: &C) {
-    cx.spawn(desk::theme, |a: &mut Ai, cx, t| {
-        if let Some(t) = t {
-            cx.theme = t.theme();
-            a.laid.clear();
-            cx.redraw();
-        }
-    });
 }
 
 fn run() -> Result<(), String> {

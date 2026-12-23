@@ -896,16 +896,7 @@ impl luneo_kit::App for Podcasts {
         cx.redraw();
     }
 
-    fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
-        if on {
-            // The theme may have changed.
-            cx.spawn(link::theme, |_: &mut Podcasts, cx, t| {
-                if let Some(t) = t {
-                    cx.theme = t.theme();
-                    cx.redraw();
-                }
-            });
-        }
+    fn focus(&mut self, cx: &mut Cx<Self>, _: bool) {
         cx.redraw();
     }
 

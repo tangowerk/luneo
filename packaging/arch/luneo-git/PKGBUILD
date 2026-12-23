@@ -6,7 +6,7 @@ pkgrel=1
 pkgdesc='Wayland desktop with its own compositor: panel, notifications, lock screen, capture, agents'
 arch=(x86_64)
 url='https://github.com/tangowerk/luneo'
-license=(GPL-3.0-only)
+license=(GPL-3.0-only OFL-1.1)
 # Linked: dbus … opus, libgcc, glibc; luneo-wm: libinput, libseat (seatd), libdrm, libgbm (mesa), libEGL (libglvnd), libgudev.
 # Loaded or run at runtime (namcap can't see them):
 # vulkan-icd-loader + a driver, upower, polkit (pkexec, agent), glib2 (gsettings), bash,
@@ -95,6 +95,7 @@ package() {
   done
   # The luneo session (luneo-wm as the compositor, W5).
   install -Dm755 contrib/session/luneo-session "$pkgdir/usr/bin/luneo-session"
+  install -Dm644 crates/render/fonts/VT323-OFL.txt "$pkgdir/usr/share/licenses/${pkgname}/VT323-OFL.txt"
   install -Dm644 contrib/session/luneo.desktop "$pkgdir/usr/share/wayland-sessions/luneo.desktop"
   install -Dm644 contrib/session/luneo-wm.service "$pkgdir/usr/lib/systemd/user/luneo-wm.service"
   install -Dm644 contrib/session/luneo-wm-shutdown.target "$pkgdir/usr/lib/systemd/user/luneo-wm-shutdown.target"

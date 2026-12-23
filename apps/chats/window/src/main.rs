@@ -1020,6 +1020,10 @@ impl luneo_kit::App for Chats {
         cx.redraw();
     }
 
+    fn themed(&mut self, _: &mut Cx<Self>) {
+        self.conv.changed();
+    }
+
     fn close(&mut self, cx: &mut Cx<Self>) -> bool {
         self.keep_draft();
         self.media.stop(cx);

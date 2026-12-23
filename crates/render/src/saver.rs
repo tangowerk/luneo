@@ -50,9 +50,12 @@ impl Colors {
 // ---------------------------------------------------------------------------------------------
 // Randomness and noise
 
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
+    pub(crate) fn new(seed: u64) -> Rng {
+        Rng(seed | 1)
+    }
     fn next(&mut self) -> u64 {
         // xorshift64*
         let mut x = self.0;
@@ -63,13 +66,13 @@ impl Rng {
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
     /// Uniform in [0, 1).
-    fn f(&mut self) -> f32 {
+    pub(crate) fn f(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1u64 << 24) as f32
     }
-    fn range(&mut self, a: f32, b: f32) -> f32 {
+    pub(crate) fn range(&mut self, a: f32, b: f32) -> f32 {
         a + self.f() * (b - a)
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(crate) fn below(&mut self, n: usize) -> usize {
         ((self.f() * n as f32) as usize).min(n.saturating_sub(1))
     }
     fn chance(&mut self, p: f32) -> bool {
@@ -656,10 +659,58 @@ fn glow(c: &mut Canvas, x: f32, y: f32, r: f32, col: Rgba) {
     c.shadow(x - core, y - core, 2.0 * core, 2.0 * core, core, r * 0.85, col);
 }
 
+/// The screensaver a theme shows.
+pub enum Saver {
+    Synapse(Box<Synapse>),
+    Wopr(Box<crate::wopr::Wopr>),
+}
+
+impl Saver {
+    pub fn new(t: &Theme, w: f32, h: f32, p: Params, seed: u64) -> Saver {
+        match t.name {
+            crate::theme::ThemeName::Wopr => Saver::Wopr(Box::new(crate::wopr::Wopr::new(w, h, p, seed))),
+            _ => Saver::Synapse(Box::new(Synapse::new(w, h, p, seed))),
+        }
+    }
+
+    pub fn size(&self) -> (f32, f32) {
+        match self {
+            Saver::Synapse(s) => s.size(),
+            Saver::Wopr(s) => s.size(),
+        }
+    }
+
+    pub fn set_params(&mut self, p: Params) {
+        match self {
+            Saver::Synapse(s) => s.set_params(p),
+            Saver::Wopr(s) => s.set_params(p),
+        }
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        match self {
+            Saver::Synapse(s) => s.step(dt),
+            Saver::Wopr(s) => s.step(dt),
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, col: &Colors) {
+        match self {
+            // Neurons are round in every theme.
+            Saver::Synapse(s) => {
+                let was = c.square(false);
+                s.draw(c, col);
+                c.square(was);
+            }
+            Saver::Wopr(s) => s.draw(c, col),
+        }
+    }
+}
+
 /// The clock in the bottom-left corner (time and date given by the caller).
 pub fn clock(c: &mut Canvas, w: f32, h: f32, time: &str, date: &str, col: &Colors) {
     let big = Font { family: col.font, size: (h * 0.09).clamp(40.0, 140.0), weight: 200 };
-    let small = Font { family: "Adwaita Sans", size: (h * 0.02).clamp(11.0, 24.0), weight: 400 };
+    let small = Font { family: col.font, size: (h * 0.02).clamp(11.0, 24.0), weight: 400 };
     let x = w * 0.06;
     let date_cy = h * 0.92 - small.size * 0.65;
     let time_cy = date_cy - small.size * 0.9 - big.size * 0.55;

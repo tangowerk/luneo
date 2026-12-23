@@ -40,7 +40,7 @@ struct Bind {
 }
 
 /// Group order in the list.
-const GROUPS: &[&str] = &["Apps", "luneo", "Windows", "Workspaces", "Capture", "Media and hardware", "Other"];
+const GROUPS: &[&str] = &["Apps", "luneo", "Windows", "Monitors", "Capture", "Media and hardware", "Other"];
 
 /// Group of a bind by its description and key (binds carry no group).
 fn group_of(desc: &str, key: &str) -> &'static str {
@@ -52,7 +52,7 @@ fn group_of(desc: &str, key: &str) -> &'static str {
     } else if k.starts_with("xf86") || has(&["volume", "brightness", "mute", "track", "play /", "backlight", "eject"]) {
         "Media and hardware"
     } else if has(&["workspace", "monitor", "scratchpad", "quake"]) {
-        "Workspaces"
+        "Monitors"
     } else if has(&[
         "window", "focus on", "full screen", "full width", "split", "pseudo", "group", "minimi", "swap", "close", "reveal",
     ]) {
@@ -409,7 +409,7 @@ desc = "Bad mod"
         assert_eq!(apps.rows[0].combo.as_deref(), Some("super+RETURN"));
         assert!(apps.rows[1].focus);
         assert_eq!(apps.rows[1].combo.as_deref(), Some("super+shift+O"));
-        let ws = g.iter().find(|g| g.name == "Workspaces").unwrap();
+        let ws = g.iter().find(|g| g.name == "Monitors").unwrap();
         assert_eq!(ws.rows[0].name, "Switch to workspace 1–10");
         assert_eq!(ws.rows[0].keys, vec!["Super", "1…0"]);
         let cap = g.iter().find(|g| g.name == "Capture").unwrap();

@@ -101,7 +101,13 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
         app.refresh_icon_theme();
     }
     crate::spawn::set_terminal(&cfg.desktop.terminal);
+    let theme = crate::capture::edit::theme_args(app);
     let old = std::mem::replace(&mut app.core.config, cfg);
+    // The windows of luneo's apps follow at once (crates/kit).
+    let now = crate::capture::edit::theme_args(app);
+    if now != theme {
+        crate::ipc::broadcast(app, "theme", serde_json::json!({ "theme": now }));
+    }
     // First: key binds, actions and pages go by it.
     if old.app != app.core.config.app || old.beam.is_empty() != app.core.config.beam.is_empty() || !crate::optional::known() {
         crate::optional::sync(app);

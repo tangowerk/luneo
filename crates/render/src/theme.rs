@@ -16,6 +16,15 @@ pub const FONT_FILES: &[&str] = &[
     "/usr/share/fonts/noto/NotoColorEmoji.ttf",
 ];
 
+/// The font of the Wopr theme (VT323, SIL Open Font License: fonts/VT323-OFL.txt), part of the program.
+pub const TERMINAL_FONT: &str = "VT323";
+pub const TERMINAL_FONT_DATA: &[u8] = include_bytes!("../fonts/VT323-Regular.ttf");
+
+/// How much larger a font is set than asked for: the terminal font's letters are small for their size.
+pub fn font_scale(family: &str) -> f32 {
+    if family == TERMINAL_FONT { 1.3 } else { 1.0 }
+}
+
 /// Icons come from the Nerd Font in every theme.
 pub const ICON_FONT: &str = "JetBrainsMono Nerd Font";
 
@@ -24,16 +33,18 @@ pub enum ThemeName {
     Ember,
     Lunar,
     Glass,
+    Wopr,
 }
 
 impl ThemeName {
-    pub const ALL: [ThemeName; 3] = [ThemeName::Ember, ThemeName::Lunar, ThemeName::Glass];
+    pub const ALL: [ThemeName; 4] = [ThemeName::Ember, ThemeName::Lunar, ThemeName::Glass, ThemeName::Wopr];
 
     pub fn parse(s: &str) -> Option<ThemeName> {
         match s {
             "ember" => Some(ThemeName::Ember),
             "lunar" => Some(ThemeName::Lunar),
             "glass" => Some(ThemeName::Glass),
+            "wopr" => Some(ThemeName::Wopr),
             _ => None,
         }
     }
@@ -220,11 +231,51 @@ pub const GLASS: Theme = Theme {
     selection_edge: false,
 };
 
+/// Wopr: a war room's terminal of 1983. Pale phosphor on black, the VT323 terminal font, square boxes, metres in
+/// segments, movement in steps; its background is a chart of the world, its screensaver plays (2026-12-23).
+pub const WOPR: Theme = Theme {
+    name: ThemeName::Wopr,
+    font_ui: TERMINAL_FONT,
+    font_num: TERMINAL_FONT,
+    fs_body: 14.0,
+    fs_small: 12.0,
+    fs_large: 22.0,
+    fs_label: 12.0,
+    label_upper: true,
+    weight_strong: 400,
+    surface: hex(0x03080a),
+    surface_2: hex(0x07141a),
+    surface_hi: hex(0x0c2a34),
+    line: hex(0x12343f),
+    line_strong: hex(0x2a7488),
+    text: hex(0xc4f3ff),
+    muted: hex(0x86c9d9),
+    faint: hex(0x69a9b8),
+    accent: hex(0x63e6ff),
+    on_accent: hex(0x02080a),
+    active: hex(0xffb54a),
+    warn: hex(0xff6a4d),
+    ok: hex(0x86f7b4),
+    radius: 0.0,
+    radius_pill: 0.0,
+    border: 1.0,
+    shadow: None,
+    pad: 14.0,
+    gap: 10.0,
+    motion: Motion { ms: 120, steps: Some(4), enter_y: 0.0 },
+    osd_segmented: true,
+    strip_inset: 8.0,
+    ws_underline: false,
+    accent_figures: true,
+    selection_edge: false,
+};
+
 pub fn theme(name: ThemeName) -> &'static Theme {
     match name {
         ThemeName::Ember => &EMBER,
         ThemeName::Lunar => &LUNAR,
         ThemeName::Glass => &GLASS,
+        ThemeName::Wopr => &WOPR,
     }
 }
 
@@ -234,6 +285,7 @@ impl ThemeName {
             ThemeName::Ember => "ember",
             ThemeName::Lunar => "lunar",
             ThemeName::Glass => "glass",
+            ThemeName::Wopr => "wopr",
         }
     }
 }
@@ -353,7 +405,7 @@ mod tests {
             };
             0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
         };
-        for t in [&EMBER, &LUNAR, &GLASS] {
+        for t in [&EMBER, &LUNAR, &GLASS, &WOPR] {
             let base = Rgba(t.surface.0, t.surface.1, t.surface.2, 255);
             for bg in [base, over(t.surface_2, base), over(t.surface_hi, base)] {
                 for fg in [t.text, t.muted, t.faint] {

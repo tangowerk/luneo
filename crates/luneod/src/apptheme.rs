@@ -1,6 +1,6 @@
 //! App theming (M8d): the applied theme's palette rendered into app config files.
 //!
-//! Every theme has a palette (`[palette]` in a user theme.toml, built-in for Ember/Lunar/Glass):
+//! Every theme has a palette (`[palette]` in a user theme.toml, built-in for Ember/Lunar/Glass/Wopr):
 //! background/foreground shades, accent, selection, cursor, an inactive border and the 16 ANSI
 //! colours (`color0`…`color15`, also by name: `red`, `bright_red` …); optional `browser` (Chrome
 //! theme colour, default `background`). Templates use
@@ -151,6 +151,39 @@ const GLASS: &[(&str, &str)] = &[
     ("color15", "#ffffff"),
 ];
 
+const WOPR: &[(&str, &str)] = &[
+    ("mode", "dark"),
+    ("background", "#03080a"),
+    ("dark_background", "#020507"),
+    ("darker_background", "#000000"),
+    ("lighter_background", "#0a1c23"),
+    ("foreground", "#b4e9f6"),
+    ("dark_foreground", "#4f8794"),
+    ("light_foreground", "#86c9d9"),
+    ("bright_foreground", "#dcf8ff"),
+    ("muted", "#1d4b59"),
+    ("selection", "#12404d"),
+    ("selection_foreground", "#dcf8ff"),
+    ("cursor", "#63e6ff"),
+    ("border_inactive", "#1d4b59aa"),
+    ("color0", "#0a1c23"),
+    ("color1", "#ff6a4d"),
+    ("color2", "#86f7b4"),
+    ("color3", "#ffb54a"),
+    ("color4", "#5bb8ff"),
+    ("color5", "#c9a2ff"),
+    ("color6", "#63e6ff"),
+    ("color7", "#b4e9f6"),
+    ("color8", "#4f8794"),
+    ("color9", "#ff8f78"),
+    ("color10", "#abffcd"),
+    ("color11", "#ffd08a"),
+    ("color12", "#8fd0ff"),
+    ("color13", "#dcc2ff"),
+    ("color14", "#9bf0ff"),
+    ("color15", "#dcf8ff"),
+];
+
 const ANSI: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 
 /// Built-in palette of a base theme.
@@ -159,6 +192,7 @@ pub fn builtin(base: ThemeName) -> Palette {
         ThemeName::Ember => EMBER,
         ThemeName::Lunar => LUNAR,
         ThemeName::Glass => GLASS,
+        ThemeName::Wopr => WOPR,
     };
     src.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }

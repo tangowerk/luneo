@@ -1510,12 +1510,6 @@ impl luneo_kit::App for Games {
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
         if on {
-            cx.spawn(luneo_kit::desk::theme, |_: &mut Games, cx, t| {
-                if let Some(t) = t {
-                    cx.theme = t.theme();
-                    cx.redraw();
-                }
-            });
             // Started or added elsewhere meanwhile.
             self.reload(cx);
         }

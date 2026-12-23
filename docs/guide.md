@@ -194,7 +194,10 @@ once (backup `luneo.toml.pre-w9`).
 There is no wallpaper (B-199): luneod draws one calm luneo surface per output from the theme
 colours (background layer, crossfade on a theme switch, no commits otherwise). Empty app
 areas show it. `luneo panel themes` (Super+Ctrl+T) opens the Themes app: ↑↓
-previews live, Enter applies, Esc reverts.
+previews live, Enter applies, Esc reverts. Open windows of luneo's apps follow at once.
+
+Built in: Ember, Lunar, Glass and Wopr (a terminal of the eighties: phosphor on black, square boxes,
+a chart of the world where no app is, and a screensaver of its own that plays games against itself).
 ```toml
 [background]
 fade_ms = 400             # crossfade on a theme switch (0: at once)
@@ -202,7 +205,7 @@ fade_ms = 400             # crossfade on a theme switch (0: at once)
 Own themes live in `~/.config/luneo/themes/<name>/`:
 ```toml
 # ~/.config/luneo/themes/dusk/theme.toml
-base = "lunar"            # ember, lunar or glass
+base = "lunar"            # ember, lunar, glass or wopr
 accent = "#ff8800"        # any [theme.overrides] token
 ```
 
@@ -286,7 +289,7 @@ lock_after_s = 300
 screen_off_after_s = 420
 suspend_after_s = 900
 hibernate_after_s = 7200   # asked once: until set here or answered, a plain suspend
-[screensaver]              # "Synapse"
+[screensaver]              # "Synapse"; the Wopr theme has its own
 activity = 65              # 0..100
 chaos = 65
 density = 50

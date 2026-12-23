@@ -145,7 +145,11 @@ pub(super) fn window_close_all(app: &mut App, _p: Json, dry: bool) -> Result<Out
     // Browser tabs are windows of their own here: say so, the app list shows fewer apps.
     let tabs = ids.iter().filter(|id| crate::browser::tab_of(app, **id).is_some()).count();
     let count = |n: usize, what: &str| format!("{n} {what}{}", if n == 1 { "" } else { "s" });
-    let what = if tabs > 1 { format!("close everything: {} and {tabs} browser tabs", count(n - tabs, "window")) } else { format!("close all {}", count(n, "window")) };
+    let what = match tabs {
+        0 | 1 => format!("close all {}", count(n, "window")),
+        _ if tabs == n => format!("close all {n} browser tabs"),
+        _ => format!("close everything: {} and {tabs} browser tabs", count(n - tabs, "window")),
+    };
     Ok(Outcome { effect: what, inverse: None, key: None, state: json!({ "windows": n }) })
 }
 

@@ -610,6 +610,11 @@ impl App {
         }
     }
 
+    /// Whether `role`'s surface is one pixel stretched over its place.
+    pub fn is_tiny(&self, role: &Role) -> bool {
+        self.idx(role).is_some_and(|i| self.surfs[i].spec.tiny)
+    }
+
     /// Marks the whole surface opaque (or not): the compositor may then skip what lies under it.
     /// Takes effect with the surface's next commit.
     pub fn set_opaque(&self, role: &Role, opaque: bool) {
@@ -1118,6 +1123,7 @@ impl App {
         let t0 = Instant::now();
         let mut r = self.renderer.take().expect("renderer");
         let hits = {
+            r.set_square(self.theme.radius == 0.0);
             let mut c = r.canvas(scale as f32);
             paint(self, &mut c, w as f32 / scale as f32, h as f32 / scale as f32)
         };
@@ -1672,6 +1678,7 @@ impl App {
         let (w, h) = ((g.w as f32 * scale).round() as u32, (g.h as f32 * scale).round() as u32);
         let media = crate::media::view(self);
         let r = self.renderer.as_mut().expect("renderer");
+        r.set_square(self.theme.radius == 0.0);
         let mut c = r.canvas(scale);
         osd::paint(&mut c, &self.theme, &st, 1.0, h as f32 / scale, media.as_ref(), &self.osd_text);
         Ok((w, h, r.snapshot(w, h)?))
@@ -1682,6 +1689,7 @@ impl App {
         let (pw, ph) = ((w * scale).round() as u32, (h * scale).round() as u32);
         let mut r = self.renderer.take().expect("renderer");
         {
+            r.set_square(self.theme.radius == 0.0);
             let mut c = r.canvas(scale);
             paint(self, &mut c);
         }
@@ -1698,6 +1706,7 @@ impl App {
     pub fn measure<R>(&mut self, scale: f32, f: impl FnOnce(&App, &mut Canvas) -> R) -> R {
         let mut r = self.renderer.take().expect("renderer");
         let out = {
+            r.set_square(self.theme.radius == 0.0);
             let mut c = r.canvas(scale);
             f(self, &mut c)
         };

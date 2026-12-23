@@ -1,4 +1,4 @@
-//! Screensaver over the desktop (B-059): "Synapse" (`luneo_render::saver`) on an overlay layer
+//! Screensaver over the desktop (B-059): the theme's (`luneo_render::saver::Saver`) on an overlay layer
 //! surface per output, shown by the idle chain (or "Show now" in Setup → Idle) and gone at the
 //! first input. While the session is locked luneo-lock draws it instead (layer surfaces are
 //! hidden under the lock).
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
-use luneo_render::saver::{Colors, Params, Synapse};
+use luneo_render::saver::{Colors, Params, Saver};
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
@@ -34,7 +34,7 @@ pub struct State {
 }
 
 struct Out {
-    sim: Option<Synapse>,
+    sim: Option<Saver>,
     /// A frame callback is outstanding.
     waiting: bool,
     /// Last paint (simulation step size).
@@ -186,7 +186,7 @@ fn paint(app: &mut App, name: &str) {
     o.last = Some(Instant::now());
     let fresh = o.sim.as_ref().is_none_or(|s| s.size() != (w, h));
     if fresh {
-        o.sim = Some(Synapse::new(w, h, p, seed()));
+        o.sim = Some(Saver::new(&app.theme, w, h, p, seed()));
     }
     let sim = o.sim.as_mut().expect("sim");
     sim.set_params(p);
@@ -235,7 +235,7 @@ pub fn clock_text() -> (String, String) {
 /// Offscreen frames for visual checks (`panel.snapshot`): the network after `secs` simulated
 /// seconds, at `w` × `h`.
 pub fn snapshot(app: &mut App, w: f32, h: f32, scale: f32, secs: f32) -> Result<(u32, u32, Vec<u8>), String> {
-    let mut sim = Synapse::new(w, h, params(app), 7);
+    let mut sim = Saver::new(&app.theme, w, h, params(app), 7);
     let mut t = 0.0;
     while t < secs * 1000.0 {
         sim.step(33.0);

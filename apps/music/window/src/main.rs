@@ -408,7 +408,16 @@ impl luneo_kit::App for Music {
         let sf = ui(&t, t.fs_small, false);
         let (s, col) = match &self.note {
             Some(n) => (n.as_str(), t.warn),
-            None if self.query().is_empty() => ("type to search YouTube · enter plays · space pause · ←→ seek 10 s · del removes from the queue", t.faint),
+            // Whole hints only: a narrow window (half of a dual view) shows fewer of them.
+            None if self.query().is_empty() => {
+                let all = [
+                    "type to search YouTube · enter plays · space pause · ←→ seek 10 s · del removes from the queue",
+                    "type to search · enter plays · space pause · ←→ seek · del removes",
+                    "enter plays · space pause · del removes",
+                ];
+                let fits = all.iter().find(|s| c.measure(s, sf) <= w - 2.0 * PAD);
+                (*fits.unwrap_or(&all[2]), t.faint)
+            }
             None => ("enter plays the track and the ones after it · ↑↓ move · esc back to the queue", t.faint),
         };
         let s = fit(c, s, sf, w - 2.0 * PAD);
@@ -544,14 +553,11 @@ impl luneo_kit::App for Music {
     }
 }
 
-/// luneod's theme and this app's settings; they may have changed.
+/// This app's settings; they may have changed.
 fn hello(cx: &C) {
     cx.spawn(
-        || (desk::theme(), desk::luneod("app.hello", json!({ "app": "music" }), Some(Duration::from_secs(1)))),
-        |a: &mut Music, cx, (t, h)| {
-            if let Some(t) = t {
-                cx.theme = t.theme();
-            }
+        || desk::luneod("app.hello", json!({ "app": "music" }), Some(Duration::from_secs(1))),
+        |a: &mut Music, cx, h| {
             if let Ok(h) = h {
                 a.settings(&h["settings"]);
             }

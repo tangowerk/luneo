@@ -22,7 +22,10 @@ pub fn luneod(method: &str, params: Value, wait: Option<Duration>) -> Result<Val
 
 /// luneod's theme; None when it doesn't answer at once.
 pub fn theme() -> Option<ThemeArgs> {
-    let v = luneod("app.hello", Value::Null, Some(Duration::from_millis(200))).ok()?;
+    of(&luneod("app.hello", Value::Null, Some(Duration::from_millis(200))).ok()?)
+}
+
+fn of(v: &Value) -> Option<ThemeArgs> {
     let mut t = ThemeArgs::default();
     let mut it = v["theme"].as_array()?.iter().filter_map(Value::as_str).map(String::from);
     while let Some(a) = it.next() {
@@ -31,4 +34,27 @@ pub fn theme() -> Option<ThemeArgs> {
         }
     }
     Some(t)
+}
+
+/// Calls `f` with each theme luneod changes to, until `f` says no. Blocks; sleeps while nothing changes, and
+/// waits for a luneod that restarts (its theme may be another one then).
+pub fn follow_theme(mut f: impl FnMut(ThemeArgs) -> bool) {
+    let mut again = false;
+    loop {
+        if let Some(s) = luneo_proto::socket_path().ok().and_then(|p| UnixStream::connect(p).ok())
+            && writeln!(&s, "{}", json!({ "id": 1, "method": "subscribe", "params": { "events": ["theme"] } })).is_ok()
+        {
+            if again && theme().is_some_and(|t| !f(t)) {
+                return;
+            }
+            for l in BufReader::new(s).lines().map_while(Result::ok) {
+                let v: Value = serde_json::from_str(&l).unwrap_or_default();
+                if v["event"] == "theme" && of(&v["data"]).is_some_and(|t| !f(t)) {
+                    return;
+                }
+            }
+        }
+        again = true;
+        std::thread::sleep(Duration::from_secs(2));
+    }
 }

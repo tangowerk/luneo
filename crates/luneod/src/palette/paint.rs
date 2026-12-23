@@ -550,6 +550,9 @@ pub(super) fn paint_preview(c: &mut Canvas, t: &Theme, pv: &Preview, sw: &[luneo
         Preview::Procedural(pr) => {
             // The backdrop has no rounding: draw it a corner radius inside.
             c.backdrop(bx + r * 0.3, by + r * 0.3, bw - r * 0.6, bh - r * 0.6, pr.top, pr.bottom, pr.glow);
+            if let Some((coast, grid)) = pr.chart {
+                luneo_render::wopr::chart(c, bx + 8.0, by + 8.0, bw - 16.0, bh - 16.0, coast, grid);
+            }
         }
         _ => {}
     }
