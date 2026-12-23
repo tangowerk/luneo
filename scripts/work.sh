@@ -129,6 +129,11 @@ new)
     link_notes
     echo "$name" > "$dir/.luneo-guest-name"
     claude_setup "$dir" "$name"
+    # Third-party crates are compiled once for all checkouts.
+    if command -v sccache > /dev/null; then
+        mkdir -p "$dir/.cargo"
+        printf '[build]\nrustc-wrapper = "sccache"\n' > "$dir/.cargo/config.toml"
+    fi
     echo "$dir on $branch, test desktop '$name'"
     [ -z "${NO_SESSION:-}" ] || exit 0
     prompt=
@@ -171,7 +176,8 @@ land)
     fi
     old=$(git -C "$MAIN" rev-parse main)
     [ "$(git -C "$MAIN" rev-list --count "main..$branch")" != 0 ] || die "$branch has nothing new"
-    git -C "$dir" rebase -q main || { git -C "$dir" rebase --abort; die "conflicts with main: run git rebase main in $dir, solve them, land again"; }
+    # Already on top of main: as it is (a rebase would flatten a merge, such as a moved-in repo's history).
+    git -C "$dir" merge-base --is-ancestor main HEAD || git -C "$dir" rebase -q main || { git -C "$dir" rebase --abort; die "conflicts with main: run git rebase main in $dir, solve them, land again"; }
     log=$dir/target/land.log
     mkdir -p "$dir/target"
     step() { echo "$1 …"; shift; (cd "$dir" && "$@") > "$log" 2>&1 || { grep -E '^error|FAILED|panicked' -A8 "$log" | head -60; tail -5 "$log"; die "nothing landed; all of it: $log"; }; }
