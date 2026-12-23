@@ -43,7 +43,7 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
             }
             continue;
         }
-        if doc.get("app").and_then(|a| a.get(&m.id)).is_some() || !doc.get(&was.section).is_some_and(Item::is_table) {
+        if !doc.get(&was.section).is_some_and(Item::is_table) {
             continue;
         }
         let Some(Item::Table(old)) = doc.remove(&was.section) else { continue };
@@ -51,18 +51,41 @@ fn moved(text: &str, apps: &[Manifest]) -> Option<String> {
         *new.decor_mut() = old.decor().clone();
         for (k, v) in old {
             let k = was.renamed.get(k.as_str()).cloned().unwrap_or(k.to_string());
-            if k == "on" || m.settings.iter().any(|s| s.key == k) {
-                new.insert(&k, v);
+            let want = m.settings.iter().find(|s| s.key == k).map(|s| &s.default);
+            if k == "on" || want.is_some() {
+                new.insert(&k, fitted(v, want));
             }
         }
         if let (Some(on), false) = (was.on, new.contains_key("on")) {
             new.insert("on", toml_edit::value(on));
         }
-        let app = doc.entry("app").or_insert_with(implicit);
-        app.as_table_mut()?.insert(&m.id, Item::Table(new));
+        let app = doc.entry("app").or_insert_with(implicit).as_table_mut()?;
+        match app.get_mut(&m.id).and_then(Item::as_table_like_mut) {
+            // It has a table already: what that says wins, but what was off before stays off.
+            Some(t) => {
+                for (k, v) in new {
+                    if k == "on" && v.as_bool() == Some(false) || !t.contains_key(&k) {
+                        t.insert(&k, v);
+                    }
+                }
+            }
+            None => drop(app.insert(&m.id, Item::Table(new))),
+        }
         any = true;
     }
     any.then(|| doc.to_string())
+}
+
+/// An old value in the kind the app's setting has: whole numbers, and `a = "b"` tables as the text `a = b, …`.
+fn fitted(v: Item, want: Option<&serde_json::Value>) -> Item {
+    if let (Some(f), true) = (v.as_float(), want.is_some_and(|w| w.is_i64())) {
+        return toml_edit::value(f.round() as i64);
+    }
+    if let (Some(t), true) = (v.as_table_like(), want.is_some_and(|w| w.is_string())) {
+        let pairs: Vec<String> = t.iter().filter_map(|(k, v)| Some(format!("{k} = {}", v.as_str()?))).collect();
+        return toml_edit::value(pairs.join(", "));
+    }
+    v
 }
 
 /// `on = true` for apps that were a part of luneo (`core`) and are new to this installation, whose user has luneo
@@ -147,6 +170,22 @@ mod tests {
         assert!(new.contains("# mine\n[app.x]\non = true # yes\nn = 3\n") && !new.contains("gone") && new.contains("[z]\nb = 2"), "{new}");
         assert!(moved(&new, &apps).is_none());
         assert!(moved("[z]\nb = 2\n", &apps).is_none());
+    }
+
+    #[test]
+    fn values_change_their_kind_and_off_stays_off() {
+        let m: Manifest = toml::from_str(
+            "api = 1\nid = \"x\"\nname = \"X\"\nabout = \"\"\nglyph = \"\"\nwindow = \"luneo-x\"\n\
+             was = { section = \"old\", renamed = { enabled = \"on\" } }\n[[setting]]\nkey = \"n\"\nlabel = \"\"\nabout = \"\"\ndefault = 1\n\
+             [[setting]]\nkey = \"r\"\nlabel = \"\"\nabout = \"\"\ndefault = \"\"",
+        )
+        .unwrap();
+        let new = moved("[app.x]\non = true\nn = 7\n[old]\nenabled = false\nn = 3\n[old.replace]\nq = 1\n[old.r]\nBild = \"Build\"\n\"a b\" = \"c\"\n", &[m]).unwrap();
+        let t: toml::Table = new.parse().unwrap();
+        let x = &t["app"]["x"];
+        assert!(!t.contains_key("old") && x["on"].as_bool() == Some(false) && x["n"].as_integer() == Some(7), "{new}");
+        assert_eq!(x["r"].as_str(), Some("Bild = Build, a b = c"));
+        assert_eq!(fitted(toml_edit::value(9.6), Some(&serde_json::json!(10))).as_integer(), Some(10));
     }
 
     #[test]

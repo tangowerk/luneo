@@ -66,6 +66,14 @@ fn test_switch(var: &str) -> bool {
     t
 }
 
+/// `LUNEO_WM_TEST_KEY_HELD=MS` (debug, test guest): how long `luneo-wm msg key` holds a hold-to-talk binding.
+#[cfg(debug_assertions)]
+pub fn test_key_held() -> Option<std::time::Duration> {
+    let ms = std::env::var("LUNEO_WM_TEST_KEY_HELD").ok()?.parse().ok()?;
+    let guest = std::env::var_os("LUNEO_GUEST").is_some_and(|v| v == "1");
+    (guest && NESTED.load(std::sync::atomic::Ordering::Relaxed)).then(|| std::time::Duration::from_millis(ms))
+}
+
 /// `LUNEO_WM_CAPTURE_ANY=1`: capture and the toplevel list for every client (grim, gst).
 #[cfg(debug_assertions)]
 pub fn capture_any() -> bool {

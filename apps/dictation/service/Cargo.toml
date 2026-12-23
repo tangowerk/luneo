@@ -1,0 +1,15 @@
+[package]
+name = "luneo-ear"
+description = "luneo's dictation without a window: microphone, speech detection and the recognizer's client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-proto = { path = "../../../crates/proto" }
+serde.workspace = true
+serde_json.workspace = true
+pipewire.workspace = true
+ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
+libc = "0.2"

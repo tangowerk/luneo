@@ -17,6 +17,8 @@ const FIELDS: usize = 4;
 #[derive(Default)]
 pub struct Page {
     sel: usize,
+    /// The text being typed on the selected row.
+    typed: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -38,9 +40,10 @@ fn set(app: &mut App, key: String, value: Json) {
 }
 
 /// The choice `d` steps away from `cur` (a number written by hand: from the nearest one below).
-fn step(choices: &[(i64, String)], cur: i64, d: i64) -> Option<i64> {
-    let at = choices.iter().position(|c| c.0 == cur).or_else(|| choices.iter().rposition(|c| c.0 < cur)).unwrap_or(0) as i64;
-    choices.get((at + d).rem_euclid(choices.len().max(1) as i64) as usize).map(|c| c.0)
+fn step(choices: &[(Json, String)], cur: &Json, d: i64) -> Option<Json> {
+    let below = |c: &(Json, String)| c.0.as_i64().zip(cur.as_i64()).is_some_and(|(a, b)| a < b);
+    let at = choices.iter().position(|c| c.0 == *cur).or_else(|| choices.iter().rposition(below)).unwrap_or(0) as i64;
+    choices.get((at + d).rem_euclid(choices.len().max(1) as i64) as usize).map(|c| c.0.clone())
 }
 
 /// Enter, a click or an arrow on row `i`.
@@ -56,9 +59,13 @@ fn change(app: &mut App, i: usize, d: i64) {
         Some(Row::Setting(m, s)) => {
             let new = match optional::value(&app.core.config, m, s) {
                 Json::Bool(b) => Some(json!(!b)),
-                // Texts are for luneo.toml.
-                Json::String(_) => None,
-                v => step(&s.choices, v.as_i64().unwrap_or(0), d).map(|n| json!(n)),
+                Json::String(t) if s.choices.is_empty() => {
+                    if d > 0 {
+                        app.ui.setup.optional.typed = Some(t);
+                    }
+                    None
+                }
+                v => step(&s.choices, &v, d),
             };
             if let Some(v) = new {
                 set(app, format!("app.{}.{}", m.id, s.key), v);
@@ -71,6 +78,24 @@ fn change(app: &mut App, i: usize, d: i64) {
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = rows().len();
     let sel = app.ui.setup.optional.sel.min(n.saturating_sub(1));
+    if let Some(t) = app.ui.setup.optional.typed.as_mut() {
+        match k.sym {
+            Keysym::Escape => app.ui.setup.optional.typed = None,
+            Keysym::BackSpace => drop(t.pop()),
+            Keysym::Return | Keysym::KP_Enter => {
+                let t = app.ui.setup.optional.typed.take().unwrap_or_default();
+                if let Some(Row::Setting(m, s)) = rows().get(sel) {
+                    set(app, format!("app.{}.{}", m.id, s.key), json!(t.trim()));
+                }
+            }
+            _ => match k.text.as_deref().filter(|x| !x.is_empty() && !x.chars().any(char::is_control)) {
+                Some(x) if t.chars().count() < 400 => t.push_str(x),
+                Some(_) => {}
+                None => return false,
+            },
+        }
+        return true;
+    }
     match k.sym {
         Keysym::Down => app.ui.setup.optional.sel = (sel + 1).min(n.saturating_sub(1)),
         Keysym::Up => app.ui.setup.optional.sel = sel.saturating_sub(1),
@@ -87,12 +112,14 @@ pub fn click(app: &mut App, hit: &Hit) {
         Hit::SetupField(f) => (f / FIELDS, if f % FIELDS == 0 { -1 } else { 1 }),
         _ => return,
     };
+    app.ui.setup.optional.typed = None;
     app.ui.setup.optional.sel = row;
     change(app, row, d);
 }
 
 pub fn scroll(app: &mut App, delta: i64) {
     let p = &mut app.ui.setup.optional;
+    p.typed = None;
     p.sel = (p.sel as i64 + delta).clamp(0, rows().len().saturating_sub(1) as i64) as usize;
 }
 
@@ -107,6 +134,14 @@ fn texts(r: &Row) -> (&'static str, &'static str) {
     }
 }
 
+/// More words the search finds row `i` by: its app's.
+pub fn words(i: usize) -> String {
+    rows().get(i).map_or(String::new(), |r| {
+        let (Row::App(m) | Row::Setting(m, _)) = r;
+        format!("{} {}", m.name, m.words)
+    })
+}
+
 pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
     let row = |(row, r): (usize, &Row)| {
         let (label, what) = texts(r);
@@ -117,13 +152,14 @@ pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
 }
 
 pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.optional.sel = i;
+    app.ui.setup.optional = Page { sel: i, typed: None };
 }
 
 pub fn hint(app: &App) -> &'static str {
     match rows().get(app.ui.setup.optional.sel) {
+        Some(_) if app.ui.setup.optional.typed.is_some() => "enter save · esc cancel",
         Some(Row::Setting(_, s)) if s.action.is_some() => "enter open · tab sections",
-        Some(Row::Setting(_, s)) if s.default.is_string() => "changed in luneo.toml · tab sections",
+        Some(Row::Setting(_, s)) if s.default.is_string() && s.choices.is_empty() => "enter type · tab sections",
         Some(Row::Setting(_, s)) if !s.default.is_boolean() => "‹ › change · tab sections",
         _ => "enter switch · tab sections",
     }
@@ -176,12 +212,27 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             (_, Row::Setting(_, s)) if s.action.is_some() => {
                 c.text(vx, ly, "Open …", f, if is_sel { t.text } else { t.muted });
             }
-            (Json::String(v), _) => {
-                c.text(vx, ly, &v, f, if is_sel { t.text } else { t.muted });
+            (Json::String(v), Row::Setting(_, s)) if s.choices.is_empty() => {
+                let w = lx + lw - vx - 20.0;
+                match app.ui.setup.optional.typed.as_ref().filter(|_| is_sel) {
+                    // Its end stays in view.
+                    Some(x) => {
+                        let mut from = 0;
+                        while let Some((i, _)) = x[from..].char_indices().nth(1).filter(|_| c.measure(&format!("{}▏", &x[from..]), f) > w) {
+                            from += i;
+                        }
+                        c.text(vx, ly, &format!("{}▏", &x[from..]), f, t.accent);
+                    }
+                    None => {
+                        let (v, col) = if v.is_empty() { ("type …", t.faint) } else { (&*v, if is_sel { t.text } else { t.muted }) };
+                        let v = fit(c, v, f, w);
+                        c.text(vx, ly, &v, f, col);
+                    }
+                }
             }
             (v, Row::Setting(_, s)) => {
-                let n = v.as_i64().unwrap_or(0);
-                let name = s.choices.iter().find(|x| x.0 == n).map_or(n.to_string(), |x| x.1.clone());
+                let plain = || v.as_str().map_or_else(|| v.to_string(), str::to_string);
+                let name = s.choices.iter().find(|x| x.0 == v).map_or_else(plain, |x| x.1.clone());
                 let col = if is_sel { t.text } else { t.muted };
                 let w = c.text(vx, ly, "‹", f, col);
                 hits.push(vx - 8.0, ry, w + 16.0, row_h, Hit::SetupField(i * FIELDS));
@@ -205,11 +256,13 @@ mod tests {
 
     #[test]
     fn choices_step_around() {
-        let c: Vec<(i64, String)> = [0, 30, 60].iter().map(|n| (*n, String::new())).collect();
-        assert_eq!(step(&c, 30, 1), Some(60));
-        assert_eq!(step(&c, 60, 1), Some(0));
-        assert_eq!(step(&c, 0, -1), Some(60));
-        assert_eq!(step(&c, 45, 1), Some(60), "written by hand");
-        assert_eq!(step(&[], 5, 1), None);
+        let c: Vec<(Json, String)> = [0, 30, 60].iter().map(|n| (json!(n), String::new())).collect();
+        assert_eq!(step(&c, &json!(30), 1), Some(json!(60)));
+        assert_eq!(step(&c, &json!(60), 1), Some(json!(0)));
+        assert_eq!(step(&c, &json!(0), -1), Some(json!(60)));
+        assert_eq!(step(&c, &json!(45), 1), Some(json!(60)), "written by hand");
+        assert_eq!(step(&[], &json!(5), 1), None);
+        let c = [(json!(""), String::new()), (json!("de"), String::new())];
+        assert_eq!((step(&c, &json!("de"), 1), step(&c, &json!("xx"), 1)), (Some(json!("")), Some(json!("de"))));
     }
 }

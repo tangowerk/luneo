@@ -22,6 +22,7 @@
 # LUNEO_WM_DATA_CONTROL_ANY=1 (wl-paste), LUNEO_WM_LOCK_ANY=1 (other lockers),
 # LUNEO_WM_OUTPUTS_ANY=1 (`luneo-wm msg disable-output`), LUNEO_WM_WINDOWS_ANY=1 (`luneo-wm msg
 # minimize|geometry|focus-quiet|where`), LUNEO_WM_KEYS_ANY=1 (`luneo-wm msg capture`),
+# LUNEO_WM_TEST_KEY_HELD=MS (`luneo-wm msg key` holds a hold-to-talk binding that long),
 # LUNEO_WM_ZOOM_ANY=1 (`luneo-wm msg zoom`), LUNEO_WM_VOUT_ANY=1 (`luneo-wm msg virtual-output`:
 # this guest can host another one, see below). These test switches exist only in a
 # debug luneo-wm: with one in WM_ENV the guest runs target/debug/luneo-wm (`cargo build -p
@@ -195,6 +196,8 @@ start_luneod() {
 stop_all() {
     # One by one: a unit that is gone already (luneod ended with luneo-wm) fails the whole call.
     systemctl --user stop "$UNIT" 2>/dev/null || true
+    # The apps' services outlive luneod: this guest's own ones (named after its display).
+    systemctl --user stop "luneo-*-$SOCK.service" 2>/dev/null || true
     systemctl --user stop "$BUS_UNIT" 2>/dev/null || true
     rm -f "$G/wd"
     stop_wm
@@ -257,7 +260,7 @@ start)
     # Test switches are compiled into debug builds only (crates/wm/src/privileged.rs).
     wm_bin=${WM_BIN:-$BIN/luneo-wm}
     case "${WM_ENV:-}" in
-    *_ANY=1* | *TEST_*=1*) wm_bin=${WM_BIN:-$REPO/target/debug/luneo-wm} ;;
+    *_ANY=1* | *TEST_*=[1-9]*) wm_bin=${WM_BIN:-$REPO/target/debug/luneo-wm} ;;
     esac
     [ -x "$wm_bin" ] || { echo "missing $wm_bin (cargo build -p luneo-wm)" >&2; exit 1; }
     echo "$wm_bin" > "$G/wm-bin"

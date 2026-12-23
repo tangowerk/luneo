@@ -87,7 +87,7 @@ fn capture(app: &App) -> Json {
 fn dictation(app: &App) -> Json {
     let (rec, busy) = crate::dictate::recording(app);
     let since = rec.map(|d| secs(crate::journal::now_ms().saturating_sub(d.as_millis() as u64)));
-    json!({ "recording": since, "since": since, "busy": busy, "enabled": app.core.config.dictation.enabled })
+    json!({ "recording": since, "since": since, "busy": busy, "enabled": crate::dictate::on() })
 }
 
 // ---------------------------------------------------------------------------------------------

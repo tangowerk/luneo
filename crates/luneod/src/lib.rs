@@ -15,7 +15,6 @@ pub mod settle;
 pub mod setup;
 pub mod setup_desktop;
 pub mod setup_idle;
-pub mod setup_dictate;
 pub mod setup_ai;
 pub mod setup_keys;
 pub mod wmc;

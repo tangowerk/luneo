@@ -56,8 +56,6 @@ pub struct Config {
     pub corners: CornersCfg,
     /// Focus effects (B-099).
     pub focus: FocusCfg,
-    /// Dictation (B-061): speech to text through a local transcription server.
-    pub dictation: DictationCfg,
     /// The optional apps (`[app.ID]`, optional.rs): `on`, and the settings their app.toml names.
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub app: BTreeMap<String, toml::Table>,
@@ -626,8 +624,7 @@ mod tests {
         ("corners", "panel modes only (CornersCfg)"),
         ("focus", "look"),
         ("render", "luneo-wm's renderer name"),
-        ("dictation", "endpoint redirects audio (sensitive in ai::mcp)"),
-        ("app", "the optional apps: on/off and numbers only (Manifest::check_table), no paths, no addresses"),
+        ("app", "the optional apps: on/off, numbers and texts (Manifest::check_table); where a text is an address the app is private, closed to agents"),
         ("updates", "check interval; never runs pacman on its own"),
         ("stream", "the Moonlight host: devices control the desktop (sensitive in ai::mcp)"),
         ("template", "reload: a shell command"),
@@ -736,10 +733,6 @@ mod tests {
         ("desktop.lid_docked", false, "a lid policy name"),
         ("desktop.pip_corner", false, "a corner name"),
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
-        ("dictation.endpoint", false, "where audio goes (sensitive in ai::mcp)"),
-        ("dictation.language", false, "a language code"),
-        ("dictation.model", false, "a model name"),
-        ("dictation.replace.*", false, "text typed instead of a spoken word"),
         ("files.roots[]", false, "folders searched by name"),
         ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
         ("agents.project_root", false, "a folder; new agent sessions open only when the user starts one"),

@@ -31,13 +31,14 @@ package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod 
 | `was` | `{ section, renamed, on, keys }`: the section of luneo.toml it had before it became an app; moved to `[app.ID]` once (copy: `luneo.toml.pre-apps`). `renamed`: old key = new key; `on`: whether it was on without saying so; with `keys` only these move and the section stays |
 | `[[bind]]` | Default key binds as in `assets/binds.toml`, only `luneo = "run ID.action"` |
 | `[[action]]` | `name`, `summary`, `class` (default `read_only`), `params` (`params.x = "what"`: an optional whole number; `params.x = { about, type = "text\|flag\|texts\|json\|number", required }`), `fixed` (parameters that are always the same), `guest = false` when a test guest must not run it, and one of: `window = true` (opens it; numbers become `--name value`; texts, and everything when the window is open, go to the service as command `show`, never into a command line), `send = "cmd"` (command for the service with the parameters), `run = [args]` (runs the service's program, without a service the window's, once; with `answers = true` a `send` or `run` action answers, below) |
-| `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers with names). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
+| `[[setting]]` | `key`, `label`, `about`, `default` (on/off, a whole number or a text), or `action` (a button that runs one of the app's actions), `choices` (numbers or texts with names; a text without them is typed in Setup). In luneo.toml: `[app.ID] key`. A setting `notify` turns the toasts off |
 | `[find]` | `words`, `label`, `action`, `param`: one of the words and a text in the panel's search (`music moebius`) is a row that runs the action with the text as `param` |
 | `[[timer]]` | `action` (a `run` action) every `minutes` (name of a setting; 0: never, at least 15) |
 
 ## Parts of luneod that can be switched off
-Dictation, AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
-yet: their code is in luneod, and `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
+AI, Agents and Recording & streaming have an `app.toml` too, but no programs of their own
+yet: their code is in luneod. Dictation has its service (`luneo-ear`), but the key, the display and the typing are
+luneod's. `[inside]` says what of luneod belongs to them (`crates/luneod/src/optional/inside.rs`).
 Everybody else in luneod asks `optional::part("ID")`.
 
 | Key | Meaning |
@@ -47,7 +48,7 @@ Everybody else in luneod asks `optional::part("ID")`.
 | `commands` | Beginnings of `luneo …` commands: default key binds with them are gone (the user's own stay and are refused) |
 | `sections` | Sections of luneo.toml whose settings the search leaves out |
 
-What keeps running because of a setting (`[dictation] enabled`, `[stream] enabled`, the AI providers) reads as off in
+What keeps running because of a setting (`[stream] enabled`, the AI providers) reads as off in
 luneod's memory while the part is off (`mask`); the file keeps the user's values. Agents off also ends every agent's
 access (MCP) and refuses new ones; luneo's own AI keeps its tools.
 

@@ -200,9 +200,9 @@ pub struct Setting {
     /// One of the app's actions: the row runs it instead of holding a value.
     #[serde(default)]
     pub action: Option<String>,
-    /// Values Setup steps through, with their names (numbers).
+    /// Values Setup steps through, with their names (numbers or texts).
     #[serde(default)]
-    pub choices: Vec<(i64, String)>,
+    pub choices: Vec<(Json, String)>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -273,7 +273,8 @@ impl Manifest {
                 Some(a) => self.actions.iter().any(|x| x.name == *a) && s.default.is_null(),
                 None => s.default.is_boolean() || s.default.is_i64() || s.default.is_string(),
             };
-            if !word(&s.key) || s.key == "on" || !kind {
+            let same = |c: &(Json, String)| std::mem::discriminant(&c.0) == std::mem::discriminant(&s.default);
+            if !word(&s.key) || s.key == "on" || !kind || !s.choices.iter().all(same) {
                 return Err(format!("setting {:?}", s.key));
             }
         }
@@ -310,7 +311,7 @@ impl Manifest {
                 Some(s) if s.action.is_some() => false,
                 Some(s) if s.default.is_boolean() => v.is_bool(),
                 Some(s) if s.default.is_string() => v.is_str(),
-                Some(_) => v.as_integer().is_some_and(|n| n >= 0),
+                Some(s) => v.as_integer().is_some_and(|n| n >= 0 || s.default.as_i64().is_some_and(|d| d < 0)),
             };
             if !fits {
                 return Err(format!("app.{}.{k}: wrong kind of value", self.id));
@@ -405,6 +406,20 @@ fn setting(app: &App, m: &Manifest, key: &str) -> Option<Json> {
 /// Whether an app is on and its switch `key` too.
 pub fn flag(app: &App, id: &str, key: &str) -> bool {
     on().find(|m| m.id == id).and_then(|m| setting(app, m, key)) == Some(json!(true))
+}
+
+/// The whole number `key` of app `id`, as set or by default.
+pub fn number(app: &App, id: &str, key: &str) -> Option<u64> {
+    all().iter().find(|m| m.id == id).and_then(|m| setting(app, m, key))?.as_u64()
+}
+
+/// The text `key` of app `id`, as set or by default.
+pub fn text(app: &App, id: &str, key: &str) -> Option<String> {
+    all().iter().find(|m| m.id == id).and_then(|m| setting(app, m, key))?.as_str().map(str::to_string)
+}
+
+pub fn settings_of(app: &App, id: &str) -> Json {
+    all().iter().find(|m| m.id == id).map_or(Json::Null, |m| settings(&app.core.config, m))
 }
 
 /// All settings of an app with their values, as its programs get them.
@@ -856,6 +871,7 @@ pub fn sync(app: &mut App) {
         }
     }
     crate::guide::sync(app);
+    crate::dictate::sync(app);
 }
 
 #[cfg(test)]

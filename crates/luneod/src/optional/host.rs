@@ -141,7 +141,7 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             v["settings"] = settings(&app.core.config, m);
             // What can be asked for: the AI chosen for this app, speech to text.
             v["ai"] = json!(app.core.config.ai.for_fn(&m.id).map(|(n, _)| n));
-            v["speech"] = json!(app.core.config.dictation.enabled && !crate::guest());
+            v["speech"] = json!(crate::dictate::on() && !crate::guest());
         }
         return Some(Ok(v));
     }

@@ -126,12 +126,6 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
     if old.stream.enabled != app.core.config.stream.enabled {
         crate::stream::sync(app);
     }
-    {
-        let (a, b) = (&old.dictation, &app.core.config.dictation);
-        if (a.enabled, a.warm, &a.endpoint, &a.model) != (b.enabled, b.warm, &b.endpoint, &b.model) {
-            crate::dictate::warm(app);
-        }
-    }
     if old.theme.name != app.core.config.theme.name {
         watch_theme(app);
     }
@@ -452,7 +446,6 @@ pub fn run() -> Result<(), String> {
     crate::wired::check(&mut app);
     crate::media::start(&mut app);
     crate::system::start(&mut app);
-    crate::dictate::warm(&mut app);
     crate::optional::start(&mut app);
     crate::stream::start(&mut app);
     crate::capture::agent::clean();

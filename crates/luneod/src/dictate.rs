@@ -1,54 +1,50 @@
-//! Dictation (B-061, SPEC 2026-12-09): speech to text through an OpenAI-compatible transcription
-//! server (default FastFlowLM's whisper on the NPU, `luneo-stt.service`).
+//! What luneod does for Dictation (`apps/dictation`): the held key, where the words go, the display and the typing. The
+//! microphone, the pauses and the recognizer are the service's, `luneo-ear` (link.rs talks to it).
 //!
-//! A capture stream on luneod's PipeWire connection exists only while recording (16 kHz mono,
-//! in memory). Held key (push-to-talk): `dictate.start hold=<keysym>`; luneod asks Hyprland
-//! whether the key is still down (works when the modifier is released first), a short press
-//! turns into "until a pause". On luneo-wm (v5) the dictation bind is flagged release and the
-//! key going up arrives as `bind_released` (`key_released`) instead of being polled. Clips without speech never go to the server (Whisper invents
-//! text on silence); known silence phrases and repetition loops are dropped afterwards, then
-//! `[dictation.replace]` fixes words. The text goes to the panel's input when the panel was
-//! open, to a Claude Code session when its terminal had the focus (without Enter), else into
-//! the focused window through the virtual keyboard, once no modifier is held any more.
-//! With Ctrl (`dictate.start ai`) the text is a spoken command for luneo's AI instead: it is
-//! collected until the recording is complete and sent as a new conversation, the panel stays
-//! closed and the OSD shows the steps and the answer.
+//! Held key (push-to-talk): the bind is flagged release and the key going up arrives as `bind_released`
+//! (`key_released`). The text goes to the panel's input when the panel was open, to a Claude Code session when its
+//! terminal had the focus (without Enter), else into the focused window through the virtual keyboard, once no modifier
+//! is held any more. With Ctrl (`dictate.start ai`) the text is a spoken command for luneo's AI instead: it is collected
+//! until the recording is complete and sent as a new conversation, the panel stays closed and the OSD shows the steps
+//! and the answer.
 
-use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::io::Read;
-use std::rc::Rc;
-use std::sync::mpsc;
+mod link;
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use calloop::RegistrationToken;
-use calloop::timer::{TimeoutAction, Timer};
-use pipewire as pw;
-use pw::properties::properties;
-use pw::spa;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
 use crate::osd::{OsdKind, OsdState};
 
-pub(crate) const RATE: u32 = 16_000;
-/// OSD level and key/silence checks while recording.
-const TICK: Duration = Duration::from_millis(66);
+pub use link::{language, sync};
+
 /// Waiting for the user to let go of the modifiers before typing.
 const MODS_WAIT_MAX: Duration = Duration::from_secs(3);
 /// A second dictation into the same place within this time gets a space in front.
 const JOIN_WITHIN: Duration = Duration::from_secs(120);
-/// How long the warm-up waits for a local server to come up (it starts with the session).
-const WARM_WAIT: Duration = Duration::from_secs(120);
-/// Live preview: the current part is recognised again this often while recording.
-const PREVIEW_EVERY: Duration = Duration::from_millis(900);
-/// Silence kept in front of the next part after a cut (ms).
-const PART_LEAD_MS: usize = 200;
-/// A preview sent this long into a pause covers the part's speech: it can stand in for the part.
-const CLOSE_MS: usize = 150;
-/// Noise floor: 100 ms blocks, the quietest of the last 2.5 s.
-const FLOOR_BLOCK: usize = RATE as usize / 10;
-const FLOOR_WINDOW: usize = 25;
+/// The app's id.
+const ID: &str = "dictation";
+
+/// The settings luneod goes by; the service has the rest.
+#[derive(Clone, Copy)]
+struct Cfg {
+    tap: bool,
+    tap_ms: u64,
+    send: bool,
+    max_s: u64,
+}
+
+fn cfg(app: &App) -> Cfg {
+    let flag = |k: &str| crate::optional::flag(app, ID, k);
+    let num = |k: &str, d: u64| crate::optional::number(app, ID, k).unwrap_or(d);
+    Cfg { tap: flag("tap"), tap_ms: num("tap_ms", 300), send: flag("send"), max_s: num("max_s", 120) }
+}
+
+pub fn on() -> bool {
+    crate::optional::is_on(ID)
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -82,96 +78,6 @@ impl Dest {
     }
 }
 
-#[derive(Default)]
-struct Buf {
-    pcm: Vec<i16>,
-    /// RMS of the newest chunk, dBFS.
-    level_db: f32,
-    /// Samples counted as speech so far.
-    voiced: usize,
-    /// Sample index where speech was last heard.
-    last_voice: usize,
-    /// Absolute minimum for speech (`speech_dbfs`) and the margin above the noise floor.
-    threshold_db: f32,
-    margin_db: f32,
-    /// Noise floor: the quietest 100 ms block of the last `FLOOR_WINDOW` blocks (speech has gaps
-    /// between words, so the window always holds some room noise).
-    floor_db: Option<f32>,
-    /// Quietest level per finished block, newest last; the block being filled.
-    blocks: VecDeque<f32>,
-    block: (f32, usize),
-    /// High-pass for the level only (the audio sent stays as recorded).
-    hp: HighPass,
-}
-
-/// 4th-order high-pass at `HP_HZ` (two RBJ Butterworth biquads). Laptop microphones hum and carry a
-/// DC offset: on KC's X13 the room noise was -20 dBFS below 150 Hz but -40 to -45 dBFS in the
-/// speech band, so an unfiltered level hid quiet speech in the hum.
-#[derive(Default)]
-struct HighPass {
-    /// Per stage: last two inputs and outputs.
-    st: [([f32; 2], [f32; 2]); 2],
-}
-
-const HP_HZ: f32 = 200.0;
-
-impl HighPass {
-    fn coeffs() -> ([f32; 3], [f32; 2]) {
-        let w = 2.0 * std::f32::consts::PI * HP_HZ / RATE as f32;
-        let alpha = w.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
-        let c = w.cos();
-        let a0 = 1.0 + alpha;
-        let b = [(1.0 + c) / 2.0 / a0, -(1.0 + c) / a0, (1.0 + c) / 2.0 / a0];
-        (b, [-2.0 * c / a0, (1.0 - alpha) / a0])
-    }
-
-    /// Level (dBFS) of the filtered chunk.
-    fn level(&mut self, chunk: &[i16]) -> f32 {
-        let (b, a) = Self::coeffs();
-        let mut sum = 0.0f64;
-        for &s in chunk {
-            let mut v = s as f32 / 32768.0;
-            for (x, y) in self.st.iter_mut() {
-                let o = b[0] * v + b[1] * x[0] + b[2] * x[1] - a[0] * y[0] - a[1] * y[1];
-                *x = [v, x[0]];
-                *y = [o, y[0]];
-                v = o;
-            }
-            sum += (v as f64) * (v as f64);
-        }
-        let rms = (sum / chunk.len().max(1) as f64).sqrt();
-        if rms <= 1e-6 { -120.0 } else { (20.0 * rms.log10()) as f32 }
-    }
-}
-
-impl Buf {
-    fn push(&mut self, chunk: &[i16]) {
-        if chunk.is_empty() {
-            return;
-        }
-        let db = self.hp.level(chunk);
-        self.level_db = db;
-        self.pcm.extend_from_slice(chunk);
-        if self.block.1 == 0 || db < self.block.0 {
-            self.block.0 = db;
-        }
-        self.block.1 += chunk.len();
-        if self.block.1 >= FLOOR_BLOCK {
-            self.blocks.push_back(self.block.0);
-            if self.blocks.len() > FLOOR_WINDOW {
-                self.blocks.pop_front();
-            }
-            self.block = (0.0, 0);
-        }
-        let floor = self.blocks.iter().copied().chain((self.block.1 > 0).then_some(self.block.0)).fold(f32::MAX, f32::min);
-        self.floor_db = Some(floor);
-        if db >= self.threshold_db.max(floor + self.margin_db) {
-            self.voiced += chunk.len();
-            self.last_voice = self.pcm.len();
-        }
-    }
-}
-
 /// The luneo-wm bind whose key holds a recording.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoldKey {
@@ -183,31 +89,20 @@ pub struct HoldKey {
 }
 
 struct Rec {
-    _stream: Option<pw::stream::StreamRc>,
-    _listener: Option<pw::stream::StreamListener<()>>,
-    buf: Rc<RefCell<Buf>>,
     started: Instant,
     mode: Mode,
-    /// Keysym watched in `Mode::Hold`.
-    hold: Option<String>,
-    /// luneo-wm: the id of the bind whose key is held; its `bind_released` ends the recording
-    /// (no polling). Matched against this id, not the live bind map (a re-sync may change it).
+    /// The bind whose key is held; its `bind_released` ends the recording. Matched against this id, not the live bind
+    /// map (a re-sync may change it).
     key_bind: Option<HoldKey>,
     dest: Dest,
-    tick: Option<RegistrationToken>,
-    /// Level last drawn (OSD redraws only on visible changes).
-    shown: u8,
-    /// Number of this recording (parts and previews carry it).
+    /// Number of this recording (everything the service says carries it).
     id: u64,
-    /// Sample where the current part starts, and `Buf::voiced` at that point.
-    part_start: usize,
-    part_voiced: usize,
-    /// Parts already sent.
-    parts: u32,
-    /// Samples fed from the test file so far.
-    fed: usize,
-    /// Text drawn last (OSD redraws when it changes).
+    /// Level and text drawn last (the OSD redraws only on visible changes), and when.
+    shown: u8,
     shown_text: String,
+    shown_at: Instant,
+    /// How it goes, as the service said it last (introspect).
+    heard: Json,
 }
 
 /// The last text delivered (paste again / undo).
@@ -225,113 +120,60 @@ struct Last {
 #[derive(Default)]
 pub struct State {
     rec: Option<Rec>,
-    /// Requests sent to the server and not answered yet.
-    busy: u32,
+    /// Recordings whose words haven't all come yet, the running one too: where each one's go.
+    open: HashMap<u64, Dest>,
     last: Option<Last>,
     /// Last problem (shown in introspect).
     error: Option<String>,
-    /// Timings of the last transcription: audio ms, server ms.
+    /// Timings of the last part: audio ms, server ms.
     timing: Option<(u64, u64)>,
-    worker: Option<mpsc::Sender<Job>>,
+    link: link::Link,
     /// Recordings started so far (the newest one's id).
     seq: u64,
-    /// Texts recognised for the newest recording (OSD).
-    text: Vec<String>,
-    /// Preview of the part being spoken: (recording, part start, samples covered, text).
-    preview: Option<(u64, usize, usize, String)>,
-    /// The preview in flight becomes this part when it returns: (recording, part start, last).
-    promote: Option<(u64, usize, bool)>,
-    preview_busy: bool,
-    preview_at: Option<Instant>,
-    /// Audio the last preview covered: (recording, part start, samples).
-    preview_len: Option<(u64, usize, usize)>,
+    /// The newest recording's words so far.
+    live: Option<String>,
     /// Texts waiting to be typed: (place, text, recording; None: typed again).
     out: VecDeque<(Dest, String, Option<u64>)>,
     flushing: bool,
     /// luneo-wm: a part waits for its window's focus (`type_when_focused`); later parts wait too.
     focus_pending: bool,
-    /// Recording whose text went into the open panel (sent at its end, [dictation] send).
+    /// Recording whose text went into the open panel (sent at its end, setting `send`).
     panel_rec: Option<u64>,
-    /// Held recordings that lost their key's release (`hold_lost`): their parts are thrown away
-    /// when they come back (emptied once no answer is outstanding).
-    discarded: std::collections::HashSet<u64>,
+    /// Held recordings that lost their key's release (`hold_lost`): what still comes of them is thrown away, until the
+    /// service is done with them.
+    discarded: HashSet<u64>,
     /// Since when typing waits for the modifiers (logged once per wait).
     mods_wait: Option<Instant>,
     /// When typing goes ahead even with a modifier held (set once recording ended).
     flush_deadline: Option<Instant>,
-    /// Whether the newest recording produced any text.
-    got_text: bool,
     /// An AI command being collected: (recording, text so far).
     ai: Option<(u64, String)>,
-    /// Audio files to transcribe (voice messages, B-116): callback per job number.
-    files: std::collections::HashMap<u64, FileDone>,
-    file_seq: u64,
 }
 
-type FileDone = Box<dyn FnOnce(&mut App, Result<String, String>)>;
-
-struct Job {
-    wav: Vec<u8>,
-    endpoint: String,
-    model: String,
-    language: String,
-    dest: Dest,
-    audio_ms: u64,
-    kind: Kind,
-    rec: u64,
-    /// Start sample of the part (previews are matched against the current part).
-    part_start: usize,
-    /// An audio file the worker converts first (Kind::File).
-    src: Option<std::path::PathBuf>,
-}
-
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
-    /// A part to type; `last`: the recording has ended with it.
-    Part { last: bool },
-    Preview,
-    /// A whole audio file (a voice message); `rec` is the key of its callback.
-    File,
-}
-
-struct Done {
-    job: Job,
-    server_ms: u64,
-    res: Result<String, String>,
-}
-
-/// How long the running recording has gone (None: not recording), and recognitions in flight.
-pub fn recording(app: &App) -> (Option<std::time::Duration>, u32) {
+/// How long the running recording has gone (None: not recording), and recordings still being recognised.
+pub fn recording(app: &App) -> (Option<Duration>, usize) {
     let s = &app.core.dictate;
-    (s.rec.as_ref().map(|r| r.started.elapsed()), s.busy)
+    (s.rec.as_ref().map(|r| r.started.elapsed()), s.open.len() - s.rec.is_some() as usize)
 }
 
 pub fn state_json(app: &App) -> Json {
     let s = &app.core.dictate;
     json!({
-        "enabled": app.core.config.dictation.enabled,
+        "enabled": on(),
+        "service": s.link.up(),
         "recording": s.rec.as_ref().map(|r| json!({
             "mode": format!("{:?}", r.mode).to_lowercase(),
             "ms": r.started.elapsed().as_millis() as u64,
             "dest": r.dest.label(),
-            "level_db": r.buf.borrow().level_db,
-            "speech_ms": r.buf.borrow().voiced as u64 * 1000 / RATE as u64,
-            "parts": r.parts,
+            "heard": r.heard,
         })),
-        "live": live_text(app),
+        "live": s.live,
         "waiting": s.out.len(),
-        "busy": s.busy,
+        "busy": recording(app).1,
         "last": s.last.as_ref().map(|l| json!({ "text": l.text, "dest": l.dest.label() })),
         "timing": s.timing.map(|(a, t)| json!({ "audio_ms": a, "server_ms": t })),
         "error": s.error,
     })
-}
-
-impl State {
-    /// Timings of the last part: audio ms, server ms.
-    pub fn timing(&self) -> Option<(u64, u64)> {
-        self.timing
-    }
 }
 
 /// Action state: nothing (the text never goes back to the caller; `luneo introspect` shows it).
@@ -348,7 +190,7 @@ pub fn mic(app: &App) -> Option<bool> {
     if crate::palette::secret_open(app) {
         return None;
     }
-    app.core.config.dictation.enabled.then(|| app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Panel))
+    on().then(|| app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Panel))
 }
 
 /// The panel's microphone was clicked: stop a running dictation, else dictate into the panel
@@ -372,9 +214,8 @@ fn refresh_card(app: &mut App) {
 /// request (the panel stays closed; progress and answer in the OSD). Pressing again while a
 /// tapped dictation runs stops it.
 pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, String> {
-    let cfg = app.core.config.dictation.clone();
-    if !cfg.enabled {
-        return Err("dictation is off ([dictation] enabled)".into());
+    if !on() {
+        return Err("dictation is off (Setup → Apps)".into());
     }
     if let Some(r) = &app.core.dictate.rec {
         if r.mode == Mode::UntilSilence {
@@ -383,168 +224,48 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
         }
         return Ok("already recording".into());
     }
-    if let Err(e) = reachable(&cfg.endpoint) {
-        let msg = format!("Speech recognition is not running ({e}); see luneo doctor");
-        fail(app, &msg);
-        return Err(msg);
-    }
     let dest = if ai { Dest::Ai } else { dest_now(app) };
     if dest == Dest::Panel && crate::palette::secret_open(app) {
         return Err("no dictation into a password field".into());
     }
-    let buf = Rc::new(RefCell::new(Buf {
-        threshold_db: cfg.speech_dbfs,
-        margin_db: cfg.speech_margin_db,
-        level_db: -120.0,
-        ..Buf::default()
-    }));
-    let (stream, listener) = match std::env::var("LUNEO_DICTATE_FILE") {
-        // Test hook: the WAV file stands in for the microphone (fed at stop).
-        Ok(_) => (None, None),
-        Err(_) => {
-            let b = buf.clone();
-            let (s, l) = capture(app, "luneo-dictation", "luneo dictation", move |pcm| b.borrow_mut().push(pcm))?;
-            (Some(s), Some(l))
-        }
-    };
     let mode = if hold.is_some() { Mode::Hold } else { Mode::UntilSilence };
     let s = &mut app.core.dictate;
     s.error = None;
     s.seq += 1;
-    s.text.clear();
-    s.preview = None;
-    s.got_text = false;
+    s.live = None;
     s.ai = None;
     let id = s.seq;
-    s.rec = Some(Rec {
-        _stream: stream,
-        _listener: listener,
-        buf,
-        started: Instant::now(),
-        mode,
-        hold,
-        key_bind: None,
-        dest,
-        tick: None,
-        shown: 0,
-        id,
-        part_start: 0,
-        part_voiced: 0,
-        parts: 0,
-        fed: 0,
-        shown_text: String::new(),
-    });
+    s.open.insert(id, dest.clone());
+    let now = Instant::now();
+    s.rec = Some(Rec { started: now, mode, key_bind: None, dest, id, shown: 0, shown_text: String::new(), shown_at: now, heard: Json::Null });
+    let language = language(app);
+    link::send(app, json!({ "cmd": "start", "rec": id, "hold": mode == Mode::Hold, "language": language }));
     show(app, if ai { "Speak your command" } else { "Recording" }, Some(0));
-    schedule_tick(app);
     refresh_card(app);
     crate::state::touch(app);
     Ok(format!("recording ({})", if mode == Mode::Hold { "hold" } else { "until a pause" }))
 }
 
-/// Stops recording and sends the clip for recognition (if it holds speech).
-pub fn stop(app: &mut App) -> String {
-    let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
+/// The recording isn't one any more; its words may still come.
+fn over(app: &mut App) -> Option<Rec> {
+    let r = app.core.dictate.rec.take()?;
     crate::state::touch(app);
     refresh_card(app);
-    if let Some(t) = rec.tick.take() {
-        app.handle().remove(t);
-    }
-    drop(rec._listener.take());
-    if let Some(s) = rec._stream.take() {
-        let _ = s.disconnect();
-    }
-    if std::env::var_os("LUNEO_DICTATE_FILE").is_some()
-        && let Err(e) = feed_test_file(&mut rec, None)
-    {
-        fail(app, &e);
-        return "test file unreadable".into();
-    }
-    let cfg = app.core.config.dictation.clone();
-    let b = rec.buf.borrow();
-    eprintln!(
-        "luneod: dictation: {} ms recorded, {} ms speech, noise floor {:.0} dBFS, {} parts before the end",
-        b.pcm.len() as u64 * 1000 / RATE as u64,
-        b.voiced as u64 * 1000 / RATE as u64,
-        b.floor_db.unwrap_or(-120.0),
-        rec.parts
-    );
-    let audio_ms = b.pcm.len() as u64 * 1000 / RATE as u64;
-    let part_ms = (b.pcm.len() - rec.part_start) as u64 * 1000 / RATE as u64;
-    let speech_ms = (b.voiced - rec.part_voiced) as u64 * 1000 / RATE as u64;
-    if speech_ms < cfg.min_speech_ms as u64 {
-        drop(b);
-        if rec.parts == 0 {
-            show(app, if audio_ms < 400 { "Too short" } else { "No speech heard" }, None);
-            return format!("dropped: {speech_ms} ms of speech in {audio_ms} ms");
-        }
-        // The rest after the last part was silence: the parts carry the text.
-        let s = &mut app.core.dictate;
-        if s.busy == 0 && s.out.is_empty() {
-            app.hide_osd();
-        } else {
-            show_text(app);
-        }
-        send_when_done(app);
-        return format!("{} parts, the rest held no speech", rec.parts);
-    }
-    let part = Part {
-        rec: rec.id,
-        start: rec.part_start,
-        last_voice: b.last_voice,
-        wav: wav(&b.pcm[rec.part_start..]),
-        audio_ms: part_ms,
-        dest: rec.dest.clone(),
-        last: true,
-    };
-    drop(b);
-    if let Err(e) = submit_part(app, part) {
-        fail(app, &e);
-        return e;
-    }
+    Some(r)
+}
+
+/// Stops recording; what holds speech is recognised.
+pub fn stop(app: &mut App) -> String {
+    let Some(r) = over(app) else { return "not recording".into() };
+    link::send(app, json!({ "cmd": "stop", "rec": r.id }));
     show_text(app);
-    format!("transcribing {part_ms} ms ({speech_ms} ms speech), {} parts before", rec.parts)
-}
-
-fn job(app: &App, wav: Vec<u8>, rec: &Rec, audio_ms: u64, kind: Kind) -> Job {
-    let cfg = &app.core.config.dictation;
-    Job {
-        wav,
-        endpoint: cfg.endpoint.clone(),
-        model: cfg.model.clone(),
-        language: language(app),
-        dest: rec.dest.clone(),
-        audio_ms,
-        kind,
-        rec: rec.id,
-        part_start: rec.part_start,
-        src: None,
-    }
-}
-
-/// Test hook: feeds the WAV file as if spoken, up to `upto` (time since the start; None: all).
-fn feed_test_file(rec: &mut Rec, upto: Option<Duration>) -> Result<(), String> {
-    let path = std::env::var("LUNEO_DICTATE_FILE").map_err(|e| e.to_string())?;
-    let pcm = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| wav_samples(&b)).map_err(|e| format!("test file {path}: {e}"))?;
-    // Past its end the file is followed by silence (so a pause can end the dictation).
-    let end = upto.map_or(pcm.len(), |d| d.as_millis() as usize * RATE as usize / 1000);
-    if end > rec.fed {
-        let mut chunk: Vec<i16> = pcm.get(rec.fed.min(pcm.len())..end.min(pcm.len())).unwrap_or_default().to_vec();
-        chunk.resize(end - rec.fed, 0);
-        rec.buf.borrow_mut().push_all(&chunk);
-        rec.fed = end;
-    }
-    Ok(())
+    "transcribing".into()
 }
 
 /// Drops the recording without recognition.
 pub fn cancel(app: &mut App) -> String {
-    let Some(mut rec) = app.core.dictate.rec.take() else { return "not recording".into() };
-    crate::state::touch(app);
-    refresh_card(app);
-    if let Some(t) = rec.tick.take() {
-        app.handle().remove(t);
-    }
-    app.core.dictate.preview = None;
+    let Some(r) = over(app) else { return "not recording".into() };
+    link::send(app, json!({ "cmd": "cancel", "rec": r.id }));
     app.hide_osd();
     "dictation cancelled".into()
 }
@@ -581,169 +302,131 @@ pub fn undo_last(app: &mut App) -> Result<String, String> {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recording
+// What the service says
 
-/// A microphone stream on luneod's PipeWire connection (16 kHz mono S16), each chunk handed to `on_pcm`;
-/// it records until dropped. Dictation and voice notes use it.
-pub(crate) fn capture(
-    app: &mut App,
-    node: &str,
-    name: &str,
-    mut on_pcm: impl FnMut(&[i16]) + 'static,
-) -> Result<(pw::stream::StreamRc, pw::stream::StreamListener<()>), String> {
-    crate::guest_gate("dictate.mic")?;
-    let audio = app.core.audio.as_ref().ok_or("no PipeWire connection")?;
-    let e = |e: pw::Error| format!("pipewire: {e}");
-    let props = properties! {
-        *pw::keys::MEDIA_TYPE => "Audio",
-        *pw::keys::MEDIA_CATEGORY => "Capture",
-        *pw::keys::NODE_NAME => node,
-        *pw::keys::APP_NAME => name,
-    };
-    let stream = pw::stream::StreamRc::new(audio.core().clone(), name, props).map_err(e)?;
-    let listener = stream
-        .add_local_listener_with_user_data(())
-        .process(move |stream, _| {
-            let Some(mut buffer) = stream.dequeue_buffer() else { return };
-            let datas = buffer.datas_mut();
-            let Some(d) = datas.first_mut() else { return };
-            let size = d.chunk().size() as usize;
-            let Some(bytes) = d.data() else { return };
-            let bytes = &bytes[..size.min(bytes.len())];
-            let pcm: Vec<i16> = bytes.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
-            on_pcm(&pcm);
-        })
-        .register()
-        .map_err(e)?;
-    let mut info = spa::param::audio::AudioInfoRaw::new();
-    info.set_format(spa::param::audio::AudioFormat::S16LE);
-    info.set_rate(RATE);
-    info.set_channels(1);
-    let mut pos = [0u32; spa::param::audio::MAX_CHANNELS];
-    pos[0] = spa::sys::SPA_AUDIO_CHANNEL_MONO;
-    info.set_position(pos);
-    let obj = spa::pod::Object {
-        type_: spa::utils::SpaTypes::ObjectParamFormat.as_raw(),
-        id: spa::param::ParamType::EnumFormat.as_raw(),
-        properties: info.into(),
-    };
-    let values: Vec<u8> =
-        spa::pod::serialize::PodSerializer::serialize(std::io::Cursor::new(Vec::new()), &spa::pod::Value::Object(obj))
-            .map_err(|e| format!("{e:?}"))?
-            .0
-            .into_inner();
-    let mut params = [spa::pod::Pod::from_bytes(&values).ok_or("format pod")?];
-    stream
-        .connect(
-            spa::utils::Direction::Input,
-            None,
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
-            &mut params,
-        )
-        .map_err(e)?;
-    Ok((stream, listener))
-}
-
-impl Buf {
-    fn push_all(&mut self, pcm: &[i16]) {
-        for c in pcm.chunks(RATE as usize / 50) {
-            self.push(c);
+/// An event of recording `rec`.
+fn heard(app: &mut App, v: &Json) {
+    let id = v["rec"].as_u64().unwrap_or(0);
+    let s = &mut app.core.dictate;
+    let current = s.rec.as_ref().is_some_and(|r| r.id == id);
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    if s.discarded.contains(&id) {
+        if v["ev"] == "done" {
+            s.discarded.remove(&id);
+            s.open.remove(&id);
         }
+        return;
     }
-}
-
-fn schedule_tick(app: &mut App) {
-    let t = app
-        .handle()
-        .insert_source(Timer::from_duration(TICK), |_, _, app: &mut App| {
-            if let Some(r) = app.core.dictate.rec.as_mut() {
-                r.tick = None;
+    match v["ev"].as_str().unwrap_or("") {
+        "level" if current => {
+            s.live = text("text");
+            level(app, v);
+        }
+        // It stopped by itself (a pause, the longest time), or as told to.
+        "ended" => {
+            if id == s.seq {
+                s.live = text("text");
             }
-            tick(app);
-            TimeoutAction::Drop
-        })
-        .ok();
-    if let Some(r) = app.core.dictate.rec.as_mut() {
-        r.tick = t;
+            if current {
+                over(app);
+            }
+            if id == app.core.dictate.seq && !is_recording(app) {
+                show_text(app);
+            }
+        }
+        "part" => {
+            let (Some(dest), Some(t)) = (s.open.get(&id).cloned(), text("text")) else { return };
+            s.timing = v["audio_ms"].as_u64().zip(v["server_ms"].as_u64());
+            s.out.push_back((dest, t, Some(id)));
+            flush(app);
+        }
+        "done" => {
+            s.open.remove(&id);
+            let newest = id == s.seq && !is_recording(app);
+            match (text("error"), text("note")) {
+                (Some(e), _) => fail(app, &e),
+                (None, Some(n)) if newest => show(app, &n, None),
+                (None, _) if newest => app.hide_osd(),
+                _ => {}
+            }
+            crate::state::touch(app);
+            send_when_done(app);
+        }
+        _ => {}
     }
 }
 
-fn tick(app: &mut App) {
-    let cfg = app.core.config.dictation.clone();
-    if std::env::var_os("LUNEO_DICTATE_FILE").is_some()
-        && let Some(r) = app.core.dictate.rec.as_mut()
-    {
-        let el = r.started.elapsed();
-        if let Err(e) = feed_test_file(r, Some(el)) {
-            cancel(app);
-            fail(app, &e);
-            return;
+/// How the running recording sounds: the key, the display.
+fn level(app: &mut App, v: &Json) {
+    let cfg = cfg(app);
+    let Some(r) = app.core.dictate.rec.as_mut() else { return };
+    r.heard = json!({ "level_db": v["db"], "speech_ms": v["speech_ms"], "parts": v["parts"] });
+    let held = r.started.elapsed();
+    if r.mode == Mode::Hold {
+        match r.key_bind.clone() {
+            Some(k) => {
+                let over_max = held >= Duration::from_secs(cfg.max_s.max(1));
+                if let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::has_dictation_bind(app, &k.sig)) {
+                    return discard(app, why);
+                }
+            }
+            // No bind holds it (`luneo dictate start KEY` in a shell): nobody would say when the key goes up.
+            None => {
+                if key_up(app, held, cfg) {
+                    return;
+                }
+            }
         }
     }
     let Some(r) = app.core.dictate.rec.as_ref() else { return };
-    let elapsed = r.started.elapsed();
-    let (mode, hold) = (r.mode, r.hold.clone());
-    let (level, len, last_voice, voiced) = {
-        let b = r.buf.borrow();
-        (b.level_db, b.pcm.len(), b.last_voice, b.voiced)
-    };
-    let key_bind = app.core.dictate.rec.as_ref().and_then(|r| r.key_bind.clone()).filter(|_| mode == Mode::Hold);
-    let over_max = elapsed >= Duration::from_secs(cfg.max_s.max(1) as u64);
-    if let Some(k) = &key_bind
-        && let Some(why) = hold_lost(over_max, crate::lock::is_locked(app), crate::wmc::has_dictation_bind(app, &k.sig))
-    {
-        discard(app, why);
-        return;
-    }
-    if over_max {
-        stop(app);
-        return;
-    }
-    if mode == Mode::Hold
-        && key_bind.is_none()
-        && let Some(key) = hold
-        && !key_down(app, &key)
-        && key_up(app, elapsed, &cfg)
-    {
-        return;
-    }
-    let mode = app.core.dictate.rec.as_ref().map_or(mode, |r| r.mode);
-    if mode == Mode::UntilSilence && voiced > 0 && (len - last_voice) as u64 * 1000 / RATE as u64 >= cfg.silence_ms as u64 {
-        stop(app);
-        return;
-    }
-    cut_part(app, &cfg);
-    preview(app, &cfg);
-    // Level bar: -60 dBFS … -10 dBFS.
-    let v = (((level + 60.0) / 50.0).clamp(0.0, 1.0) * 100.0) as u8;
-    let ai = app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Ai);
-    let label = live_text(app).unwrap_or_else(|| {
-        if ai {
-            "Speak your command"
-        } else if mode == Mode::Hold {
-            "Recording"
-        } else {
-            "Recording (auto)"
+    let value = v["level"].as_u64().unwrap_or(0) as u8;
+    let label = app.core.dictate.live.clone().unwrap_or_else(|| {
+        match (&r.dest, r.mode) {
+            (Dest::Ai, _) => "Speak your command",
+            (_, Mode::Hold) => "Recording",
+            _ => "Recording (auto)",
         }
         .into()
     });
-    let redraw = app.core.dictate.rec.as_ref().is_some_and(|r| r.shown.abs_diff(v) >= 4 || r.shown_text != label);
-    if redraw && let Some(r) = app.core.dictate.rec.as_mut() {
-        r.shown = v;
-        r.shown_text = label.clone();
-    }
     // The OSD lingers 1.5 s: a show every second keeps it while nothing moves.
-    if redraw || elapsed.as_millis() % 1000 < TICK.as_millis() {
-        let v = app.core.dictate.rec.as_ref().map_or(0, |r| r.shown);
-        show(app, &label, Some(v));
+    if r.shown.abs_diff(value) >= 4 || r.shown_text != label || r.shown_at.elapsed() >= Duration::from_secs(1) {
+        if let Some(r) = app.core.dictate.rec.as_mut() {
+            (r.shown, r.shown_text, r.shown_at) = (value, label.clone(), Instant::now());
+        }
+        show(app, &label, Some(value));
     }
-    schedule_tick(app);
 }
+
+/// The service is gone: nothing comes of what it was doing.
+fn lost(app: &mut App) {
+    let s = &mut app.core.dictate;
+    s.discarded.clear();
+    let waited = !s.open.is_empty();
+    s.open.clear();
+    s.live = None;
+    over(app);
+    if waited {
+        fail(app, "The dictation service stopped; try again");
+        send_when_done(app);
+    }
+}
+
+/// Transcribes an audio file (a voice message in Chats), in the same queue as dictation.
+pub fn transcribe_file(app: &mut App, path: std::path::PathBuf, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
+    if !on() {
+        return Err("dictation is off (Setup → Apps)".into());
+    }
+    link::ask(app, json!({ "cmd": "transcribe", "path": path }), done);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The key
 
 /// What the held key going up after `held` does.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum KeyUp {
-    /// A tap (`[dictation] tap`): dictates until a pause.
+    /// A tap (setting `tap`): dictates until a pause.
     UntilSilence,
     /// A tap without `tap`: push-to-talk records nothing.
     Cancel,
@@ -751,8 +434,8 @@ enum KeyUp {
     Stop,
 }
 
-fn key_up_kind(held: Duration, cfg: &crate::config::DictationCfg) -> KeyUp {
-    match (held < Duration::from_millis(cfg.tap_ms as u64), cfg.tap) {
+fn key_up_kind(held: Duration, cfg: Cfg) -> KeyUp {
+    match (held < Duration::from_millis(cfg.tap_ms), cfg.tap) {
         (false, _) => KeyUp::Stop,
         (true, true) => KeyUp::UntilSilence,
         (true, false) => KeyUp::Cancel,
@@ -760,11 +443,13 @@ fn key_up_kind(held: Duration, cfg: &crate::config::DictationCfg) -> KeyUp {
 }
 
 /// The held key went up after `held`. True when the recording ended.
-fn key_up(app: &mut App, held: Duration, cfg: &crate::config::DictationCfg) -> bool {
+fn key_up(app: &mut App, held: Duration, cfg: Cfg) -> bool {
     match key_up_kind(held, cfg) {
         KeyUp::UntilSilence => {
             if let Some(r) = app.core.dictate.rec.as_mut() {
                 r.mode = Mode::UntilSilence;
+                let id = r.id;
+                link::send(app, json!({ "cmd": "tapped", "rec": id }));
             }
             false
         }
@@ -825,7 +510,7 @@ pub fn binds_synced(app: &mut App) {
 /// changed it). The release would never come or can't be trusted, so nothing is transcribed.
 fn hold_lost(over_max: bool, locked: bool, bind_ok: bool) -> Option<&'static str> {
     if over_max {
-        Some("the key was held longer than [dictation] max_s")
+        Some("the key was held longer than the longest recording (max_s)")
     } else if locked {
         Some("the session locked")
     } else if !bind_ok {
@@ -840,7 +525,8 @@ fn hold_lost(over_max: bool, locked: bool, bind_ok: bool) -> Option<&'static str
 fn discard(app: &mut App, why: &str) {
     let Some(id) = app.core.dictate.rec.as_ref().map(|r| r.id) else { return };
     eprintln!("luneod: dictation discarded: {why}");
-    cancel(app);
+    over(app);
+    link::send(app, json!({ "cmd": "cancel", "rec": id, "all": true }));
     forget(&mut app.core.dictate, id);
     show(app, "Dictation discarded", None);
 }
@@ -863,154 +549,18 @@ fn forget(s: &mut State, id: u64) {
 pub fn key_released(app: &mut App, id: u32) {
     let Some(r) = app.core.dictate.rec.as_ref().filter(|r| release_matches(r.mode, r.key_bind.as_ref(), id)) else { return };
     let held = r.started.elapsed();
-    let cfg = app.core.config.dictation.clone();
-    if !key_up(app, held, &cfg) {
+    let cfg = cfg(app);
+    if !key_up(app, held, cfg) {
         // A tap that now runs until a pause (stop and cancel refresh on their own).
         refresh_card(app);
         crate::state::touch(app);
     }
 }
 
-/// `[dictation] segment_ms`: after a pause inside the speech, send the part so far.
-fn cut_part(app: &mut App, cfg: &crate::config::DictationCfg) {
-    if cfg.segment_ms == 0 {
-        return;
-    }
-    let Some(r) = app.core.dictate.rec.as_ref() else { return };
-    let (len, last_voice, voiced) = {
-        let b = r.buf.borrow();
-        (b.pcm.len(), b.last_voice, b.voiced)
-    };
-    let ms = |n: usize| n as u64 * 1000 / RATE as u64;
-    if last_voice <= r.part_start
-        || ms(voiced - r.part_voiced) < cfg.min_speech_ms as u64
-        || ms(len - last_voice) < cfg.segment_ms as u64
-    {
-        return;
-    }
-    let part = Part {
-        rec: r.id,
-        start: r.part_start,
-        last_voice,
-        wav: wav(&r.buf.borrow().pcm[r.part_start..len]),
-        audio_ms: ms(len - r.part_start),
-        dest: r.dest.clone(),
-        last: false,
-    };
-    if let Err(e) = submit_part(app, part) {
-        fail(app, &e);
-        return;
-    }
-    if let Some(r) = app.core.dictate.rec.as_mut() {
-        r.part_start = len - (PART_LEAD_MS * RATE as usize / 1000).min(len - last_voice);
-        r.part_voiced = voiced;
-        r.parts += 1;
-    }
-}
-
-struct Part {
-    rec: u64,
-    start: usize,
-    /// Sample where speech was last heard (a preview must reach past it).
-    last_voice: usize,
-    wav: Vec<u8>,
-    audio_ms: u64,
-    dest: Dest,
-    last: bool,
-}
-
-/// Recognises a finished part. A preview that already covers its speech (sent once the pause
-/// began) stands in for it: its text is used at once, or when it returns; otherwise the part
-/// goes to the server.
-fn submit_part(app: &mut App, p: Part) -> Result<(), String> {
-    let covers = |l: usize| l >= p.last_voice + CLOSE_MS * RATE as usize / 1000;
-    let s = &mut app.core.dictate;
-    s.busy += 1;
-    let done_preview = s.preview.as_ref().filter(|(rec, st, l, _)| *rec == p.rec && *st == p.start && covers(*l));
-    if let Some((_, _, _, text)) = done_preview {
-        let text = text.clone();
-        s.preview = None;
-        part_done(app, p.dest, p.rec, p.last, p.audio_ms, 0, Ok(text));
-        return Ok(());
-    }
-    s.preview = None;
-    if s.preview_busy && s.preview_len.is_some_and(|(rec, st, l)| rec == p.rec && st == p.start && covers(l)) {
-        s.promote = Some((p.rec, p.start, p.last));
-        return Ok(());
-    }
-    let cfg = &app.core.config.dictation;
-    let job = Job {
-        wav: p.wav,
-        endpoint: cfg.endpoint.clone(),
-        model: cfg.model.clone(),
-        language: language(app),
-        dest: p.dest,
-        audio_ms: p.audio_ms,
-        kind: Kind::Part { last: p.last },
-        rec: p.rec,
-        part_start: p.start,
-        src: None,
-    };
-    send(app, job).inspect_err(|_| app.core.dictate.busy -= 1)
-}
-
-/// `[dictation] preview`: recognise the current part again (one request at a time, never
-/// while a part waits for its text).
-fn preview(app: &mut App, cfg: &crate::config::DictationCfg) {
-    let s = &app.core.dictate;
-    if !cfg.preview || s.busy > 0 || s.preview_busy {
-        return;
-    }
-    let Some(r) = s.rec.as_ref() else { return };
-    let (len, last_voice, voiced) = {
-        let b = r.buf.borrow();
-        (b.pcm.len(), b.last_voice, b.voiced)
-    };
-    let ms = |n: usize| n as u64 * 1000 / RATE as u64;
-    let close = CLOSE_MS * RATE as usize / 1000;
-    // Nothing new since the last preview of this part (it already reaches into the pause): no request.
-    let fresh = s.preview_len.is_none_or(|(rec, start, l)| rec != r.id || start != r.part_start || l < last_voice + close);
-    // Every PREVIEW_EVERY while speaking, and at once when a pause begins (that one can stand in
-    // for the part: `submit_part`).
-    let due = s.preview_at.is_none_or(|t| t.elapsed() >= PREVIEW_EVERY) || len - last_voice >= close;
-    if !due || !fresh || last_voice <= r.part_start || ms(voiced - r.part_voiced) < cfg.min_speech_ms as u64 {
-        return;
-    }
-    let wav = wav(&r.buf.borrow().pcm[r.part_start..len]);
-    let job = job(app, wav, r, ms(len - r.part_start), Kind::Preview);
-    let (id, start) = (r.id, r.part_start);
-    if let Err(e) = send(app, job) {
-        eprintln!("luneod: dictation preview: {e}");
-        return;
-    }
-    let s = &mut app.core.dictate;
-    s.preview_busy = true;
-    s.preview_at = Some(Instant::now());
-    s.preview_len = Some((id, start, len));
-}
-
-/// The newest recording's words so far (parts recognised, then the preview), if any.
-fn live_text(app: &App) -> Option<String> {
-    let s = &app.core.dictate;
-    let mut words: Vec<&str> = s.text.iter().map(String::as_str).collect();
-    if let Some((rec, start, _, t)) = &s.preview
-        && s.rec.as_ref().is_some_and(|r| r.id == *rec && r.part_start == *start)
-    {
-        words.push(t);
-    }
-    if words.is_empty() { None } else { Some(words.join(" ")) }
-}
-
 /// After recording: the text so far with an ellipsis, or "Transcribing…".
 fn show_text(app: &mut App) {
-    let t = live_text(app).map_or_else(|| "Transcribing…".to_string(), |t| format!("{t} …"));
+    let t = app.core.dictate.live.as_ref().map_or_else(|| "Transcribing…".to_string(), |t| format!("{t} …"));
     show(app, &t, None);
-}
-
-/// Whether `keysym` is held. luneo-wm tells only modifiers (v23 mods_held): a held recording
-/// ends by its bind's release instead (bind_released), so this is never asked there.
-fn key_down(_app: &App, _keysym: &str) -> bool {
-    false
 }
 
 /// Whether a modifier is held on the person's keyboard (typed keys would trigger the user's
@@ -1031,247 +581,7 @@ fn when_mods_released(app: &mut App, f: impl FnOnce(&mut App) + 'static) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Recognition
-
-/// `[dictation] warm`: once the server answers, send it half a second of silence in the
-/// background (its first recognition is ~1 s slower). The answer is thrown away.
-pub fn warm(app: &mut App) {
-    let cfg = &app.core.config.dictation;
-    if !cfg.enabled || !cfg.warm {
-        return;
-    }
-    let job = Job {
-        wav: wav(&vec![0i16; RATE as usize / 2]),
-        endpoint: cfg.endpoint.clone(),
-        model: cfg.model.clone(),
-        language: language(app),
-        dest: Dest::Panel,
-        audio_ms: 500,
-        kind: Kind::Preview,
-        rec: 0,
-        part_start: 0,
-        src: None,
-    };
-    let spawned = std::thread::Builder::new().name("luneo-dictate-warm".into()).spawn(move || {
-        let until = Instant::now() + WARM_WAIT;
-        while let Err(e) = reachable(&job.endpoint) {
-            if Instant::now() >= until {
-                eprintln!("luneod: dictation: no warm-up, server not reachable ({e})");
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(60)))
-            .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
-        let t = Instant::now();
-        match transcribe(&agent, &job) {
-            Ok(_) => eprintln!("luneod: dictation: server warmed up in {} ms", t.elapsed().as_millis()),
-            Err(e) => eprintln!("luneod: dictation: warm-up failed: {e}"),
-        }
-    });
-    if let Err(e) = spawned {
-        eprintln!("luneod: dictation warm-up thread: {e}");
-    }
-}
-
-/// One worker thread sends parts and previews in order, one request at a time: FastFlowLM
-/// handles overlapping requests badly (two at once took 9–10 s instead of ~1 s each).
-fn send(app: &mut App, job: Job) -> Result<(), String> {
-    if app.core.dictate.worker.is_none() {
-        let (done_tx, done_rx) = calloop::channel::channel::<Done>();
-        let (tx, rx) = mpsc::channel::<Job>();
-        app.handle()
-            .insert_source(done_rx, |ev, _, app: &mut App| {
-                if let calloop::channel::Event::Msg(d) = ev {
-                    done(app, d);
-                }
-            })
-            .map_err(|e| format!("dictation source: {e}"))?;
-        std::thread::Builder::new()
-            .name("luneo-dictate".into())
-            .spawn(move || {
-                let agent: ureq::Agent = ureq::Agent::config_builder()
-                    .timeout_global(Some(Duration::from_secs(60)))
-                    .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
-                    .build()
-                    .into();
-                while let Ok(job) = rx.recv() {
-                    let t = Instant::now();
-                    let res = match job.src.as_deref().map(to_wav) {
-                        Some(Err(e)) => Err(e),
-                        Some(Ok(wav)) => transcribe(&agent, &Job { wav, ..job.clone_meta() }),
-                        None => transcribe(&agent, &job),
-                    };
-                    if done_tx.send(Done { job, server_ms: t.elapsed().as_millis() as u64, res }).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|e| format!("dictation thread: {e}"))?;
-        app.core.dictate.worker = Some(tx);
-    }
-    app.core.dictate.worker.as_ref().ok_or("no worker")?.send(job).map_err(|_| "dictation worker gone".to_string())
-}
-
-impl Job {
-    /// The job without its audio (a converted file gets new samples).
-    fn clone_meta(&self) -> Job {
-        Job {
-            wav: Vec::new(),
-            endpoint: self.endpoint.clone(),
-            model: self.model.clone(),
-            language: self.language.clone(),
-            dest: self.dest.clone(),
-            audio_ms: self.audio_ms,
-            kind: self.kind,
-            rec: self.rec,
-            part_start: self.part_start,
-            src: None,
-        }
-    }
-}
-
-/// Converts an audio file (a voice message: Ogg/Opus) to 16 kHz mono WAV with ffmpeg.
-fn to_wav(src: &std::path::Path) -> Result<Vec<u8>, String> {
-    use std::os::unix::process::CommandExt;
-    let mut cmd = crate::spawn::command("ffmpeg");
-    cmd.args(["-nostdin", "-v", "error", "-i"]).arg(src).args(["-ac", "1", "-ar", "16000", "-f", "wav", "-"]);
-    cmd.stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    // SAFETY: only async-signal-safe calls between fork and exec (the thread inherited luneod's mask).
-    unsafe {
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let out = cmd.output().map_err(|e| format!("ffmpeg: {e}"))?;
-    if !out.status.success() || out.stdout.len() < 64 {
-        return Err("ffmpeg could not read the audio".into());
-    }
-    Ok(out.stdout)
-}
-
-/// Transcribes an audio file through the dictation service, in the same queue as dictation (one request
-/// at a time). The language is detected by the server.
-pub fn transcribe_file(app: &mut App, path: std::path::PathBuf, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
-    let c = &app.core.config.dictation;
-    let s = &mut app.core.dictate;
-    s.file_seq += 1;
-    let key = s.file_seq;
-    let job = Job {
-        wav: Vec::new(),
-        endpoint: c.endpoint.clone(),
-        model: c.model.clone(),
-        language: String::new(),
-        dest: Dest::Focused,
-        audio_ms: 0,
-        kind: Kind::File,
-        rec: key,
-        part_start: 0,
-        src: Some(path),
-    };
-    s.files.insert(key, Box::new(done));
-    send(app, job).inspect_err(|_| {
-        app.core.dictate.files.remove(&key);
-    })
-}
-
-fn transcribe(agent: &ureq::Agent, j: &Job) -> Result<String, String> {
-    let boundary = format!("luneo{:016x}", j.wav.len() as u64 ^ 0x5eed_1e55_0000_0000);
-    let body = multipart(&boundary, &j.wav, &j.model, &j.language);
-    let mut resp = agent
-        .post(&j.endpoint)
-        .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-        .send(&body[..])
-        .map_err(|e| e.to_string())?;
-    let mut text = String::new();
-    resp.body_mut().as_reader().take(1 << 20).read_to_string(&mut text).map_err(|e| e.to_string())?;
-    let v: Json = serde_json::from_str(&text).map_err(|e| format!("bad answer: {e}"))?;
-    v["text"].as_str().map(str::to_string).ok_or_else(|| format!("answer without text: {}", text.chars().take(200).collect::<String>()))
-}
-
-fn done(app: &mut App, d: Done) {
-    let Done { job, server_ms, res } = d;
-    if job.kind == Kind::File {
-        if let Some(f) = app.core.dictate.files.remove(&job.rec) {
-            let res = res.map(|t| clean(&t, &app.core.config.dictation.replace).unwrap_or_default());
-            f(app, res);
-        }
-        return;
-    }
-    if job.kind == Kind::Preview {
-        let s = &mut app.core.dictate;
-        s.preview_busy = false;
-        if let Some((rec, st, last)) = s.promote
-            && rec == job.rec
-            && st == job.part_start
-        {
-            s.promote = None;
-            part_done(app, job.dest, job.rec, last, job.audio_ms, server_ms, res);
-            return;
-        }
-        let current = s.rec.as_ref().is_some_and(|r| r.id == job.rec && r.part_start == job.part_start);
-        let covered = s.preview_len.map_or(0, |p| p.2);
-        if current
-            && let Ok(t) = res
-            && let Some(t) = clean(&t, &app.core.config.dictation.replace)
-        {
-            app.core.dictate.preview = Some((job.rec, job.part_start, covered, t));
-        }
-        return;
-    }
-    let Kind::Part { last } = job.kind else { return };
-    part_done(app, job.dest, job.rec, last, job.audio_ms, server_ms, res);
-}
-
-fn part_done(app: &mut App, dest: Dest, rec: u64, last: bool, audio_ms: u64, server_ms: u64, res: Result<String, String>) {
-    let s = &mut app.core.dictate;
-    s.busy = s.busy.saturating_sub(1);
-    s.timing = Some((audio_ms, server_ms));
-    eprintln!("luneod: dictation: {audio_ms} ms audio recognised in {server_ms} ms");
-    let dropped = s.discarded.contains(&rec);
-    if s.busy == 0 && s.promote.is_none() {
-        // No answer outstanding: nothing more can come for a discarded recording.
-        s.discarded.clear();
-    }
-    if dropped {
-        return;
-    }
-    let newest = rec == s.seq;
-    let text = match res {
-        Ok(t) => clean(&t, &app.core.config.dictation.replace),
-        Err(e) => {
-            fail(app, &format!("Speech recognition failed: {e}"));
-            return;
-        }
-    };
-    match text {
-        Some(text) => {
-            if newest {
-                let s = &mut app.core.dictate;
-                s.got_text = true;
-                s.text.push(text.clone());
-            }
-            app.core.dictate.out.push_back((dest, text, Some(rec)));
-            if !is_recording(app) && app.core.dictate.busy == 0 {
-                app.hide_osd();
-            }
-            flush(app);
-        }
-        None if last && newest && !app.core.dictate.got_text => show(app, "No speech recognised", None),
-        None => {
-            if !is_recording(app) && app.core.dictate.busy == 0 {
-                app.hide_osd();
-            }
-            send_when_done(app);
-        }
-    }
-}
+// Typing
 
 /// Types the waiting texts in order. Keys wait while a modifier is held (they would trigger the
 /// user's binds): as long as a recording runs (push-to-talk holds Super), afterwards at most
@@ -1319,10 +629,10 @@ fn flush_step(app: &mut App) {
 }
 
 /// Once a dictation into the panel is complete (recording ended, every part recognised and
-/// delivered), sends what it wrote ([dictation] send).
+/// delivered), sends what it wrote (setting `send`).
 fn send_when_done(app: &mut App) {
     let s = &app.core.dictate;
-    if s.rec.is_some() || s.busy > 0 || !s.out.is_empty() || s.promote.is_some() {
+    if s.rec.is_some() || !s.open.is_empty() || !s.out.is_empty() {
         return;
     }
     if let Some((rec, text)) = app.core.dictate.ai.take()
@@ -1331,7 +641,7 @@ fn send_when_done(app: &mut App) {
         run_ai(app, text);
     }
     let Some(rec) = app.core.dictate.panel_rec.take() else { return };
-    if rec != app.core.dictate.seq || !app.core.config.dictation.send || !crate::card::is_open(app) {
+    if rec != app.core.dictate.seq || !cfg(app).send || !crate::card::is_open(app) {
         return;
     }
     let what = if crate::ui::reply_send_soon(app) { Some("notification reply in 2 s") } else { crate::palette::dictation_send(app) };
@@ -1596,230 +906,16 @@ fn fail(app: &mut App, msg: &str) {
     show(app, msg, None);
 }
 
-/// The language sent to the server: `[dictation] language`, else luneo's language as a code.
-pub(crate) fn language(app: &App) -> String {
-    let set = app.core.config.dictation.language.trim();
-    if !set.is_empty() {
-        return set.to_lowercase();
-    }
-    lang_code(&crate::capture::out::user_lang_code(app))
-}
-
-/// Two-letter code from `de`, `de_DE.UTF-8`, `German`/`Deutsch` (empty when unknown).
-fn lang_code(v: &str) -> String {
-    let l = v.trim().to_lowercase();
-    let named = [
-        ("deutsch", "de"),
-        ("german", "de"),
-        ("english", "en"),
-        ("englisch", "en"),
-        ("français", "fr"),
-        ("french", "fr"),
-        ("español", "es"),
-        ("spanish", "es"),
-        ("italiano", "it"),
-        ("italian", "it"),
-    ];
-    if let Some((_, c)) = named.iter().find(|(n, _)| l == *n) {
-        return c.to_string();
-    }
-    let code: String = l.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    if code.len() == 2 { code } else { String::new() }
-}
-
-/// For a local endpoint: is anything listening? (Remote ones are not checked.)
-pub(crate) fn reachable(endpoint: &str) -> Result<(), String> {
-    let rest = if let Some(r) = endpoint.strip_prefix("http://") {
-        r
-    } else if endpoint.starts_with("https://") {
-        return Ok(());
-    } else {
-        return Err(format!("endpoint {endpoint:?} is not an http(s) URL"));
-    };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let (host, port) = match host_port.rsplit_once(':') {
-        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
-        None => (host_port, 80),
-    };
-    let ip = match host {
-        "127.0.0.1" | "localhost" => std::net::Ipv4Addr::LOCALHOST,
-        _ => return Ok(()),
-    };
-    std::net::TcpStream::connect_timeout(&(ip, port).into(), Duration::from_millis(300))
-        .map(|_| ())
-        .map_err(|e| format!("{host}:{port}: {e}"))
-}
-
-#[cfg(test)]
-fn dbfs(pcm: &[i16]) -> f32 {
-    let sum: f64 = pcm.iter().map(|&s| (s as f64) * (s as f64)).sum();
-    let rms = (sum / pcm.len().max(1) as f64).sqrt() / 32768.0;
-    if rms <= 0.0 { -120.0 } else { (20.0 * rms.log10()) as f32 }
-}
-
-pub(crate) fn wav(pcm: &[i16]) -> Vec<u8> {
-    let data = (pcm.len() * 2) as u32;
-    let mut w = Vec::with_capacity(44 + data as usize);
-    w.extend_from_slice(b"RIFF");
-    w.extend_from_slice(&(36 + data).to_le_bytes());
-    w.extend_from_slice(b"WAVEfmt ");
-    w.extend_from_slice(&16u32.to_le_bytes());
-    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    w.extend_from_slice(&1u16.to_le_bytes()); // mono
-    w.extend_from_slice(&RATE.to_le_bytes());
-    w.extend_from_slice(&(RATE * 2).to_le_bytes());
-    w.extend_from_slice(&2u16.to_le_bytes());
-    w.extend_from_slice(&16u16.to_le_bytes());
-    w.extend_from_slice(b"data");
-    w.extend_from_slice(&data.to_le_bytes());
-    for s in pcm {
-        w.extend_from_slice(&s.to_le_bytes());
-    }
-    w
-}
-
-/// Samples of a 16 kHz mono 16-bit WAV (the test hook's file).
-pub(crate) fn wav_samples(b: &[u8]) -> Result<Vec<i16>, String> {
-    if b.len() < 12 || &b[..4] != b"RIFF" || &b[8..12] != b"WAVE" {
-        return Err("not a WAV file".into());
-    }
-    let mut i = 12;
-    let mut fmt_ok = false;
-    while i + 8 <= b.len() {
-        let id = &b[i..i + 4];
-        let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
-        let body = &b[i + 8..(i + 8 + len).min(b.len())];
-        if id == b"fmt " && body.len() >= 16 {
-            let ch = u16::from_le_bytes([body[2], body[3]]);
-            let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
-            let bits = u16::from_le_bytes([body[14], body[15]]);
-            if ch != 1 || rate != RATE || bits != 16 {
-                return Err(format!("need 16 kHz mono 16-bit, got {rate} Hz, {ch} channels, {bits} bit"));
-            }
-            fmt_ok = true;
-        }
-        if id == b"data" {
-            if !fmt_ok {
-                return Err("data before fmt".into());
-            }
-            return Ok(body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect());
-        }
-        i += 8 + len + (len & 1);
-    }
-    Err("no data chunk".into())
-}
-
-fn multipart(boundary: &str, wav: &[u8], model: &str, language: &str) -> Vec<u8> {
-    let mut b = Vec::with_capacity(wav.len() + 512);
-    let field = |b: &mut Vec<u8>, name: &str, value: &str| {
-        b.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
-    };
-    field(&mut b, "model", model);
-    if !language.is_empty() {
-        field(&mut b, "language", language);
-    }
-    field(&mut b, "response_format", "json");
-    b.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"dictation.wav\"\r\nContent-Type: audio/wav\r\n\r\n")
-            .as_bytes(),
-    );
-    b.extend_from_slice(wav);
-    b.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-    b
-}
-
-/// Phrases Whisper produces on silence or noise (subtitle credits of its training data).
-const SILENCE_PHRASES: [&str; 12] = [
-    "untertitel im auftrag des zdf",
-    "untertitel der amara.org-community",
-    "untertitelung des zdf",
-    "vielen dank fürs zuschauen",
-    "danke fürs zuschauen",
-    "bis zum nächsten mal",
-    "thank you for watching",
-    "thanks for watching",
-    "subtitles by the amara.org community",
-    "sous-titres réalisés par la communauté d'amara.org",
-    "you",
-    "untertitel",
-];
-
-/// Trims, drops hallucinations and applies the replacements; None: nothing worth typing.
-pub fn clean(text: &str, replace: &std::collections::BTreeMap<String, String>) -> Option<String> {
-    let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() {
-        return None;
-    }
-    let bare: String = t.to_lowercase().chars().filter(|c| !matches!(c, '.' | '!' | '?' | ',' | '…')).collect();
-    let bare = bare.trim();
-    if bare.is_empty() || SILENCE_PHRASES.iter().any(|p| bare == *p || (bare.starts_with(p) && p.len() > 12)) {
-        return None;
-    }
-    if looping(&t) {
-        return None;
-    }
-    let mut out = t;
-    for (from, to) in replace {
-        out = replace_word(&out, from, to);
-    }
-    Some(out)
-}
-
-/// A repetition loop: one word or hyphenated piece makes up most of a long text.
-fn looping(t: &str) -> bool {
-    let words: Vec<String> = t
-        .split(|c: char| c.is_whitespace() || c == '-')
-        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
-        .filter(|w| !w.is_empty())
-        .collect();
-    if words.len() < 6 {
-        return false;
-    }
-    let mut counts = std::collections::HashMap::new();
-    for w in &words {
-        *counts.entry(w.as_str()).or_insert(0usize) += 1;
-    }
-    counts.values().any(|&n| n * 2 > words.len())
-}
-
-/// Replaces whole-word occurrences of `from` (any case) by `to`.
-fn replace_word(text: &str, from: &str, to: &str) -> String {
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let t: Vec<char> = text.chars().collect();
-    let f: Vec<char> = from.chars().map(lower).collect();
-    if f.is_empty() {
-        return text.to_string();
-    }
-    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric());
-    let mut out = String::with_capacity(text.len());
-    let mut i = 0;
-    while i < t.len() {
-        if i + f.len() <= t.len()
-            && t[i..i + f.len()].iter().map(|&c| lower(c)).eq(f.iter().copied())
-            && !word(if i == 0 { None } else { t.get(i - 1) })
-            && !word(t.get(i + f.len()))
-        {
-            out.push_str(to);
-            i += f.len();
-        } else {
-            out.push(t[i]);
-            i += 1;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     /// A press and its release as luneo-wm sends them (bind_pressed, bind_released after `ms`).
     fn press_release(ms: u64, tap: bool) -> KeyUp {
-        let cfg = crate::config::DictationCfg { tap, ..Default::default() };
+        let cfg = Cfg { tap, tap_ms: 300, send: true, max_s: 120 };
         let pressed = Instant::now();
         let released = pressed + Duration::from_millis(ms);
-        key_up_kind(released - pressed, &cfg)
+        key_up_kind(released - pressed, cfg)
     }
 
     fn key(id: u32) -> HoldKey {
@@ -1871,7 +967,6 @@ mod tests {
 
     #[test]
     fn released_key_tap_or_hold() {
-        assert_eq!(crate::config::DictationCfg::default().tap_ms, 300);
         assert_eq!(press_release(100, true), KeyUp::UntilSilence, "a tap dictates until a pause");
         assert_eq!(press_release(100, false), KeyUp::Cancel, "push-to-talk: a tap records nothing");
         assert_eq!(press_release(600, true), KeyUp::Stop, "held: the recording ends with the key");
@@ -1894,114 +989,5 @@ mod tests {
         let l = last.unwrap();
         assert_eq!(l.typed, "Hello world");
         assert_eq!(l.text, "Hello world");
-    }
-
-    #[test]
-    fn clean_drops_silence_and_loops() {
-        let r = BTreeMap::new();
-        assert_eq!(clean(" Untertitel im Auftrag des ZDF, 2021 ", &r), None);
-        assert_eq!(clean("Vielen Dank fürs Zuschauen!", &r), None);
-        assert_eq!(clean("Police-Police-Police-Police-Police-Police-Police", &r), None);
-        assert_eq!(clean("  ", &r), None);
-        assert_eq!(clean(" Starte den Build bitte neu. ", &r).as_deref(), Some("Starte den Build bitte neu."));
-    }
-
-    #[test]
-    fn replacements_are_whole_words() {
-        let mut r = BTreeMap::new();
-        r.insert("Bild".to_string(), "Build".to_string());
-        r.insert("cloud code".to_string(), "Claude Code".to_string());
-        assert_eq!(clean("Das Bild läuft, Bilder nicht, bild.", &r).as_deref(), Some("Das Build läuft, Bilder nicht, Build."));
-        assert_eq!(clean("Frag Cloud Code danach.", &r).as_deref(), Some("Frag Claude Code danach."));
-    }
-
-    #[test]
-    fn wav_round_trip_and_level() {
-        let pcm: Vec<i16> = (0..1600).map(|i| if i % 2 == 0 { 8000 } else { -8000 }).collect();
-        assert_eq!(wav_samples(&wav(&pcm)).unwrap(), pcm);
-        assert!((dbfs(&pcm) - (-12.26)).abs() < 0.1, "{}", dbfs(&pcm));
-        assert_eq!(dbfs(&[0; 10]), -120.0);
-    }
-
-    #[test]
-    fn speech_counting() {
-        let mut b = Buf { threshold_db: -45.0, margin_db: 10.0, ..Buf::default() };
-        b.push_all(&vec![0i16; 16000]);
-        assert_eq!(b.voiced, 0);
-        let loud: Vec<i16> = (0..8000).map(|i| if i % 2 == 0 { 3000 } else { -3000 }).collect();
-        b.push_all(&loud);
-        assert_eq!(b.voiced, 8000);
-        assert_eq!(b.last_voice, 24000);
-    }
-
-    #[test]
-    fn high_pass_drops_hum() {
-        let tone = |hz: f32| -> Vec<i16> {
-            (0..16000).map(|i| (8000.0 * (2.0 * std::f32::consts::PI * hz * i as f32 / 16000.0).sin()) as i16).collect()
-        };
-        let mut hp = HighPass::default();
-        let hum = hp.level(&tone(100.0));
-        let mut hp = HighPass::default();
-        let voice = hp.level(&tone(1000.0));
-        let mut hp = HighPass::default();
-        let dc = hp.level(&[1000i16; 16000][8000..]);
-        assert!(hum < voice - 20.0, "hum {hum} voice {voice}");
-        assert!((voice - dbfs(&tone(1000.0))).abs() < 0.5);
-        assert!(dc < -60.0, "dc {dc}");
-    }
-
-    /// A hot microphone: room noise at -28 dBFS is no speech, talking 17 dB above it is, and a
-    /// pause in between is found again.
-    #[test]
-    fn speech_above_noise_floor() {
-        let sq = |amp: i16, n: usize| -> Vec<i16> { (0..n).map(|i| if i % 2 == 0 { amp } else { -amp }).collect() };
-        let noise = sq(1300, 16000); // ≈ -28 dBFS
-        let talk = sq(9000, 16000); // ≈ -11 dBFS
-        let mut b = Buf { threshold_db: -45.0, margin_db: 10.0, ..Buf::default() };
-        b.push_all(&noise);
-        assert_eq!(b.voiced, 0);
-        b.push_all(&talk);
-        assert_eq!(b.voiced, 16000);
-        b.push_all(&noise);
-        assert_eq!(b.last_voice, 32000, "noise after speech is a pause");
-        // 20 s of talking with a short gap between words: the floor stays at the room's level.
-        let voiced = b.voiced;
-        for _ in 0..40 {
-            b.push_all(&talk[..7000]);
-            b.push_all(&noise[..1000]);
-        }
-        assert_eq!(b.voiced - voiced, 40 * 7000);
-        // After digital silence the floor is back at the room's level within 2.5 s.
-        b.push_all(&vec![0i16; 16000]);
-        b.push_all(&noise.repeat(3));
-        let (v, l) = (b.voiced, b.last_voice);
-        b.push_all(&noise);
-        assert_eq!((b.voiced, b.last_voice), (v, l), "room noise is no speech again");
-        b.push_all(&talk);
-        assert_eq!(b.voiced - v, 16000);
-    }
-
-    #[test]
-    fn language_codes() {
-        assert_eq!(lang_code("de_DE.UTF-8"), "de");
-        assert_eq!(lang_code("Deutsch"), "de");
-        assert_eq!(lang_code("en"), "en");
-        assert_eq!(lang_code("auto"), "");
-    }
-
-    #[test]
-    fn multipart_fields() {
-        let b = multipart("XX", b"RIFF", "whisper-v3:turbo", "de");
-        let s = String::from_utf8_lossy(&b);
-        assert!(s.contains("name=\"model\"\r\n\r\nwhisper-v3:turbo\r\n"));
-        assert!(s.contains("name=\"language\"\r\n\r\nde\r\n"));
-        assert!(s.contains("filename=\"dictation.wav\""));
-        assert!(s.ends_with("\r\n--XX--\r\n"));
-    }
-
-    #[test]
-    fn reachable_only_checks_local() {
-        assert!(reachable("https://api.example.com/v1/audio/transcriptions").is_ok());
-        assert!(reachable("ftp://x").is_err());
     }
 }

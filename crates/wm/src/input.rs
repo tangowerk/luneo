@@ -436,8 +436,18 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
         _ => None,
     };
     run(wm, action);
-    // A test key is a tap: a hold-to-talk binding hears its release at once.
+    // A test key is a tap: a hold-to-talk binding hears its release at once (a test may have it held for a while).
     if let Some((res, id)) = tap {
+        #[cfg(debug_assertions)]
+        if let Some(held) = crate::privileged::test_key_held() {
+            use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
+            let up = move |_: std::time::Instant, _: &mut (), _: &mut Wm| {
+                crate::proto::bind_released(&res, id);
+                TimeoutAction::Drop
+            };
+            let _ = wm.handle.insert_source(Timer::from_duration(held), up);
+            return;
+        }
         crate::proto::bind_released(&res, id);
     }
 }

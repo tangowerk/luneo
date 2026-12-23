@@ -1,7 +1,8 @@
 # Dictation (B-061, M16)
 
-Speech to text into whatever you are working in. luneo records and routes; a transcription server
-does the recognition. Decisions: SPEC 2026-12-09.
+Speech to text into whatever you are working in. An optional app since 2026-12-23 (`apps/dictation`, docs/apps.md):
+its service `luneo-ear` records, finds the pauses and has a transcription server recognise the parts; luneod
+(`dictate.rs`) owns the keys, the display and the typing.
 
 ## Use
 
@@ -13,7 +14,7 @@ does the recognition. Decisions: SPEC 2026-12-09.
 | Tap **Super+<** | Like Menu: nothing, unless `tap = true`. |
 | The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the panel becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. When the whole dictation is in (`send`, default on): an AI request is sent at once, an `@session` reply too when the name matches exactly one session, a notification reply after a 2 s countdown shown in its field (any key stops it, closing the panel too); searches are never sent (Enter would run their first result). |
 | Hold **Ctrl+Menu** or **Super+Ctrl+<** | A spoken **AI command** (2026-12-10, KC): "verschiebe das aktuelle Fenster auf Workspace zwei". Records while Menu / `<` is held (Ctrl and Super may be let go); nothing is typed. When every part is recognised, the text goes to luneo's AI as a new conversation (`ai::ask`, like `< …` in the panel) and the panel stays closed. The OSD shows "Speak your command", the words, then each step as it runs ("move kitty: workspace 1 → 2"), then the answer for 4 s (no answer: the last step). The panel opens on the AI view only when the panel was open already, the AI asks for a confirmation (log out, restart, shut down) or the answer is longer than one OSD line (90 characters); `<` in the panel shows the conversation later. |
-| `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` watches the `<` key like the bind; `ai` records an AI command (without KEYSYM until a pause). Action `dictate.start` with `ai = true`. |
+| `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` is what the bind runs (a held key ends it, so from a shell it stops at once); `ai` records an AI command (without KEYSYM until a pause). Action `dictate.start` with `ai = true`. |
 
 Where the text goes, decided when recording starts:
 
@@ -37,23 +38,18 @@ words recognised so far instead, newest at the right (the part being spoken is r
 about every second and its words may still change), then "Transcribing…" or the text with "…". Problems show in
 the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
 
-## Setup → Dictation
+## Settings
 
-Setup's luneo block has a Dictation page (`setup_dictate.rs`, after Idle): dictation on/off, the
-speech service's state (local endpoints are checked, last timing), language (automatic = luneo's
-language, or a fixed one), live words, the pause that sends a part, speech above room noise,
-longest recording, sending in the panel, tapping the key, the pause that ends a microphone
-dictation, warm-up, and the replacements (Delete
-removes one; typing `word = replacement` + Enter on the last row adds one). Everything goes
-through `config.set` / `config.unset` (journalled, `luneo undo`); endpoint and model stay in
-luneo.toml. Snapshots: `card-setup-dictation{,-replace}-<theme>.pam`; introspect
-`.setup.dictation`. Search words: dictation, speech, voice, microphone, whisper, Diktat, Sprache.
+Setup → Apps, below Dictation (rows of `apps/dictation/app.toml`): language, live words, the pause that sends a part,
+sending in the panel, tapping the key, pauses, sensitivity, longest recording, replacements (typed in place, separated by
+commas), warm-up, the recognizer's address and model. The line under Dictation says how the last recognition went.
+Every change is a journalled `config.set` (`luneo undo`). A `[dictation]` section of before moves to `[app.dictation]` by itself.
 
 ## Config
 
 ```toml
-[dictation]
-enabled = true
+[app.dictation]
+on = true
 endpoint = "http://127.0.0.1:52625/v1/audio/transcriptions"   # OpenAI-compatible
 model = "whisper-v3:turbo"
 warm = true            # send the server a silent clip once it is up (first dictation quick)
@@ -64,13 +60,11 @@ send = true            # in the panel: send AI requests / @session replies, noti
 silence_ms = 1500      # pause that ends a dictation from the panel's microphone (or a tap)
 segment_ms = 600       # pause inside the speech that sends the part so far (0: all at the end)
 preview = true         # live words in the OSD while speaking
-speech_dbfs = -45.0    # below this never speech
+speech_dbfs = -45      # below this never speech
 speech_margin_db = 10  # speech: this much above the noise floor (quietest 100 ms of the last 2.5 s)
 min_speech_ms = 250    # less speech than this: dropped, nothing is sent
 max_s = 120            # longest recording
-
-[dictation.replace]    # whole words, any case (FastFlowLM ignores Whisper's prompt)
-"Bild" = "Build"
+replace = "Bild = Build, cloud code = Claude Code"   # whole words, any case (FastFlowLM ignores Whisper's prompt)
 ```
 
 Why Menu (KC, 2026-12-09: one key instead of a combo): a single key leaves no modifier held, so
@@ -94,9 +88,9 @@ Measured on KC's X13 (2026-12-09, Ryzen AI NPU, flm 1.0.14): server up ~1 s afte
 0 context switches and 0 CPU over 30 s; PSS 1.0 GB fresh, 2.4 GB after the first recognition
 (Shmem, NPU buffers). Recognition: the first after a start ~1.5–1.9 s, then 0.7–1.2 s for
 0.5–15 s of audio (language set; without one auto-detection adds ~0.3 s). `warm` (default on)
-sends 0.5 s of silence when luneod starts or the dictation settings change, once the server
+sends 0.5 s of silence when the service starts or the recognizer changes, once the server
 answers (waits up to 2 min), so the 2.4 GB are held from the login on. A restart of luneo-stt
-alone leaves it cold until the next dictation (or a luneod restart). Setup and checks:
+alone leaves it cold until the next dictation. Setup and checks:
 docs/system-requirements.md and `luneo doctor` (group Dictation). The NPU needs unlimited locked
 memory, effective after a new login.
 
@@ -105,16 +99,24 @@ remote one; only local `http://127.0.0.1` / `localhost` endpoints are checked be
 Request: multipart `file` (WAV, 16 kHz mono 16-bit), `model`, `language`, `response_format=json`;
 answer `{"text": …}`.
 
-## How it works (`crates/luneod/src/dictate.rs`)
+## How it works
 
-- A PipeWire capture stream on luneod's own PipeWire connection (no thread, no RT callback), only
-  while recording; audio stays in memory. Idle cost: none.
-- Every 66 ms while recording: level for the OSD (redrawn only on visible changes), push-to-talk
-  key check (`hl.is_key_down` through Hyprland's `eval`, which errors on purpose while the key is
-  down), pause detection, `max_s`.
+Service (`apps/dictation/service`: `main.rs` recordings, parts, previews; `mic.rs` microphone and speech detection;
+`speech.rs` recognizer and what is done with its text) and luneod (`dictate.rs`; `dictate/link.rs` the connection).
+
+- The service runs while Dictation is on and luneod keeps one connection to it, so a key press records at once. Idle it
+  only waits. It comes back after a crash or an update; what it was doing is lost, and the OSD says so.
+- JSON lines on its socket. luneod says `settings {settings}`, `start {rec, hold, language}`, `tapped {rec}` (the held key was
+  only tapped: on until a pause), `stop {rec}`, `cancel {rec, all}` (`all`: also drop its parts at the server),
+  `transcribe {path, req}` (a voice message; answered by `reply`). It says, only to who started recording `rec`:
+  `level {level, db, speech_ms, parts, text}` every 66 ms (`text`: the words so far), `ended {text}`, `part {text, audio_ms,
+  server_ms}` for each part to type, and once `done {note, error}` when nothing more comes.
+- The microphone is a PipeWire stream on a thread of its own, only while recording; audio stays in memory.
+- luneod ends a held recording by the bind's release, and throws it away when that can't come any more (longest recording,
+  locked, bind gone).
 - Before sending: clips with less than `min_speech_ms` above `speech_dbfs` are dropped (Whisper
   invents text on silence). After: known silence phrases ("Untertitel im Auftrag des ZDF", "Thanks
-  for watching" …) and repetition loops are dropped, then `[dictation.replace]`.
+  for watching" …) and repetition loops are dropped, then the replacements.
 - Speech detection: a chunk is speech when it is `speech_margin_db` above the noise floor (the
   quietest 100 ms block of the last 2.5 s) and above `speech_dbfs`. A fixed level failed on KC's
   X13: its digital microphone rests at about -28 dBFS, so every chunk was "speech", no pause was
@@ -151,11 +153,11 @@ answer `{"text": …}`.
 
 ## Tests
 
-- `cargo test -p luneod dictate` (filters, WAV, multipart, speech counting, language codes).
-- Guest, without a microphone: `GUEST_ENV="LUNEO_DICTATE_FILE=/path/speech.wav" scripts/guest.sh start`
-  feeds the WAV (16 kHz mono 16-bit) in real time while recording (silence after its end); point `[dictation] endpoint` of
+- `cargo test --release -p luneo-ear` (parts, previews, filters, WAV, speech counting), `-p luneod dictate` (keys, order, typing).
+- Guest, without a microphone: `GUEST_ENV="LUNEO_DICTATE_FILE=/path/speech.wav LUNEO_GUEST_ALLOW=dictate." scripts/wm-guest.sh start`
+  feeds the WAV (16 kHz mono 16-bit) in real time while recording (silence after its end); point `[app.dictation] endpoint` of
   the guest config at a mock server (answers `{"text": …}`, log the form fields), open a kitty probe
-  (`stty -icanon -echo; cat > file`) and run `scripts/guest.sh run luneo dictate start` / `stop`.
+  (`stty -icanon -echo; cat > file`) and run `scripts/wm-guest.sh run luneo dictate` / `stop`.
   Checked 2026-12-09: typed text with umlauts and ß, joining space, panel input + undo, silence
   dropped without a request, server down → OSD error, tap → until-pause mode.
   Parts/preview (2026-12-09, real flm, espeak-ng speech with two 0.9 s pauses, 11.8 s): tap mode

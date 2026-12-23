@@ -134,7 +134,6 @@ pub fn mask(cfg: &mut crate::config::Config) {
                 cfg.ai.providers.clear();
                 cfg.ai.provider.clear();
             }
-            "dictation" => cfg.dictation.enabled = false,
             "video" => cfg.stream.enabled = false,
             _ => {}
         }
@@ -151,9 +150,6 @@ pub(super) fn switched(app: &mut App, m: &'static Manifest, on: bool) {
     }
     match (&*m.id, on) {
         ("agents", _) => crate::agents::switched(app, on),
-        ("dictation", false) => {
-            crate::dictate::cancel(app);
-        }
         ("ai", false) => crate::ai::cancel(app),
         ("video", false) if crate::capture::video::running(app) => {
             crate::capture::video::stop(app);
@@ -192,8 +188,8 @@ mod tests {
 
     #[test]
     fn masks_what_is_off() {
-        let mut cfg = crate::config::Config::parse("[app.ai]\non = false\n[app.dictation]\non = true\n[app.video]\non = false\n[dictation]\nenabled = true\n[stream]\nenabled = true\n").unwrap();
+        let mut cfg = crate::config::Config::parse("[app.ai]\non = false\n[app.video]\non = false\n[stream]\nenabled = true\n").unwrap();
         mask(&mut cfg);
-        assert!(cfg.ai.active().is_none() && cfg.dictation.enabled && !cfg.stream.enabled);
+        assert!(cfg.ai.active().is_none() && !cfg.stream.enabled);
     }
 }

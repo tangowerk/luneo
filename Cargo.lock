@@ -2171,6 +2171,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-ear"
+version = "0.7.1"
+dependencies = [
+ "libc",
+ "luneo-proto",
+ "pipewire",
+ "serde",
+ "serde_json",
+ "ureq",
+]
+
+[[package]]
 name = "luneo-edit"
 version = "0.7.1"
 dependencies = [

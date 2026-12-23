@@ -87,7 +87,7 @@ const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav 
     Nav { id, label, topic }
 }
 
-const NAV: [Nav; 26] = [
+const NAV: [Nav; 25] = [
     nav("effects", "Effects", "Look"),
     nav("desktop", "Desktop", "Desktop"),
     nav("monitors", "Monitors", ""),
@@ -103,7 +103,6 @@ const NAV: [Nav; 26] = [
     nav("battery", "Battery", ""),
     nav("ai", "AI", "Assistants"),
     nav("agents", "Agents", ""),
-    nav("dictation", "Dictation", ""),
     nav("optional", "Apps", "Apps"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),
@@ -164,8 +163,6 @@ pub struct State {
     pub stream: crate::setup_stream::Page,
     /// Idle page (B-059).
     pub idle: crate::setup_idle::Page,
-    /// Dictation page (B-061).
-    pub dictate: crate::setup_dictate::Page,
     /// WhatsApp page (B-116).
     pub privacy: crate::setup_privacy::Page,
     pub ai: crate::setup_ai::Page,
@@ -184,10 +181,6 @@ fn desktop_page(app: &App) -> bool {
 
 fn idle_page(app: &App) -> bool {
     unfiltered_page(app, &["idle"])
-}
-
-fn dictate_page(app: &App) -> bool {
-    unfiltered_page(app, &["dictation"])
 }
 
 fn privacy_page(app: &App) -> bool {
@@ -253,7 +246,7 @@ fn list_page(app: &App) -> Option<&'static str> {
 
 /// Keys or a list page: the page handles its own rows, search and form.
 fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || dictate_page(app) || privacy_page(app) || ai_page(app) || system_page(app)
+    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || privacy_page(app) || ai_page(app) || system_page(app)
 }
 
 impl State {
@@ -666,13 +659,12 @@ fn query(app: &App) -> String {
 
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
-const PAGE_WORDS: [(&str, &str); 15] = [
+const PAGE_WORDS: [(&str, &str); 14] = [
     ("optional", "apps optional switch on off install podcasts anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
-    ("dictation", "dictation dictate speech voice microphone mic whisper speak diktat sprache"),
     ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
     ("privacy", "privacy history delete clear browser verlauf löschen datenschutz"),
     ("battery", "battery charge limit threshold power"),
@@ -707,7 +699,6 @@ fn link_opts(app: &App) -> Vec<Opt> {
         let rows = match n.id {
             id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
             "idle" => crate::setup_idle::search(app),
-            "dictation" => crate::setup_dictate::search(app),
             "privacy" => crate::setup_privacy::search(app),
             "ai" => crate::setup_ai::search(app),
             "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
@@ -721,7 +712,8 @@ fn link_opts(app: &App) -> Vec<Opt> {
             _ => continue,
         };
         v.extend(rows.into_iter().filter(|r| !r.label.is_empty()).map(|r| Opt {
-            name: String::new(),
+            // Not drawn: what else an app is found by.
+            name: if n.id == "optional" { crate::setup_optional::words(r.row) } else { String::new() },
             desc: r.what,
             def: Json::Null,
             cur: Json::Null,
@@ -743,7 +735,6 @@ fn open_link(app: &mut App, nav: &str, row: usize) {
     match nav {
         id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::select(app, row),
         "idle" => crate::setup_idle::select(app, row),
-        "dictation" => crate::setup_dictate::select(app, row),
         "privacy" => crate::setup_privacy::select(app, row),
         "ai" => crate::setup_ai::select(app, row),
         "battery" | "fingerprint" => crate::setup_device::select(app, row),
@@ -769,7 +760,6 @@ fn open_page(app: &mut App, i: usize) {
     s.wm.reset_view();
     s.desktop.reset_view();
     s.idle.reset_view();
-    s.dictate.reset_view();
     s.privacy.reset_view();
     s.ai.reset_view();
     s.system.reset_view();
@@ -951,17 +941,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         return true;
     }
-    if dictate_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab => true,
-            Keysym::Left => !crate::setup_dictate::left(app),
-            _ => return crate::setup_dictate::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
     if privacy_page(app) && app.ui.setup.focus != Focus::Nav {
         let back = match k.sym {
             Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left => true,
@@ -1116,7 +1095,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 s.wm.reset_view();
                 s.desktop.reset_view();
                 s.idle.reset_view();
-                s.dictate.reset_view();
     s.privacy.reset_view();
                 s.ai.reset_view();
                 s.system.reset_view();
@@ -1247,11 +1225,6 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
         crate::setup_idle::click(app, hit);
         return;
     }
-    if dictate_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_dictate::click(app, hit);
-        return;
-    }
     if privacy_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
         app.ui.setup.focus = Focus::List;
         crate::setup_privacy::click(app, hit);
@@ -1377,9 +1350,6 @@ pub fn scroll(app: &mut App, rows_delta: i64) {
     if idle_page(app) {
         return crate::setup_idle::scroll(app, rows_delta);
     }
-    if dictate_page(app) {
-        return crate::setup_dictate::scroll(app, rows_delta);
-    }
     if privacy_page(app) {
         return crate::setup_privacy::scroll(app, rows_delta);
     }
@@ -1464,7 +1434,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let list_counts: Vec<(&str, (usize, usize))> =
         ["autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
     let idle_counts = crate::setup_idle::counts(app);
-    let dictate_counts = crate::setup_dictate::counts(app);
     let ai_counts = crate::setup_ai::counts(app);
     let system_counts = crate::setup_system::counts(app);
     let battery_counts = crate::setup_device::counts(app, "battery");
@@ -1484,9 +1453,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         if id == "idle" {
             return Some(idle_counts);
-        }
-        if id == "dictation" {
-            return Some(dictate_counts);
         }
         if id == "ai" {
             return Some(ai_counts);
@@ -1627,10 +1593,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     }
     if idle_page(app) {
         crate::setup_idle::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if dictate_page(app) {
-        crate::setup_dictate::paint(c, t, app, lx, y, lw, h, hits);
         return;
     }
     if privacy_page(app) {
@@ -1979,13 +1941,6 @@ pub fn snapshot_state(app: &mut App, which: &str) {
         crate::setup_ai::snapshot_state(app);
         return;
     }
-    if let Some(rest) = which.strip_prefix("dictation") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "dictation").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_dictate::snapshot_state(app, rest);
-        return;
-    }
     if let Some(rest) = which.strip_prefix("idle") {
         let s = &mut app.ui.setup;
         s.nav = NAV.iter().position(|n| n.id == "idle").unwrap_or(0);
@@ -2067,9 +2022,6 @@ pub fn hint(app: &App) -> &'static str {
     if idle_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_idle::hint(app);
     }
-    if dictate_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_dictate::hint(app);
-    }
     if privacy_page(app) && app.ui.setup.focus != Focus::Nav {
         return crate::setup_privacy::hint(app);
     }
@@ -2130,7 +2082,6 @@ pub fn state(app: &App) -> Json {
         "wm": crate::setup_wm::state(app),
         "desktop": crate::setup_desktop::state(app),
         "idle": crate::setup_idle::state(app),
-        "dictation": crate::setup_dictate::state(app),
         "privacy": crate::setup_privacy::state(app),
         "ai": crate::setup_ai::state(app),
         "system": crate::setup_system::state(app),
