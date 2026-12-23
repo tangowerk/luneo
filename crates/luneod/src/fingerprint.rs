@@ -148,8 +148,8 @@ fn parse_list(out: &str) -> (Option<String>, Vec<String>) {
     for l in out.lines() {
         let l = l.trim();
         if let Some(rest) = l.strip_prefix("Fingerprints for user ").or_else(|| l.strip_prefix("User ")) {
-            // "Fingerprints for user kc on Goodix MOC Fingerprint Sensor (press):"
-            // "User kc has no fingers enrolled for Goodix MOC Fingerprint Sensor."
+            // "Fingerprints for user sam on Goodix MOC Fingerprint Sensor (press):"
+            // "User sam has no fingers enrolled for Goodix MOC Fingerprint Sensor."
             let name = rest.split_once(" on ").or_else(|| rest.split_once(" for ")).map(|(_, d)| d.trim_end_matches([':', '.']).to_string());
             device = name.or(device);
         } else if let Some(f) = l.strip_prefix("- #").and_then(|r| r.split_once(": ")).map(|(_, f)| f.to_string()) {
@@ -316,11 +316,11 @@ mod tests {
 
     #[test]
     fn list_output() {
-        let out = "found 1 devices\nDevice at /net/reactivated/Fprint/Device/0\nUsing device /net/reactivated/Fprint/Device/0\nFingerprints for user kc on Goodix MOC Fingerprint Sensor (press):\n - #0: right-index-finger\n - #1: left-index-finger\n";
+        let out = "found 1 devices\nDevice at /net/reactivated/Fprint/Device/0\nUsing device /net/reactivated/Fprint/Device/0\nFingerprints for user sam on Goodix MOC Fingerprint Sensor (press):\n - #0: right-index-finger\n - #1: left-index-finger\n";
         let (d, f) = parse_list(out);
         assert_eq!(d.as_deref(), Some("Goodix MOC Fingerprint Sensor (press)"));
         assert_eq!(f, ["right-index-finger", "left-index-finger"]);
-        let (d, f) = parse_list("User kc has no fingers enrolled for Goodix MOC Fingerprint Sensor (press).\n");
+        let (d, f) = parse_list("User sam has no fingers enrolled for Goodix MOC Fingerprint Sensor (press).\n");
         assert_eq!(d.as_deref(), Some("Goodix MOC Fingerprint Sensor (press)"));
         assert!(f.is_empty());
     }

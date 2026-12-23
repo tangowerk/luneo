@@ -219,10 +219,10 @@ function desktop(mon) {
 // ---- blocks ----
 const status = () => `<div class="status"><span class="clock">14:32</span><span>Fr 4. Dez</span>
   <span class="m">C <span class="bar"><i style="width:22%"></i></span></span><span class="m">R <span class="bar"><i style="width:48%"></i></span></span><span class="m">G <span class="bar"><i style="width:9%"></i></span></span>
-  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> kc-5g</span><span><span class="nf">${G.bat}</span> 78 %</span></div>`;
+  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> home-5g</span><span><span class="nf">${G.bat}</span> 78 %</span></div>`;
 const hero = () => `<div class="hero"><span class="t">14:32</span><span class="d">Freitag, 4. Dezember</span>
   <span class="meters"><span class="m">CPU <span class="bar"><i style="width:22%"></i></span></span><span class="m">RAM <span class="bar"><i style="width:48%"></i></span></span><span class="m">GPU <span class="bar"><i style="width:9%"></i></span></span>
-  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> kc-5g</span><span><span class="nf">${G.bat}</span> 78 % · 3:40 h</span></span></div>`;
+  <span><span class="nf">${G.shield}</span> VPN</span><span><span class="nf">${G.wifi}</span> home-5g</span><span><span class="nf">${G.bat}</span> 78 % · 3:40 h</span></span></div>`;
 
 function search(inblk) {
   const cls = 'search' + (inblk ? ' inblk' : '');
@@ -298,7 +298,7 @@ const notifs = n => {
   return `<div class="sec">Notifications <span class="cnt">${list.length}</span><span class="clear">Clear all</span></div>` + list.map(([c, l, t, tm, b, a]) => `<div class="notif"><div class="h"><span class="${c}">${l}</span><b>${t}</b><span>${tm}</span></div><div class="b">${b}</div>${a ? `<div class="acts">${a}</div>` : ''}</div>`).join('');
 };
 const qs = qc => `<div class="sec">Quick settings</div><div class="qs" style="--qcols:${qc}"><div class="tg">
-  <div class="t on"><span class="g nf">${G.wifi}</span><span class="x"><b>Wi-Fi</b><small>kc-5g</small></span></div>
+  <div class="t on"><span class="g nf">${G.wifi}</span><span class="x"><b>Wi-Fi</b><small>home-5g</small></span></div>
   <div class="t"><span class="g nf">${G.bt}</span><span class="x"><b>Bluetooth</b><small>WH-1000XM4 · 80 %</small></span></div>
   <div class="t"><span class="g nf">${G.bell}</span><span class="x"><b>Do not disturb</b><small>off</small></span></div>
   <div class="t"><span class="g nf">${G.moon}</span><span class="x"><b>Night light</b><small>off</small></span></div>

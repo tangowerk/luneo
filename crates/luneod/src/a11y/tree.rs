@@ -424,8 +424,8 @@ mod tests {
         assert_eq!(describe(&panel), None);
         let b = Node { role: 43, name: "Send".into(), states: S_FOCUSED | S_ENABLED | S_SHOWING, ..Node::default() };
         assert_eq!(describe(&b).unwrap(), "button \"Send\" [focused]");
-        let e = Node { role: 79, name: "To".into(), text: "kc".into(), states: S_ENABLED | S_EDITABLE, ..Node::default() };
-        assert_eq!(describe(&e).unwrap(), "entry \"To\" value=\"kc\"");
+        let e = Node { role: 79, name: "To".into(), text: "sam".into(), states: S_ENABLED | S_EDITABLE, ..Node::default() };
+        assert_eq!(describe(&e).unwrap(), "entry \"To\" value=\"sam\"");
         let p = Node { role: 73, text: "Hello world".into(), ..Node::default() };
         assert_eq!(describe(&p).unwrap(), "paragraph: Hello world");
     }

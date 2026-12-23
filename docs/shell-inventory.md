@@ -20,19 +20,19 @@ State on 2026-12-02 (Omarchy 4.5, the author's machine). quickshell runs as
 | Lock | `omarchy.lock` (still enabled) | `omarchy-system-lock` (menu, `omarchy-system-sleep-lock`, `omarchy-restart-shell`) | no lock via Omarchy paths | M7b: redirect script → `luneo lock`, plugin off |
 | Idle | `services/` idle (0 = off) | — | nothing (luneod runs idle since M7a) | done |
 | Notifications | `omarchy.notifications` (disabled) | — | nothing (luneod since M6a) | done |
-| OSD | `kc.osd` (`omarchy.osd` disabled) | volume/brightness keys, `omarchy-osd -q` | silent | done (luneod OSD) |
-| Control panel / bar | `kc.control` (bar replacement: tap = panel, hold = peek) | SUPER+SPACE, SUPER+SHIFT+SPACE (Hyprland globals) | binds do nothing | luneo info panel + palette cover it |
-| Panel widgets | kc.workspaces, kc.sysload, kc.clock (calendar), omarchy.elsewhen, omarchy.weather, omarchy.system-update, omarchy.indicators, omarchy.keyboard-layout, omarchy.bluetooth/network/audio/monitor/power | clicks; SUPER+CTRL+A/B/D/N/P, SUPER+CTRL+ALT+D/E | gone; `-q indicators/battery/nightlight refresh` no-ops | partly in the info panel; rest later (quick settings) |
-| Tray | `kc.tray` (StatusNotifier host) | panel | no tray | later |
-| VPN | `kc.vpn` (Tailscale shield + notify) | panel | gone | built-in need covers VPN state |
+| OSD | `my.osd` (`omarchy.osd` disabled) | volume/brightness keys, `omarchy-osd -q` | silent | done (luneod OSD) |
+| Control panel / bar | `my.control` (bar replacement: tap = panel, hold = peek) | SUPER+SPACE, SUPER+SHIFT+SPACE (Hyprland globals) | binds do nothing | luneo info panel + palette cover it |
+| Panel widgets | my.workspaces, my.sysload, my.clock (calendar), omarchy.elsewhen, omarchy.weather, omarchy.system-update, omarchy.indicators, omarchy.keyboard-layout, omarchy.bluetooth/network/audio/monitor/power | clicks; SUPER+CTRL+A/B/D/N/P, SUPER+CTRL+ALT+D/E | gone; `-q indicators/battery/nightlight refresh` no-ops | partly in the info panel; rest later (quick settings) |
+| Tray | `my.tray` (StatusNotifier host) | panel | no tray | later |
+| VPN | `my.vpn` (Tailscale shield + notify) | panel | gone | built-in need covers VPN state |
 | Agents | `omarchy.agents` (AI usage/limits) | panel | gone | later / dropped |
 | Stream Deck | `duckydeck.widget` + `duckydeck.editor` | panel, IPC | gone | later |
 | Dictation panel | `superwhisper.panel` | panel | gone (dictation itself unaffected) | later |
-| Effects | `kc.glitch` (shader on workspace switch) | always on | gone | later (effects module idea) |
-| Window info | `kc.wininfo` (process/dir of focused window) | always on | gone | later (window identity) |
+| Effects | `my.glitch` (shader on workspace switch) | always on | gone | later (effects module idea) |
+| Window info | `my.wininfo` (process/dir of focused window) | always on | gone | later (window identity) |
 | Dock | `omarchy.dock` (floating workspaces, pinned apps) | SUPER+ALT+SPACE unbound by the author | gone | dropped |
 | Reminders | `omarchy.reminders` (setup flow) | SUPER+CTRL+R, SUPER+CTRL+ALT+R | setup gone; set reminders still fire via notifications | later |
-| `kc.barline`, dev-gallery | not loaded | — | — | — |
+| `my.barline`, dev-gallery | not loaded | — | — | — |
 
 Still fine without quickshell: notifications, volume/brightness changes, screenshots/recording
 (except ALT+PRINT's menu fallback), lock/idle through luneo.

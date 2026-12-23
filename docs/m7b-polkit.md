@@ -45,7 +45,7 @@ Omarchy's `omarchy-system-lock` (menu, SUPER+CTRL+L default bind) calls `omarchy
 and `/usr/share/omarchy/bin` comes first in the PATH of the shell and its scripts, so a
 `~/.local/bin` shadow script would never run. Instead the user plugin `luneo.lock`
 (`contrib/omarchy/luneo.lock`, installed to `~/.local/share/luneo/omarchy/`) serves the shell IPC
-target `lock` with `luneo lock`, like `kc.osd` serves `osd`; `omarchy.lock` gets disabled.
+target `lock` with `luneo lock`, like `my.osd` serves `osd`; `omarchy.lock` gets disabled.
 
 ## Switch (after the author's acceptance; manual, backup first)
 

@@ -11,7 +11,7 @@ system tweaks, SPEC/PROGRESS history incl. rejected ideas).
 
 | Process | PSS (measured 2026-12-02) |
 |---|---|
-| `quickshell` (Omarchy shell incl. kc plugins) | ~331 MB |
+| `quickshell` (Omarchy shell incl. own plugins) | ~331 MB |
 | `Hyprland` | ~44 MB |
 | `hypridle` | ~1 MB |
 
@@ -28,19 +28,19 @@ Target to beat: the whole desktop layer (bar, OSD, notifications, launcher, pane
 ### Shell / UI (→ framework candidates)
 | Customization | What it teaches | Verdict |
 |---|---|---|
-| `kc.sysload` (CPU/GPU/RAM/temp/battery meters, /proc+sysfs only, pause when idle, warn colour, glitch on change, auto-hide when narrow) | Sensors without subprocesses, idle-aware sampling, graceful degradation on small screens | **Core** (system status) |
-| `kc.clock` (seconds only while active, decrypt on minute change, lazy calendar) | Idle-aware update frequency; lazy loading of panels | **Core principle** |
-| `kc.workspaces` (plain numbers, shown one bold/bigger) | Workspace indicator should be typographic, quiet | **Core** |
-| `kc.spacer` (bar evenly distributed) | Bar needs a real flex layout; Omarchy can't | **Core** (layout engine) |
-| `kc.tray` (right side collapsed behind logo, hover drawer, clock fades when overlapped) | Status on demand, not permanently; less is shown by default | **Core UX idea** |
-| `kc.sep`, `kc.barline` | Small style tokens (separators, hairlines) | Style system |
-| `kc.wininfo` (pill per window: process / foreground process + cwd, focus via frame colour, hides near pointer) | Windows need *identity* (what/which project), not only a title | **Core** (window management) |
-| `kc.glitch` (fullscreen shader transitions on workspace switch, CPU alarm) | Effects must be event-triggered, short, optional, themeable | Optional effects module |
-| `kc.vpn` (state file + inotify, notification on change) | Event-driven indicators, no polling | Pattern for all indicators |
+| `my.sysload` (CPU/GPU/RAM/temp/battery meters, /proc+sysfs only, pause when idle, warn colour, glitch on change, auto-hide when narrow) | Sensors without subprocesses, idle-aware sampling, graceful degradation on small screens | **Core** (system status) |
+| `my.clock` (seconds only while active, decrypt on minute change, lazy calendar) | Idle-aware update frequency; lazy loading of panels | **Core principle** |
+| `my.workspaces` (plain numbers, shown one bold/bigger) | Workspace indicator should be typographic, quiet | **Core** |
+| `my.spacer` (bar evenly distributed) | Bar needs a real flex layout; Omarchy can't | **Core** (layout engine) |
+| `my.tray` (right side collapsed behind logo, hover drawer, clock fades when overlapped) | Status on demand, not permanently; less is shown by default | **Core UX idea** |
+| `my.sep`, `my.barline` | Small style tokens (separators, hairlines) | Style system |
+| `my.wininfo` (pill per window: process / foreground process + cwd, focus via frame colour, hides near pointer) | Windows need *identity* (what/which project), not only a title | **Core** (window management) |
+| `my.glitch` (fullscreen shader transitions on workspace switch, CPU alarm) | Effects must be event-triggered, short, optional, themeable | Optional effects module |
+| `my.vpn` (state file + inotify, notification on change) | Event-driven indicators, no polling | Pattern for all indicators |
 | Screensaver branding (R2C2) | Personal branding hook | Theme asset |
 | Idle: screensaver 15 / lock 20 / suspend (hypridle) | Idle chain must be one configurable thing incl. suspend (Omarchy shell can't suspend) | **Core** (idle/lock) |
-| `kc-grid4` Lua layout (reverted) | Hyprland Lua layouts are viable; the author prefers predictable defaults | WM: layouts optional, default stays simple |
-| `kc.hub`, `kc.wallzoom`, neon cyan, scanlines, vhs/mosh, separators… (rejected) | the author rejects visual noise and continuous effects; accepts short meaningful ones | Design rules |
+| `grid4` Lua layout (reverted) | Hyprland Lua layouts are viable; the author prefers predictable defaults | WM: layouts optional, default stays simple |
+| `my.hub`, `my.wallzoom`, neon cyan, scanlines, vhs/mosh, separators… (rejected) | the author rejects visual noise and continuous effects; accepts short meaningful ones | Design rules |
 
 ### Machine/network specific (→ out of framework scope, stays in x13-customizations)
 Fingerprint PAM, charge limit udev rule, NAS/USB fstab automounts, static IP, wired/Wi-Fi switch,
@@ -85,7 +85,7 @@ proper logging, cheap surfaces.
    files, calculations and AI. No deep menu trees; context-sensitive top results.
 3. **Settings are actions:** every setting is searchable from the palette and has a live preview;
    the settings app is just a structured view of the same registry; config file and GUI are two-way.
-4. **Windows have identity:** process, project/cwd, agent state shown on demand (kc.wininfo idea),
+4. **Windows have identity:** process, project/cwd, agent state shown on demand (my.wininfo idea),
    used by the overview, switcher and workspace naming.
 5. **Feedback where the attention is:** OSD/toasts near focus/cursor or at a fixed calm spot,
    short, no stacking.
