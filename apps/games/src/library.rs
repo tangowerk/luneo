@@ -90,6 +90,9 @@ pub struct Played {
     /// Without the borders around the picture.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// Fills the monitor instead of being a window there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub full: bool,
     /// A Steam game on the TV set: those are on the monitor otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tv: bool,

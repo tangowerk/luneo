@@ -15,6 +15,8 @@ use crate::{MENU, STOP, WAKE, debug, screen, steam};
 const PATIENCE: Duration = Duration::from_secs(20 * 60);
 /// A game may start another program and end; that long nothing may run.
 const GONE: Duration = Duration::from_secs(3);
+/// Games go full screen by themselves, some a while after their window came. Later it is the user's doing.
+const SETTLES: Duration = Duration::from_secs(10);
 /// Then quitting politely didn't work.
 const POLITE: Duration = Duration::from_secs(10);
 
@@ -46,7 +48,9 @@ pub fn run(id: u32) -> Result<(), String> {
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let _lock = crate::alone(&state)?;
     crate::menu_signals();
-    let monitor = library::played().get(&path).is_none_or(|p| !p.tv);
+    let known = library::played().remove(&path).unwrap_or_default();
+    let monitor = !known.tv;
+    let full = known.full || known.tv;
     let to = screen::outputs().into_iter().find(|o| o.0.starts_with("NET-") != monitor);
     let to = to.ok_or(if monitor { "No monitor found." } else { "The TV set isn't on. The game's page can put it on the monitor." })?.0;
     let title = steam::name_of(id).unwrap_or_else(|| "Game".into());
@@ -55,7 +59,7 @@ pub fn run(id: u32) -> Result<(), String> {
     tell(&format!("steam://rungameid/{id}"))?;
     let begun = Instant::now();
     // The game's windows, and how often each was placed: games make a new one for another resolution.
-    let mut placed: HashMap<u64, u32> = HashMap::new();
+    let mut placed: HashMap<u64, (u32, Instant)> = HashMap::new();
     let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
     let mut rests: Option<Frozen> = None;
     loop {
@@ -90,12 +94,13 @@ pub fn run(id: u32) -> Result<(), String> {
                     screen::close_window(s);
                     screen::focus_window(w.id);
                 }
-                let n = placed.entry(w.id).or_default();
+                let (n, came) = placed.entry(w.id).or_insert((0, Instant::now()));
                 // The TV set has no room for a window beside others.
-                let wrong = !w.output.is_empty() && (w.output != to || (!monitor && !w.fullscreen));
+                let size = if monitor { !full && w.fullscreen && came.elapsed() < SETTLES } else { !w.fullscreen };
+                let wrong = !w.output.is_empty() && (w.output != to || size);
                 if wrong && *n < 3 {
                     *n += 1;
-                    screen::place_window(w.id, &to, !monitor || w.fullscreen);
+                    screen::place_window(w.id, &to, full && (!monitor || w.fullscreen));
                 }
             }
         }

@@ -124,6 +124,7 @@ fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: boo
     };
     for (k, v) in [
         ("video_driver", "vulkan"),
+        // Also for a window: the launcher makes it one (`place_window`). Opened as one it keeps a size of its own.
         ("video_fullscreen", "true"),
         ("video_vsync", "true"),
         ("video_max_swapchain_images", "2"),

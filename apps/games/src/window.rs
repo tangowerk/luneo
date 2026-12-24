@@ -70,6 +70,10 @@ enum Hit {
     SteamCancel(u32),
     /// Steam's own page of it.
     SteamPage(u32),
+    /// Fill the monitor or not.
+    Full(PathBuf, bool),
+    /// Steam's own controller for the game.
+    Input(u32, bool),
     Norm(PathBuf, Norm),
     /// On the monitor?
     Screen(PathBuf, bool),
@@ -650,6 +654,30 @@ impl Games {
                     unsafe { libc::kill(n.pid, libc::SIGUSR1) };
                 }
             }
+            Hit::Full(p, full) => {
+                if let Err(e) = library::change(&p, |x| x.full = full) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.played.full = full;
+                }
+            }
+            Hit::Input(id, on) => {
+                let set = move || {
+                    if procs::steam().is_none() && debug::on() {
+                        launch::start(None)?;
+                        debug::ready(Duration::from_secs(40));
+                    }
+                    debug::input(id, on)
+                };
+                cx.spawn(set, move |a: &mut Games, cx, r| {
+                    match r {
+                        Ok(()) => a.list.iter_mut().filter_map(|e| e.steam.as_mut()).filter(|s| s.id == id).for_each(|s| s.input = on),
+                        Err(_) => a.say(cx, "That didn't work. In Steam: the game's Properties > Controller".into()),
+                    }
+                    cx.redraw();
+                });
+            }
             Hit::Cut(p, cut) => {
                 if let Err(e) = library::change(&p, |x| x.cut = cut) {
                     return self.say(cx, e);
@@ -1182,6 +1210,9 @@ impl Games {
         };
         let screens = [(false, "TV set"), (true, "Monitor")].map(|(m, s)| (s.to_string(), monitor == m, Hit::Screen(g.path.clone(), m)));
         self.setting(c, t, k, "Screen", &later(why), &screens);
+        if monitor {
+            self.size_setting(c, t, k, &later("Beside your other windows, or alone"), &g.path, e.played.full);
+        }
         if g.system.pal.is_some() && g.system.ntsc.is_some() {
             let why = match (e.played.norm, catalogue::norm_of(&g.name)) {
                 (Some(_), _) => "Chosen by you",
@@ -1304,6 +1335,12 @@ impl Games {
             (false, _) => "On the monitor you use",
         };
         self.setting(c, t, k, "Screen", why, &[("Monitor".into(), !tv, Hit::Screen(path.clone(), true)), ("TV set".into(), tv, Hit::Screen(path.clone(), false))]);
+        if !tv {
+            let why = if runs.is_some() { "Takes effect at the next start" } else { "Beside your other windows, or alone" };
+            self.size_setting(c, t, k, why, &path, e.played.full);
+        }
+        let pads = [("As it is".into(), !s.input, Hit::Input(s.id, false)), ("Translated by Steam".into(), s.input, Hit::Input(s.id, true))];
+        self.setting(c, t, k, "Controller", "Buttons do nothing or the wrong thing? Let Steam translate them", &pads);
         self.setting(c, t, k, "Everything else", "Versions, language and add-ons are Steam's", &[("Open in Steam".into(), false, Hit::SteamPage(s.id))]);
         label(c, t, k, "What Steam says about it");
         let pad = match s.pad.as_str() {
@@ -1332,6 +1369,11 @@ impl Games {
         } else if let Some(e) = page.strip_prefix("pad:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
             (self.page, self.pad_open) = (Page::Pad(e.game.path.clone()), Some(0));
         }
+    }
+
+    fn size_setting(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, why: &str, path: &Path, full: bool) {
+        let choices = [(false, "Window"), (true, "Full screen")].map(|(v, s)| (s.to_string(), full == v, Hit::Full(path.into(), v)));
+        self.setting(c, t, k, "Size", why, &choices);
     }
 
     /// A line with what can be chosen at its right end.

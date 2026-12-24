@@ -36,6 +36,8 @@ pub struct Info {
     pub deck: u8,
     /// Runs without Proton.
     pub native: bool,
+    /// Steam shows the game a controller of its own, an ordinary Xbox one ("Steam Input").
+    pub input: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -265,11 +267,15 @@ pub fn name_of(id: u32) -> Option<String> {
     Some(plain(&name))
 }
 
-/// When and how long: the account that was used last.
-fn played(root: &Path) -> HashMap<u32, (u64, u64)> {
+/// What Steam keeps for the account that was used last.
+fn local(root: &Path) -> Node {
     let newest = std::fs::read_dir(root.join("userdata")).into_iter().flatten().flatten().map(|e| e.path().join("config/localconfig.vdf"));
-    let Some(file) = newest.max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()) else { return HashMap::new() };
-    let n = text(&std::fs::read_to_string(file).unwrap_or_default());
+    let Some(file) = newest.max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()) else { return text("") };
+    text(&std::fs::read_to_string(file).unwrap_or_default())
+}
+
+/// When and how long.
+fn played(n: &Node) -> HashMap<u32, (u64, u64)> {
     n.map("userlocalconfigstore/software/valve/steam/apps").filter_map(|(id, a)| Some((id.parse().ok()?, (a.number("lastplayed"), a.number("playtime") * 60)))).collect()
 }
 
@@ -289,7 +295,8 @@ fn plain(name: &str) -> String {
 
 /// All games the user has; those that are installed also when the rest can't be read.
 pub fn games(root: &Path) -> Vec<Owned> {
-    let (mut here, played) = (installed(root), played(root));
+    let (mut here, local) = (installed(root), local(root));
+    let played = played(&local);
     let mine = licensed(&std::fs::read(root.join("appcache/packageinfo.vdf")).unwrap_or_default());
     let mut out: Vec<Owned> = Vec::new();
     let mut seen = HashSet::new();
@@ -307,6 +314,7 @@ pub fn games(root: &Path) -> Vec<Owned> {
                 pad: of("common/controller_support").to_lowercase(),
                 deck: app.map_or(0, |a| a.number("common/steam_deck_compatibility/category") as u8),
                 native: of("common/oslist").contains("linux"),
+                input: local.number(&format!("userlocalconfigstore/apps/{id}/usesteamcontrollerconfig")) == 2,
             },
             last,
             secs,

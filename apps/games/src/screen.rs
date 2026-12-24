@@ -85,22 +85,16 @@ pub fn tv() -> bool {
     outputs().iter().any(|o| o.0.starts_with("NET-"))
 }
 
-/// Puts an application's window on a screen and makes it fill that, once it is there (a window rule may send it elsewhere).
-pub fn to_output(app: &'static str, output: String) {
+/// Puts an application's window on a screen and makes it fill that (`full`, else it is a window there), once it is there (a window rule may send it elsewhere).
+pub fn to_output(app: &'static str, output: String, full: bool) {
     std::thread::spawn(move || {
         for _ in 0..100 {
             std::thread::sleep(Duration::from_millis(100));
             let Some(state) = state() else { continue };
-            let is = |w: &&Value| w["app_id"].as_str().is_some_and(|a| a.to_lowercase().contains(app));
+            // With its first picture: RetroArch forgets the sizes it was told before.
+            let is = |w: &&Value| w["app_id"].as_str().is_some_and(|a| a.to_lowercase().contains(app)) && w["w"].as_u64() > Some(0);
             let Some(w) = state["windows"].as_array().and_then(|l| l.iter().find(is)) else { continue };
-            let id = w["id"].to_string();
-            // Off and on: a full screen window keeps its size when it changes the screen.
-            for args in [vec!["show-app", &id, &output], vec!["fullscreen", &id, "0"], vec!["fullscreen", &id, "1"], vec!["focus", &id]] {
-                let _ = Command::new(crate::program("luneo-wm")).arg("msg").args(args).status();
-                // Each size has to arrive before the next.
-                std::thread::sleep(Duration::from_millis(250));
-            }
-            return;
+            return w["id"].as_u64().map_or((), |id| place_window(id, &output, full));
         }
     });
 }
@@ -125,13 +119,14 @@ pub fn windows_of(steam: u32, pids: &[i32]) -> Vec<Placed> {
     state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true })).collect()
 }
 
-/// Puts a window on a screen; `full`: it fills that afterwards.
+/// Puts a window on a screen; `full`: it fills that afterwards, else it is a window.
 pub fn place_window(id: u64, output: &str, full: bool) {
     let id = id.to_string();
-    // Off and on: as in `to_output`.
+    // Off and on: a full screen window keeps its size when it changes the screen.
     let steps = [vec!["show-app", &id, output], vec!["fullscreen", &id, "0"], vec!["fullscreen", &id, "1"], vec!["focus", &id]];
-    for s in steps.iter().filter(|s| full || s[0] != "fullscreen") {
+    for s in steps.iter().filter(|s| full || s[2..] != ["1"]) {
         msg(s);
+        // Each size has to arrive before the next.
         std::thread::sleep(Duration::from_millis(250));
     }
 }

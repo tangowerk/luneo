@@ -175,6 +175,13 @@ pub fn install(id: u32) -> Result<Asked, String> {
     })
 }
 
+/// Whether the game gets Steam's own controller always, or as Steam's settings say.
+pub fn input(id: u32, on: bool) -> Result<(), String> {
+    // Steam writes its file a moment later.
+    let js = format!("(async()=>{{SteamClient.Apps.SetThirdPartyControllerConfiguration({id},{});await new Promise(r=>setTimeout(r,1500))}})()", if on { 2 } else { 1 });
+    eval(&js, Duration::from_secs(4)).map(|_| ())
+}
+
 /// Shows Steam's overlay over the game or takes it away; false: nobody hears it.
 pub fn overlay(id: u32, on: bool) -> bool {
     // Its "Overlay" and "Hidden".

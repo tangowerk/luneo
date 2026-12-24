@@ -267,7 +267,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     }
     let was = screen::window_on(&output);
     let mut after = whole(&conf, name, &now.mode, before, &format!("{}x{}@", size.0, size.1))?;
-    screen::to_output(APP, output.clone());
+    screen::to_output(APP, output.clone(), true);
     let done = luneo_kit::run(o, make)?;
     if done.save {
         after.after = Some(done.g);

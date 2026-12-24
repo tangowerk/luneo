@@ -155,7 +155,7 @@ fn retroarch_menu() -> Result<(), String> {
     let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
     let config = retroarch::prepare_menu(&state, rate)?;
     let _running = library::Running::menu()?;
-    screen::to_output("retroarch", output);
+    screen::to_output("retroarch", output, false);
     play(None, &config, None, None)
 }
 
@@ -186,7 +186,7 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
         let config = config(Some(rate))?;
         let mut running = library::Running::begin(&game, true)?;
-        screen::to_output("retroarch", output.clone());
+        screen::to_output("retroarch", output.clone(), known.full);
         return play(Some((&core, &game.path)), &config, None, Some((&mut running, output)));
     }
     let config = config(None)?;

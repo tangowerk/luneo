@@ -59,17 +59,22 @@
   `steamapps/appmanifest_*.acf` (installed, loading), `localconfig.vdf` (last played, time), `appcache/librarycache` (covers). Installed games are found even
   if the inside formats change. Path of such a game: `steam:APPID`. `LUNEO_STEAM_ROOT` for checks.
 - `luneo-games steam APPID`: starts Steam without its window if needed (unit `luneo-steam-TIME`, goes on afterwards), then `steam://rungameid`; follows Steam's
-  `reaper SteamLaunch AppId=…`, brings the game's windows to the chosen screen (`tv` in `played.json`, the TV set keeps its desktop's mode), closes the window
+  `reaper SteamLaunch AppId=…`, brings the game's windows to the chosen screen (`tv` in `played.json`, the TV set keeps its desktop's mode), takes them out of full screen in their first 10 s
+  (unless `full`), closes the window
   Steam opens for a start. SIGTERM closes the game's windows; after 10 s the menu offers "Force quit".
 - Installing: through Steam's debug port (`-cef-enable-debugging`, 127.0.0.1:8080, JavaScript in the page `SharedJSContext`): `OpenInstallWizard`, `ContinueInstall`,
   while `window.open` does nothing, or Steam's dialog would show for a moment. Steam's defaults, no icon on the desktop. Licences, keys and errors go to Steam's own
   dialog (`steam://install/ID`), as does everything when the port isn't there: Steam started by hand, or `[app.games] steam_install` off.
 - Stopping a download: pause, wait, then remove. Without the pause Steam writes the game's manifest once more after removing it.
+- "Controller" → "Translated by Steam" is Steam Input for one game (`SetThirdPartyControllerConfiguration` 2, `UseSteamControllerConfig` in `localconfig.vdf`): the
+  game sees an ordinary Xbox 360 controller. For games whose tables don't know a newer one (Sky Force: Xbox controllers by Bluetooth only with the product number 02e0).
 - The overlay is opened through the port too (`SetOverlayState` 2); without it the menu has no such entry.
 
 ## Settings of a game
 - Screen: TV set or monitor (`monitor` in `played.json`). On the monitor the picture is 4:3 and as large as fits, the sound goes to the default output,
-  the TV's mode stays. A window rule may send RetroArch to the TV set, so the launcher moves the window itself. Full screen goes off and on again
+  the TV's mode stays. There every game is a window unless "Size" says full screen (`full`). RetroArch still opens full screen and is made a window after its
+  first picture: opened as one it keeps a size of its own, and sizes sent earlier are lost. A window rule may send RetroArch to the TV set, so the launcher
+  moves the window itself. For full screen it goes off and on again
   after that: luneo-wm leaves a full screen window its old size when it changes the screen.
 - Picture position: `picture.json`, a `shift` per mode, because a TV set needs another one at 50 and at 60 Hz. While a game runs the arrows change the
   `[[beam]]` at once. A mode nobody moved has the `shift` of luneo.toml. One step sideways is 3/720 of the width (one or two pixels).

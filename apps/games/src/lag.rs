@@ -821,8 +821,8 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
         lag.panes.push(Pane { window, viewport, patch, scale, size: (0, 0), shown: None });
     }
     // luneo-wm opens both on the active screen, whatever they ask for.
-    screen::to_output(APPS[MONITOR], other.clone());
-    screen::to_output(APPS[TV], tv.clone());
+    screen::to_output(APPS[MONITOR], other.clone(), true);
+    screen::to_output(APPS[TV], tv.clone(), true);
     let mut events: EventLoop<Lag> = EventLoop::try_new().map_err(|e| s(&e))?;
     WaylandSource::new(conn, queue).insert(events.handle()).map_err(|e| s(&e))?;
     let timer = Timer::from_duration(Duration::from_millis(300));
