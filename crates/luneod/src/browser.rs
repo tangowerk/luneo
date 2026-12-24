@@ -536,6 +536,10 @@ pub fn connected(app: &App) -> bool {
 /// Opens `url` as a new app: through the extension, else by starting the browser with it (the
 /// extension gives its tab a window of its own once it runs).
 pub fn open(app: &mut App, url: &str) -> Result<(), String> {
+    // Chrome lets no extension open a local file ("Cannot navigate to a file URL without local file access").
+    if url.starts_with("file:") {
+        return start(app, url);
+    }
     if connected(app) {
         cmd(app, json!({ "cmd": "open", "url": url }));
         return Ok(());
