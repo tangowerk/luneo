@@ -128,11 +128,6 @@ pub enum Hit {
     ApprovePick(i64),
     /// A row of the browser address popup (crate::browser::addr).
     AddrRow(usize),
-    /// The clipboard card's editor (crate::clipedit): its text, a one-click change, Copy, Cancel.
-    ClipText,
-    ClipTool(usize),
-    ClipCopy,
-    ClipCancel,
     KeepRevert,
 }
 

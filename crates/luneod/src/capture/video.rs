@@ -196,8 +196,6 @@ impl Recording {
 #[derive(Default)]
 pub struct Video {
     pub rec: Option<Recording>,
-    /// Recording toasts: notification id → file.
-    pub files: std::collections::HashMap<u32, PathBuf>,
     /// The latest webcam preview frame (overlay or paused recording).
     pic: Option<CamPic>,
     /// `luneo-rec --preview` while the overlay shows the webcam box.
@@ -777,24 +775,13 @@ fn toast_done(app: &mut App, path: &Path, info: &Json, preview: Option<Shot>) {
     if let Some(c) = info["crashed"].as_str() {
         body = format!("{name}\nended early: {c}");
     }
-    let img = preview.map(|s| ImageHint::Raw(crate::images::Raw { w: s.w, h: s.h, px: s.px }));
-    let actions = [("default", "Open"), ("folder", "Folder"), ("copy", "Copy path"), ("gif", "GIF"), ("mp4", "Small MP4"), ("delete", "Delete")]
-        .map(|(k, l)| (k.to_string(), l.to_string()))
-        .to_vec();
-    let nid = toast(app, "Recording saved", &body, img, actions);
-    if nid != 0 {
-        let files = &mut app.cap.video.files;
-        files.insert(nid, path.to_path_buf());
-        if files.len() > 50 {
-            let min = *files.keys().min().expect("not empty");
-            files.remove(&min);
-        }
-    }
+    let note = format!("{} · {size}", clock(Duration::from_secs_f64(secs)));
+    super::kept::add(app, path, super::kept::Kind::Recording, "Recording saved", &body, &note, preview, true);
 }
 
 /// A recording toast's action. Returns false when `nid` is not one of ours.
 pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
-    let Some(path) = app.cap.video.files.get(&nid).cloned() else { return false };
+    let Some(path) = app.cap.kept.path(nid, true) else { return false };
     let r = match key {
         "default" => open(app, &path),
         "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
@@ -805,8 +792,9 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
             Ok(())
         }
         "delete" => {
-            app.cap.video.files.remove(&nid);
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+            let r = std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()));
+            crate::notify::close(app, nid, 2);
+            r
         }
         _ => Ok(()),
     };

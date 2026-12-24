@@ -441,6 +441,7 @@ pub fn run() -> Result<(), String> {
     crate::power::sync(&mut app);
     psi::start(&mut app);
     crate::notify::start(&mut app);
+    crate::capture::kept::restore(&mut app);
     crate::lock::start(&mut app);
     crate::idle::start(&mut app);
     crate::polkit::start(&mut app);

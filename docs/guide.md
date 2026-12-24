@@ -238,15 +238,8 @@ preview: Enter pastes (clipboard and primary selection, then Shift+Insert throug
 keyboard, so terminals paste it too), Ctrl+C only copies, Del deletes an entry.
 `[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
 
-The **clipboard card** in the frame, above the music row, shows what the clipboard holds: kind and
-size, three lines of text, an image's thumbnail, copied files, a colour's swatch (password
-manager entries masked, only kind and length while a recording or screen share runs). A click
-edits it: text in a small editor with one-click changes (Trim, One line, lower, UPPER, Sort lines;
-Ctrl+S or Copy puts it back, Ctrl+Enter also pastes, Esc discards), an image in the screenshot
-editor, which puts the result back on the clipboard when you save or close it with changes. On
-hover one button by kind: open a link, show a path's folder, read an image's text. **Copy** and
-**Paste** at its foot press the copy or paste key in the window you were working in
-(Ctrl+Shift+C/V in terminals, Ctrl+C/V elsewhere).
+**Copy** and **Paste** among the symbols under the frame's clock press the copy or paste key in the window
+you were working in (Ctrl+Shift+C/V in terminals, Ctrl+C/V elsewhere).
 Emoji: `luneo panel emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
 same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).

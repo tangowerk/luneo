@@ -95,6 +95,8 @@ struct Menu {
     path: Vec<i32>,
     root: Option<Entry>,
     scroll: f32,
+    /// Where it opened (column y).
+    at: f32,
 }
 
 #[derive(Default)]
@@ -620,6 +622,7 @@ struct MenuView {
     note: &'static str,
     hover: Option<i32>,
     scroll: u32,
+    at: u32,
 }
 
 const ROW: f32 = 30.0;
@@ -698,12 +701,12 @@ pub fn view(app: &App, out: &str) -> Option<View> {
         let title = identity(app, item(app, m.uid)?).0;
         let hover = if let Some(FHit::TrayEntry(id)) = hover { Some(*id) } else { None };
         let Some(root) = &m.root else {
-            return Some(MenuView { title, back: false, lines: Vec::new(), note: "Asking the app …", hover, scroll: 0 });
+            return Some(MenuView { title, back: false, lines: Vec::new(), note: "Asking the app …", hover, scroll: 0, at: m.at.to_bits() });
         };
         let (at, title) = open_at(root, &m.path).map_or((root, title.clone()), |e| if m.path.is_empty() { (e, title.clone()) } else { (e, e.label.clone()) });
         let lines: Vec<_> = tidy(&at.children).map(|e| (e.label.clone(), e.id, e.enabled, e.line, e.on, e.sub)).collect();
         let note = if lines.is_empty() { "This app has no menu." } else { "" };
-        Some(MenuView { title, back: !m.path.is_empty(), lines, note, hover, scroll: m.scroll.to_bits() })
+        Some(MenuView { title, back: !m.path.is_empty(), lines, note, hover, scroll: m.scroll.to_bits(), at: m.at.to_bits() })
     });
     if rows.is_empty() && menu.is_none() {
         return None;
@@ -784,14 +787,14 @@ fn menu_height(m: &MenuView) -> f32 {
     lines + if m.note.is_empty() { 0.0 } else { LINE }
 }
 
-/// The open menu over the column: its bottom at `bottom`, not higher than `top`.
+/// The open menu over the column, down from where it was opened, between `top` and `bottom`.
 pub fn paint_menu(c: &mut Canvas, t: &Theme, v: &View, w: f32, top: f32, bottom: f32, hits: &mut Hits) {
     let Some(m) = &v.menu else { return };
     let (x, w) = (6.0, w - 12.0);
     let head = LINE + 5.0;
     let full = menu_height(m);
     let h = (full + head + 10.0).min(bottom - top);
-    let y = bottom - h;
+    let y = f32::from_bits(m.at).min(bottom - h).max(top);
     c.rrect(x + 1.0, y + 2.0, w, h, 10.0, Rgba(0, 0, 0, 60));
     c.rrect(x, y, w, h, 10.0, t.surface);
     c.border(x, y, w, h, 10.0, 1.0, t.line_strong);
@@ -883,7 +886,8 @@ fn about_to_show(app: &mut App, uid: u32, id: i32) {
 pub fn open_menu(app: &mut App, out: &str, uid: u32) {
     let Some(i) = item(app, uid) else { return };
     let root = i.menu.is_empty().then(Entry::default);
-    app.ui.tray.menu = Some(Menu { out: out.to_string(), uid, path: Vec::new(), root, scroll: 0.0 });
+    let at = crate::frame::pointer_y(app, out).unwrap_or(f32::MAX);
+    app.ui.tray.menu = Some(Menu { out: out.to_string(), uid, path: Vec::new(), root, scroll: 0.0, at });
     about_to_show(app, uid, 0);
     crate::frame::touch(app);
     crate::wmc::tray_menu(app);

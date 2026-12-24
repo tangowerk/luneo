@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use super::Mode;
+use super::kept::{self, Kind};
 use super::wl::Shot;
 use crate::app::App;
 use crate::notify::{ImageHint, Request};
@@ -176,6 +177,7 @@ fn toast(app: &mut App, summary: &str, body: &str, image: Option<ImageHint>, act
 fn save(app: &mut App, shot: Shot, class: Option<String>, edit: bool) {
     let dir = shot_dir(app);
     let name = file_name(class.as_deref());
+    let note = note(class.as_deref(), Some((shot.w, shot.h)));
     background(
         app,
         "luneo-capture",
@@ -193,48 +195,40 @@ fn save(app: &mut App, shot: Shot, class: Option<String>, edit: bool) {
         },
         move |app: &mut App, r| match r {
             Ok(path) if edit => {
+                // In the list right away: the editor may be closed without saving.
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                kept::add(app, &path, Kind::Shot, "Screenshot", &name, &note, None, false);
                 if let Err(e) = super::edit::open(app, &path, None, None) {
                     failed(app, &e);
                 }
             }
-            Ok(path) => saved(app, path),
+            Ok(path) => saved(app, path, &note),
             Err(e) => failed(app, &e),
         },
     );
 }
 
-/// Toast buttons; "edit" only while the editor is on.
-fn buttons(list: &[(&str, &str)]) -> Vec<(String, String)> {
-    list.iter().filter(|(k, _)| *k != "edit" || super::edit::on()).map(|(k, l)| (k.to_string(), l.to_string())).collect()
+/// App and size, for the frame's row.
+fn note(class: Option<&str>, size: Option<(u32, u32)>) -> String {
+    let parts = [class.unwrap_or_default().to_string(), size.map(|(w, h)| format!("{w}×{h}")).unwrap_or_default()];
+    parts.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-fn saved(app: &mut App, path: PathBuf) {
+fn saved(app: &mut App, path: PathBuf, note: &str) {
     if let Err(e) = crate::clipboard::copy_file(app, "image/png", &path) {
         eprintln!("luneod: screenshot to clipboard: {e}");
     }
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = buttons(&[("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("text", "Text"), ("ask", "Ask AI"), ("delete", "Delete")]);
-    let nid = toast(app, "Screenshot copied", &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
-    if nid != 0 {
-        app.cap.shots.insert(nid, path);
-        // Forget files of toasts that are long gone.
-        if app.cap.shots.len() > 50 {
-            let min = *app.cap.shots.keys().min().expect("not empty");
-            app.cap.shots.remove(&min);
-        }
-    }
+    kept::add(app, &path, Kind::Shot, "Screenshot copied", &name, note, None, true);
     crate::ipc::broadcast(app, "capture", serde_json::json!({ "saved": name }));
 }
 
 /// The editor saved and closed: toast for the annotated file (same actions as a screenshot).
 pub fn edited(app: &mut App, path: PathBuf, copied: bool) {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let actions = buttons(&[("default", "Open"), ("edit", "Edit"), ("folder", "Folder"), ("delete", "Delete")]);
     let summary = if copied { "Annotated image copied" } else { "Annotated image saved" };
-    let nid = toast(app, summary, &name, Some(ImageHint::Path(path.to_string_lossy().into_owned())), actions);
-    if nid != 0 {
-        app.cap.shots.insert(nid, path);
-    }
+    let note = note(None, crate::images::probe(&path));
+    kept::add(app, &path, Kind::Edited, summary, &name, &note, None, true);
     crate::ipc::broadcast(app, "capture", serde_json::json!({ "annotated": name }));
 }
 
@@ -243,11 +237,12 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
     if super::video::action(app, nid, key) || super::convert::action(app, nid, key) {
         return true;
     }
-    let Some(path) = app.cap.shots.get(&nid).cloned() else { return false };
+    let Some(path) = app.cap.kept.path(nid, false) else { return false };
     let r = match key {
         "default" => open(app, &path),
         "folder" => open(app, path.parent().unwrap_or(Path::new("/"))),
         "edit" => super::edit::open(app, &path, None, None).map(|_| ()),
+        "copy" => crate::clipboard::copy_file(app, "image/png", &path).map_err(|e| e.to_string()),
         "text" | "ask" => {
             let to_ai = key == "ask";
             match load_png(&path) {
@@ -263,8 +258,9 @@ pub fn action(app: &mut App, nid: u32, key: &str) -> bool {
             }
         }
         "delete" => {
-            app.cap.shots.remove(&nid);
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))
+            let r = std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()));
+            crate::notify::close(app, nid, 2);
+            r
         }
         _ => Ok(()),
     };

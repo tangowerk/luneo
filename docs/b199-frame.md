@@ -7,7 +7,11 @@ frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 ## What it shows
 Since 2026-12-20 the frame is one column on the left (the status line on top was dropped: apps get
 the full height; mockup `mockups/frame-no-top`). Top to bottom:
-- **Clock and date** (click: panel), then a line of **agent session dots** with a count
+- **Clock and date** (click: panel).
+- **Status chips**, symbols only: volume, network, Bluetooth, battery, a browser download with its progress (click:
+  that view), Copy and Paste (in the window with the keyboard), the System menu. With the pointer on one its name and
+  value stand in for the date.
+- A line of **agent session dots** with a count
   (waiting ones first; click: Agents app).
 - **Gauges** (`frame/gauges.rs`, since 2026-12-24): CPU, RAM, GPU and, when Setup shows them, Claude Code's
   5-hour and weekly limits; red from 85 %. With the pointer on them the limits show when they reset.
@@ -22,18 +26,18 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   monitor are highlighted, the focused one with an accent bar. A click shows the app on this
   monitor (step 1b); the wheel scrolls the list. Every entry has the same height; notes and tabs are a
   number on it.
-- **Notifications** (`frame/nots.rs`): what the panel's feed has and the waiting agents, at the bottom
-  over the clipboard, in an area of fixed height (about three) that scrolls by itself. A click
-  opens one, × or a right-click (`[notify] right_click`) removes it, the arrow unfolds a long text;
-  quiet ones are one line. While a recording or a screen share runs only their number shows.
-- A column lower than 600 px (a small network display) leaves notifications, clipboard, music and status
-  chips out, for the apps.
-- **Bottom block**: the agent control pill and the recording pill when they are on (their own
-  surfaces, placed in the column; kept off a recorded monitor as before), the playing music with
-  play/pause, then the status chips (volume, network, Bluetooth, battery, downloads;
-  click: that view) in three columns of the same width, a download in a row of its own.
-  The narrow column shows the chips in two fixed rows with values
-  (volume, battery / network, Bluetooth) and the music on one line.
+- **Background apps** (`tray.rs`, below) follow the last entry of the app list; a long list scrolls above them.
+- The agent control pill and the recording pill when they are on (their own surfaces, placed in the column; kept off
+  a recorded monitor as before), a waiting question, the playing music with play/pause.
+- **Notifications** (`frame/nots.rs`): what the panel's feed has and the waiting agents, at the very bottom, in a third
+  of the column's height, scrolling by themselves. A click opens one, × or a right-click (`[notify] right_click`)
+  removes it, the arrow unfolds a long text; quiet ones are one line. While a recording or a screen share runs only
+  their number shows.
+- **Screenshots and recordings** (`capture/kept.rs`) stay among the notifications with a small picture until removed there: the
+  newest 30, also over a restart of luneod (`$XDG_STATE_HOME/luneo/captures`), outside `[notify] max`. A click opens the
+  file, the arrow unfolds a larger picture and the buttons (Copy, Edit, Text, Ask AI, Delete …). Removing a row keeps
+  the file, "Delete" removes it. Pictures agents take for themselves aren't listed.
+- A column lower than 600 px (a small network display) leaves notifications, music and status chips out, for the apps.
 - **App tiles**: every icon is reduced to a one-colour glyph in the icon's own accent colour on a
   dark tile of that colour (`images::Fit::Glyph`); without an icon a monogram in the same style.
 

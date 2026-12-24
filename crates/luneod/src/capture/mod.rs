@@ -18,6 +18,7 @@ pub mod testseat;
 pub mod testsound;
 pub mod control;
 pub mod edit;
+pub mod kept;
 pub mod out;
 pub mod video;
 pub mod watch;
@@ -200,8 +201,8 @@ pub struct Cap {
     delayed: Option<(Mode, Area)>,
     /// Audio choice for the next recording (from the overlay).
     rec_audio: video::AudioChoice,
-    /// Screenshot toasts: notification id → file.
-    pub shots: HashMap<u32, std::path::PathBuf>,
+    /// Screenshots and recordings in the notifications.
+    pub kept: kept::Kept,
     pub agent: agent::Agent,
     pub ctl: control::Control,
     pub video: video::Video,
@@ -1518,6 +1519,11 @@ mod tests {
 }
 
 /// The frame's bottom block moved (music came, chips changed): the pills in its column follow.
+/// A recording or a screen share runs: the frame shows no content of notifications.
+pub fn private(app: &App) -> bool {
+    video::running(app) || portalcast::count(app) > 0
+}
+
 pub fn frame_moved(app: &mut App) {
     video::frame_moved(app);
     control::frame_moved(app);

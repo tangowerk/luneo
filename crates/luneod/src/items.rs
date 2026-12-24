@@ -219,6 +219,14 @@ impl Items {
         }
     }
 
+    /// An item of before luneod started: when it came, and whether it was opened.
+    pub fn set_since(&mut self, id: &str, created: u64, opened: bool) {
+        if let Some(i) = self.list.iter_mut().find(|i| i.id == id) {
+            (i.created, i.opened, i.read) = (created, opened, true);
+            self.rev += 1;
+        }
+    }
+
     pub fn set_unread(&mut self, id: &str) {
         if let Some(i) = self.list.iter_mut().find(|i| i.id == id)
             && i.read

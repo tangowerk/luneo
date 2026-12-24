@@ -80,8 +80,6 @@ pub struct Ui {
     pub pages: crate::pages::State,
     pub dual: crate::dualview::State,
     pub tabdrag: crate::tabdrag::State,
-    pub clipcard: crate::clipcard::State,
-    pub clipedit: Option<crate::clipedit::Edit>,
     pub browser: crate::browser::State,
     pub card: card::State,
     /// Setup mode of the panel (M12b).
@@ -203,7 +201,6 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::FileChooser(..) => crate::filechooser::configured(app),
         Role::World(..) => {}
         Role::NoteEdit(..) => crate::appinfo::note::configured(app),
-        Role::ClipEdit(..) => crate::clipedit::configured(app),
         Role::Osd
         | Role::Background(_)
         | Role::Capture(_)
@@ -667,7 +664,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::Frame(_) | Hit::Agent(_) | Hit::Open | Hit::Power(_) | Hit::AskField | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
         Hit::KeepYes | Hit::KeepRevert => {}
-        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::ApprovePick(_) | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}
+        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::ApprovePick(_) | Hit::AddrRow(_) => {}
     }
     card::refresh(app);
 }
@@ -886,9 +883,6 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::capture::input(app, &ev) {
         return;
     }
-    if crate::clipedit::input(app, &ev) {
-        return;
-    }
     if crate::appinfo::note::input(app, &ev) {
         return;
     }
@@ -1065,8 +1059,6 @@ pub fn state(app: &App) -> serde_json::Value {
         "pages": crate::pages::state(app),
         "dual": crate::dualview::state(app),
         "tabdrag": crate::tabdrag::state(app),
-        "clipcard": crate::clipcard::state(app),
-        "clipedit": crate::clipedit::state(app),
         "browser": crate::browser::state(app),
         "search": palette::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),

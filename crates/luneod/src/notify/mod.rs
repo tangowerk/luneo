@@ -214,6 +214,10 @@ pub struct Request {
     /// `app_icon`: icon name, path or file:// URI.
     pub icon: String,
     pub image: Option<ImageHint>,
+    /// No toast and no sound: only in the list.
+    pub silent: bool,
+    /// From before luneod started: when it came (unix seconds) and whether it was opened; no news to anyone.
+    pub since: Option<(u64, bool)>,
 }
 
 struct Live {
@@ -479,6 +483,8 @@ fn parse(app: &App, m: &Message) -> Result<Request, String> {
         p.method_call::<(u32,), _, _, _>("org.freedesktop.DBus", "GetConnectionUnixProcessID", (sender,)).ok().map(|r| r.0)
     });
     Ok(Request {
+        silent: false,
+        since: None,
         app: app_name,
         replaces,
         summary,
@@ -596,7 +602,9 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     if rule.hide {
         return nid;
     }
-    crate::events::notification(app, nid, &req.app, &req.summary, &req.body);
+    if req.since.is_none() {
+        crate::events::notification(app, nid, &req.app, &req.summary, &req.body);
+    }
     let (icon, image) = images_of(app, &mut req);
     let Some(n) = &mut app.core.notify else { return 0 };
     let (spans, plain) = markup::parse(&req.body);
@@ -672,13 +680,16 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     if news && replacing {
         app.core.items.set_unread(&id);
     }
+    if let Some((at, opened)) = req.since {
+        app.core.items.set_since(&id, at, opened);
+    }
     trim(app, cfg.max as usize);
 
     let critical = level == Level::Critical;
     let sorted_quiet = cfg.triage
         && !critical
         && app.core.items.get(&id).and_then(|i| i.notif.as_ref()).is_some_and(|n| n.triage == triage::Triage::Quiet);
-    let quiet = rule.mute || level == Level::Low || sorted_quiet || (!critical && (crate::games::quiet(app) || (cfg.fullscreen_quiet && fullscreen(app))));
+    let quiet = req.silent || rule.mute || level == Level::Low || sorted_quiet || (!critical && (crate::games::quiet(app) || (cfg.fullscreen_quiet && fullscreen(app))));
     let toast = news && !quiet;
 
     // Expiry: the app's timeout (0 / -1: stays until dismissed); transient ones leave with the toast.
@@ -713,11 +724,13 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
         play(app, &req, critical);
     }
     app.items_changed(toast.then_some(id.as_str()));
-    ipc::broadcast(app, "notify", json!({ "id": nid, "app": req.app, "summary": req.summary }));
+    if req.since.is_none() {
+        ipc::broadcast(app, "notify", json!({ "id": nid, "app": req.app, "summary": req.summary }));
+    }
     nid
 }
 
-/// Drops the oldest notifications beyond `max`.
+/// Drops the oldest notifications beyond `max` (captures have a limit of their own, crate::capture::kept).
 fn trim(app: &mut App, max: usize) {
     let mut ns: Vec<(u64, String, u32)> = app
         .core
@@ -725,6 +738,7 @@ fn trim(app: &mut App, max: usize) {
         .all()
         .iter()
         .filter_map(|i| i.notif.as_ref().map(|n| (i.created, i.id.clone(), n.nid)))
+        .filter(|(_, _, nid)| app.cap.kept.get(*nid).is_none())
         .collect();
     if ns.len() <= max {
         return;
@@ -782,6 +796,7 @@ pub fn sync(app: &mut App) {
         }
         signal(app, "NotificationClosed", nid, reason);
         crate::capture::convert::closed(app, nid, reason, by_clear_all);
+        crate::capture::kept::closed(app, nid);
     }
 }
 
@@ -827,6 +842,7 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
 fn done(app: &mut App, id: &str, n: &Notif, keep: bool) {
     if keep {
         app.core.items.set_opened(id);
+        crate::capture::kept::opened(app, n.nid);
         app.items_changed(None);
     } else if !n.resident {
         close(app, n.nid, DISMISSED);

@@ -37,16 +37,15 @@ const LIST_W: u32 = 244;
 const LIST_W_SMALL: u32 = 170;
 const SMALL_BELOW: f32 = 1600.0;
 /// Columns lower than this (a phone or a small window as a network display) leave notifications,
-/// clipboard, music and status chips out: the apps need the room.
+/// music and status chips out: the apps need the room.
 const SHORT_BELOW: f32 = 600.0;
 /// App list geometry.
 const PAD: f32 = 10.0;
 const ROW_H: f32 = 42.0;
 const ROW_GAP: f32 = 2.0;
 const TILE: f32 = 30.0;
-/// Status chips (bottom of the column).
-const CHIP_H: f32 = 26.0;
-const CHIP_GAP: f32 = 5.0;
+/// The status chips' row of symbols under the clock.
+const CHIPS_H: f32 = 28.0;
 /// Clock row, agent dots row, the browser block's rows.
 const CLOCK_H: f32 = 34.0;
 const DOTS_H: f32 = 18.0;
@@ -95,7 +94,10 @@ pub struct State {
     at: Option<(String, f32)>,
     /// The coding agent running in each terminal window, looked up at most every few seconds.
     agent_in: HashMap<u32, (std::time::Instant, Option<&'static crate::optional::Agent>)>,
-    /// Per output: the range of app list and notifications (top, bottom) and the bottom block's height.
+    /// The status chip under the pointer (output, key): its name and value stand in for the date.
+    chip: Option<(String, &'static str)>,
+    /// Per output: the range of app list and background apps (top, bottom) and the height from the bottom up to the
+    /// music (the pills sit on it).
     lists: HashMap<String, (f32, f32)>,
     bottoms: HashMap<String, f32>,
     /// The app entry under the pointer per output (its close control shows).
@@ -109,7 +111,7 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FHit {
     Clock,
-    /// A status chip: audio, network, bluetooth, battery.
+    /// A status chip: audio, network, bluetooth, battery, download, menu.
     Chip(&'static str),
     Music,
     MusicPlay,
@@ -134,6 +136,8 @@ pub enum FHit {
     Item(String),
     ItemClose(String),
     ItemFold(String),
+    /// A button of an unfolded capture (item id, action).
+    ItemAct(String, String),
     ItemsClear,
     ItemsQuiet,
     /// A note of the app in front (window id, note id; None: a new one).
@@ -153,10 +157,7 @@ pub enum FHit {
     /// A tab row's menu (right-click, B-217 step 2): "Open as own app", "Close".
     TabOwn(u32),
     TabMenuClose(u32),
-    /// The clipboard card (B-218): edit; its hover button.
-    Clip,
-    ClipAct,
-    /// Its foot: copy / paste in the window that has the keyboard.
+    /// Among the status chips: copy / paste in the window that has the keyboard.
     ClipCopy,
     ClipPaste,
     /// A background app (crate::tray), "+ N more" of them; its open menu: the box, back, an entry.
@@ -217,10 +218,14 @@ enum Mark {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct ChipView {
     key: &'static str,
+    name: &'static str,
     glyph: String,
     text: String,
     off: bool,
     bad: bool,
+    /// A running download's percent: a line under the symbol.
+    pct: Option<u8>,
+    hover: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -309,8 +314,6 @@ struct TopView {
     small: bool,
     /// Postponed approval questions (B-215): how many and when the first comes back (HH:MM).
     question: Option<(usize, String)>,
-    /// The clipboard's content (B-218).
-    clip: Option<crate::clipcard::View>,
     gauges: Option<gauges::View>,
     slim: Option<slim::View>,
     nots: Option<nots::View>,
@@ -318,7 +321,7 @@ struct TopView {
 
 impl TopView {
     fn bottom_empty(&self) -> bool {
-        self.chips.is_empty() && self.music.is_none() && self.clip.is_none() && self.question.is_none()
+        self.music.is_none() && self.question.is_none()
     }
 }
 
@@ -468,26 +471,25 @@ fn draw(app: &mut App, role: &Role) {
         top.nots = None;
         top.music = None;
         top.chips.clear();
-    } else {
-        top.clip = crate::clipcard::view(app, &o);
     }
     let pills = pills_h(app, &o);
     let mut tray = crate::tray::view(app, &o);
     let mut laid = app.ui.frame.nots.get_mut(&o).map(|s| std::mem::take(&mut s.laid)).unwrap_or_default();
-    let (mut lay, nl) = app.measure(1.0, |_, c| (layout(c, &t, &top, w, h, pills), top.nots.as_ref().map(|n| nots::lay(c, &t, n, w, &mut laid)).unwrap_or_default()));
+    let nl = app.measure(1.0, |_, c| top.nots.as_ref().map(|n| nots::lay(c, &t, n, w, &mut laid)).unwrap_or_default());
     app.ui.frame.nots.entry(o.clone()).or_default().laid = laid;
-    // From the bottom up: the notifications at their fixed height, the background apps, the list.
-    let bottom_y = lay.list_bottom;
-    let nots_h = nots::height((bottom_y - lay.list_top).max(0.0), nl.full);
-    if nots_h > 0.0 {
-        lay.list_bottom -= nots_h + nots::GAP;
-    }
-    lay.list_bottom -= tray.as_mut().map_or(0.0, |v| crate::tray::height(v, lay.list_bottom - lay.list_top));
+    // From the bottom up: the notifications, the music, the pills. The background apps follow the last app; a long
+    // list scrolls above them.
+    let nots_h = nots::height(h, nl.full);
+    let nots_y = h - PAD - nots_h;
+    let lay = layout(&top, h, pills, nots_h);
     let apps_h = v.len() as f32 * (ROW_H + ROW_GAP);
-    let list_h = (lay.list_bottom - lay.list_top).max(0.0);
+    let room = (lay.list_bottom - lay.list_top).max(0.0);
+    let tray_h = tray.as_mut().map_or(0.0, |v| crate::tray::height(v, room));
+    let list_h = (room - tray_h).max(0.0).min(apps_h);
+    let tray_y = lay.list_top + list_h;
     app.ui.frame.list_h.insert(o.clone(), list_h);
-    let nscroll = nots::clamp(app, &o, nl.full, nots_h, bottom_y - nots_h);
-    app.ui.frame.lists.insert(o.clone(), (lay.list_top, bottom_y));
+    let nscroll = nots::clamp(app, &o, nl.full, nots_h, nots_y);
+    app.ui.frame.lists.insert(o.clone(), (lay.list_top, lay.list_bottom));
     let bottom = h - lay.bottom_top;
     let moved = app.ui.frame.bottoms.insert(o.clone(), bottom).is_none_or(|b| (b - bottom).abs() > 0.5);
     // Apps that went leave no gap above the rest.
@@ -499,11 +501,11 @@ fn draw(app: &mut App, role: &Role) {
         if app.present(role, move |app, c, w, h| {
             let mut hits = paint_col(app, c, &t, &top, &v, &lay, list_h, compact, scroll, w, h);
             if let Some(n) = &top.nots {
-                nots::paint(c, &t, n, &nl, bottom_y - nots_h, nots_h, nscroll, w, compact, &mut hits);
+                nots::paint(c, &t, n, &nl, nots_y, nots_h, nscroll, w, compact, &mut hits);
             }
             if let Some(v) = &tray {
-                crate::tray::paint(app, c, &t, v, PAD, lay.list_bottom, w - 2.0 * PAD, &mut hits);
-                crate::tray::paint_menu(c, &t, v, w, MENU_TOP, lay.bottom_top, &mut hits);
+                crate::tray::paint(app, c, &t, v, PAD, tray_y, w - 2.0 * PAD, &mut hits);
+                crate::tray::paint_menu(c, &t, v, w, MENU_TOP, h - PAD, &mut hits);
             }
             if let Some(s) = &top.slim {
                 slim::paint_fold(app, c, &t, s, lay.slim_y + slim::H + 4.0, w, compact, &mut hits);
@@ -549,6 +551,8 @@ pub fn pills_changed(app: &mut App) {
 /// Where the column's parts lie (logical px).
 #[derive(Clone, Debug)]
 struct Layout {
+    /// The status chips' row.
+    chips_y: Option<f32>,
     dots_y: Option<f32>,
     gauges_y: Option<f32>,
     slim_y: f32,
@@ -558,15 +562,17 @@ struct Layout {
     /// The separator above the bottom block.
     bottom_top: f32,
     music_y: Option<f32>,
-    clip_y: Option<f32>,
     question_y: Option<f32>,
-    /// Status chips: (index, x, y, w).
-    chips: Vec<(usize, f32, f32, f32)>,
 }
 
-fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) -> Layout {
-    let inner = w - 2.0 * PAD;
+/// `nots`: height of the notifications at the very bottom.
+fn layout(v: &TopView, h: f32, pills: f32, nots: f32) -> Layout {
     let mut y = PAD + CLOCK_H + 4.0;
+    let chips_y = (!v.chips.is_empty()).then(|| {
+        let at = y;
+        y += CHIPS_H + 6.0;
+        at
+    });
     let dots_y = (!v.agents.is_empty()).then(|| {
         let at = y;
         y += DOTS_H + 6.0;
@@ -581,58 +587,19 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     y += slim::H + 8.0;
     let sec_y = y + 8.0;
     let list_top = sec_y + 12.0;
-    // Bottom up: chips in rows, music, the separator.
-    let mut rows: Vec<Vec<(usize, f32)>> = Vec::new();
-    if v.small {
-        // Two fixed rows on a narrow column (the author): levels (audio, battery, a download) on top,
-        // connections and notifications below; each row split evenly.
-        let first = |k: &str| matches!(k, "audio" | "battery" | "download" | "menu");
-        rows = [true, false]
-            .iter()
-            .map(|&top| {
-                let ix: Vec<usize> = v.chips.iter().enumerate().filter(|(_, c)| first(c.key) == top).map(|(i, _)| i).collect();
-                let n = ix.len().max(1) as f32;
-                let cw = (inner - CHIP_GAP * (n - 1.0)) / n;
-                ix.into_iter().map(|i| (i, cw)).collect()
-            })
-            .collect();
-    }
-    if !v.small {
-        // Three columns of the same width; a download has a name to show: a row of its own above them.
-        let cw = (inner - CHIP_GAP * 2.0) / 3.0;
-        let (wide, cells): (Vec<usize>, Vec<usize>) = (0..v.chips.len()).partition(|&i| v.chips[i].key == "download");
-        rows = wide.into_iter().map(|i| vec![(i, inner)]).collect();
-        rows.extend(cells.chunks(3).map(|r| r.iter().map(|&i| (i, cw)).collect()));
-    }
-    rows.retain(|r| !r.is_empty());
-    let n = rows.len() as f32;
-    let chips_h = if rows.is_empty() { 0.0 } else { n * CHIP_H + (n - 1.0) * CHIP_GAP };
-    let mut b = h - PAD - chips_h;
-    let mut chips = Vec::new();
-    for (ri, row) in rows.iter().enumerate() {
-        let ry = b + ri as f32 * (CHIP_H + CHIP_GAP);
-        let mut x = PAD;
-        for (i, cw) in row {
-            chips.push((*i, x, ry, *cw));
-            x += cw + CHIP_GAP;
-        }
-    }
+    // Bottom up: the notifications, the music, a waiting question, the separator.
+    let mut b = if nots > 0.0 { h - PAD - nots } else { h - PAD };
     let music_y = v.music.as_ref().map(|_| {
-        b -= music_h(v.small) + 8.0;
-        b
-    });
-    let clip_y = v.clip.as_ref().map(|cv| {
-        b -= crate::clipcard::height(c, t, cv, inner) + 8.0;
+        b -= music_h(v.small) + 12.0;
         b
     });
     let question_y = v.question.as_ref().map(|_| {
         b -= QUESTION_H + 8.0;
         b
     });
-    // Nothing at the bottom (a short column): no separator, the list goes down to the edge.
-    let bottom_top = if v.bottom_empty() { h - PAD } else { b - 8.0 };
+    let bottom_top = if v.bottom_empty() { b } else { b - 8.0 };
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { dots_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, clip_y, question_y, chips }
+    Layout { chips_y, dots_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y }
 }
 
 /// The "question waiting" row (B-215).
@@ -650,47 +617,56 @@ fn top_view(app: &App, output: &str) -> TopView {
     let (date, time) = s.rsplit_once("  ").map_or((String::new(), s.clone()), |(d, t)| (d.to_string(), t.to_string()));
     let small = small(app, output);
     let mut chips = Vec::new();
-    let chip = |key, glyph: &str, text: String, off, bad| ChipView { key, glyph: glyph.to_string(), text, off, bad };
+    let over = app.ui.frame.chip.as_ref().filter(|(o, _)| o == output).map(|(_, k)| *k);
+    let chip = |key, name, glyph: &str, text: String, off, bad| ChipView { key, name, glyph: glyph.to_string(), text, off, bad, pct: None, hover: over == Some(key) };
     if let Some(l) = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output)) {
-        chips.push(if l.muted { chip("audio", "\u{f0581}", "muted".into(), true, false) } else { chip("audio", "\u{f057e}", format!("{} %", l.percent), false, false) });
+        let g = match l.percent {
+            _ if l.muted => "\u{f0581}",
+            0..34 => "\u{f057f}",
+            34..67 => "\u{f0580}",
+            _ => "\u{f057e}",
+        };
+        chips.push(chip("audio", "Volume", g, if l.muted { "muted".into() } else { format!("{} %", l.percent) }, l.muted, false));
     }
     {
         let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
         let (g, text, bad, _vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
-        chips.push(chip("network", g, text, false, bad));
+        chips.push(chip("network", "Network", g, text, false, bad));
         if let Some(b) = app.core.bluetooth.as_ref() {
             let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
-            match (powered, b.devices.iter().find(|d| d.connected)) {
-                (true, Some(d)) => chips.push(chip("bluetooth", "\u{f00b1}", d.name.clone(), false, false)),
-                (true, None) => chips.push(chip("bluetooth", "\u{f00af}", "on".into(), false, false)),
-                (false, _) => chips.push(chip("bluetooth", "\u{f00b2}", "off".into(), true, false)),
-            }
+            let (g, text) = match (powered, b.devices.iter().find(|d| d.connected)) {
+                (true, Some(d)) => ("\u{f00b1}", d.name.clone()),
+                (true, None) => ("\u{f00af}", "on".into()),
+                (false, _) => ("\u{f00b2}", "off".into()),
+            };
+            chips.push(chip("bluetooth", "Bluetooth", g, text, !powered, false));
         }
     }
     if let Some(b) = app.core.sysbus.as_ref().and_then(|s| s.state.battery.as_ref()) {
         let low = !b.plugged && b.percent <= 15;
-        chips.push(chip("battery", &panel::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
+        chips.push(chip("battery", "Battery", &panel::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
     }
     // Browser downloads: running ones with their progress, a finished one for a minute.
     let ds = crate::browser::pages::shown_downloads(app);
     if !ds.is_empty() {
         let running: Vec<_> = ds.iter().filter(|d| d.running()).collect();
         let bad = ds.iter().any(|d| d.state == "interrupted");
-        let ch = if running.is_empty() {
+        chips.push(if running.is_empty() {
             let last = ds.iter().max_by_key(|d| d.id).expect("one");
-            let g = if bad { "\u{f071}" } else { "\u{f00c}" };
-            chip("download", g, panel_short(last.name(), 22), false, bad)
+            chip("download", "Download", if bad { "\u{f071}" } else { "\u{f00c}" }, last.name().to_string(), false, bad)
         } else {
             let (got, all): (u64, u64) = running.iter().fold((0, 0), |a, d| (a.0 + d.received, a.1 + d.total));
-            let pct = if all > 0 { format!(" {} %", got * 100 / all) } else { String::new() };
-            let what = if running.len() == 1 { panel_short(running[0].name(), 22) } else { format!("{} downloads", running.len()) };
-            chip("download", "\u{f019}", format!("{what}{pct}"), false, false)
-        };
-        chips.push(ch);
+            let pct = (all > 0).then(|| (got * 100 / all).min(100) as u8);
+            let what = if running.len() == 1 { running[0].name().to_string() } else { format!("{} files", running.len()) };
+            let text = pct.map_or(what.clone(), |p| format!("{p} % · {what}"));
+            ChipView { pct, ..chip("download", "Download", "\u{f019}", text, false, false) }
+        });
     }
+    chips.push(chip("copy", "Copy", "\u{f018f}", "the selection".into(), false, false));
+    chips.push(chip("paste", "Paste", "\u{f0192}", "into the window".into(), false, false));
     // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
     // the System menu (B-208: the panel has no System box any more).
-    chips.push(chip("menu", "\u{f011}", "Power".into(), false, false));
+    chips.push(chip("menu", "System", "\u{f0425}", "lock, power".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover, prog });
     let mut agents: Vec<Dot> = app
@@ -704,17 +680,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
     let question = crate::approve::waiting(app)
         .map(|(n, at)| (n, crate::approve::hhmm_in(at.saturating_duration_since(std::time::Instant::now()))));
-    TopView { time, date, chips, music, agents, dim, small, question, clip: None, gauges: gauges::view(app, output), slim: None, nots: nots::view(app, output) }
-}
-
-/// `s` cut to `n` characters with an ellipsis.
-fn panel_short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        return s.to_string();
-    }
-    let mut out: String = s.chars().take(n - 1).collect();
-    out.push('…');
-    out
+    TopView { time, date, chips, music, agents, dim, small, question, gauges: gauges::view(app, output), slim: None, nots: nots::view(app, output) }
 }
 
 /// The app a monitor shows in front: the focused one when it is there, else its first tile.
@@ -1049,9 +1015,15 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     let tw = c.text(x0, cy, &v.time, panel::num(t, 22.0, true), if t.accent_figures { t.accent } else { t.text });
     let (day, rest) = v.date.split_once(' ').unwrap_or((v.date.as_str(), ""));
     let df = panel::ui(t, t.fs_label, false);
-    c.text(x0 + tw + 10.0, cy - 7.0, day, df, t.muted);
-    c.text(x0 + tw + 10.0, cy + 7.0, rest, df, t.muted);
+    let dx = x0 + tw + 10.0;
+    // The chip under the pointer says here what it is and its value.
+    let (one, two, col) = v.chips.iter().find(|c| c.hover).map_or((day, rest, t.muted), |c| (c.name, c.text.as_str(), t.text));
+    fitted(c, dx, cy - 7.0, one, df, w - PAD - dx, t.muted);
+    fitted(c, dx, cy + 7.0, two, df, w - PAD - dx, col);
     hits.push(0.0, PAD, w, CLOCK_H, Hit::Frame(FHit::Clock));
+    if let Some(y) = lay.chips_y {
+        paint_chips(c, t, &v.chips, y, w, hits);
+    }
     if let Some(y) = lay.dots_y {
         paint_dots(c, t, v, x0, y, w, hits);
     }
@@ -1263,7 +1235,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
     c.unclip();
 }
 
-/// The separator, music and the status chips.
+/// The separator, a waiting question and the music.
 fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
     if !v.bottom_empty() {
         c.rect(PAD, lay.bottom_top, w - 2.0 * PAD, t.border.max(1.0), t.line);
@@ -1280,9 +1252,6 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         let s = if *n == 1 { "1 question waiting".to_string() } else { format!("{n} questions waiting") };
         fitted(c, x + 30.0, cy, &s, tf, rw - 50.0 - aw, t.accent);
         hits.push(x, y, rw, QUESTION_H, Hit::Frame(FHit::Question));
-    }
-    if let (Some(cv), Some(y)) = (&v.clip, lay.clip_y) {
-        crate::clipcard::paint(c, t, cv, PAD, y, w - 2.0 * PAD, hits);
     }
     if let (Some(m), Some(y)) = (&v.music, lay.music_y) {
         let mh = music_h(v.small);
@@ -1329,35 +1298,41 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         }
         hits.push(PAD, y, px - 8.0 - PAD, mh, Hit::Frame(FHit::Music));
     }
-    for &(i, x, y, cw) in &lay.chips {
-        let ch = &v.chips[i];
-        paint_chip(c, t, ch, x, y + CHIP_H / 2.0, cw);
-        hits.push(x, y, cw, CHIP_H, Hit::Frame(FHit::Chip(ch.key)));
-    }
 }
 
-/// Room for a chip's glyph: the icon font draws wider than it says.
-const GLYPH_W: f32 = 14.0;
-
-fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32) {
-    let y = cy - CHIP_H / 2.0;
-    let r = 7.0;
-    c.border(x, y, w, CHIP_H, r, t.border.max(1.0), if ch.bad { t.warn } else { t.line_strong });
-    let (gcol, tcol) = if ch.bad { (t.warn, t.warn) } else if ch.off { (t.faint, t.muted) } else {
+/// The status chips: symbols only, side by side over the whole width. Under the pointer one names itself beside the clock.
+fn paint_chips(c: &mut Canvas, t: &Theme, chips: &[ChipView], y: f32, w: f32, hits: &mut Hits) {
+    let cw = (w - 2.0 * PAD) / chips.len().max(1) as f32;
+    let f = panel::icon(16.0);
+    for (i, ch) in chips.iter().enumerate() {
+        let x = PAD + i as f32 * cw;
+        if ch.hover {
+            c.rrect(x, y, cw, CHIPS_H, 7.0, t.surface_hi);
+        }
         // The accent is for what wants a look: downloads.
-        (if ch.key == "download" { t.accent } else { t.muted }, t.text)
-    };
-    let tf = panel::ui(t, t.fs_small, false);
-    let gw = c.measure(&ch.glyph, panel::icon(14.0)).max(GLYPH_W);
-    // No room for the text (the small frame's three in a row): the glyph alone, not "…".
-    let room = w - 5.0 - (8.0 + gw + 5.0);
-    if c.measure(&ch.text, tf) > room && room < 24.0 {
-        c.text(x + (w - gw) / 2.0, cy, &ch.glyph, panel::icon(14.0), gcol);
-        return;
+        let col = if ch.bad {
+            t.warn
+        } else if ch.key == "download" {
+            t.accent
+        } else if ch.off {
+            t.faint
+        } else {
+            t.text
+        };
+        let gw = c.measure(&ch.glyph, f);
+        c.text(x + (cw - gw) / 2.0, y + CHIPS_H / 2.0, &ch.glyph, f, col);
+        if let Some(p) = ch.pct {
+            let lw = cw - 8.0;
+            c.rrect(x + 4.0, y + CHIPS_H - 3.0, lw, 2.0, 1.0, t.line);
+            c.rrect(x + 4.0, y + CHIPS_H - 3.0, lw * p.min(100) as f32 / 100.0, 2.0, 1.0, t.accent);
+        }
+        let hit = match ch.key {
+            "copy" => FHit::ClipCopy,
+            "paste" => FHit::ClipPaste,
+            k => FHit::Chip(k),
+        };
+        hits.push(x, y, cw, CHIPS_H, Hit::Frame(hit));
     }
-    let gx = x + 8.0;
-    c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
-    fitted(c, gx + gw + 5.0, cy, &ch.text, tf, room.max(0.0), tcol);
 }
 
 /// The app's tab rows in the slim row's fold (B-217): tile and title, the shown one marked with its ×;
@@ -1526,7 +1501,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 _ if crate::tray::menu_open(app, &out) => crate::tray::close_menu(app),
                 Some(FHit::WebTab(w) | FHit::WebTabClose(w)) => crate::tabdrag::open_menu(app, &out, w),
                 Some(FHit::Tray(uid)) => crate::tray::open_menu(app, &out, uid),
-                Some(FHit::Item(id) | FHit::ItemClose(id) | FHit::ItemFold(id)) => nots::right_click(app, &out, &id),
+                Some(FHit::Item(id) | FHit::ItemClose(id) | FHit::ItemFold(id) | FHit::ItemAct(id, _)) => nots::right_click(app, &out, &id),
                 // An app with a window: the menu of its tray icon.
                 Some(FHit::App(id)) if crate::tray::of_window(app, id).is_some() => {
                     crate::tabdrag::close_menu(app);
@@ -1547,11 +1522,11 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id)) => Some(id),
                 _ => None,
             };
-            crate::clipcard::set_hover(app, &o, matches!(hit, Some(FHit::Clip | FHit::ClipAct | FHit::ClipCopy | FHit::ClipPaste)));
+            set_chip(app, &o, hit.as_ref().and_then(chip_key));
             crate::tray::set_hover(app, &o, hit.as_ref());
             gauges::set_hover(app, &o, hit == Some(FHit::Gauges));
             nots::set_hover(app, &o, match &hit {
-                Some(FHit::Item(id) | FHit::ItemClose(id) | FHit::ItemFold(id)) => Some(id.clone()),
+                Some(FHit::Item(id) | FHit::ItemClose(id) | FHit::ItemFold(id) | FHit::ItemAct(id, _)) => Some(id.clone()),
                 _ => None,
             });
             set_hover(app, &o, over);
@@ -1569,7 +1544,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Leave(Role::FrameList(o)) => {
             let o = o.clone();
             set_hover(app, &o, None);
-            crate::clipcard::set_hover(app, &o, false);
+            set_chip(app, &o, None);
             gauges::set_hover(app, &o, false);
             nots::set_hover(app, &o, None);
             slim::close(app);
@@ -1590,7 +1565,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Scroll(r @ Role::FrameList(o), dy) => {
             let o = o.clone();
             if crate::tray::menu_open(app, &o) {
-                let room = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - app.ui.frame.bottoms.get(&o).copied().unwrap_or(0.0) - MENU_TOP;
+                let room = app.surface_size(r).map_or(0.0, |s| s.1 as f32) - PAD - MENU_TOP;
                 crate::tray::scroll(app, &o, *dy as f32, room);
                 return true;
             }
@@ -1629,6 +1604,45 @@ fn set_hover(app: &mut App, o: &str, id: Option<u32>) {
         None => app.ui.frame.hover.remove(o),
     };
     touch(app);
+}
+
+/// The key of the status chip a hit belongs to.
+fn chip_key(h: &FHit) -> Option<&'static str> {
+    match h {
+        FHit::Chip(k) => Some(k),
+        FHit::ClipCopy => Some("copy"),
+        FHit::ClipPaste => Some("paste"),
+        _ => None,
+    }
+}
+
+fn set_chip(app: &mut App, o: &str, key: Option<&'static str>) {
+    let old = app.ui.frame.chip.as_ref().filter(|(a, _)| a == o).map(|(_, k)| *k);
+    if old != key {
+        app.ui.frame.chip = key.map(|k| (o.to_string(), k));
+        touch(app);
+    }
+}
+
+/// Where the pointer is over output `o`'s column (y).
+pub fn pointer_y(app: &App, o: &str) -> Option<f32> {
+    app.ui.frame.at.as_ref().filter(|(a, _)| a == o).map(|(_, y)| *y)
+}
+
+/// Copy or Paste in the window that has the keyboard (the frame never takes it).
+fn clip_key(app: &mut App, paste: bool) {
+    let Err(e) = crate::clipboard::key_in_focused(app, paste) else { return };
+    eprintln!("luneod: frame: {e}");
+    let req = crate::notify::Request {
+        app: "Clipboard".into(),
+        summary: if paste { "Nothing to paste into".into() } else { "Nothing to copy from".into() },
+        body: crate::notify::markup::escape(&format!("{e}: click the window first.")),
+        icon: "edit-paste".into(),
+        tag: Some("luneo-clip-key".into()),
+        timeout: 3000,
+        ..Default::default()
+    };
+    crate::notify::notify(app, req);
 }
 
 fn list_len(app: &App) -> usize {
@@ -1675,14 +1689,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
         }
         FHit::WebTabClose(w) => crate::browser::close_tab(app, w),
         FHit::TabOwn(w) => crate::browser::tabs::own_app(app, w, out),
-        FHit::Clip => {
-            if let Some(rect) = crate::clipcard::card_rect(app, out) {
-                crate::clipcard::click(app, out, rect);
-            }
-        }
-        FHit::ClipAct => crate::clipcard::act(app),
-        FHit::ClipCopy => crate::clipcard::key(app, false),
-        FHit::ClipPaste => crate::clipcard::key(app, true),
+        FHit::ClipCopy => clip_key(app, false),
+        FHit::ClipPaste => clip_key(app, true),
         FHit::TabMenuClose(w) => crate::browser::close_tab(app, w),
         FHit::WebNewTab(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::New, w, Some(out.to_string())),
         FHit::WebMore(w) => crate::browser::addr::open(app, crate::browser::addr::Kind::Tabs, w, Some(out.to_string())),
@@ -1716,7 +1724,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
         FHit::Tray(_) | FHit::TrayMore | FHit::TrayMenu | FHit::TrayBack | FHit::TrayEntry(_) => crate::tray::act(app, out, &h),
         FHit::Gauges | FHit::Fold => {}
         FHit::Unfold(win) => slim::toggle(app, out, win),
-        FHit::Item(_) | FHit::ItemClose(_) | FHit::ItemFold(_) | FHit::ItemsClear | FHit::ItemsQuiet => nots::act(app, out, &h),
+        FHit::Item(_) | FHit::ItemClose(_) | FHit::ItemFold(_) | FHit::ItemAct(..) | FHit::ItemsClear | FHit::ItemsQuiet => nots::act(app, out, &h),
         FHit::Agents => {
             if let Some(m) = crate::optional::by_mode("agents") {
                 let _ = crate::optional::show(app, m, false, false);
@@ -1776,7 +1784,7 @@ pub fn state(app: &App) -> serde_json::Value {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     tray.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }
-                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_))) = h {
+                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_) | FHit::ItemAct(..) | FHit::Chip(_) | FHit::ClipCopy | FHit::ClipPaste)) = h {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     items.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }

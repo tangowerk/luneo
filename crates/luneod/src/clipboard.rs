@@ -977,22 +977,12 @@ fn captured(app: &mut App, kind: Kind, mime: &str, data: Vec<u8>) {
     }
 }
 
-/// The clipboard's content changed: the frame's card follows (B-218).
 fn set_current(app: &mut App, c: Current) {
     if app.clip.current == c {
         return;
     }
     app.clip.current = c;
     app.clip.current_at = now_s();
-    crate::clipcard::changed(app);
-}
-
-/// Puts text on the clipboard and pastes it into the focused window (the clipboard card's editor).
-pub fn copy_and_paste(app: &mut App, text: &str) -> Result<(), String> {
-    let bytes = text.as_bytes().to_vec();
-    set(app, &TEXT_MIMES, || Payload::Bytes(bytes.clone()), true)?;
-    paste_later(app);
-    Ok(())
 }
 
 /// Offers `payload` under `mimes` as clipboard and (for pastes) primary selection.
@@ -1087,7 +1077,7 @@ xkb_symbols \"luneo\" { key <LFSH> { [ Shift_L ] }; key <LCTL> { [ Control_L ] }
 };
 ";
 
-/// Copy or paste in the focused window (the frame's clipboard card, B-218): Ctrl+C / Ctrl+V, in a
+/// Copy or paste in the focused window (the frame's Copy and Paste): Ctrl+C / Ctrl+V, in a
 /// terminal Ctrl+Shift+C / Ctrl+Shift+V (Ctrl+C there would stop the running program).
 pub fn key_in_focused(app: &mut App, paste: bool) -> Result<(), String> {
     let focus = app.core.wm.focus.0;
