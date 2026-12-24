@@ -141,7 +141,7 @@ def ph_window_states():
 
 
 def ph_panel_modes():
-    modes = ["all", "menu", "clipboard", "emoji", "network", "audio", "bluetooth", "setup", "keys", "themes", "music", "chats", "agents"]
+    modes = ["all", "menu", "clipboard", "emoji", "network", "audio", "bluetooth", "setup", "keys", "themes", "music", "agents"]
     for _ in range(3):
         for m in modes:
             g("luneo", "panel", "show", m)
