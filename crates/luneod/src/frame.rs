@@ -36,8 +36,8 @@ pub use slim::address_rect;
 const LIST_W: u32 = 244;
 const LIST_W_SMALL: u32 = 170;
 const SMALL_BELOW: f32 = 1600.0;
-/// Columns lower than this (a phone or a small window as a network display) leave notifications and
-/// clipboard out: the apps need the room.
+/// Columns lower than this (a phone or a small window as a network display) leave notifications,
+/// clipboard, music and status chips out: the apps need the room.
 const SHORT_BELOW: f32 = 600.0;
 /// App list geometry.
 const PAD: f32 = 10.0;
@@ -302,6 +302,12 @@ struct TopView {
     nots: Option<nots::View>,
 }
 
+impl TopView {
+    fn bottom_empty(&self) -> bool {
+        self.chips.is_empty() && self.music.is_none() && self.clip.is_none() && self.question.is_none()
+    }
+}
+
 /// Outputs that get a frame: The author's monitors (no agent test monitors) without a fullscreen window
 /// (a real fullscreen app gets the whole monitor, Q7).
 fn outputs(app: &App) -> Vec<String> {
@@ -445,6 +451,8 @@ fn draw(app: &mut App, role: &Role) {
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
     if h > 0.0 && h < SHORT_BELOW {
         top.nots = None;
+        top.music = None;
+        top.chips.clear();
     } else {
         top.clip = crate::clipcard::view(app, &o);
     }
@@ -613,7 +621,8 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
         b -= QUESTION_H + 8.0;
         b
     });
-    let bottom_top = b - 8.0;
+    // Nothing at the bottom (a short column): no separator, the list goes down to the edge.
+    let bottom_top = if v.bottom_empty() { h - PAD } else { b - 8.0 };
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
     Layout { dots_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, clip_y, question_y, chips }
 }
@@ -1265,7 +1274,9 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
 
 /// The separator, music and the status chips.
 fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
-    c.rect(PAD, lay.bottom_top, w - 2.0 * PAD, t.border.max(1.0), t.line);
+    if !v.bottom_empty() {
+        c.rect(PAD, lay.bottom_top, w - 2.0 * PAD, t.border.max(1.0), t.line);
+    }
     if let (Some((n, at)), Some(y)) = (&v.question, lay.question_y) {
         let (x, rw) = (PAD, w - 2.0 * PAD);
         let cy = y + QUESTION_H / 2.0;
