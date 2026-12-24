@@ -387,6 +387,7 @@ pub fn images_loaded(app: &mut App) {
 /// Theme switched: everything again.
 pub fn theme_changed(app: &mut App) {
     app.ui.frame.drawn.clear();
+    app.ui.frame.nots.values_mut().for_each(|s| s.laid.clear());
     touch(app);
 }
 
@@ -458,7 +459,9 @@ fn draw(app: &mut App, role: &Role) {
     }
     let pills = pills_h(app, &o);
     let mut tray = crate::tray::view(app, &o);
-    let (mut lay, nl) = app.measure(1.0, |_, c| (layout(c, &t, &top, w, h, pills), top.nots.as_ref().map(|n| nots::lay(c, &t, n, w)).unwrap_or_default()));
+    let mut laid = app.ui.frame.nots.get_mut(&o).map(|s| std::mem::take(&mut s.laid)).unwrap_or_default();
+    let (mut lay, nl) = app.measure(1.0, |_, c| (layout(c, &t, &top, w, h, pills), top.nots.as_ref().map(|n| nots::lay(c, &t, n, w, &mut laid)).unwrap_or_default()));
+    app.ui.frame.nots.entry(o.clone()).or_default().laid = laid;
     // From the bottom up: the notifications at their fixed height, the background apps, the list.
     let bottom_y = lay.list_bottom;
     let nots_h = nots::height((bottom_y - lay.list_top).max(0.0), nl.full);

@@ -3,6 +3,9 @@
 //! height and scrolls; a click does what it does in the panel, × removes one, the arrow unfolds a long
 //! text. While a recording or a screen share runs only their number shows.
 
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use luneo_render::Canvas;
 
 use super::{FHit, PAD, fitted, mix};
@@ -36,6 +39,32 @@ pub struct State {
     /// Unfolded texts (item ids).
     full: Vec<String>,
     quiet_open: bool,
+    pub laid: Cache,
+}
+
+/// The rows laid out last, by what their layout depends on. The frame looks at its content with every window title that
+/// changes; wrapping all texts anew each time cost about 1 ms per notification.
+#[derive(Default)]
+pub struct Cache(HashMap<u64, Laid>);
+
+impl Cache {
+    /// The fonts changed.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// `build` for what isn't there yet; rows that went are forgotten.
+    fn rows(&mut self, v: &[Row], w: f32, mut build: impl FnMut(&Row) -> Laid) -> Vec<Laid> {
+        let mut old = std::mem::take(&mut self.0);
+        let mut out = Vec::with_capacity(v.len());
+        for r in v {
+            let mut h = DefaultHasher::new();
+            (&r.body, r.full, w.to_bits()).hash(&mut h);
+            let l = self.0.entry(h.finish()).or_insert_with_key(|k| old.remove(k).unwrap_or_else(|| build(r)));
+            out.push(l.clone());
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -118,26 +147,22 @@ fn text_w(w: f32) -> f32 {
     w - 2.0 * PAD - ICON - 8.0 - 12.0
 }
 
-pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32) -> Lay {
+pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32, cache: &mut Cache) -> Lay {
     let f = panel::ui(t, t.fs_label, false);
     let tw = text_w(w);
-    let rows: Vec<Laid> = v
-        .rows
-        .iter()
-        .map(|r| {
-            // Folded, line breaks don't cost lines.
-            let text = if r.full { r.body.clone() } else { r.body.split_whitespace().collect::<Vec<_>>().join(" ") };
-            let most = if r.full { LINES_FULL } else { LINES };
-            let l = crate::textedit::Layout::build(&text, tw, |s| c.measure(s, f));
-            let mut lines: Vec<String> = if text.is_empty() { Vec::new() } else { l.lines.iter().take(most).map(|&(s, e)| text[s..e].trim_end().to_string()).collect() };
-            let cut = !text.is_empty() && l.lines.len() > most;
-            if cut && let Some(last) = lines.last_mut() {
-                // `fit` ends in "…" itself when the line is full.
-                *last = panel::fit(c, &format!("{last}…"), f, tw);
-            }
-            Laid { h: 7.0 + 17.0 + lines.len() as f32 * LINE + 7.0, lines, cut }
-        })
-        .collect();
+    let rows = cache.rows(&v.rows, tw, |r| {
+        // Folded, line breaks don't cost lines.
+        let text = if r.full { r.body.clone() } else { r.body.split_whitespace().collect::<Vec<_>>().join(" ") };
+        let most = if r.full { LINES_FULL } else { LINES };
+        let l = crate::textedit::Layout::build(&text, tw, |s| c.measure(s, f));
+        let mut lines: Vec<String> = if text.is_empty() { Vec::new() } else { l.lines.iter().take(most).map(|&(s, e)| text[s..e].trim_end().to_string()).collect() };
+        let cut = !text.is_empty() && l.lines.len() > most;
+        if cut && let Some(last) = lines.last_mut() {
+            // `fit` ends in "…" itself when the line is full.
+            *last = panel::fit(c, &format!("{last}…"), f, tw);
+        }
+        Laid { h: 7.0 + 17.0 + lines.len() as f32 * LINE + 7.0, lines, cut }
+    });
     let body = if v.hidden { 22.0 } else { rows.iter().map(|r| r.h).sum::<f32>() + if v.quiet > 0 { QUIET } else { 0.0 } };
     Lay { rows, full: HEAD + body }
 }
@@ -323,6 +348,44 @@ pub fn right_click(app: &mut App, out: &str, id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_is_laid_out_once() {
+        let row = |id: &str, body: &str, full| Row {
+            id: id.into(),
+            title: String::new(),
+            body: body.into(),
+            age: String::new(),
+            image: None,
+            icon: None,
+            app: String::new(),
+            glyph: "",
+            urgent: false,
+            opened: false,
+            dismissable: true,
+            full,
+        };
+        let mut c = Cache::default();
+        let mut built = |rows: &[Row], w: f32| {
+            let mut n = 0;
+            let l = c.rows(rows, w, |r| {
+                n += 1;
+                Laid { lines: vec![r.body.clone()], cut: false, h: 1.0 }
+            });
+            assert_eq!(l.iter().map(|l| &l.lines[0]).collect::<Vec<_>>(), rows.iter().map(|r| &r.body).collect::<Vec<_>>());
+            n
+        };
+        let (a, b) = (row("a", "one", false), row("b", "two", false));
+        assert_eq!(built(&[a.clone(), b.clone()], 200.0), 2);
+        assert_eq!(built(&[b.clone(), a.clone()], 200.0), 0);
+        // One more, one unfolded, another width.
+        assert_eq!(built(&[b.clone(), a.clone(), row("c", "three", false)], 200.0), 1);
+        assert_eq!(built(&[b.clone(), row("a", "one", true)], 200.0), 1);
+        assert_eq!(built(&[b.clone()], 100.0), 1);
+        // Gone rows aren't kept.
+        assert_eq!(built(&[a], 100.0), 1);
+        assert_eq!(built(&[b], 100.0), 1);
+    }
 
     #[test]
     fn their_area_is_fixed() {
