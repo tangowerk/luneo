@@ -447,7 +447,7 @@ pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec
     }
     let Some(out_geo) = wm.space.output_geometry(&output) else { return out };
     let Some(w) = wm.fullscreen_shown() else { return out };
-    let window = w.window.clone();
+    let (window, squeeze) = (w.window.clone(), wm.squeeze(w));
     let loc = wm.space.element_location(&window).unwrap_or_default() - window.geometry().loc - out_geo.loc;
     let at = loc.to_physical_precise_round(os);
     for (o, at) in crate::xwm::ors_over(wm, &window) {
@@ -457,12 +457,14 @@ pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec
     if !wm.live.is_empty() {
         out.extend(crate::live::window_front(wm, renderer, &window, at, os));
     }
-    out.extend(
-        window
-            .render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, UScale::from(os), 1.0)
-            .into_iter()
-            .map(MapElement::from),
-    );
+    // A game of a fixed size keeps its shape (squeeze.rs).
+    let at = squeeze.map_or(at, |q| (q.pic.loc - out_geo.loc).to_physical_precise_round(os));
+    let elems = window.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, UScale::from(os), 1.0);
+    if let Some(q) = squeeze {
+        out.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, at, q.k))));
+    } else {
+        out.extend(elems.into_iter().map(MapElement::from));
+    }
     let size = out_geo.size.to_physical_precise_round(os);
     let rect = Rectangle::new((0, 0).into(), size);
     out.push(MapElement::from(SolidColorRenderElement::new(bg, rect, CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
@@ -591,10 +593,15 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         if k == 1.0 && !wm.live.is_empty() {
             out.extend(crate::live::window_front(wm, renderer, window, at, os));
         }
+        // In full screen a game of a fixed size keeps its shape (squeeze.rs).
+        let squeeze = wm.win_by_window(window).and_then(|w| wm.squeeze(w));
+        let at = squeeze.map_or(at, |q| (q.pic.loc - out_geo.loc).to_physical_precise_round(os));
         let elems = crate::look::window_elements(wm, renderer, window, at, os);
         let geo = window.geometry();
         let mid = at + Point::<i32, Logical>::from((geo.loc.x + geo.size.w / 2, geo.loc.y + geo.size.h / 2)).to_physical_precise_round(os);
-        if k < 1.0 {
+        if let Some(q) = squeeze {
+            out.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, at, q.k))));
+        } else if k < 1.0 {
             out.extend(elems.into_iter().map(|e| MapElement::from(RescaleRenderElement::from_element(e, mid, k))));
         } else {
             out.extend(elems.into_iter().map(MapElement::from));

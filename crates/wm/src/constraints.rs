@@ -118,7 +118,7 @@ fn bounds(wm: &Wm, s: &WlSurface) -> Option<Rectangle<f64, Logical>> {
 fn hold(wm: &Wm, pointer: &PointerHandle<Wm>) -> Hold {
     let Some(focus) = pointer.current_focus() else { return Hold::Free };
     let Some(cs) = constraint_surface(pointer, &focus) else { return Hold::Free };
-    let Some(o) = origin(wm, &cs) else { return Hold::Free };
+    let Some(o) = crate::squeeze::origin_at(wm, &cs, pointer.current_location()) else { return Hold::Free };
     let local = (pointer.current_location() - o).to_i32_round();
     let held = with_pointer_constraint(&cs, pointer, |c| match c {
         Some(c) if c.is_active() => match &*c {
@@ -178,9 +178,10 @@ pub fn motion(wm: &mut Wm, delta: Point<f64, Logical>, unaccel: Point<f64, Logic
     match hold(wm, &pointer) {
         Hold::Free => crate::screens::pointer_moved(wm, delta, time),
         Hold::Locked => pointer.frame(wm),
-        Hold::Confined(surface, o, b, region) => match confine(pos - o, delta, b, region.as_ref()) {
+        Hold::Confined(surface, o, b, region) => match confine(pos - o, crate::squeeze::step(wm, &surface, delta), b, region.as_ref()) {
             Some(p) => {
-                let t = p + o;
+                let t = crate::squeeze::shows_at(wm, &surface, p).unwrap_or(p + o);
+                let o = t - p;
                 let under = wm.surface_under(t);
                 let same_root = under.as_ref().is_some_and(|(s, _)| root(s) == root(&surface));
                 let out = wm.output.as_ref().and_then(|out| wm.space.output_geometry(out));
@@ -221,7 +222,7 @@ pub fn maybe_activate(wm: &mut Wm) {
     let Some(surface) = focus.and_then(|f| constraint_surface(&pointer, &f)) else { return };
     let ok = focused(wm, &surface);
     let pos = pointer.current_location();
-    let o = if ok { origin(wm, &surface) } else { None };
+    let o = if ok { crate::squeeze::origin_at(wm, &surface, pos) } else { None };
     with_pointer_constraint(&surface, &pointer, |c| {
         let Some(c) = c else { return };
         if !ok {
@@ -319,9 +320,8 @@ impl PointerConstraintsHandler for Wm {
         if !with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active())) {
             return;
         }
-        let Some(loc) = origin(self, surface) else { return };
+        let Some(target) = crate::squeeze::shows_at(self, surface, location) else { return };
         let Some(out) = self.output.as_ref().and_then(|o| self.space.output_geometry(o)) else { return };
-        let target = loc + location;
         pointer.set_location(target);
         self.pointer_screen = target - out.loc.to_f64();
         crate::zoom::pointer_moved(self);

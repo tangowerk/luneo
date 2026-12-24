@@ -6,6 +6,7 @@ mod gfx;
 mod touch;
 mod focusfx;
 mod shadow;
+mod squeeze;
 mod blur;
 mod activation;
 mod audit;

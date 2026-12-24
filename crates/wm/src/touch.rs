@@ -78,7 +78,10 @@ pub fn network(wm: &mut Wm, owner: &ObjectId, name: &str, kind: u32, id: u32, x:
             let Some(d) = wm.touch.points.get_mut(&key) else { return };
             let local = Point::from((x.clamp(0.0, geo.size.w as f64 - 1.0), y.clamp(0.0, geo.size.h as f64 - 1.0)));
             d.at = local + geo.loc.to_f64();
-            let d = d.clone();
+            let mut d = d.clone();
+            if let Some((s, o)) = d.under.as_mut() {
+                *o = crate::squeeze::moved_origin(wm, s, *o, d.at);
+            }
             handle.motion(wm, d.under, &MotionEvent { slot: d.slot, location: d.at, time });
         }
         UP => {

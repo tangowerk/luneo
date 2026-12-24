@@ -838,6 +838,7 @@ impl XwmHandler for Wm {
         }
         if !win.fullscreen && window.is_decorated() && output_rect(self, want) {
             self.set_fullscreen(id, 1);
+            self.fills_monitor(id);
             return;
         }
         if win.floating && !win.fullscreen {
@@ -901,7 +902,11 @@ impl XwmHandler for Wm {
             return;
         }
         if let Some(id) = win_of(self, &window) {
-            self.set_fullscreen(id, 1);
+            // Wine says it again after luneo-wm made it so: that changes nothing.
+            if self.win(id).is_some_and(|w| !w.fullscreen) {
+                self.set_fullscreen(id, 1);
+                self.fills_monitor(id);
+            }
         }
     }
 

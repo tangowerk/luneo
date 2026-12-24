@@ -318,8 +318,8 @@ fn warp(wm: &mut Wm, surface: &WlSurface, at: Point<f64, Logical>) {
     if size.is_none_or(|z| at.x < 0.0 || at.y < 0.0 || at.x >= z.w as f64 || at.y >= z.h as f64) {
         return;
     }
-    let Some(origin) = crate::constraints::origin(wm, surface) else { return };
+    let Some(to) = crate::squeeze::shows_at(wm, surface, at) else { return };
     let Some(out) = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)) else { return };
     let time = wm.start.elapsed().as_millis() as u32;
-    crate::input::pointer_to(wm, origin + at - out.loc.to_f64(), time);
+    crate::input::pointer_to(wm, to - out.loc.to_f64(), time);
 }

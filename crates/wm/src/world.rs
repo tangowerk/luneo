@@ -37,6 +37,8 @@ pub struct Win {
     pub pseudo_fs: bool,
     /// An X window of a fixed size with a place (Wine games): it keeps that shape, as large as fits (`own_rect`).
     pub own: Option<(i32, i32)>,
+    /// The shape its picture keeps in full screen (squeeze.rs; None: it fills the monitor).
+    pub fs_shape: Option<(i32, i32)>,
     /// The black around it (render element).
     pub band: smithay::backend::renderer::element::Id,
     /// Fills its workspace's tiling area above the other tiles (A-07; never floating).
@@ -593,6 +595,9 @@ impl Wm {
 
     /// The place around a window that keeps its own size in it: drawn black.
     pub fn band(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
+        if let Some(q) = self.squeeze(w) {
+            return Some(q.full);
+        }
         if w.own.is_none() || w.fullscreen || w.floating || w.hidden {
             return None;
         }
@@ -1076,6 +1081,7 @@ impl Wm {
         crate::grab::cancel(self, Some(id));
         let Some(w) = self.win(id) else { return };
         let before_fs = if on { self.space.element_geometry(&w.window) } else { None };
+        let fs_shape = if on { crate::squeeze::shape_of(self, w) } else { w.fs_shape };
         let held = self.space.element_location(&w.window).map(|loc| Held {
             loc: Some(loc),
             framed: !w.fullscreen,
@@ -1090,6 +1096,7 @@ impl Wm {
             w.pseudo_fs &= !on;
             w.fs_at = fs_at;
             w.before_fs = before_fs;
+            w.fs_shape = fs_shape;
             w.held = held;
         }
         if held.is_some() {
@@ -1539,6 +1546,9 @@ impl Wm {
         }
         if want_fs {
             self.app_fullscreen(id, true);
+            if fx.fullscreen != Some(true) {
+                self.fills_monitor(id);
+            }
         }
         crate::look::mapped(self, id);
         self.relayout();
@@ -1586,7 +1596,7 @@ impl Wm {
 }
 
 /// A window of size `own` in the middle of its place: as large as fits, with the same shape.
-fn own_rect(place: Rectangle<i32, Logical>, own: (i32, i32)) -> Rectangle<i32, Logical> {
+pub fn own_rect(place: Rectangle<i32, Logical>, own: (i32, i32)) -> Rectangle<i32, Logical> {
     let k = (place.size.w as f64 / own.0.max(1) as f64).min(place.size.h as f64 / own.1.max(1) as f64);
     let size = Size::<i32, Logical>::from(((own.0 as f64 * k).round().max(1.0) as i32, (own.1 as f64 * k).round().max(1.0) as i32));
     Rectangle::new((place.loc.x + (place.size.w - size.w) / 2, place.loc.y + (place.size.h - size.h) / 2).into(), size)

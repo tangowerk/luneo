@@ -77,6 +77,8 @@ impl Wm {
         }
         let output = self.output.as_ref()?;
         let out_loc = self.space.output_geometry(output)?.loc;
+        // Before the layer map, which is a lock: it takes that too.
+        let full = self.fullscreen_shown().map(|w| (w, self.squeeze(w)));
         let map = layer_map_for_output(output);
         let in_layer = |layer: Layer| {
             let l = crate::layers::under(&map, layer, pos - out_loc.to_f64(), &self.mapped_layers)?;
@@ -85,7 +87,7 @@ impl Wm {
                 .map(|(s, loc)| (s, (loc + geo.loc + out_loc).to_f64()))
         };
         // A fullscreen window on screen covers everything but overlay layers.
-        if let Some(w) = self.fullscreen_shown() {
+        if let Some((w, squeeze)) = full {
             let loc = self.space.element_location(&w.window)? - w.window.geometry().loc;
             let ors = || {
                 crate::xwm::ors_over(self, &w.window).into_iter().find_map(|(o, at)| {
@@ -93,9 +95,11 @@ impl Wm {
                 })
             };
             return in_layer(Layer::Overlay).or_else(ors).or_else(|| {
+                // Squeezed (squeeze.rs), the picture's points lie elsewhere in the window.
+                let at = squeeze.map_or(pos, |q| q.to_window_inside(pos));
                 w.window
-                    .surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(s, l)| (s, (l + loc).to_f64()))
+                    .surface_under(at - loc.to_f64(), WindowSurfaceType::ALL)
+                    .map(|(s, l)| (s, (l + loc).to_f64() + (pos - at)))
             });
         }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
@@ -751,6 +755,7 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
             pointer.motion(wm, under, &MotionEvent { location: pos, serial, time });
             pointer.frame(wm);
         }
+        crate::squeeze::press(wm, button, serial);
     }
     pointer.button(wm, &ButtonEvent { button, state, serial, time });
     pointer.frame(wm);
