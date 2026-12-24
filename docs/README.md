@@ -8,6 +8,7 @@ item (`b*`). Older notes describe the state of their day; the guide describes to
 ## Using luneo
 
 - [luneo user guide](guide.md)
+- [Glossary: what things are called](glossary.md)
 - [Agents and the MCP server](agents.md)
 - [System requirements outside the user's home (2026-12-05)](system-requirements.md)
 - [System services formerly from Omarchy (2026-12-05)](system-services.md)

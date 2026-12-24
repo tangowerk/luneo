@@ -1,7 +1,7 @@
 # luneo user guide
 
 The details behind the [README](../README.md): daily use, the command line and every config
-section. Agents and the MCP server have their own page: [agents.md](agents.md). All settings
+section. Agents and the MCP server have their own page: [agents.md](agents.md). What the words mean: [glossary.md](glossary.md). All settings
 live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setup as well.
 
 - [Daily use](#daily-use)
@@ -37,7 +37,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   closes it. A terminal's app is its project folder: its notes and checklist show under the
   entry when it has the focus; a click on a note edits it, "+ note" adds one
   ([b199-stage.md](b199-stage.md)).
-- **Super alone** opens the panel; the app list and the status line stay visible.
+- **Super alone** opens the panel; the frame (clock, app list, status chips) stays visible.
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes have an app of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;

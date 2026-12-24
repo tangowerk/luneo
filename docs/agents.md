@@ -165,7 +165,7 @@ address, pid). `luneo events` run under a coding agent (any ancestor process: cl
 the user once for read access and sends the structure until then. Run by the user, outside an agent, it sends
 everything. luneo watches nothing while nobody waits or follows.
 
-## Views: asking the user something (B-222)
+## Agent views: asking the user something (B-222)
 A coding agent can show the user a small window instead of a wall of text: which of three drafts, which of twelve findings, what
 name. It describes blocks, luneo draws them in the user's theme and keeps the answer until the agent fetches it.
 
