@@ -14,7 +14,7 @@
 #
 # NAME is a-z/0-9 (podcasts, tray); `land` finds it by itself inside the checkout. In a checkout:
 #   - CLAUDE.md, SPEC.md, PROGRESS.md (also those in apps/* and crates) and notes/ are links to the main checkout's:
-#     private, never committed;
+#     private, never committed; new, land and remove stop when one has become a file of its own;
 #   - .luneo-guest-name holds NAME: scripts/wm-guest.sh starts the test desktop "NAME" and touches no other;
 #   - the MCP servers `luneo` and `luneo-guest` (.mcp.json) both reach that test desktop, never the user's.
 set -eu
@@ -54,6 +54,38 @@ link_notes() {
         [ -f "$f" ] && [ -d "$dir/$(dirname "${f#"$MAIN"/}")" ] && ln -sfn "$f" "$dir/${f#"$MAIN"/}"
     done
     return 0
+}
+
+# Notes in the checkout that are files of their own instead of links: what is written there never
+# reaches the main checkout and goes with the worktree. `sed -i` does that to a link (it writes a new
+# file and renames it over the link), a new note made in the worktree is one too.
+own_notes() {
+    find "$1" \( -name target -o -name .git -o -path "$1/notes" \) -prune -o -type f \( -name CLAUDE.md -o -name SPEC.md -o -name PROGRESS.md \) -print
+    if [ -d "$1/notes" ] && [ ! -L "$1/notes" ]; then echo "$1/notes"; fi
+    return 0
+}
+
+# Copies equal to the main checkout's file become links again; stops when one has something of its own.
+check_notes() {
+    left=$(own_notes "$dir" | while IFS= read -r f; do
+        main=$MAIN/${f#"$dir"/}
+        if [ -f "$f" ] && cmp -s "$f" "$main"; then
+            ln -sfn "$main" "$f"
+            echo "linked again: ${f#"$dir"/}" >&2
+        elif [ -e "$main" ]; then
+            echo "  diff '$main' '$f'"
+        else
+            echo "  only here: '$f'"
+        fi
+    done)
+    [ -z "$left" ] && return 0
+    {
+        echo "work.sh: notes in $name are files of their own, not links to the main checkout's:"
+        echo "$left"
+        echo "Bring what is new into the main checkout's file, then: ln -sfn MAIN_FILE WORKTREE_FILE"
+        echo "(sed -i makes such copies: use sed -i --follow-symlinks)"
+    } >&2
+    exit 1
 }
 
 guests() {
@@ -126,6 +158,7 @@ new)
             git -C "$MAIN" worktree add -q -b "$branch" "$dir" main
         fi
     fi
+    check_notes
     link_notes
     echo "$name" > "$dir/.luneo-guest-name"
     claude_setup "$dir" "$name"
@@ -170,6 +203,7 @@ land)
     ours || die "no checkout for $name"
     dirty() { [ -n "$(git -C "$1" status --porcelain)" ]; }
     if dirty "$dir"; then die "$dir has changes that aren't committed"; fi
+    check_notes
     lock
     if dirty "$MAIN" || [ "$(git -C "$MAIN" branch --show-current)" != main ]; then
         die "$MAIN must be on main without uncommitted changes"
@@ -200,8 +234,10 @@ list)
         name=$(cat "$path/.luneo-guest-name" 2>/dev/null || echo '?')
         guest=no
         if guests | grep -qxF "$name"; then guest=yes; fi
-        printf '%-12s +%s -%s changed:%s desktop:%s  %s\n' "$name" "$(git -C "$path" rev-list --count main..HEAD)" \
-            "$(git -C "$path" rev-list --count HEAD..main)" "$(git -C "$path" status --porcelain | grep -c . || true)" "$guest" "$path"
+        notes=linked
+        if [ -n "$(own_notes "$path")" ]; then notes=COPIES; fi
+        printf '%-12s +%s -%s changed:%s desktop:%s notes:%s  %s\n' "$name" "$(git -C "$path" rev-list --count main..HEAD)" \
+            "$(git -C "$path" rev-list --count HEAD..main)" "$(git -C "$path" status --porcelain | grep -c . || true)" "$guest" "$notes" "$path"
     done
     ;;
 remove)
@@ -209,6 +245,7 @@ remove)
     ours || die "no checkout for $name"
     if guests | grep -qxF "$name"; then die "its test desktop runs: scripts/wm-guest.sh stop in $dir"; fi
     [ "$(git -C "$MAIN" rev-list --count "main..$branch")" = 0 ] || die "$branch has commits that aren't in main"
+    check_notes
     # Refuses with uncommitted changes. The links and .mcp.json are excluded: they don't count.
     git -C "$MAIN" worktree remove "$dir"
     git -C "$MAIN" branch -q -d "$branch"
