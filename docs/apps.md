@@ -77,7 +77,7 @@ agent's access and refuses new ones; luneo's own AI keeps its tools.
 and music never play at once. `idle`: the entry is hidden while the app plays.
 
 `status` is a line for Setup → Features and `luneo doctor`, `warn: true`: it needs the user. `rows` are lines below the app there:
-`{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action` (one of the app's, or one of luneod's that its `[inside]` names), with `confirm` (a question) only the second one. What must not be on the disk in
+`{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action` (one of the app's, or one of luneod's that its `[inside]` names), with `confirm` (`{ "question", "effect", "yes" }`, `yes` = the verb on the button) only after a yes in the approval popup. What must not be on the disk in
 the clear goes to luneod's memory instead, with `app.publish` (Chats: its stores are encrypted, so are the names).
 
 A `run` action prints toasts, one JSON line each; the first button is the click on the toast itself:

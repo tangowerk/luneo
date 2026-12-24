@@ -37,6 +37,10 @@ allows, what luneo itself sees of the asking program (name, pid, working folder)
   what runs later) have an accent frame and a band naming why; Allow must be held (Enter or the
   button, 1 s).
 - While a question is open, agents' input and screenshots are refused.
+- luneo's own questions use the same popup, without Not now: what can't be undone in the panel,
+  deletions in Setup, screen sharing and remote control (docs/w7-luneo-wm.md), pairings (Bluetooth,
+  Moonlight's PIN). A yes in the first 300 ms after a question appeared doesn't count, and a key
+  held down from before neither answers it nor reaches what is behind it afterwards.
 
 ### Limited access (B-187)
 A grant covers one scope:

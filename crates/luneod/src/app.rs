@@ -102,8 +102,6 @@ pub enum Role {
     PipDrop(String),
     /// "Keep this display setting?" dialog on an output (M12c).
     Keep(String),
-    /// Bluetooth pairing dialog on an output (M11c).
-    BtPrompt(String),
     /// The approval popup on an output (B-215).
     Approve(String),
     /// A browser app's address popup on an output (Ctrl+L / Ctrl+T, crate::browser::addr).
@@ -1473,7 +1471,6 @@ impl App {
             Role::Preview(_) => crate::capture::preview::redraw(self, role),
             Role::Pip(_) => crate::pip::redraw(self, role),
             Role::Keep(_) => crate::monitors::draw_keep(self, role),
-            Role::BtPrompt(_) => crate::bluetooth::draw_prompt(self, role),
             Role::Approve(_) => crate::approve::draw(self, role),
             Role::BrowserAddr(_) | Role::AddrCatcher(_) => crate::browser::addr::draw(self, role),
             _ => ui::redraw(self, role),
@@ -1732,7 +1729,7 @@ impl App {
         crate::ipc::cred_pid(self.conn.backend().poll_fd().as_raw_fd())
     }
 
-    fn wayland_unread(&self) -> bool {
+    pub(crate) fn wayland_unread(&self) -> bool {
         use std::os::fd::AsRawFd;
         let fd = self.conn.backend().poll_fd().as_raw_fd();
         let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -1972,6 +1969,7 @@ impl KeyboardHandler for App {
             return crate::capture::preview::key(self, &n, e.raw_code, true);
         }
         let k = self.key_in(e);
+        self.ui.approve.pressed = crate::approve::open(self);
         self.as_input_origin(|app| ui::input(app, Input::Key(k)));
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, _: u32, e: KeyEvent) {
@@ -1992,7 +1990,8 @@ impl KeyboardHandler for App {
         match self.kb_role.clone() {
             Some(Role::Preview(n)) => crate::capture::preview::key(self, &n, e.raw_code, false),
             // A held yes on the approval popup ends with the key (B-215).
-            Some(Role::Approve(_)) => crate::approve::key_up(self, e.keysym),
+            // Whatever had the keyboard: the popup takes keys before it has it.
+            _ if crate::approve::open(self) => crate::approve::key_up(self, e.keysym),
             _ => {}
         }
     }
@@ -2155,6 +2154,9 @@ impl SeatHandler for App {
                     return;
                 }
                 let k = app.key_in(e);
+                if !crate::approve::repeats(app, k.sym) {
+                    return;
+                }
                 ui::input(app, Input::Key(k));
             });
             match self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.handle.clone(), repeat) {

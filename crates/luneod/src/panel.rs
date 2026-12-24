@@ -118,15 +118,14 @@ pub enum Hit {
     SetupField(usize),
     /// Keep dialog buttons (M12c).
     KeepYes,
-    /// Bluetooth pairing dialog buttons.
-    PairYes,
-    PairNo,
     /// Approval popup (B-215).
     ApproveYes,
     ApproveNo,
     ApproveLater,
     ApproveScope,
     ApproveRemember,
+    /// Another choice (-1 / 1).
+    ApprovePick(i64),
     /// A row of the browser address popup (crate::browser::addr).
     AddrRow(usize),
     /// The clipboard card's editor (crate::clipedit): its text, a one-click change, Copy, Cancel.

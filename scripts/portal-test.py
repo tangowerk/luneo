@@ -5,10 +5,10 @@
                                                   (transient unit, luneo's portal files from contrib/)
     scripts/portal-test.py unserve                stop it
     scripts/portal-test.py cast [monitor|window] [--frames DIR|fake] [--n N] [--cursor] [--close-after S]
-                                                  ScreenCast: asks, waits for the choice in the guest
-                                                  panel, then pulls N frames through the portal's
+                                                  ScreenCast: asks, waits for the yes in the guest's
+                                                  popup (held), then pulls N frames through the portal's
                                                   PipeWire remote into DIR (PNG) with gst-launch
-    scripts/portal-test.py shot                   Screenshot: prints the uri
+    scripts/portal-test.py shot [--interactive]   Screenshot: prints the uri (interactive: asks what)
     scripts/portal-test.py color                  PickColor: prints the colour
     scripts/portal-test.py open [--multiple] [--directory] [--folder DIR] [--close-after S]
                                                   FileChooser.OpenFile (filters Images / All files,
@@ -202,7 +202,7 @@ def close(c, s):
 def shot():
     c = Client()
     code, res = c.request("org.freedesktop.portal.Screenshot", "Screenshot", "(sa{sv})",
-                          ["", {"interactive": GLib.Variant("b", False)}])
+                          ["", {"interactive": GLib.Variant("b", "--interactive" in sys.argv)}])
     print(json.dumps({"response": code, "uri": res.get("uri")}))
 
 

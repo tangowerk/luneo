@@ -19,8 +19,6 @@ pub struct Page {
     sel: usize,
     /// The text being typed on the selected row.
     typed: Option<String>,
-    /// The published row whose action waits for a second Enter.
-    confirm: Option<Line>,
 }
 
 #[derive(Clone)]
@@ -54,27 +52,38 @@ fn step(choices: &[(Json, String)], cur: &Json, d: i64) -> Option<Json> {
     choices.get((at + d).rem_euclid(choices.len().max(1) as i64) as usize).map(|c| c.0.clone())
 }
 
+/// Runs the action of a published row.
+fn act(app: &mut App, m: &'static Manifest, l: &Line) {
+    let params: Json = l.params.clone().into();
+    let r = match m.actions.iter().find(|a| a.name == l.action) {
+        Some(a) => optional::run(app, m, a, params, false).map(drop),
+        None => crate::actions::run(app, luneo_proto::Call { name: l.action.clone(), params }, false, true, true).map(drop),
+    };
+    if let Err(e) = r {
+        note(app, &e.message, true);
+    }
+}
+
 /// Enter, a click or an arrow on row `i`.
 fn change(app: &mut App, i: usize, d: i64) {
-    let confirmed = app.ui.setup.optional.confirm.take();
     match rows().get(i) {
         Some(Row::Line(m, l)) => {
-            let a = m.actions.iter().find(|a| a.name == l.action);
-            if d <= 0 || a.is_none() && !optional::owns(m, &l.action) {
+            let own = m.actions.iter().any(|a| a.name == l.action);
+            if d <= 0 || !own && !optional::owns(m, &l.action) {
                 return;
             }
-            if !l.confirm.is_empty() && confirmed.as_ref() != Some(l) {
-                app.ui.setup.optional.confirm = Some(l.clone());
-                return;
-            }
-            let params: Json = l.params.clone().into();
-            let r = match a {
-                Some(a) => optional::run(app, m, a, params, false).map(drop),
-                None => crate::actions::run(app, luneo_proto::Call { name: l.action.clone(), params }, false, true, true).map(drop),
+            let Some(c) = &l.confirm else { return act(app, m, l) };
+            let (m, l) = (*m, l.clone());
+            let question = crate::approve::Delete {
+                page: "Features",
+                question: c.question.clone(),
+                rows: vec![("Effect".into(), c.effect.clone())],
+                major: false,
+                verb: if c.yes.is_empty() { "do it".into() } else { c.yes.clone() },
+                foot: String::new(),
+                run: Box::new(move |app| act(app, m, &l)),
             };
-            if let Err(e) = r {
-                note(app, &e.message, true);
-            }
+            crate::approve::ask_delete(app, question);
         }
         Some(Row::App(m)) => set(app, format!("app.{}.on", m.id), json!(!optional::is_on(&m.id))),
         Some(Row::Setting(m, s)) if s.action.is_some() => {
@@ -126,7 +135,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     match k.sym {
         Keysym::Down => select(app, (sel + 1).min(n.saturating_sub(1))),
         Keysym::Up => select(app, sel.saturating_sub(1)),
-        Keysym::Escape if app.ui.setup.optional.confirm.is_some() => app.ui.setup.optional.confirm = None,
         Keysym::Left => change(app, sel, -1),
         Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space => change(app, sel, 1),
         _ => return false,
@@ -147,7 +155,7 @@ pub fn click(app: &mut App, hit: &Hit) {
 
 pub fn scroll(app: &mut App, delta: i64) {
     let p = &mut app.ui.setup.optional;
-    (p.typed, p.confirm) = (None, None);
+    p.typed = None;
     p.sel = (p.sel as i64 + delta).clamp(0, rows().len().saturating_sub(1) as i64) as usize;
 }
 
@@ -187,7 +195,7 @@ pub fn select(app: &mut App, i: usize) {
 pub fn hint(app: &App) -> &'static str {
     match rows().get(app.ui.setup.optional.sel) {
         Some(_) if app.ui.setup.optional.typed.is_some() => "enter save · esc cancel",
-        Some(Row::Line(..)) if app.ui.setup.optional.confirm.is_some() => "enter do it · esc keep",
+        Some(Row::Line(_, l)) if l.confirm.as_ref().is_some_and(|c| c.yes == "forget") => "enter forget … · tab sections",
         Some(Row::Line(..)) => "↑↓ move · tab sections",
         Some(Row::Setting(_, s)) if s.action.is_some() => "enter open · tab sections",
         Some(Row::Setting(_, s)) if s.default.is_string() && s.choices.is_empty() => "enter type · tab sections",
@@ -198,7 +206,7 @@ pub fn hint(app: &App) -> &'static str {
 
 pub fn state(app: &App) -> Json {
     let on: serde_json::Map<String, Json> = optional::all().iter().map(|m| (m.id.clone(), json!(optional::is_on(&m.id)))).collect();
-    json!({ "on": on, "selected": rows().get(app.ui.setup.optional.sel).map(|r| texts(r).0.to_string()), "confirm": app.ui.setup.optional.confirm.is_some() })
+    json!({ "on": on, "selected": rows().get(app.ui.setup.optional.sel).map(|r| texts(r).0.to_string()) })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -232,8 +240,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         // While it is on, how it is doing says more than what it is for.
         let p = if let Row::App(m) = r { optional::is_on(&m.id).then(|| optional::published(m)).filter(|p| !p.status.is_empty()) } else { None };
         let (about, col) = p.as_ref().map_or((about, t.faint), |p| (&*p.status, if p.warn { t.warn } else { t.faint }));
-        let ask = if let Row::Line(_, l) = r { app.ui.setup.optional.confirm.as_ref().filter(|x| is_sel && *x == l) } else { None };
-        let (about, col) = ask.map_or((about, col), |l| (&*l.confirm, t.warn));
         let about = fit(c, about, sf, lx + lw - tx - 20.0);
         c.text(tx, dy, &about, sf, col);
         let value = match r {

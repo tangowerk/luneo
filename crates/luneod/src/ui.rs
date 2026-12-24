@@ -216,7 +216,6 @@ pub fn redraw(app: &mut App, role: &Role) {
         | Role::Preview(_)
         | Role::Pip(_)
         | Role::Keep(_)
-        | Role::BtPrompt(_)
         | Role::Approve(_)
         | Role::BrowserAddr(_)
         | Role::AddrCatcher(_) => {}
@@ -667,8 +666,8 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         }
         Hit::Frame(_) | Hit::Agent(_) | Hit::Open | Hit::Power(_) | Hit::AskField | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
         Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
-        Hit::KeepYes | Hit::KeepRevert | Hit::PairYes | Hit::PairNo => {}
-        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}
+        Hit::KeepYes | Hit::KeepRevert => {}
+        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::ApprovePick(_) | Hit::AddrRow(_) | Hit::ClipText | Hit::ClipTool(_) | Hit::ClipCopy | Hit::ClipCancel => {}
     }
     card::refresh(app);
 }
@@ -902,6 +901,15 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::card::empty::input(app, &ev) {
         return;
     }
+    // An open question has the keys, also those that arrive while a luneo app still has the keyboard: before the pages, or
+    // the answer would run with the page as its host (Esc closed Setup too).
+    if let Input::Key(ref k) = ev
+        && crate::pages::hosting(app).is_none()
+        && crate::approve::open(app)
+    {
+        crate::approve::key(app, k);
+        return;
+    }
     // A luneo app's events run the card's handlers with the page as their host.
     if crate::pages::hosting(app).is_none()
         && let Some(mode) = crate::pages::event_page(app, &ev)
@@ -952,7 +960,6 @@ pub fn input(app: &mut App, ev: Input) {
         Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
         Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
         Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
-        Input::Key(ref k) if crate::approve::open(app) => crate::approve::key(app, k),
         Input::Click(ref r @ Role::Approve(_), x, y) => crate::approve::click(app, &r.clone(), x, y),
         Input::Release(Role::Approve(_), ..) => crate::approve::pointer_up(app),
         Input::Leave(Role::Approve(_)) | Input::Enter(Role::Approve(_)) | Input::Motion(Role::Approve(_), ..) | Input::Scroll(Role::Approve(_), _) => {}
@@ -963,11 +970,6 @@ pub fn input(app: &mut App, ev: Input) {
         | Input::Motion(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
         | Input::Release(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
         | Input::Scroll(Role::BrowserAddr(_) | Role::AddrCatcher(_), _) => {}
-        Input::Key(ref k) if crate::bluetooth::prompt_active(app) => {
-            crate::bluetooth::prompt_key(app, k);
-        }
-        Input::Click(ref r @ Role::BtPrompt(_), x, y) => crate::bluetooth::prompt_click(app, &r.clone(), x, y),
-        Input::Enter(Role::BtPrompt(_)) | Input::Leave(Role::BtPrompt(_)) | Input::Motion(Role::BtPrompt(_), ..) | Input::Release(Role::BtPrompt(_), ..) | Input::Scroll(Role::BtPrompt(_), _) => {}
         Input::Key(ref k) if crate::monitors::keep_active(app) => {
             crate::monitors::keep_key(app, k);
         }

@@ -749,7 +749,6 @@ fn open_page(app: &mut App, i: usize) {
     s.wm.reset_view();
     s.desktop.reset_view();
     s.idle.reset_view();
-    s.privacy.reset_view();
     s.ai.reset_view();
     s.system.reset_view();
     s.updates.reset_view();
@@ -1077,7 +1076,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 s.wm.reset_view();
                 s.desktop.reset_view();
                 s.idle.reset_view();
-    s.privacy.reset_view();
                 s.ai.reset_view();
                 s.system.reset_view();
                 s.updates.reset_view();

@@ -607,6 +607,8 @@ pub fn changed(app: &mut App) {
     }
     crate::setup::monitors_changed(app);
     crate::lid::outputs_changed(app);
+    // An open question moves off a monitor that went.
+    crate::approve::place(app);
 }
 
 #[cfg(test)]

@@ -47,8 +47,8 @@ scripts/wm-guest.sh sets LUNEO_GUEST=1 and picks target/debug/luneo-wm when WM_E
 switch); `scripts/check-test-switches-release.sh` (run by scripts/ci.sh and the PKGBUILD's
 check()) fails on a release luneo-wm that contains a name.
 
-Other apps get the screen only through the portal (below), after the user chose in luneo's
-panel.
+Other apps get the screen only through the portal (below), after the user allowed it in luneo's
+popup.
 
 ## luneod on luneo-wm
 
@@ -70,8 +70,8 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 
 ### Decision: D-Bus in luneod, streams in a child (luneo-cast)
 
-- The D-Bus side lives in luneod (`capture/portal.rs`): the user's choice is a list in luneo's
-  panel, the screenshot and colour picker reuse luneod's capture and overlay, and RemoteDesktop
+- The D-Bus side lives in luneod (`capture/portal.rs`): the user's choice is a question in luneo's
+  popup, the screenshot and colour picker reuse luneod's capture and overlay, and RemoteDesktop
   needs luneod's virtual pointer/keyboard. A separate portal process would have to talk to
   luneod for all three anyway.
 - Each ScreenCast stream is a `luneo-cast` process (`crates/cast`), a child of luneod: PipeWire
@@ -98,16 +98,14 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 
 ### The user's choice
 
-- ScreenCast/RemoteDesktop `Start`, interactive `Screenshot` and `AccessDialog` open the panel
-  with a question and one row per choice: every screen, "A region…" (drawn with the capture
-  overlay; the stream is that rectangle of the output), every window (also on hidden islands),
-  and "Don't allow", which is selected: Enter alone never shares anything, and a pick in the
-  first 300 ms after the question appeared is ignored (an Enter meant for something else).
-  Enter on another row is the approval; Esc, closing the panel, opening another panel mode or
-  query, or 120 s without an answer is "no" (response 1).
+- ScreenCast/RemoteDesktop `Start`, interactive `Screenshot` and `AccessDialog` ask in the approval
+  popup (docs/agents.md, B-215): who asks, what is shared, and one choice, changed with ←→, Tab or a
+  click on ‹ ›: the monitors (the one in use first), "A region" (drawn with the capture overlay
+  after Enter; the stream is that rectangle of the output) and the windows. Yes must be held for a
+  second (Enter or the button), so an Enter meant for something else never shares; a region needs no
+  holding, drawing it is the choice. Esc, Deny or 120 s without an answer is "no" (response 1).
 - Agents can't answer it: while a question waits, agent mouse/keyboard input is refused
-  (`control::blocked`), `panel.type` refuses, and the rows are no registry actions (no MCP
-  `run`). `panel_show` with a query replaces the question and so cancels it.
+  (`control::blocked`), and the choices are no registry actions (no MCP `run`).
 - Only xdg-desktop-portal may call the backend: every `org.freedesktop.impl.portal.*` call
   (Start, Notify*, Session.Close …) must come from the unique name owning
   `org.freedesktop.portal.Desktop`, else AccessDenied. Otherwise any program on the session bus
@@ -121,14 +119,14 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 - While the screen is locked or a polkit dialog is up (`control::sealed`) new requests are
   refused (response 2).
 - A non-interactive screenshot (`interactive=false`) goes through the frontend's permission
-  check: the first time it asks with `AccessDialog` (in the panel), afterwards its permission
+  check: the first time it asks with `AccessDialog` (in the popup), afterwards its permission
   store answers and luneod takes the focused output without a second question.
 - RemoteDesktop: keyboard and pointer only (no touch), injected through luneo-wm's virtual
   pointer (absolute motion per stream: the stream's output, or the window's current place) and a
   virtual keyboard with the default keymap (keycodes and keysyms). Devices are dropped with the
   session. RemoteDesktop without ScreenCast offers only "Allow control of …". Remote input is
   dropped while luneo itself asks or shows something it must not answer: a portal question, an
-  AI confirmation, the panel's "Enter again to confirm", polkit, the lock screen
+  AI confirmation, any other question in the popup, polkit, the lock screen
   (`control::blocked`), or the capture overlay. Releases (button/key up, scroll end) always go
   through, so nothing stays held.
 - No restore tokens yet (`persist_mode` 0): every session asks.
@@ -137,8 +135,8 @@ for the rest. luneo-wm exports `XDG_CURRENT_DESKTOP=luneo` (W5), so the frontend
 
 `scripts/portal-test.py serve` runs the frontend on the wm guest's private bus with the files
 from `contrib/portal`; `cast monitor|window [--frames DIR|fake] [--n N]`, `shot`, `color`,
-`remote --move X,Y --click --type TEXT` act as a client; the choice is made in the guest
-(`scripts/wm-guest.sh run wtype -k Return`). Frames come only through the portal's restricted
+`remote --move X,Y --click --type TEXT` act as a client; the answer is given in the guest
+(`scripts/wm-guest.sh run wtype -P Return -s 1300 -p Return`: held). Frames come only through the portal's restricted
 PipeWire remote, so a wrong node id can't reach another source (a camera).
 
 Pitfalls found on the way:

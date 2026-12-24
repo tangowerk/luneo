@@ -95,7 +95,7 @@ struct Session {
     kb: Option<(ZwpVirtualKeyboardV1, xkb::State)>,
 }
 
-/// What a choice row does.
+/// What can be shared.
 #[derive(Clone, Debug)]
 pub enum Choice {
     Output(String),
@@ -103,7 +103,37 @@ pub enum Choice {
     Region,
     /// RemoteDesktop alone: control without sharing.
     Control,
-    No,
+}
+
+/// What kind of request it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    /// ScreenCast.
+    Cast,
+    /// RemoteDesktop with a picture.
+    Remote,
+    /// RemoteDesktop without one.
+    Control,
+    Shot,
+    Access,
+}
+
+/// The open request, as the approval popup shows it.
+pub struct Asked {
+    pub app: String,
+    pub kind: Kind,
+    /// The current choice (None: nothing to choose from), its name and its line with ←→.
+    pub pick: Option<Choice>,
+    pub label: String,
+    pub choice: String,
+    pub at: usize,
+    pub of: usize,
+    /// Access: the frontend's question and its explanation.
+    pub title: String,
+    pub detail: String,
+    /// What a RemoteDesktop request may use.
+    pub devices: &'static str,
+    pub left: Duration,
 }
 
 enum AskFor {
@@ -119,9 +149,15 @@ struct Ask {
     msg: Message,
     handle: String,
     what: AskFor,
-    choices: Vec<Choice>,
-    /// When the question appeared: a pick right after it (a stray Enter) doesn't count.
-    shown: std::time::Instant,
+    app: String,
+    kind: Kind,
+    title: String,
+    detail: String,
+    devices: u32,
+    /// Choice, name, line with ←→.
+    choices: Vec<(Choice, String, String)>,
+    sel: usize,
+    until: std::time::Instant,
 }
 
 #[derive(Default)]
@@ -147,14 +183,6 @@ pub struct Portal {
 }
 
 const FRONTEND: &str = "org.freedesktop.portal.Desktop";
-/// A pick this soon after the question appeared is ignored (an Enter meant for something else).
-const GRACE: Duration = Duration::from_millis(300);
-
-/// Whether a request waits for the user's choice (agents may not act meanwhile).
-pub fn choosing(app: &App) -> bool {
-    app.cap.portal.ask.is_some()
-}
-
 /// Takes the portal's bus name (on luneo-wm: the luneo session's portals.conf points here).
 pub fn start(app: &mut App) {
     if app.cap.portal.conn.is_some() {
@@ -256,7 +284,7 @@ fn frontend_gone(app: &mut App) {
     app.cap.portal.waiting.clear();
     crate::filechooser::frontend_gone(app);
     if app.cap.portal.ask.take().is_some() {
-        crate::palette::close(app);
+        crate::approve::share_gone(app);
     }
 }
 
@@ -431,21 +459,22 @@ fn select_devices(app: &mut App, m: &Message) -> Result<Option<Message>, String>
 }
 
 // ---------------------------------------------------------------------------------------------
-// The choice in the panel
+// The question (crate::approve shows it)
 
-/// The rows offered: screens, windows, a region, then no.
+/// What can be chosen: screens, a region, windows (choice, name, line).
 fn choices(app: &App, types: u32) -> Vec<(Choice, String, String)> {
     let mut v = Vec::new();
     if types & MONITOR != 0 {
         for o in super::user_outputs(app) {
-            v.push((Choice::Output(o.name.clone()), format!("Screen {}", o.name), format!("{}×{}", o.w as i32, o.h as i32)));
+            v.push((Choice::Output(o.name.clone()), o.name.clone(), format!("{} · {}×{}", o.name, o.w as i32, o.h as i32)));
         }
-        v.push((Choice::Region, "A region…".into(), "draw it on the screen".into()));
+        v.push((Choice::Region, "a region".into(), "a region you draw".into()));
     }
     if types & WINDOW != 0 {
         for c in super::wmlayout::clients(app).into_iter().filter(|c| c.mapped && !c.stable_id.is_empty()) {
             let title = if c.title.is_empty() { c.class.clone() } else { c.title.clone() };
-            v.push((Choice::Window { addr: c.address.clone(), stable: c.stable_id.clone() }, format!("Window: {title}"), c.class.clone()));
+            let line = format!("window: {title}");
+            v.push((Choice::Window { addr: c.address.clone(), stable: c.stable_id.clone() }, title, line));
         }
     }
     v
@@ -455,50 +484,81 @@ fn who(app_id: &str) -> String {
     if app_id.is_empty() { "An app".into() } else { app_id.to_string() }
 }
 
-/// Puts the question into the panel.
-fn ask(app: &mut App, msg: Message, handle: String, what: AskFor, title: String, rows: Vec<(Choice, String, String)>) {
+/// What a request asks for.
+struct New {
+    handle: String,
+    what: AskFor,
+    app: String,
+    kind: Kind,
+    title: String,
+    detail: String,
+    devices: u32,
+    choices: Vec<(Choice, String, String)>,
+}
+
+/// Puts the question to the user. The monitor in use is proposed first; nothing is shared by a quick
+/// Enter (the popup's yes is held).
+fn ask(app: &mut App, msg: Message, new: New) {
     if let Some(old) = app.cap.portal.ask.take() {
         reply(app, old.msg, OTHER, PropMap::new());
     }
     app.cap.portal.next += 1;
     let id = app.cap.portal.next;
-    let mut rows = rows;
-    rows.push((Choice::No, "Don't allow".into(), "esc".into()));
-    let items: Vec<(String, String)> = rows.iter().map(|(_, t, d)| (t.clone(), d.clone())).collect();
-    let choices = rows.into_iter().map(|(c, _, _)| c).collect();
-    crate::palette::open(app, None);
-    app.cap.portal.ask = Some(Ask { id, msg, handle, what, choices, shown: std::time::Instant::now() });
-    // "Don't allow" (the last row) is selected: Enter alone never shares anything.
-    let last = items.len() - 1;
-    crate::palette::open_portal(app, &title, items, id, last);
+    let New { handle, what, app: from, kind, title, detail, devices, choices } = new;
+    let here = super::focused_output(app).unwrap_or_default();
+    let sel = choices.iter().position(|c| matches!(&c.0, Choice::Output(n) if *n == here)).unwrap_or(0);
+    let until = std::time::Instant::now() + ASK_TIMEOUT;
+    app.cap.portal.ask = Some(Ask { id, msg, handle, what, app: from, kind, title, detail, devices, choices, sel, until });
+    crate::approve::ask_share(app);
     super::control::later(app, ASK_TIMEOUT, move |app| {
-        if app.cap.portal.ask.as_ref().is_some_and(|a| a.id == id) {
-            let a = app.cap.portal.ask.take().expect("asked");
+        if let Some(a) = app.cap.portal.ask.take_if(|a| a.id == id) {
             reply(app, a.msg, CANCELLED, PropMap::new());
-            crate::palette::close(app);
+            crate::approve::share_gone(app);
         }
     });
 }
 
-/// A row was picked (Run::Portal). Returns whether the panel closes (false: a pick within
-/// [`GRACE`] of the question, ignored).
-pub fn picked(app: &mut App, id: u64, i: usize) -> bool {
-    if app.cap.portal.ask.as_ref().is_some_and(|a| a.id == id && a.shown.elapsed() < GRACE) {
-        return false;
+/// The open request, for the popup.
+pub fn asked(app: &App) -> Option<Asked> {
+    let a = app.cap.portal.ask.as_ref()?;
+    let (pick, label, choice) = a.choices.get(a.sel).cloned().map_or_else(Default::default, |(c, l, s)| (Some(c), l, s));
+    Some(Asked {
+        app: a.app.clone(),
+        kind: a.kind,
+        pick,
+        label,
+        choice,
+        at: a.sel,
+        of: a.choices.len(),
+        title: a.title.clone(),
+        detail: a.detail.clone(),
+        devices: devices_text(a.devices),
+        left: a.until.saturating_duration_since(std::time::Instant::now()),
+    })
+}
+
+/// ←→: another choice.
+pub fn step(app: &mut App, d: i64) {
+    if let Some(a) = app.cap.portal.ask.as_mut().filter(|a| !a.choices.is_empty()) {
+        a.sel = (a.sel as i64 + d).rem_euclid(a.choices.len() as i64) as usize;
     }
-    let Some(a) = app.cap.portal.ask.take_if(|a| a.id == id) else { return true };
-    let choice = a.choices.get(i).cloned().unwrap_or(Choice::No);
-    match choice {
-        Choice::No => reply(app, a.msg, CANCELLED, PropMap::new()),
+}
+
+/// The user's answer to the open request (`yes`: with the current choice).
+pub fn answered(app: &mut App, yes: bool) {
+    let Some(mut a) = app.cap.portal.ask.take() else { return };
+    if !yes || a.sel >= a.choices.len() {
+        return reply(app, a.msg, CANCELLED, PropMap::new());
+    }
+    match a.choices.swap_remove(a.sel).0 {
         Choice::Region => {
             let Ask { msg, what, handle, .. } = a;
             app.cap.portal.pending.insert(handle.clone(), String::new());
-            // Later, once the panel has gone: the overlay takes the keyboard.
+            // Later, once the popup has gone: the overlay takes the keyboard.
             super::control::later(app, Duration::from_millis(150), move |app| region(app, msg, what, handle));
         }
         c => granted(app, a.msg, a.what, &a.handle, Some(c_to_pick(c))),
     }
-    true
 }
 
 /// "A region…": the capture overlay draws it; its area comes back here.
@@ -555,19 +615,11 @@ fn area_choice(area: super::Area) -> Option<Pick> {
     })
 }
 
-/// The panel closed, or something else took its place (another mode, a query from the CLI or an
-/// agent): a question still open is a no.
-pub fn palette_closed(app: &mut App) {
-    if let Some(a) = app.cap.portal.ask.take() {
-        reply(app, a.msg, CANCELLED, PropMap::new());
-    }
-}
-
 fn close_request(app: &mut App, handle: &str) {
     if app.cap.portal.ask.as_ref().is_some_and(|a| a.handle == handle) {
         let a = app.cap.portal.ask.take().expect("asked");
         reply(app, a.msg, OTHER, PropMap::new());
-        crate::palette::close(app);
+        crate::approve::share_gone(app);
     }
     if let Some(m) = app.cap.portal.waiting.remove(handle) {
         // PickColor: the overlay goes too (its cancel hook finds nothing left to answer).
@@ -601,16 +653,13 @@ fn start_session(app: &mut App, m: &Message, ret: Message, remote: bool) -> Resu
     }
     let s = app.cap.portal.sessions.get(&session).ok_or("no such session")?;
     let (types, app_id, devices) = (s.types, s.app_id.clone(), s.devices);
-    let who = who(&app_id);
-    let (title, rows) = if remote && types == 0 {
-        let what = devices_text(devices);
-        (format!("{who} wants to control {what}"), vec![(Choice::Control, format!("Allow control of {what}"), String::new())])
-    } else if remote {
-        (format!("{who} wants to see and control your screen"), choices(app, types))
-    } else {
-        (format!("{who} wants to share your screen"), choices(app, types))
+    let (kind, choices) = match (remote, types) {
+        (true, 0) => (Kind::Control, vec![(Choice::Control, String::new(), String::new())]),
+        (true, _) => (Kind::Remote, choices(app, types)),
+        _ => (Kind::Cast, choices(app, types)),
     };
-    ask(app, ret, handle, AskFor::Start(session), title, rows);
+    let what = AskFor::Start(session);
+    ask(app, ret, New { handle, what, app: who(&app_id), kind, title: String::new(), detail: String::new(), devices, choices });
     Ok(None)
 }
 
@@ -1025,9 +1074,9 @@ fn screenshot(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message
         return Ok(None);
     }
     // Otherwise the user picks: the screen, a window or a region.
-    let title = format!("{} wants a screenshot", who(&app_id));
-    let rows = choices(app, MONITOR | WINDOW);
-    ask(app, ret, handle, AskFor::Screenshot, title, rows);
+    let choices = choices(app, MONITOR | WINDOW);
+    let new = New { handle, what: AskFor::Screenshot, app: who(&app_id), kind: Kind::Shot, title: String::new(), detail: String::new(), devices: 0, choices };
+    ask(app, ret, new);
     Ok(None)
 }
 
@@ -1039,7 +1088,7 @@ fn shoot(app: &mut App, m: Message, pick: Pick) {
         Pick::Control => return reply(app, m, OTHER, PropMap::new()),
     };
     let dir = super::out::shot_dir(app);
-    // Later, once the panel has faded: it must not be in the picture.
+    // Later, once the popup has gone: it must not be in the picture.
     super::control::later(app, Duration::from_millis(250), move |app| {
         super::wl::grab(
             app,
@@ -1077,7 +1126,7 @@ fn shoot(app: &mut App, m: Message, pick: Pick) {
     });
 }
 
-/// The frontend's yes/no question (title, subtitle, body; `grant_label`) as a choice in the panel.
+/// The frontend's yes/no question (title, subtitle, body).
 fn access(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, String> {
     let mut it = m.iter_init();
     let handle: dbus::Path = it.read().map_err(|e| e.to_string())?;
@@ -1085,16 +1134,15 @@ fn access(app: &mut App, m: &Message, ret: Message) -> Result<Option<Message>, S
     let _parent: String = it.read().unwrap_or_default();
     let title: String = it.read().unwrap_or_default();
     let subtitle: String = it.read().unwrap_or_default();
-    let _body: String = it.read().unwrap_or_default();
-    let opts: PropMap = it.read().unwrap_or_default();
+    let body: String = it.read().unwrap_or_default();
     if super::control::sealed(app).is_some() {
         app.cap.portal.answered += 1;
         return Ok(Some(ret.append2(OTHER, PropMap::new())));
     }
-    let grant = dbus::arg::prop_cast::<String>(&opts, "grant_label").cloned().unwrap_or_else(|| "Allow".into());
-    let title = if title.is_empty() { format!("{} asks for access", who(&app_id)) } else { title };
-    let rows = vec![(Choice::Control, grant, subtitle)];
-    ask(app, ret, handle.to_string(), AskFor::Access, title, rows);
+    let title = if title.is_empty() { "Allow what it asks for?".to_string() } else { title };
+    let detail = [subtitle, body].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let choices = vec![(Choice::Control, String::new(), String::new())];
+    ask(app, ret, New { handle: handle.to_string(), what: AskFor::Access, app: who(&app_id), kind: Kind::Access, title, detail, devices: 0, choices });
     Ok(None)
 }
 

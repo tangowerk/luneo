@@ -163,7 +163,10 @@ pub fn publish(app: &mut App) {
             "label": format!("{} · {}", e.name, short_dir(&e.cwd)), "value": scope,
             "about": format!("doesn't ask again · since {} · last used {}", day(e.since), day(e.last)),
             "action": "access.forget", "params": { "program": e.program, "folder": e.cwd },
-            "confirm": "enter again: it asks next time (a connection that has the access keeps it until it ends)",
+            "confirm": {
+                "question": format!("Forget the access of {} in {}?", e.name, short_dir(&e.cwd)),
+                "effect": "It asks next time. A connection that has the access keeps it until it ends.", "yes": "forget",
+            },
         })
     };
     let rows: Vec<serde_json::Value> = app.cap.agent.remembered.entries().iter().map(row).collect();

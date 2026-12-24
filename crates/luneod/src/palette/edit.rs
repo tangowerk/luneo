@@ -70,32 +70,6 @@ pub fn ask_address(app: &mut App, provider: &str, current: &str) {
     draw(app);
 }
 
-/// Opens the panel's input for a line an app's service asks for: `title` says what for, `label` stands before it.
-pub fn ask_line(app: &mut App, title: &str, label: &str) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.query.clear();
-        p.cursor = 0;
-        p.sub = None;
-        p.secret = Some(Secret::Line(label.to_string()));
-        p.note = Some((title.to_string(), false));
-    }
-    draw(app);
-}
-
-/// The line is no longer needed (a pairing cancelled on the device): the input goes.
-pub fn line_gone(app: &mut App) {
-    if let Some(p) = app.ui.pal.open.as_mut()
-        && matches!(p.secret, Some(Secret::Line(_)))
-    {
-        p.secret = None;
-        p.query.clear();
-        p.note = None;
-    }
-    if is_open(app) {
-        draw(app);
-    }
-}
-
 /// Whether the panel asks for a password (dictation stays out of it).
 pub fn secret_open(app: &App) -> bool {
     app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())
@@ -290,9 +264,6 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
             p.secret = None;
             p.query.clear();
             p.note = None;
-            if matches!(secret, Secret::Line(_)) {
-                crate::stream::answer(app, None);
-            }
             search(app);
         }
         Keysym::Return | Keysym::KP_Enter => {
@@ -324,12 +295,6 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                     if !url.is_empty() {
                         crate::setup_ai::typed_address(app, &provider, url);
                     }
-                }
-                Secret::Line(_) => {
-                    p.note = None;
-                    crate::stream::answer(app, Some(&key));
-                    close(app);
-                    return true;
                 }
                 Secret::Wifi(w) => {
                     p.note = None;

@@ -55,12 +55,8 @@ pub struct Page {
     sel: usize,
     /// The preset the Add row shows.
     preset: usize,
-    /// Remove asked once for this provider: the next Delete does it.
-    armed: Option<String>,
     /// How many conversations are stored, once the service said so.
     chats: Option<usize>,
-    /// "Delete all conversations" asked once: the next Delete does it.
-    chats_armed: bool,
     /// Per provider: the last test (when, answer or error, ms).
     tests: HashMap<String, (Instant, Result<(String, u128), String>)>,
     testing: Option<String>,
@@ -75,7 +71,6 @@ pub struct Page {
 impl Page {
     pub fn reset_view(&mut self) {
         self.sel = 0;
-        self.armed = None;
         self.keys_checked = false;
         // A failed list may work now (a key was stored, a server started): ask again on the next visit.
         self.models.retain(|_, r| r.is_ok());
@@ -390,11 +385,20 @@ fn step_func(app: &mut App, f: usize, dir: i32) {
     }
 }
 
-fn act(app: &mut App, r: &Row, k: Keysym) {
-    if !matches!(k, Keysym::Delete) {
-        app.ui.setup.ai.armed = None;
-        app.ui.setup.ai.chats_armed = false;
+fn delete_chats(app: &mut App) {
+    let told = |app: &mut App, r: Result<Json, String>| match r {
+        Ok(n) => {
+            app.ui.setup.ai.chats = Some(0);
+            note(app, &format!("{n} conversation{} deleted", if n == 1 { "" } else { "s" }), false)
+        }
+        Err(e) => note(app, &e, true),
+    };
+    if let Err(e) = crate::ai::delete_all(app, told) {
+        note(app, &e, true);
     }
+}
+
+fn act(app: &mut App, r: &Row, k: Keysym) {
     match (r, k) {
         (Row::Provider(n), Keysym::Return | Keysym::KP_Enter) => test(app, n),
         (Row::Provider(n), Keysym::Left | Keysym::Right) => step_model(app, n, if k == Keysym::Right { 1 } else { -1 }),
@@ -425,10 +429,18 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
                 app.ui.setup.ai.keys_checked = false;
             }
         }
-        (Row::Provider(n), Keysym::Delete) if app.ui.setup.ai.armed.as_deref() != Some(n) => app.ui.setup.ai.armed = Some(n.clone()),
         (Row::Provider(n), Keysym::Delete) => {
-            app.ui.setup.ai.armed = None;
-            remove(app, &n.clone());
+            let n = n.clone();
+            let question = crate::approve::Delete {
+                page: "AI",
+                question: format!("Remove the provider {n}?"),
+                rows: vec![("Effect".into(), "What used it goes back to the default provider. Its key stays in the keyring.".into())],
+                major: false,
+                verb: "remove".into(),
+                foot: String::new(),
+                run: Box::new(move |app| remove(app, &n)),
+            };
+            crate::approve::ask_delete(app, question);
         }
         (Row::Add, Keysym::Left | Keysym::Right) => {
             let p = &mut app.ui.setup.ai;
@@ -443,19 +455,17 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
             let on = !app.core.config.ai.warm;
             set(app, "ai.warm", json!(on));
         }
-        (Row::Chats, Keysym::Delete) if !app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = true,
         (Row::Chats, Keysym::Delete) => {
-            app.ui.setup.ai.chats_armed = false;
-            let told = |app: &mut App, r: Result<Json, String>| match r {
-                Ok(n) => {
-                    app.ui.setup.ai.chats = Some(0);
-                    note(app, &format!("{n} conversation{} deleted", if n == 1 { "" } else { "s" }), false)
-                }
-                Err(e) => note(app, &e, true),
+            let question = crate::approve::Delete {
+                page: "AI",
+                question: "Delete all stored conversations?".into(),
+                rows: vec![("Deletes".into(), "Every conversation with the AI kept on this computer.".into())],
+                major: true,
+                verb: "delete".into(),
+                foot: "Providers and their keys stay.".into(),
+                run: Box::new(delete_chats),
             };
-            if let Err(e) = crate::ai::delete_all(app, told) {
-                note(app, &e, true);
-            }
+            crate::approve::ask_delete(app, question);
         }
         _ => {}
     }
@@ -469,15 +479,11 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     match k.sym {
         Keysym::Down | Keysym::Up => {
             let p = &mut app.ui.setup.ai;
-            p.armed = None;
-            p.chats_armed = false;
             p.sel = if k.sym == Keysym::Down { (sel + 1).min(n - 1) } else { sel.saturating_sub(1) };
             if let Some(Row::Provider(name)) = list.get(app.ui.setup.ai.sel) {
                 want_models(app, &name.clone());
             }
         }
-        Keysym::Escape if app.ui.setup.ai.armed.is_some() => app.ui.setup.ai.armed = None,
-        Keysym::Escape if app.ui.setup.ai.chats_armed => app.ui.setup.ai.chats_armed = false,
         Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m | Keysym::u => {
             act(app, &list[sel], k.sym)
         }
@@ -491,7 +497,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     match *hit {
         Hit::SetupRow(r) => {
             app.ui.setup.ai.sel = r;
-            app.ui.setup.ai.armed = None;
             if let Some(Row::Provider(name)) = rows(app).get(r) {
                 want_models(app, &name.clone());
             }
@@ -516,19 +521,15 @@ pub fn click(app: &mut App, hit: &Hit) {
 pub fn scroll(app: &mut App, delta: i64) {
     let n = rows(app).len();
     let p = &mut app.ui.setup.ai;
-    p.armed = None;
-    p.chats_armed = false;
     p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
 }
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.ai.sel) {
-        Some(Row::Provider(n)) if app.ui.setup.ai.armed.as_deref() == Some(n) => "delete again: remove it · esc cancel",
         Some(Row::Provider(_)) => "enter test · ← → model · m type a model · u address · space default · k API key · del remove",
         Some(Row::Add) => "← → choose · enter add · tab sections",
         Some(Row::Use(_)) => "← → provider · tab sections",
         Some(Row::Warm) => "enter switches · tab sections",
-        Some(Row::Chats) if app.ui.setup.ai.chats_armed => "delete again: delete them all · esc cancel",
         Some(Row::Chats) => "del deletes them all · ctrl+h in the AI's window lists them · tab sections",
         None => "tab sections · esc back",
     }
@@ -539,7 +540,6 @@ pub fn state(app: &App) -> Json {
     json!({
         "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
         "preset": PRESETS[p.preset % PRESETS.len()].0,
-        "armed": p.armed,
         "testing": p.testing,
         "fetching": p.fetching,
         "tests": p.tests.iter().map(|(k, (_, r))| (k.clone(), match r {
@@ -560,7 +560,6 @@ pub fn state(app: &App) -> Json {
 pub fn snapshot_state(app: &mut App) {
     let p = &mut app.ui.setup.ai;
     p.sel = 0;
-    p.armed = None;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -652,9 +651,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, &format!("{}{key}", kind_label(pc)));
                 let model = if pc.model.is_empty() { "pick a model".to_string() } else { pc.model.clone() };
                 chooser(c, hits, &model, if pc.model.is_empty() { t.warn } else { t.text });
-                let (m, col) = if p.armed.as_deref() == Some(name.as_str()) {
-                    ("delete again removes it (the key stays in the keyring)".to_string(), t.warn)
-                } else if p.testing.as_deref() == Some(name.as_str()) {
+                let (m, col) = if p.testing.as_deref() == Some(name.as_str()) {
                     ("testing …".to_string(), t.accent)
                 } else if p.fetching.as_deref() == Some(name.as_str()) {
                     ("loading the model list …".to_string(), t.faint)
@@ -716,11 +713,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "the AI's window, the newest 200");
                 let n = p.chats.map_or_else(|| "…".to_string(), |n| n.to_string());
                 c.text(vx, ly, &format!("{n} stored"), ui(t, t.fs_body, is_sel), t.text);
-                let (m, col) = if p.chats_armed {
-                    ("delete again deletes all of them", t.warn)
-                } else {
-                    ("on this computer only · del deletes them all", t.faint)
-                };
+                let (m, col) = ("on this computer only · del deletes them all", t.faint);
                 meaning(c, m, col);
             }
             Row::Warm => {

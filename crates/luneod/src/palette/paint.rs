@@ -239,7 +239,7 @@ pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32,
         _ if p.secret.is_some() => {
             let label = p.secret.as_ref().map(Secret::label).unwrap_or_default();
             let lw = c.text(tx, cy, &label, qf, t.muted);
-            let dots: String = if matches!(p.secret, Some(Secret::Model(_) | Secret::Address(_) | Secret::Line(_))) {
+            let dots: String = if matches!(p.secret, Some(Secret::Model(_) | Secret::Address(_))) {
                 p.query.clone()
             } else {
                 "•".repeat(p.query.chars().count().min(40))

@@ -140,6 +140,7 @@ fn stop(app: &mut App) {
         // SAFETY: plain kill of our own child; it puts the default sound output back.
         unsafe { libc::kill(h.pid as i32, libc::SIGTERM) };
     }
+    crate::approve::pin_gone(app);
     end_all(app);
 }
 
@@ -148,6 +149,7 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
     let ran = h.since.elapsed();
     lines(app, pid);
     app.core.stream.helper = None;
+    crate::approve::pin_gone(app);
     end_all(app);
     eprintln!("luneod: {SERVICE} ended ({})", code.map_or("signal".into(), |c| format!("exit {c}")));
     // One that can't start (a port is taken) says why in Setup and is tried again now and then.
@@ -180,11 +182,8 @@ fn event(app: &mut App, ev: &Json) {
     match ev["event"].as_str().unwrap_or("") {
         "input" => input(app, ev),
         "publish" | "toast" => crate::optional::said(app, ID, ev),
-        "ask" => {
-            crate::palette::open(app, None);
-            crate::palette::ask_line(app, &s("title"), &s("label"));
-        }
-        "ask_gone" => crate::palette::line_gone(app),
+        "ask" => crate::approve::ask_pin(app, s("device"), Duration::from_secs(ev["wait"].as_u64().unwrap_or(300))),
+        "ask_gone" => crate::approve::pin_gone(app),
         "display" => display(app, ev),
         "follow" => {
             let ids = ev["app_ids"].as_array().into_iter().flatten().filter_map(Json::as_str).map(String::from).collect();
@@ -209,7 +208,7 @@ fn event(app: &mut App, ev: &Json) {
     }
 }
 
-/// The line typed in the panel (None: refused).
+/// The PIN typed in the popup (None: refused).
 pub fn answer(app: &mut App, text: Option<&str>) {
     send(app, json!({"cmd": "answer", "text": text}));
 }

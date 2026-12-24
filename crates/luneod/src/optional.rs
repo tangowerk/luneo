@@ -548,10 +548,21 @@ pub struct Line {
     pub label: String,
     pub about: String,
     pub value: String,
-    /// One of the app's actions, on Enter; with `confirm` only on the second Enter, after this text.
+    /// One of the app's actions, on Enter; with `confirm` only after a yes in the approval popup.
     pub action: String,
     pub params: serde_json::Map<String, Json>,
-    pub confirm: String,
+    pub confirm: Option<Confirm>,
+}
+
+/// What luneo asks before a row's action runs.
+#[derive(Deserialize, Default, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Confirm {
+    pub question: String,
+    /// What it means, in a sentence.
+    pub effect: String,
+    /// The verb on the button ("forget").
+    pub yes: String,
 }
 
 #[derive(Deserialize, Default, Clone, Debug)]

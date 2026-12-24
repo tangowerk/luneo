@@ -1,5 +1,5 @@
 //! Setup → Privacy (B-201): deletes the personal history luneo keeps or reaches ([`crate::privacy`]).
-//! One row; Enter asks, the next Enter deletes; the page then says what went.
+//! One row; Enter asks in the approval popup, whose yes is held; the page then says what went.
 
 use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
@@ -22,40 +22,34 @@ const WHAT: &[(&str, &str)] = &[
 
 #[derive(Default)]
 pub struct Page {
-    /// Enter was pressed once: the next one deletes.
-    armed: bool,
     /// What the last deletion did.
     done: Vec<String>,
-}
-
-impl Page {
-    pub fn reset_view(&mut self) {
-        self.armed = false;
-    }
 }
 
 pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
     vec![crate::setup::SearchRow { row: 0, label: "Delete personal history".into(), what: "browser history, search, clipboard, notifications, AI, agent sessions".into() }]
 }
 
-pub fn select(app: &mut App, _row: usize) {
-    app.ui.setup.privacy.reset_view();
-}
+pub fn select(_app: &mut App, _row: usize) {}
 
 fn act(app: &mut App) {
-    if !app.ui.setup.privacy.armed {
-        app.ui.setup.privacy.armed = true;
-        return;
-    }
-    app.ui.setup.privacy.armed = false;
-    app.ui.setup.privacy.done = crate::privacy::clear(app);
+    let what = "Chrome's browsing history (bookmarks stay), what the search learned, the clipboard history, notifications, the open AI conversation and the ended agent sessions.";
+    let question = crate::approve::Delete {
+        page: "Privacy",
+        question: "Delete personal history?".into(),
+        rows: vec![("Deletes".into(), what.into())],
+        major: true,
+        verb: "delete".into(),
+        foot: "Settings, chats and remembered access stay.".into(),
+        run: Box::new(|app| app.ui.setup.privacy.done = crate::privacy::clear(app)),
+    };
+    crate::approve::ask_delete(app, question);
 }
 
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
     match k.sym {
-        Keysym::Escape if app.ui.setup.privacy.armed => app.ui.setup.privacy.armed = false,
         Keysym::Return | Keysym::KP_Enter | Keysym::space => act(app),
-        Keysym::Up | Keysym::Down => app.ui.setup.privacy.armed = false,
+        Keysym::Up | Keysym::Down => {}
         _ => return false,
     }
     true
@@ -69,8 +63,8 @@ pub fn click(app: &mut App, hit: &Hit) {
 
 pub fn scroll(_app: &mut App, _delta: i64) {}
 
-pub fn hint(app: &App) -> &'static str {
-    if app.ui.setup.privacy.armed { "enter: delete now · esc cancel" } else { "enter delete … · tab sections" }
+pub fn hint(_app: &App) -> &'static str {
+    "enter delete … · tab sections"
 }
 
 pub fn counts(_app: &App) -> (usize, usize) {
@@ -78,7 +72,7 @@ pub fn counts(_app: &App) -> (usize, usize) {
 }
 
 pub fn state(app: &App) -> Json {
-    json!({ "armed": app.ui.setup.privacy.armed, "done": app.ui.setup.privacy.done })
+    json!({ "done": app.ui.setup.privacy.done })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,11 +93,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, _h:
     c.text(lx + 36.0, ly, "Delete personal history", ui(t, t.fs_body, true), t.text);
     let what = fit(c, "before sharing or recording the screen", sf, vx - lx - 50.0);
     c.text(lx + 36.0, dy, &what, sf, t.faint);
-    let (v, m, col) = if p.armed {
-        ("enter again: delete now", "it can't be undone · esc cancels", t.warn)
-    } else {
-        ("Delete …", "asks once more before it deletes", t.text)
-    };
+    let (v, m, col) = ("Delete …", "asks once more before it deletes", t.text);
     let v = fit(c, v, ui(t, t.fs_body, true), lx + lw - vx - 20.0);
     c.text(vx, ly, &v, ui(t, t.fs_body, true), col);
     let m = fit(c, m, sf, lx + lw - vx - 20.0);

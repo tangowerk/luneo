@@ -151,10 +151,7 @@ impl Host {
             }
             *p = Pin::Waiting;
         }
-        self.emit(json!({
-            "event": "ask", "label": format!("PIN shown on {device}: "),
-            "title": format!("{device} wants to show this desktop: type the PIN it shows, Enter pairs, Esc refuses"),
-        }));
+        self.emit(json!({"event": "ask", "device": device, "wait": PIN_WAIT.as_secs()}));
         let start = Instant::now();
         let mut p = self.pin.lock().unwrap();
         let pin = loop {
@@ -272,12 +269,14 @@ impl Host {
         let at = crate::net::addresses().join(" · ");
         let mut rows = vec![json!({
             "label": "Address", "value": if at.is_empty() { "no network".into() } else { at },
-            "about": "in Moonlight: add this address as a host (or wait until it shows up); the panel then asks for the PIN",
+            "about": "in Moonlight: add this address as a host (or wait until it shows up); luneo then asks for the PIN",
         })];
         rows.extend(devices.iter().map(|d| {
             json!({
                 "label": d.name, "value": shows.get(&d.id).map_or("paired".into(), |o| format!("shows {o}")),
-                "about": "enter forgets it", "action": "forget", "params": {"id": d.id}, "confirm": "enter again: it has to pair with a PIN again",
+                "about": "enter forgets it", "action": "forget", "params": {"id": d.id}, "confirm": {
+                    "question": format!("Forget “{}”?", d.name), "effect": "It has to pair with a PIN again.", "yes": "forget",
+                },
             })
         }));
         self.emit(json!({"event": "publish", "publish": {"status": status, "warn": trouble.is_some(), "rows": rows}}));

@@ -7,8 +7,13 @@
 //!
 //! Agents (MCP connections) must give project and reason; Not now answers the agent at once
 //! ("postponed") and brings the question back after 5 min, as long as its connection lives.
+//!
+//! luneo's own questions (no agent, no Not now): what the person chose in the panel, Setup's
+//! deletions, the panel AI's calls, screen sharing (the portal), pairings (Bluetooth, Moonlight).
+//! What a pairing or a portal request asks stays with its module and is read live from there.
 
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use calloop::timer::{TimeoutAction, Timer};
@@ -19,9 +24,12 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::ai::scope::Scope;
 use crate::app::{App, KeyIn, Role, Spec};
+use crate::bluetooth::Ask as Pair;
+use crate::capture::portal::{Choice, Kind};
 use crate::panel::{Hit, Hits};
-use crate::theme::Theme;
-use luneo_render::{Canvas, Font, Rgba};
+use paint::paint;
+
+mod paint;
 
 /// Popup width (logical px) and the margin its glow needs.
 const W: f32 = 620.0;
@@ -36,6 +44,10 @@ pub const LATER: Duration = Duration::from_secs(300);
 /// An agent waits this long for an answer; then it hears "postponed" and the question waits
 /// in the background like Not now (it doesn't block the desktop for a person who is away).
 pub const ANSWER_WAIT: Duration = Duration::from_secs(60);
+/// A yes this soon after a question came up doesn't count: that Enter was meant for something else.
+const GRACE: Duration = Duration::from_millis(300);
+/// Digits of the PIN a Moonlight device shows.
+const PIN_LEN: usize = 4;
 
 /// What a question asks.
 #[derive(Clone)]
@@ -49,6 +61,28 @@ pub enum Ask {
     Panel { call: Call, effect: String, key: String, from: String },
     /// The palette AI's waiting confirmation (step 2): read live from its session.
     Ai,
+    /// Setup deletes something.
+    Setup(Rc<Delete>),
+    /// An app wants the screen, a picture of it or its input (the portal's open request).
+    Share,
+    /// A Bluetooth device pairs (`ui.bt_prompt`).
+    Pair,
+    /// A Moonlight device pairs: the PIN it shows is typed here, until then.
+    Pin { device: String, typed: String, until: Instant },
+}
+
+/// A deletion in Setup: what the popup says and what yes does.
+pub struct Delete {
+    /// The page, after "Setup ·".
+    pub page: &'static str,
+    pub question: String,
+    pub rows: Vec<(String, String)>,
+    /// Can't be undone and worth a held yes.
+    pub major: bool,
+    /// The verb on the button ("delete").
+    pub verb: String,
+    pub foot: String,
+    pub run: Box<dyn Fn(&mut App)>,
 }
 
 /// The `client` of questions luneo asks for itself (no agent connection).
@@ -75,6 +109,12 @@ pub struct State {
     /// Yes held since (significant questions).
     hold: Option<Instant>,
     next: u64,
+    /// The question shown and since when ([`GRACE`]).
+    front: Option<(u64, Instant)>,
+    /// The countdown's timer runs.
+    ticking: bool,
+    /// The last key press went to the popup.
+    pub pressed: bool,
 }
 
 pub fn open(app: &App) -> bool {
@@ -90,6 +130,11 @@ pub fn state(app: &App) -> Json {
             Ask::Call { call, .. } => json!({ "call": call.name }),
             Ask::Panel { call, .. } => json!({ "panel": call.name }),
             Ask::Ai => json!({ "ai": crate::ai::pending_view(app).map(|v| v.action) }),
+            Ask::Setup(d) => json!({ "setup": d.question }),
+            Ask::Share => json!({ "share": view(app, it).question, "pick": view(app, it).pick.map(|p| p.1) }),
+            Ask::Pair => json!({ "pair": "bluetooth", "ready": !view(app, it).wait }),
+            // The digits themselves stay out of it.
+            Ask::Pin { device, typed, .. } => json!({ "pair": "display", "device": device, "typed": typed.len() }),
         };
         json!({ "agent": it.agent, "project": it.project, "reason": it.reason, "waits": it.req.is_some(), "ask": kind })
     };
@@ -136,6 +181,53 @@ pub fn ask_panel(app: &mut App, call: Call, effect: String, key: String, from: S
     push_local(app, Ask::Panel { call, effect, key, from });
 }
 
+/// Setup asks before it deletes. The same question twice (a key repeated): one.
+pub fn ask_delete(app: &mut App, d: Delete) {
+    if !app.ui.approve.queue.iter().any(|it| matches!(&it.ask, Ask::Setup(o) if o.question == d.question)) {
+        push_local(app, Ask::Setup(Rc::new(d)));
+    }
+}
+
+/// The portal has a new request (it replaces the one before).
+pub fn ask_share(app: &mut App) {
+    app.ui.approve.queue.retain(|it| !matches!(it.ask, Ask::Share));
+    push_local(app, Ask::Share);
+}
+
+/// The portal's request was withdrawn or ran out.
+pub fn share_gone(app: &mut App) {
+    drop_local(app, |a| matches!(a, Ask::Share));
+}
+
+/// BlueZ asks about a pairing (its newest question replaces the one before).
+pub fn ask_pair(app: &mut App) {
+    app.ui.approve.queue.retain(|it| !matches!(it.ask, Ask::Pair));
+    push_local(app, Ask::Pair);
+}
+
+pub fn pair_gone(app: &mut App) {
+    drop_local(app, |a| matches!(a, Ask::Pair));
+}
+
+/// A Moonlight device wants to pair and waits that long for its PIN.
+pub fn ask_pin(app: &mut App, device: String, wait: Duration) {
+    app.ui.approve.queue.retain(|it| !matches!(it.ask, Ask::Pin { .. }));
+    push_local(app, Ask::Pin { device, typed: String::new(), until: Instant::now() + wait });
+}
+
+pub fn pin_gone(app: &mut App) {
+    drop_local(app, |a| matches!(a, Ask::Pin { .. }));
+}
+
+fn drop_local(app: &mut App, which: impl Fn(&Ask) -> bool) {
+    let st = &mut app.ui.approve;
+    let n = st.queue.len();
+    st.queue.retain(|it| !which(&it.ask));
+    if st.queue.len() != n {
+        changed(app);
+    }
+}
+
 fn push_local(app: &mut App, ask: Ask) {
     let st = &mut app.ui.approve;
     st.next += 1;
@@ -162,7 +254,12 @@ pub fn sync_ai(app: &mut App) {
 
 /// The question was answered or dropped: show the next one (or close).
 fn changed(app: &mut App) {
-    app.ui.approve.hold = None;
+    let st = &mut app.ui.approve;
+    st.hold = None;
+    let id = st.queue.front().map(|it| it.id);
+    if id != st.front.map(|f| f.0) {
+        st.front = id.map(|id| (id, Instant::now()));
+    }
     place(app);
     // Closed over the open panel: luneo-wm gives the keyboard to the active window, not back to it.
     if !open(app) && crate::palette::is_open(app) {
@@ -215,6 +312,17 @@ fn yes(app: &mut App) {
     if crate::capture::control::guard_confirm(app) {
         return;
     }
+    let st = &app.ui.approve;
+    let Some(it) = st.queue.front() else { return };
+    let v = view(app, it);
+    // Not filled in yet, or nothing to say yes to.
+    if v.wait || v.yes.is_empty() {
+        return;
+    }
+    // The person's own choice in the panel takes a quick second Enter.
+    if !matches!(it.ask, Ask::Panel { .. }) && st.front.is_some_and(|(_, at)| at.elapsed() < GRACE) {
+        return;
+    }
     let Some(it) = app.ui.approve.queue.pop_front() else { return };
     changed(app);
     let Item { client, req, agent, ask, .. } = it;
@@ -248,6 +356,13 @@ fn yes(app: &mut App) {
             Err(e) => crate::palette::set_note(app, e.message, true),
         },
         Ask::Ai => crate::ai::confirm(app),
+        Ask::Setup(d) => {
+            (d.run)(app);
+            crate::card::refresh(app);
+        }
+        Ask::Share => crate::capture::portal::answered(app, true),
+        Ask::Pair => crate::bluetooth::answered(app, true),
+        Ask::Pin { typed, .. } => crate::stream::answer(app, Some(&typed)),
     }
 }
 
@@ -258,7 +373,10 @@ fn no(app: &mut App) {
     let text = match it.ask {
         Ask::Grant { .. } => "not allowed: the user declined",
         Ask::Call { .. } => "not done: the user declined",
-        Ask::Panel { .. } => return,
+        Ask::Panel { .. } | Ask::Setup(_) => return,
+        Ask::Share => return crate::capture::portal::answered(app, false),
+        Ask::Pair => return crate::bluetooth::answered(app, false),
+        Ask::Pin { .. } => return crate::stream::answer(app, None),
         Ask::Ai => return crate::ai::decline_one(app, "the user skipped it"),
     };
     reply(app, it.client, it.req, text.into(), true);
@@ -276,7 +394,7 @@ fn postpone(app: &mut App, i: usize, why: &str) {
     let after = match it.ask {
         Ask::Grant { .. } => "once allowed, your calls pass (access:request without scope tells your access)",
         Ask::Call { .. } => "once allowed, the same call passes when you send it again",
-        Ask::Panel { .. } | Ask::Ai => "",
+        _ => "",
     };
     let text = format!("postponed ({why}): the user decides at {clock} or earlier; {after}");
     reply(app, it.client, it.req.take(), text, true);
@@ -344,14 +462,81 @@ pub fn key(app: &mut App, k: &KeyIn) {
     let Some(it) = app.ui.approve.queue.front() else { return };
     let major = view(app, it).major.is_some();
     let agent = it.client != LOCAL;
+    let share = matches!(it.ask, Ask::Share);
     match k.sym {
         Keysym::Return | Keysym::KP_Enter if major => start_hold(app),
         Keysym::Return | Keysym::KP_Enter => yes(app),
         Keysym::Escape => no(app),
+        Keysym::Left | Keysym::Up | Keysym::ISO_Left_Tab if share => pick(app, -1),
+        Keysym::Right | Keysym::Down | Keysym::Tab if share => pick(app, 1),
         Keysym::Tab | Keysym::ISO_Left_Tab => tab(app),
         Keysym::r | Keysym::R if k.ctrl => toggle_remember(app),
         Keysym::n | Keysym::N if !k.ctrl && agent => postpone(app, 0, "the user chose Not now"),
+        _ if !agent && !k.ctrl => type_code(app, k),
         _ => {}
+    }
+}
+
+/// Whether a held key may repeat now. In the popup not Enter or Esc, which may still be down from the key press that
+/// opened it (a deletion in Setup) and would hold its yes. A key pressed in the popup ends with it: still down, it
+/// would go on in what is behind (Esc closed Setup too, Enter asked again).
+pub fn repeats(app: &App, sym: Keysym) -> bool {
+    if open(app) { editing(sym) } else { !app.ui.approve.pressed }
+}
+
+fn editing(sym: Keysym) -> bool {
+    matches!(sym, Keysym::BackSpace | Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down)
+}
+
+/// Typing into the code field of a pairing.
+fn type_code(app: &mut App, k: &KeyIn) {
+    let (typed, max, digits) = match app.ui.approve.queue.front_mut().map(|it| &mut it.ask) {
+        Some(Ask::Pin { typed, .. }) => (typed, PIN_LEN, true),
+        Some(Ask::Pair) => match app.ui.bt_prompt.as_mut() {
+            Some(p) if p.ask == Pair::Pin => (&mut p.input, 16, false),
+            Some(p) if p.ask == Pair::Passkey => (&mut p.input, 6, true),
+            _ => return,
+        },
+        _ => return,
+    };
+    if k.sym == Keysym::BackSpace {
+        typed.pop();
+    } else {
+        type_into(typed, k.text.as_deref().unwrap_or(""), max, digits);
+    }
+    redraw(app);
+}
+
+fn type_into(typed: &mut String, text: &str, max: usize, digits: bool) {
+    let room = max.saturating_sub(typed.chars().count());
+    typed.extend(text.chars().filter(|c| if digits { c.is_ascii_digit() } else { !c.is_control() }).take(room));
+}
+
+/// ←→ on a portal request: another monitor, window or a region.
+fn pick(app: &mut App, d: i64) {
+    app.ui.approve.hold = None;
+    crate::capture::portal::step(app, d);
+    place(app);
+}
+
+/// Counts down the seconds a question has left, while such a question shows.
+fn tick(app: &mut App) {
+    let front = app.ui.approve.queue.front().and_then(|it| view(app, it).expires);
+    if front.is_none() || std::mem::replace(&mut app.ui.approve.ticking, true) {
+        return;
+    }
+    let sec = Duration::from_secs(1);
+    let timer = app.handle().insert_source(Timer::from_duration(sec), move |_, _, app: &mut App| {
+        if app.ui.approve.queue.front().is_some_and(|it| view(app, it).expires.is_some()) {
+            redraw(app);
+            return TimeoutAction::ToDuration(sec);
+        }
+        app.ui.approve.ticking = false;
+        TimeoutAction::Drop
+    });
+    if let Err(e) = timer {
+        app.ui.approve.ticking = false;
+        eprintln!("luneod: approve timer: {e}");
     }
 }
 
@@ -380,7 +565,8 @@ fn start_hold(app: &mut App) {
         if app.ui.approve.hold != Some(start) {
             return TimeoutAction::Drop;
         }
-        if start.elapsed() >= HOLD {
+        // Its release may wait unread after a slow frame.
+        if start.elapsed() >= HOLD && !app.wayland_unread() {
             yes(app);
             return TimeoutAction::Drop;
         }
@@ -402,6 +588,7 @@ pub fn click(app: &mut App, role: &Role, x: f32, y: f32) {
         Some(Hit::ApproveNo) => no(app),
         Some(Hit::ApproveLater) => postpone(app, 0, "the user chose Not now"),
         Some(Hit::ApproveScope) => tab(app),
+        Some(Hit::ApprovePick(d)) => pick(app, d),
         Some(Hit::ApproveRemember) => toggle_remember(app),
         _ => {}
     }
@@ -413,7 +600,18 @@ pub fn pointer_up(app: &mut App) {
 
 // ---- texts ----
 
+/// A code in the box.
+enum Code {
+    /// To compare, or to type on the device.
+    Show(String),
+    /// So many digits, typed here.
+    Digits(String, usize),
+    /// Any text, typed here.
+    Text(String),
+}
+
 /// What the popup shows for a question.
+#[derive(Default)]
 struct View {
     glyph: &'static str,
     who: String,
@@ -421,15 +619,23 @@ struct View {
     count: Option<String>,
     major: Option<String>,
     question: String,
+    /// A code or its field, above the rows (label, code).
+    code: Option<(&'static str, Code)>,
     rows: Vec<(String, String)>,
+    /// What ←→ changes, below the rows (label, choice).
+    pick: Option<(&'static str, String)>,
     known: Option<String>,
+    /// Empty: there is nothing to say yes to.
     yes: String,
+    /// Yes doesn't count yet (the code isn't complete).
+    wait: bool,
     no: String,
     later: bool,
     /// Grants: the scopes Tab steps through (current marked) and remember (None: not offered).
     scopes: Vec<(String, bool)>,
     remember: Option<bool>,
     foot: String,
+    expires: Option<Duration>,
 }
 
 fn cap_first(s: &str) -> String {
@@ -447,7 +653,11 @@ fn view(app: &App, it: &Item) -> View {
     match &it.ask {
         Ask::Panel { call, effect, from, .. } => return panel_view(call, effect, from, count),
         Ask::Ai => return ai_view(app, count),
-        _ => {}
+        Ask::Setup(d) => return delete_view(d, count),
+        Ask::Share => return share_view(app, count),
+        Ask::Pair => return pair_view(app, count),
+        Ask::Pin { device, typed, until } => return pin_view(device, typed, *until, count),
+        Ask::Grant { .. } | Ask::Call { .. } => {}
     }
     let known = crate::ipc::peer_agent_pid(app, it.client).map(|pid| {
         let prog = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_default();
@@ -480,9 +690,9 @@ fn view(app: &App, it: &Item) -> View {
                 },
                 scopes,
                 remember,
+                ..View::default()
             }
         }
-        Ask::Panel { .. } | Ask::Ai => unreachable!("handled above"),
         Ask::Call { call, effect } => {
             rows.push(("Call".into(), call.name.clone()));
             let major = match call.name.as_str() {
@@ -505,8 +715,10 @@ fn view(app: &App, it: &Item) -> View {
                 scopes: Vec::new(),
                 remember: None,
                 foot: "This call only; the agent's access stays as it is.".into(),
+                ..View::default()
             }
         }
+        _ => unreachable!("handled above"),
     }
 }
 
@@ -548,6 +760,7 @@ fn panel_view(call: &Call, effect: &str, from: &str, count: Option<String>) -> V
         scopes: Vec::new(),
         remember: None,
         foot: foot.into(),
+        ..View::default()
     }
 }
 
@@ -581,6 +794,147 @@ fn ai_view(app: &App, count: Option<String>) -> View {
         scopes: Vec::new(),
         remember: None,
         foot: "Enter runs it, Esc skips it (the AI hears it was not done).".into(),
+        ..View::default()
+    }
+}
+
+/// A deletion in Setup (mockup "delete").
+fn delete_view(d: &Delete, count: Option<String>) -> View {
+    View {
+        glyph: "\u{f013}",
+        who: "Setup".into(),
+        what: format!("· {}", d.page),
+        count,
+        major: d.major.then(|| "Can't be undone".to_string()),
+        question: d.question.clone(),
+        rows: d.rows.clone(),
+        yes: if d.major { format!("Hold to {}", d.verb) } else { cap_first(&d.verb) },
+        no: "Cancel".into(),
+        foot: d.foot.clone(),
+        ..View::default()
+    }
+}
+
+/// An app's request through the portal (mockup "share"): yes is always held, but for a region, which
+/// is still drawn by hand.
+fn share_view(app: &App, count: Option<String>) -> View {
+    let Some(a) = crate::capture::portal::asked(app) else { return View { count, question: "Withdrawn".into(), no: "Close".into(), ..View::default() } };
+    // "Monitor “DP-2”" and the word for the band.
+    let (thing, kind) = match &a.pick {
+        Some(Choice::Output(n)) => (format!("monitor “{n}”"), "this monitor"),
+        Some(Choice::Window { .. }) => (format!("the window “{}”", a.label), "this window"),
+        Some(Choice::Region) => ("a region you draw".to_string(), "this region"),
+        Some(Choice::Control) | None => (String::new(), ""),
+    };
+    let region = matches!(a.pick, Some(Choice::Region));
+    let nothing = a.pick.is_none();
+    let (question, row, major, verb) = match a.kind {
+        Kind::Cast => (
+            format!("Share {thing}?"),
+            ("Shares", format!("Everything {} until the app stops.", if region { "in it".into() } else { format!("on {kind}") })),
+            format!("Others may see {kind}"),
+            "share",
+        ),
+        Kind::Remote => (
+            format!("Let it see {thing} and control your desktop?"),
+            ("Allows", format!("It sees {kind} and uses {}, until the app stops.", a.devices)),
+            "It can do what you can do".to_string(),
+            "allow",
+        ),
+        Kind::Control => (
+            format!("Let it use {}?", a.devices),
+            ("Allows", "It types and clicks anywhere on your desktop, until the app stops.".to_string()),
+            "It can do what you can do".to_string(),
+            "allow",
+        ),
+        Kind::Shot => (
+            format!("Give it a picture of {thing}?"),
+            ("Gets", "One screenshot; it is also saved with yours.".to_string()),
+            format!("The app gets to see {kind}"),
+            "allow",
+        ),
+        Kind::Access => (a.title.clone(), ("Asks", a.detail.clone()), "The app asks for a permission".to_string(), "allow"),
+    };
+    let question = if nothing { "It wants a window, but none is open".to_string() } else { question };
+    View {
+        glyph: "\u{f108}",
+        who: a.app.clone(),
+        what: match a.kind {
+            Kind::Cast => "wants to share your screen",
+            Kind::Remote | Kind::Control => "wants to control this computer",
+            Kind::Shot => "wants a screenshot",
+            Kind::Access => "asks for access",
+        }
+        .into(),
+        count,
+        major: (!region && !nothing).then_some(major),
+        question,
+        rows: if nothing || row.1.is_empty() { Vec::new() } else { vec![(row.0.to_string(), row.1)] },
+        pick: (a.of > 1).then(|| ("Pick ←→", format!("{} · {} of {}", a.choice, a.at + 1, a.of))),
+        known: Some("asked through the desktop portal".into()),
+        yes: match (nothing, region) {
+            (true, _) => String::new(),
+            (_, true) => "Draw it".into(),
+            _ => format!("Hold to {verb}"),
+        },
+        no: "Deny".into(),
+        expires: Some(a.left),
+        ..View::default()
+    }
+}
+
+/// A Bluetooth device pairs (mockup "bt").
+fn pair_view(app: &App, count: Option<String>) -> View {
+    let Some(p) = app.ui.bt_prompt.as_ref() else { return View { count, question: "Withdrawn".into(), no: "Close".into(), ..View::default() } };
+    let six = |k: u32| {
+        let s = format!("{k:06}");
+        Code::Show(format!("{} {}", &s[..3], &s[3..]))
+    };
+    let on_device = "Type it on the device, then press its Enter.";
+    let (code, check, yes, wait) = match &p.ask {
+        Pair::Confirm(k) => (Some(("Code", six(*k))), "The device shows the same code.".to_string(), "Pair", false),
+        Pair::Authorize => (None, "The device wants to pair with this computer.".into(), "Pair", false),
+        Pair::Pin => (Some(("PIN", Code::Text(p.input.clone()))), "Type the device's PIN (often 0000, see its manual).".into(), "Pair", p.input.is_empty()),
+        Pair::Passkey => (Some(("Code", Code::Digits(p.input.clone(), 6))), "Type the 6 digits the device shows.".into(), "Pair", p.input.len() != 6),
+        Pair::ShowPin(pin) => (Some(("PIN", Code::Show(pin.clone()))), on_device.into(), "", false),
+        Pair::ShowPasskey(k, n) => (Some(("Code", six(*k))), format!("{on_device} {n} of 6 typed."), "", false),
+    };
+    View {
+        glyph: "\u{f293}",
+        who: "Bluetooth".into(),
+        what: "· pairing".into(),
+        count,
+        question: format!("Pair with “{}”?", p.device),
+        code,
+        rows: vec![("Check".into(), check)],
+        yes: yes.into(),
+        wait,
+        no: if yes.is_empty() { "Cancel" } else { "Deny" }.into(),
+        foot: "Once paired, it connects by itself.".into(),
+        ..View::default()
+    }
+}
+
+/// A Moonlight device pairs (mockup "moon").
+fn pin_view(device: &str, typed: &str, until: Instant, count: Option<String>) -> View {
+    View {
+        glyph: "\u{f108}",
+        who: "Network display".into(),
+        what: "· a device wants to pair".into(),
+        count,
+        question: format!("Pair “{device}” as a display?"),
+        code: Some(("PIN", Code::Digits(typed.to_string(), PIN_LEN))),
+        rows: vec![
+            ("Check".into(), format!("Type the PIN {device} shows.")),
+            ("Allows".into(), "It shows this desktop and uses its mouse and keyboard whenever it connects.".into()),
+        ],
+        known: Some("Moonlight · on the local network".into()),
+        yes: "Pair".into(),
+        wait: typed.len() != PIN_LEN,
+        no: "Deny".into(),
+        foot: "Setup → Features → Network displays forgets it".into(),
+        expires: Some(until.saturating_duration_since(Instant::now())),
+        ..View::default()
     }
 }
 
@@ -604,6 +958,7 @@ pub fn place(app: &mut App) {
         }
     }
     let Some(out) = out else { return };
+    tick(app);
     let Some(it) = app.ui.approve.queue.front() else { return };
     let v = view(app, it);
     let t = app.theme;
@@ -646,174 +1001,31 @@ pub fn draw(app: &mut App, role: &Role) {
     });
 }
 
-fn tint(t: &Theme, a: f32) -> Rgba {
-    t.accent.with_alpha(a)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Paints the popup at (M, M) and returns its height (also used to measure it).
-fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut Hits) -> f32 {
-    use crate::panel::{fit, icon, ui};
-    let (x0, y0) = (M, M);
-    let inner = W - 2.0 * PAD;
-    let r = t.radius.clamp(6.0, 14.0);
-    // Layout first (heights), painted in the same pass below the frame.
-    let mut y = y0;
-    let band_h = if v.major.is_some() { 32.0 } else { 0.0 };
-    let frame_at = |c: &mut Canvas, h: f32| {
-        if v.major.is_some() {
-            c.shadow(x0 - 6.0, y0 - 6.0, W + 12.0, h + 12.0, r + 6.0, 8.0, tint(t, 0.22));
-            c.rrect(x0, y0, W, h, r, t.surface);
-            c.border(x0, y0, W, h, r, 2.0, t.accent);
-        } else {
-            c.shadow(x0, y0 + 4.0, W, h, r, 10.0, Rgba(0, 0, 0, 160));
-            c.rrect(x0, y0, W, h, r, t.surface);
-            c.border(x0, y0, W, h, r, 1.0, t.line_strong);
-        }
-    };
-    // Measure pass: the height decides the frame, so paint twice is avoided by computing it
-    // from the same layout code with a closure that only advances y.
-    let qf = Font { family: t.font_ui, size: 21.0, weight: 500 };
-    let body = ui(t, t.fs_body.max(13.0), false);
-    let small = ui(t, t.fs_small, false);
-    let label_w = 74.0;
-    let line_h = |f: Font| f.size * 1.4;
-    let head_h = 40.0;
-    let q_h = |c: &mut Canvas| c.text_at(0.0, -10_000.0, &v.question, qf, t.text, Some(inner), LINE).1;
-    let row_h = |c: &mut Canvas, s: &str| c.text_at(0.0, -10_000.0, s, body, t.text, Some(inner - 24.0 - label_w - 12.0), LINE).1.max(line_h(body));
-    let qh = q_h(c);
-    let rows_h: Vec<f32> = v.rows.iter().map(|(_, s)| row_h(c, s)).collect();
-    let box_h = rows_h.iter().sum::<f32>() + 6.0 * (rows_h.len().saturating_sub(1)) as f32 + 20.0;
-    let known_h = if v.known.is_some() { 6.0 + line_h(small) } else { 0.0 };
-    // luneo's own questions may have no footer (no scopes, no remember, nothing to add).
-    let has_foot = !v.foot.is_empty() || !v.scopes.is_empty() || v.remember.is_some();
-    let foot_h = if has_foot { 1.0 + 44.0 } else { 0.0 };
-    let total = band_h + 18.0 + head_h + 14.0 + qh + 12.0 + box_h + known_h + 16.0 + 38.0 + 16.0 + foot_h;
-    frame_at(c, total);
-    // Band.
-    if let Some(why) = &v.major {
-        c.clip(x0, y0, W, total);
-        c.rrect(x0, y0, W, band_h + r, r, t.accent);
-        c.rect(x0, y0 + band_h, W, r, t.surface);
-        c.border(x0, y0, W, total, r, 2.0, t.accent);
-        c.unclip();
-        let bf = ui(t, t.fs_small, true);
-        let gx = x0 + PAD;
-        c.text(gx, y0 + band_h / 2.0, "\u{f071}", icon(13.0), t.on_accent);
-        c.text(gx + 22.0, y0 + band_h / 2.0, &why.to_uppercase(), bf, t.on_accent);
+    #[test]
+    fn a_code_takes_only_what_fits() {
+        let mut pin = String::new();
+        type_into(&mut pin, "1a2", 4, true);
+        type_into(&mut pin, "3456", 4, true);
+        assert_eq!(pin, "1234");
+        let mut text = String::from("ab");
+        type_into(&mut text, "ü\n!x", 4, false);
+        assert_eq!(text, "abü!");
     }
-    y += band_h + 18.0;
-    // Head: tile, who, count.
-    let x = x0 + PAD;
-    c.rrect(x, y, head_h, head_h, 10.0, tint(t, 0.16));
-    let gw = c.measure(v.glyph, icon(20.0));
-    c.text(x + (head_h - gw) / 2.0, y + head_h / 2.0, v.glyph, icon(20.0), t.accent);
-    let wx = x + head_h + 12.0;
-    let bw = c.text(wx, y + head_h / 2.0, &v.who, ui(t, t.fs_body, true), t.text);
-    c.text(wx + bw + 6.0, y + head_h / 2.0, &v.what, body, t.muted);
-    if let Some(n) = &v.count {
-        let nw = c.measure(n, small) + 16.0;
-        let nx = x0 + W - PAD - nw;
-        c.border(nx, y, nw, 20.0, 10.0, 1.0, t.line);
-        c.text(nx + 8.0, y + 10.0, n, small, t.faint);
+
+    #[test]
+    fn enter_never_repeats_into_a_question() {
+        assert!(!editing(Keysym::Return) && !editing(Keysym::KP_Enter) && !editing(Keysym::Escape));
+        assert!(editing(Keysym::BackSpace));
     }
-    y += head_h + 14.0;
-    // Question.
-    c.text_at(x, y, &v.question, qf, t.text, Some(inner), LINE);
-    y += qh + 12.0;
-    // Box.
-    c.rrect(x, y, inner, box_h, 9.0, t.surface_hi);
-    let mut ry = y + 10.0;
-    for ((k, s), h) in v.rows.iter().zip(&rows_h) {
-        c.text(x + 12.0, ry + line_h(body) / 2.0, k, small, t.muted);
-        c.text_at(x + 12.0 + label_w + 12.0, ry, s, body, t.text, Some(inner - 24.0 - label_w - 12.0), LINE);
-        ry += h + 6.0;
+
+    #[test]
+    fn a_pin_must_be_complete() {
+        let v = |typed: &str| pin_view("Tablet", typed, Instant::now() + Duration::from_secs(90), None);
+        assert!(v("123").wait && !v("1234").wait);
+        assert!(v("").expires.is_some_and(|d| d.as_secs() >= 88));
     }
-    y += box_h;
-    if let Some(k) = &v.known {
-        let s = fit(c, k, small, inner);
-        c.text(x, y + 6.0 + line_h(small) / 2.0, &s, small, t.faint);
-        y += known_h;
-    }
-    y += 16.0;
-    // Buttons: yes (accent), no, Not now on the right.
-    let bf = ui(t, t.fs_body.max(13.0), false);
-    let kf = Font { family: t.font_num, size: 11.0, weight: 400 };
-    let bh = 38.0;
-    let button = |c: &mut Canvas, bx: f32, label: &str, key: &str, kind: u8| -> f32 {
-        // kind: 0 yes, 1 yes held (significant), 2 plain.
-        let lw = c.measure(label, if kind == 0 { ui(t, bf.size, true) } else { bf });
-        let kw = c.measure(key, kf) + 8.0;
-        let w = 16.0 + lw + 8.0 + kw + 16.0;
-        let (fg, kc) = match kind {
-            0 => {
-                c.rrect(bx, y, w, bh, 9.0, t.accent);
-                (t.on_accent, t.on_accent.with_alpha(0.6))
-            }
-            1 => {
-                c.rrect(bx, y, w, bh, 9.0, t.surface_hi);
-                if held > 0.0 {
-                    c.clip(bx, y, w * held, bh);
-                    c.rrect(bx, y, w, bh, 9.0, tint(t, 0.35));
-                    c.unclip();
-                }
-                c.border(bx, y, w, bh, 9.0, 1.0, t.accent);
-                (t.accent, t.accent.with_alpha(0.6))
-            }
-            _ => {
-                c.rrect(bx, y, w, bh, 9.0, t.surface_hi);
-                c.border(bx, y, w, bh, 9.0, 1.0, t.line_strong);
-                (t.text, t.muted)
-            }
-        };
-        c.text(bx + 16.0, y + bh / 2.0, label, if kind == 0 { ui(t, bf.size, true) } else { bf }, fg);
-        let kx = bx + 16.0 + lw + 8.0;
-        c.border(kx, y + bh / 2.0 - 9.0, kw, 18.0, 4.0, 1.0, kc);
-        c.text(kx + 4.0, y + bh / 2.0, key, kf, kc);
-        w
-    };
-    let major = v.major.is_some();
-    let yw = button(c, x, &v.yes, if major { "hold Enter" } else { "Enter" }, if major { 1 } else { 0 });
-    hits.push(x, y, yw, bh, Hit::ApproveYes);
-    let nx = x + yw + 10.0;
-    let nw = button(c, nx, &v.no, "Esc", 2);
-    hits.push(nx, y, nw, bh, Hit::ApproveNo);
-    if v.later {
-        let label = "Not now · 5 min";
-        let lw = c.measure(label, bf) + 16.0 + 8.0 + c.measure("N", kf) + 8.0 + 16.0;
-        let lx = x0 + W - PAD - lw;
-        button(c, lx, label, "N", 2);
-        hits.push(lx, y, lw, bh, Hit::ApproveLater);
-    }
-    y += bh + 16.0;
-    if !has_foot {
-        return total;
-    }
-    // Footer.
-    c.rect(x0 + 1.0, y, W - 2.0, 1.0, t.line);
-    y += 1.0;
-    let fy = y + 22.0;
-    let mut fx = x;
-    if !v.scopes.is_empty() {
-        let sx = fx;
-        for (name, on) in &v.scopes {
-            let w = c.measure(name, small) + 16.0;
-            c.border(fx, fy - 11.0, w, 22.0, 6.0, 1.0, if *on { t.accent } else { t.line });
-            c.text(fx + 8.0, fy, name, small, if *on { t.accent } else { t.muted });
-            fx += w + 4.0;
-        }
-        hits.push(sx, fy - 12.0, fx - sx, 24.0, Hit::ApproveScope);
-        fx += 10.0;
-    }
-    if let Some(on) = v.remember {
-        let s = if on { "☑ remember · Ctrl+R" } else { "☐ remember · Ctrl+R" };
-        let w = c.text(fx, fy, s, small, if on { t.accent } else { t.muted });
-        hits.push(fx, fy - 12.0, w, 24.0, Hit::ApproveRemember);
-        fx += w + 14.0;
-    }
-    let right = if v.scopes.is_empty() { v.foot.clone() } else { format!("tab: narrower · {}", v.foot) };
-    let avail = x0 + W - PAD - fx;
-    let s = fit(c, &right, small, avail.max(40.0));
-    let sw = c.measure(&s, small);
-    c.text(if v.scopes.is_empty() && v.remember.is_none() { fx } else { x0 + W - PAD - sw }, fy, &s, small, t.faint);
-    total
 }

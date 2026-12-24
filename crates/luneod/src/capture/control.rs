@@ -932,9 +932,6 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     if input && app.cap.sel.is_some() {
         return Some("the user is selecting a screen area");
     }
-    if super::portal::choosing(app) {
-        return Some("a screen-sharing request is waiting for the user");
-    }
     if crate::palette::confirming(app) {
         return Some("the panel asks the user to confirm");
     }

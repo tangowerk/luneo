@@ -6,7 +6,7 @@
 //! matched by serial, so BlueZ can call our pairing agent while a `Pair` is pending.
 //!
 //! luneod registers as the default BlueZ agent (`KeyboardDisplay`). A request that needs the
-//! user (confirm a code, type a PIN, authorise) opens a small dialog on the focused output; the
+//! user (confirm a code, type a PIN, authorise) comes in the approval popup; the
 //! method call is answered when the user decides. Discovery runs only while the Bluetooth mode
 //! of the panel is open, at most [`DISCOVER_FOR`].
 
@@ -24,14 +24,10 @@ use dbus::blocking::LocalConnection;
 use dbus::channel::MatchingReceiver;
 use dbus::message::MatchRule;
 use dbus::{Message, MessageType, Path};
-use luneo_render::Font;
 use serde::Serialize;
 use serde_json::{Value as Json, json};
-use smithay_client_toolkit::seat::keyboard::Keysym;
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, KeyIn, Role, Spec};
-use crate::panel::{Hit, Hits};
+use crate::app::App;
 
 const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
@@ -47,8 +43,6 @@ const REREAD_DELAY: Duration = Duration::from_millis(200);
 pub const DISCOVER_FOR: Duration = Duration::from_secs(120);
 /// Battery warning threshold (percent); warned again only after it rose above + 5.
 const LOW: u8 = 20;
-const DIALOG_W: f32 = 440.0;
-const DIALOG_H: f32 = 176.0;
 
 const INTROSPECT: &str = r#"<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
 <node><interface name="org.bluez.Agent1">
@@ -162,7 +156,7 @@ pub struct Bluetooth {
     seen: bool,
 }
 
-/// What the pairing dialog asks.
+/// What a pairing asks (the approval popup shows it).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// Both sides show this code: does it match?
@@ -964,7 +958,7 @@ fn agent_call(app: &mut App, m: Message) {
                     if let Some(b) = app.core.bluetooth.as_ref() {
                         b.reply(m.method_return());
                     }
-                    prompt_place(app);
+                    crate::approve::place(app);
                 } else {
                     ask(app, m, p, Ask::ShowPasskey(key, entered), true);
                 }
@@ -997,11 +991,7 @@ fn agent_call(app: &mut App, m: Message) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Pairing dialog
-
-pub fn prompt_active(app: &App) -> bool {
-    app.ui.bt_prompt.is_some()
-}
+// Pairing questions (crate::approve shows them)
 
 fn prompt_open(app: &mut App, p: Prompt) {
     // A new request replaces an old one (BlueZ handles one pairing at a time).
@@ -1011,11 +1001,11 @@ fn prompt_open(app: &mut App, p: Prompt) {
         b.reply(error(&call, "org.bluez.Error.Canceled", "replaced by a newer request"));
     }
     app.ui.bt_prompt = Some(p);
-    prompt_place(app);
+    crate::approve::ask_pair(app);
 }
 
-/// Answers the agent call (`yes`: accept / send the typed code) and closes the dialog.
-fn prompt_answer(app: &mut App, yes: bool) {
+/// The user's answer: answers the agent call (`yes`: accept / send the typed code).
+pub fn answered(app: &mut App, yes: bool) {
     let Some(p) = app.ui.bt_prompt.take() else { return };
     if let Some(call) = &p.call
         && let Some(b) = app.core.bluetooth.as_ref()
@@ -1036,7 +1026,6 @@ fn prompt_answer(app: &mut App, yes: bool) {
     {
         let _ = b.send(m, Op::Other("cancel-pairing"));
     }
-    unmap_prompt(app);
 }
 
 fn prompt_close(app: &mut App) {
@@ -1045,175 +1034,5 @@ fn prompt_close(app: &mut App) {
     {
         b.reply(error(&call, "org.bluez.Error.Canceled", "dialog closed"));
     }
-    unmap_prompt(app);
-}
-
-fn unmap_prompt(app: &mut App) {
-    for r in app.roles() {
-        if matches!(r, Role::BtPrompt(_)) {
-            app.unmap(&r);
-        }
-    }
-}
-
-/// Places (and draws) the dialog on the focused output, which gives it the keyboard.
-fn prompt_place(app: &mut App) {
-    if app.ui.bt_prompt.is_none() || !app.ready() {
-        return;
-    }
-    let out = crate::wmc::active_output(app).or_else(|| app.user_output_names().into_iter().next());
-    let Some(out) = out else { return };
-    for r in app.roles() {
-        if let Role::BtPrompt(o) = &r
-            && *o != out
-        {
-            app.unmap(&r);
-        }
-    }
-    let spec = Spec {
-        layer: Layer::Overlay,
-        anchor: Anchor::empty(),
-        size: (DIALOG_W as u32, DIALOG_H as u32),
-        margin: [0; 4],
-        keyboard: KeyboardInteractivity::Exclusive,
-        input: true,
-        namespace: "luneo-bluetooth",
-        output: Some(out.clone()),
-        tiny: false,
-    };
-    let role = Role::BtPrompt(out);
-    app.place(role.clone(), spec);
-    if app.is_mapped(&role) {
-        draw_prompt(app, &role);
-    }
-}
-
-fn spaced(code: &str) -> String {
-    if code.len() == 6 { format!("{} {}", &code[..3], &code[3..]) } else { code.to_string() }
-}
-
-pub fn draw_prompt(app: &mut App, role: &Role) {
-    let Some(p) = app.ui.bt_prompt.as_ref() else { return };
-    let (ask, device, input) = (p.ask.clone(), p.device.clone(), p.input.clone());
-    let t = app.theme;
-    app.present(role, move |_, c, w, h| {
-        let f = |size: f32, strong: bool| Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } };
-        let nf = Font { family: t.font_num, size: 30.0, weight: 400 };
-        let r = t.radius.min(10.0);
-        c.rrect(0.0, 0.0, w, h, r, t.surface);
-        c.border(0.0, 0.0, w, h, r, t.border.max(1.0), t.accent);
-        let p = 20.0;
-        let (title, text, yes, no) = match &ask {
-            Ask::Confirm(_) => (format!("Pair with {device}?"), "Check that the device shows the same code.", "Pair · enter", "Cancel · esc"),
-            Ask::Authorize => (format!("Pair with {device}?"), "The device wants to pair with this computer.", "Pair · enter", "Cancel · esc"),
-            Ask::Pin => (format!("Pair with {device}"), "The device asks for a PIN (often 0000, see its manual).", "Pair · enter", "Cancel · esc"),
-            Ask::Passkey => (format!("Pair with {device}"), "Type the 6-digit code the device shows.", "Pair · enter", "Cancel · esc"),
-            Ask::ShowPin(_) | Ask::ShowPasskey(..) => (format!("Pair with {device}"), "Type this code on the device, then press its Enter.", "", "Cancel · esc"),
-        };
-        c.text(p, 28.0, &title, f(t.fs_large.min(16.0), true), t.text);
-        c.text(p, 54.0, text, f(t.fs_body, false), t.muted);
-        let cy = 98.0;
-        match &ask {
-            Ask::Confirm(k) | Ask::ShowPasskey(k, _) => {
-                let s = spaced(&format!("{k:06}"));
-                let sw = c.measure(&s, nf);
-                c.text((w - sw) / 2.0, cy, &s, nf, t.text);
-                if let Ask::ShowPasskey(_, n) = ask {
-                    let typed = format!("{n} of 6 typed");
-                    let tf = f(t.fs_small, false);
-                    let tw = c.measure(&typed, tf);
-                    c.text((w - tw) / 2.0, cy + 26.0, &typed, tf, t.faint);
-                }
-            }
-            Ask::ShowPin(pin) => {
-                let sw = c.measure(pin, nf);
-                c.text((w - sw) / 2.0, cy, pin, nf, t.text);
-            }
-            Ask::Pin | Ask::Passkey => {
-                let bf = Font { family: t.font_num, size: 18.0, weight: 400 };
-                c.border(p, cy - 17.0, w - 2.0 * p, 34.0, 0.0, 1.0, t.line_strong);
-                let tw = c.text(p + 10.0, cy, &input, bf, t.text);
-                c.rect(p + 12.0 + tw, cy - 10.0, 2.0, 20.0, t.accent);
-            }
-            Ask::Authorize => {}
-        }
-        let mut hits = Hits::default();
-        let bf = f(t.fs_small, false);
-        let by = h - 26.0;
-        let mut x = w - p;
-        if !yes.is_empty() {
-            let yw = c.measure(yes, bf) + 24.0;
-            x -= yw;
-            c.border(x, by - 12.0, yw, 24.0, 0.0, 1.0, t.accent);
-            c.text(x + 12.0, by, yes, bf, t.text);
-            hits.push(x, by - 14.0, yw, 28.0, Hit::PairYes);
-            x -= 10.0;
-        }
-        let nw = c.measure(no, bf) + 24.0;
-        x -= nw;
-        c.border(x, by - 12.0, nw, 24.0, 0.0, 1.0, t.line_strong);
-        c.text(x + 12.0, by, no, bf, t.muted);
-        hits.push(x, by - 14.0, nw, 28.0, Hit::PairNo);
-        hits
-    });
-}
-
-fn input_ok(p: &Prompt) -> bool {
-    match p.ask {
-        Ask::Pin => !p.input.is_empty(),
-        Ask::Passkey => p.input.len() == 6,
-        _ => true,
-    }
-}
-
-/// Keys while the dialog is up: Enter answers yes, Esc no; digits/text into the code field.
-pub fn prompt_key(app: &mut App, k: &KeyIn) -> bool {
-    let Some(p) = app.ui.bt_prompt.as_mut() else { return false };
-    match k.sym {
-        Keysym::Return | Keysym::KP_Enter => {
-            if matches!(p.ask, Ask::ShowPin(_) | Ask::ShowPasskey(..)) {
-                return true;
-            }
-            if input_ok(p) {
-                prompt_answer(app, true);
-            }
-            return true;
-        }
-        Keysym::Escape => {
-            prompt_answer(app, false);
-            return true;
-        }
-        Keysym::BackSpace => {
-            p.input.pop();
-        }
-        _ => {
-            let Some(text) = k.text.as_deref() else { return true };
-            match p.ask {
-                Ask::Pin if p.input.len() < 16 => p.input.extend(text.chars().filter(|c| !c.is_control())),
-                Ask::Passkey => p.input.extend(text.chars().filter(char::is_ascii_digit).take(6 - p.input.len().min(6))),
-                _ => return true,
-            }
-        }
-    }
-    prompt_place(app);
-    true
-}
-
-pub fn prompt_click(app: &mut App, role: &Role, x: f32, y: f32) {
-    match app.hits(role).and_then(|h| h.at(x, y)).cloned() {
-        Some(Hit::PairYes) => {
-            if app.ui.bt_prompt.as_ref().is_some_and(input_ok) {
-                prompt_answer(app, true);
-            }
-        }
-        Some(Hit::PairNo) => prompt_answer(app, false),
-        _ => {}
-    }
-}
-
-/// Outputs changed: move an open dialog.
-pub fn outputs_changed(app: &mut App) {
-    if prompt_active(app) {
-        prompt_place(app);
-    }
+    crate::approve::pair_gone(app);
 }

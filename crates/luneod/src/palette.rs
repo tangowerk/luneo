@@ -195,8 +195,6 @@ pub enum Run {
     Menu(String),
     /// Replays a key combination (`SUPER+Return`) once the card has let go of the keyboard.
     Bind(String),
-    /// A choice for a portal request (question id, row): the user's approval, never an action.
-    Portal(u64, usize),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
@@ -350,8 +348,6 @@ enum Secret {
     Model(String),
     /// The address of an AI provider (Setup → AI). Shown in clear.
     Address(String),
-    /// A line an app's service asks for (its label), such as the PIN a pairing device shows. Shown in clear.
-    Line(String),
 }
 
 impl Secret {
@@ -361,7 +357,6 @@ impl Secret {
             Secret::Wifi(w) => format!("Password for {}: ", w.ssid),
             Secret::Model(p) => format!("Model for {p}: "),
             Secret::Address(p) => format!("Address of {p}: "),
-            Secret::Line(l) => l.clone(),
         }
     }
 }
@@ -581,7 +576,6 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if crate::optional::gone_mode(mode) {
         return;
     }
-    crate::capture::portal::palette_closed(app);
     let output = output.or_else(|| app.output.clone());
     // B-199 2b: pages are luneo apps of their own; the System menu is a picker (B-208).
     if crate::pages::is_page(mode) {
@@ -734,7 +728,6 @@ pub fn hide(app: &mut App) {
     if app.ui.pal.open.is_none() {
         return;
     }
-    crate::capture::portal::palette_closed(app);
     restore_previews(app);
     let Some(mut p) = app.ui.pal.open.take() else { return };
     crate::agents::views::panel_closed(app);
@@ -763,7 +756,6 @@ pub fn hide(app: &mut App) {
 
 /// Replaces the query (MCP `panel_show` with `query`).
 pub fn set_query(app: &mut App, q: &str) {
-    crate::capture::portal::palette_closed(app);
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.all = false;
     }
@@ -889,19 +881,6 @@ pub fn sub_open(app: &App) -> bool {
     app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_some())
 }
 
-/// Shows a portal request's choices (screen-sharing, screenshot) in the main area.
-pub fn open_portal(app: &mut App, title: &str, items: Vec<(String, String)>, id: u64, sel: usize) {
-    let items: Vec<Entry> =
-        items.into_iter().enumerate().map(|(i, (t, d))| Entry::new(Kind::Sub, "", &t, &d, Run::Portal(id, i))).collect();
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.area = Area::Main;
-        let scroll = sel.saturating_sub(p.rows.get().max(1) - 1);
-        p.sub = Some(Sub { title: title.to_string(), items, sel, scroll });
-        p.confirm = None;
-        p.note = None;
-    }
-}
-
 /// Opens a menu of calls in the main area (the overview's window menu).
 pub fn open_sub(app: &mut App, title: &str, items: Vec<(String, Call)>) {
     let items: Vec<Entry> = items.into_iter().map(|(t, c)| Entry::new(Kind::Sub, "", &t, "", Run::Call(c))).collect();
@@ -937,7 +916,6 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
-        Run::Portal(id, i) => Ok(crate::capture::portal::picked(app, id, i)),
         Run::Bind(combo) => {
             // Replayed once the card has closed and the keyboard focus is back.
             crate::card::replay_bind(app, combo);
@@ -1160,9 +1138,6 @@ pub fn key(app: &mut App, k: KeyIn) {
             if p.confirm.is_some() || p.note.is_some() {
                 p.confirm = None;
                 p.note = None;
-            } else if in_sub && p.sub.as_ref().is_some_and(|s| s.items.iter().any(|e| matches!(e.run, Run::Portal(..)))) {
-                // A portal question: Esc is "don't allow".
-                close(app);
             } else if in_sub {
                 p.sub = None;
             } else if !p.query.is_empty() && !(p.mode == Mode::Keys && p.help_from.is_some()) {
@@ -1442,7 +1417,6 @@ pub fn state(app: &App) -> Json {
                 Secret::Wifi(w) => format!("wifi password {}", w.ssid),
                 Secret::Model(p) => format!("model {p}"),
                 Secret::Address(p) => format!("address {p}"),
-                Secret::Line(l) => format!("line {l}"),
             }),
         }),
     }
@@ -1453,10 +1427,6 @@ pub fn state(app: &App) -> Json {
 pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
     if !is_open(app) {
         return Err("the panel is not open".into());
-    }
-    // The portal's question is the user's approval: typed keys can't answer it.
-    if crate::capture::portal::choosing(app) {
-        return Err("a screen-sharing request is waiting for the user's own choice".into());
     }
     let mut rest = keys;
     while !rest.is_empty() {
