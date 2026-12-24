@@ -81,6 +81,7 @@ pub fn internal_tools() -> Vec<Json> {
     v.extend(crate::a11y::tools());
     v.extend(crate::diag::tools());
     v.push(crate::events::tool());
+    v.extend(crate::agents::views::tools());
     v.push(super::seq::tool());
     v.push(super::scope::tool());
     v.push(json!({
@@ -215,6 +216,13 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if p.tool == crate::events::WAIT {
         crate::events::wait(app, client, req, args, panel.is_some());
         return None;
+    }
+    // A view only asks the user something; who may is checked there (B-222).
+    if crate::agents::views::is_tool(&p.tool) {
+        if panel.is_some() {
+            return text("not available to the palette's AI", true);
+        }
+        return crate::agents::views::call(app, client, req, &p.tool, args);
     }
     // Waiting for a window and diagnosis change nothing: free like the other read tools.
     if p.tool == crate::capture::launch::WINDOW_WAIT || crate::diag::is_tool(&p.tool) {

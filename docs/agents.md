@@ -165,6 +165,28 @@ address, pid). `luneo events` run under a coding agent (any ancestor process: cl
 the user once for read access and sends the structure until then. Run by the user, outside an agent, it sends
 everything. luneo watches nothing while nobody waits or follows.
 
+## Views: asking the user something (B-222)
+A coding agent can show the user a small window instead of a wall of text: which of three drafts, which of twelve findings, what
+name. It describes blocks, luneo draws them in the user's theme and keeps the answer until the agent fetches it.
+
+- `view:ask {title, blocks}` returns the view's number at once. 1–4 blocks, answered together with one Send:
+  `{"type": "choice", "question", "options": [{"label", "detail", "image"}]}` (one of 2–6; `image`: absolute path of a png, jpg,
+  webp or svg, shown side by side and large on demand), `{"type": "list", "question", "items": [{"label", "detail", "tag",
+  "ticked"}]}` (any of up to 50), `{"type": "text", "question", "hint"}`. Below them there is always a line for a note; a note
+  alone is an answer too ("none of these, rather …").
+- `view:answer {view, timeout}` waits (default 45 s, at most 1800; some clients end a tool call after a minute) and returns
+  `state`: `answered` with `answers` in the order of the blocks (`picked` + `number`, `ticked` + `not_ticked`, `text`) and
+  `note`; `dismissed`; or `open`: not answered yet, call again or do something else first.
+- `view:withdraw {view}` takes it back. One open view per session; it ends with the session. A restart of luneod keeps it.
+- Without MCP: `luneo view FILE|-` asks and waits for the answer (exit 0 answered, 4 dismissed, 5 still open), `--no-wait`,
+  `luneo view answer N`, `luneo view withdraw N`.
+
+No grant is asked: a view reads and changes nothing. So it is only for coding agents luneo knows by their process (Claude
+Code, opencode, agy, Codex, Pi), run by the user, and luneo writes above every view whose it is. The user sees a
+toast and the session's waiting dot; the window opens when they want it, Esc puts it off and keeps what was filled in. If the agent's
+turn is over before it has fetched the answer, luneo says so and leads to the session: it never types there itself. Never
+ask for passwords or permissions in a view. The user switches views off in Setup → Apps → Agent sessions.
+
 ## Coding-agent sessions (B-189)
 Two switches in Setup → Apps: **Agent sessions** (this section) and **Desktop access** (everything above: MCP). What the
 sessions do is read by a service of its own, `luneo-lookout`; luneod gets the finished list and adds the terminal's window,
@@ -172,7 +194,7 @@ the dots, the toasts and the way in.
 
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
 luneo shows what they do and brings the one that waits to the front. Questions are answered in
-the session's own terminal; luneo has no answer buttons. Detected today: Claude Code (its
+the session's own terminal; luneo has no answer buttons (except for the views above, which the agent asked for). Detected today: Claude Code (its
 `~/.claude/sessions/<pid>.json`, the transcript for the current step) and agy, the Antigravity CLI
 (no hooks needed: the `agy` process holds its conversation open, luneo reads its state read-only
 from `~/.gemini/antigravity-cli` – working, waiting for an approval, done – and the current tool

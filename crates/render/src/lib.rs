@@ -16,6 +16,7 @@ pub mod theme;
 pub mod saver;
 pub mod wopr;
 mod land;
+pub mod marks;
 mod gpu;
 mod probe;
 mod shm;

@@ -65,13 +65,16 @@ fn wants(tool: &str, target: &str, exact: &str) -> String {
 /// Indices (in the agents list) of the sessions that wait for the user, longest first.
 pub(super) fn waiting_at(app: &App) -> Vec<usize> {
     let l = &app.core.agents.list;
-    let mut v: Vec<usize> = (0..l.len()).filter(|i| l[*i].phase == crate::agents::Phase::NeedsYou).collect();
+    let mut v: Vec<usize> = (0..l.len()).filter(|i| crate::agents::phase_of(app, &l[*i]) == crate::agents::Phase::NeedsYou).collect();
     v.sort_by_key(|i| l[*i].since);
     v
 }
 
 /// What a waiting session wants: the tool call it holds (Claude Code asks before running it).
-fn wish(s: &crate::agents::Session) -> String {
+fn wish(app: &App, s: &crate::agents::Session) -> String {
+    if let Some(v) = crate::agents::views::open_of(app, s.pid) {
+        return format!("shows you: {}", v.title);
+    }
     match &s.detail.activity {
         Some((tool, target)) => wants(tool, target, ""),
         None => "is waiting for you".into(),
@@ -259,7 +262,7 @@ fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32,
             c.text(x + w - sw, cy + 16.0, &since, f, t.faint);
             let who = panel::fit(c, &format!("{} in {}", s.agent.label(), crate::agents::project_of(s)), bf, w - 36.0 - sw);
             c.text(x + 20.0, cy + 16.0, &who, bf, t.text);
-            let what = panel::fit(c, &wish(s), f, w - 20.0);
+            let what = panel::fit(c, &wish(app, s), f, w - 20.0);
             c.text(x + 20.0, cy + 36.0, &what, f, t.muted);
             hits.push(x - 10.0, cy, w + 20.0, AGENT_H, Hit::Agent(s.pid));
             cy += AGENT_H;

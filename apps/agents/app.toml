@@ -36,6 +36,17 @@ command = "codex"
 label = "Codex"
 icons = ["codex", "openai-codex"]
 
+# Known, not followed: nothing reads its sessions yet.
+[[agent]]
+command = "pi"
+label = "Pi"
+
+[[setting]]
+key = "views"
+label = "Agents may show you something"
+about = "a choice, a list or a question in a small window; you open it when it suits"
+default = true
+
 [[setting]]
 key = "toast_waiting"
 label = "Tell me when a session needs me"

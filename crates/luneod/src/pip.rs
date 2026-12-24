@@ -537,7 +537,7 @@ fn dot(app: &App, src: &Src) -> Option<luneo_render::Rgba> {
     let Src::Test(_) = src else { return None };
     let pid = app.ui.pip.list.iter().find(|p| &p.src == src)?.session?;
     let s = app.core.agents.list.iter().find(|s| s.pid == pid)?;
-    Some(crate::frame::phase_colour(app, s.phase))
+    Some(crate::frame::phase_colour(app, crate::agents::phase_of(app, s)))
 }
 
 /// Paints a PiP: clear (luneo-wm's picture lies under it), the bar while the pointer is on it.

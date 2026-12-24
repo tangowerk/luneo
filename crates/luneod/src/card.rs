@@ -1077,7 +1077,7 @@ pub fn click(app: &mut App, x: f32, y: f32) {
     let host = crate::pages::host(app);
     match app.hits(&host).and_then(|h| h.at(x, y)).cloned() {
         Some(Hit::Row(i)) => palette::click_row(app, i),
-        Some(Hit::Agent(pid)) => crate::agents::jump(app, pid),
+        Some(Hit::Agent(pid)) => crate::agents::attend(app, pid),
         Some(Hit::Quick(i)) => {
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.area = Area::Left;
@@ -1272,7 +1272,7 @@ fn agent_key(app: &mut App, i: usize, k: &KeyIn) -> bool {
         }
         Keysym::Return | Keysym::KP_Enter => {
             if let Some(pid) = list.get(at).and_then(|i| app.core.agents.list.get(*i)).map(|s| s.pid) {
-                crate::agents::jump(app, pid);
+                crate::agents::attend(app, pid);
             }
         }
         Keysym::Escape => close(app),

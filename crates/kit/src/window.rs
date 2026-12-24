@@ -131,6 +131,10 @@ pub trait App: Sized + 'static {
     fn first_size(&self, scale: f32) -> (u32, u32) {
         (1000, 700)
     }
+    /// The one size the window has, laid out with `c`: such a window floats. None: any size.
+    fn fixed(&mut self, cx: &mut Cx<Self>, c: &mut Canvas) -> Option<(u32, u32)> {
+        None
+    }
     /// A drag over the window at this place (None: it left): whether a drop is taken there.
     fn drag_over(&mut self, cx: &mut Cx<Self>, at: Option<(f32, f32)>) -> bool {
         false
@@ -365,6 +369,11 @@ impl<A: App> Cx<A> {
     /// Draws a new frame as soon as the screen takes one (also from inside `paint`: an animation).
     pub fn redraw(&mut self) {
         self.dirty = true;
+    }
+
+    /// Ends the program: its window closes.
+    pub fn quit(&mut self) {
+        self.exit = true;
     }
 
     /// Draws only [`App::over`] again, on a whole fraction of the screen's refreshes (at most ~60 a second). To be
@@ -741,6 +750,15 @@ impl<A: App> Win<A> {
         self.cx.renderer = Some(r);
     }
 
+    /// What the app says of its size.
+    fn fixed(&mut self) -> Option<(u32, u32)> {
+        let mut r = self.cx.renderer.take()?;
+        let scale = self.cx.scale();
+        let size = self.app.fixed(&mut self.cx, &mut r.canvas(scale));
+        self.cx.renderer = Some(r);
+        size
+    }
+
     /// Draws what moves over the kept frame. False: that doesn't fit any more.
     fn paint_over(&mut self) -> bool {
         let Some((kept, size)) = self.cx.kept.take() else { return false };
@@ -883,8 +901,12 @@ pub fn run<A: App>(o: Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String
     let w = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
     w.set_app_id(o.app_id);
     w.set_title(o.title);
-    w.set_min_size(o.min_size);
+    let fixed = win.fixed();
+    w.set_min_size(fixed.or(o.min_size));
+    w.set_max_size(fixed);
     w.commit();
+    // The compositor leaves the size to us: then that one.
+    win.cx.logical = fixed.unwrap_or_default();
     win.cx.window = Some(w);
     let tx = win.cx.jobs.clone();
     let follow = move || {

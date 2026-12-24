@@ -147,7 +147,7 @@ fn feed_split(app: &App) -> (Vec<&crate::items::Item>, Vec<&crate::items::Item>)
         app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou && i.id == crate::agents::item_id(s.pid))
     };
     let mut all = app.core.items.sorted();
-    all.retain(|i| !waits(i));
+    all.retain(|i| !waits(i) && !crate::agents::views::has_row(app, &i.id));
     if app.ui.quiet_open || !app.core.config.notify.triage {
         return (all, Vec::new());
     }

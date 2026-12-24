@@ -2,10 +2,12 @@
 //! session's terminal; answers are given there. Everything shown comes from luneod (link.rs), which knows the terminals and
 //! the test monitors; without this window nothing of it runs.
 //!
-//! `luneo-agents [--theme T] [--override K=V]… [--scale120 N]`
+//! `luneo-agents [--theme T] [--override K=V]… [--scale120 N]` · `--view N [--room WxH]` is the window of what an agent shows
+//! (view.rs) · `--snapshot FILE WxH VIEW.json` writes one of its frames for checks
 
 mod link;
 mod model;
+mod view;
 
 use std::time::{Duration, Instant};
 
@@ -137,7 +139,7 @@ impl Agents {
     fn press(&mut self, cx: &mut C, i: usize) {
         let rows = self.rows();
         let act = match rows.get(i) {
-            Some(Row::Session(s)) => self.state.sessions.get(*s).map(|s| Act::Jump(s.pid)),
+            Some(Row::Session(s)) => self.state.sessions.get(*s).and_then(|s| s.acts(&[]).into_iter().next()).map(|a| a.1),
             Some(Row::New { agent, folder }) => Some(Act::New(self.state.agents[*agent].agent.clone(), self.state.folders[*folder].clone())),
             _ => None,
         };
@@ -348,6 +350,25 @@ impl Agents {
             }
             cy += ph + 14.0;
         }
+        // What it shows the user.
+        if let Row::Session(i) = &row
+            && let Some(v) = self.state.sessions[*i].view.clone()
+        {
+            let ch = 76.0;
+            c.rrect(x, cy, w, ch, t.radius.min(10.0), t.surface_2);
+            c.border(x, cy, w, ch, t.radius.min(10.0), 1.0, t.warn);
+            let mut tx = x + 14.0;
+            if let Some(p) = v.image.as_deref().map(std::path::Path::new).filter(|p| p.is_file()) {
+                c.image(x + 8.0, cy + 8.0, 96.0, ch - 16.0, 6.0, cx.images.file_fit(p, luneo_kit::images::Fit::Cover));
+                tx = x + 116.0;
+            }
+            let title = fit(c, &v.title, bf, x + w - 14.0 - tx);
+            c.text(tx, cy + ch / 2.0 - 10.0, &title, bf, t.text);
+            c.text(tx, cy + ch / 2.0 + 11.0, &format!("{} · not answered yet", v.questions), sf, t.muted);
+            // A click opens it.
+            self.hits.push([x, cy, w, ch], Hit::Act(0));
+            cy += ch + 14.0;
+        }
         let bh = self.buttons(c, t, x, cy, w);
         cy += if bh > 0.0 { bh + 24.0 } else { 6.0 };
         let name_w = facts.iter().map(|f| c.measure(&f.0, sf)).fold(0.0, f32::max) + 18.0;
@@ -432,6 +453,7 @@ impl luneo_kit::App for Agents {
         let (s, col) = match &self.note {
             Some(n) => (n.as_str(), t.warn),
             None if self.act.is_some() => ("enter do it · ←→ choose · esc back to the list", t.faint),
+            None if self.session().is_some_and(|s| s.view.is_some()) => ("enter opens what it shows you · tab: dismiss it, jump in and more · type to filter", t.faint),
             None if self.session().is_some() && w >= WIDE => ("enter jumps in · tab: test monitor, folder, a new session there · type to filter", t.faint),
             None => ("enter jumps in or opens · type to filter", t.faint),
         };
@@ -554,9 +576,16 @@ fn tick(cx: &C) {
     });
 }
 
+/// "1280x800"
+fn size(s: &str) -> Option<(u32, u32)> {
+    let (w, h) = s.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 fn run() -> Result<(), String> {
     let mut theme = ThemeArgs::default();
     let (mut given, mut scale120) = (false, 120);
+    let (mut view, mut room, mut shot) = (None, (1280, 800), None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if theme.take(&a, || args.next())? {
@@ -565,8 +594,15 @@ fn run() -> Result<(), String> {
         }
         match a.as_str() {
             "--scale120" => scale120 = args.next().and_then(|s| s.parse().ok()).ok_or("--scale120 needs a number")?,
+            "--view" => view = Some(args.next().and_then(|s| s.parse().ok()).ok_or("--view needs a number")?),
+            "--room" => room = args.next().and_then(|s| size(&s)).ok_or("--room needs WxH")?,
+            "--snapshot" => {
+                let mut next = || args.next().ok_or("--snapshot needs FILE WxH VIEW.json");
+                let (out, wh, file) = (next()?, next()?, next()?);
+                shot = Some((out, size(&wh).ok_or("--snapshot needs FILE WxH VIEW.json")?, file));
+            }
             "-h" | "--help" => {
-                println!("usage: luneo-agents [--theme T] [--override K=V]… [--scale120 N]");
+                println!("usage: luneo-agents [--theme T] [--override K=V]… [--scale120 N] [--view N [--room WxH]]");
                 return Ok(());
             }
             _ => return Err(format!("unknown argument {a}")),
@@ -574,6 +610,12 @@ fn run() -> Result<(), String> {
     }
     if !given {
         theme = desk::theme().unwrap_or_default();
+    }
+    if let Some((out, size, file)) = shot {
+        return view::snapshot(&file, size, theme, &out);
+    }
+    if let Some(id) = view {
+        return view::run(id, room, theme, scale120);
     }
     let o = Options { app_id: "luneo-agents", title: "Agents".into(), min_size: Some((420, 320)), theme: theme.theme(), scale120, image_budget: 16 << 20 };
     luneo_kit::run(o, |cx| {

@@ -82,6 +82,8 @@ usage: luneo [--json] <command>   (luneo --version)
   events [kind …]        follow desktop events as JSON lines (notification, window, process);
                          under a coding agent luneo asks once for read access (until then no
                          texts or titles). For Claude Code's Monitor tool
+  view FILE|- [--no-wait]   from a coding agent: show the user a view (JSON: title, blocks), print the answer
+  view answer N [--timeout S] | withdraw N
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes] [--delete-data]
@@ -98,6 +100,7 @@ mod mcp;
 mod restore;
 mod statusline;
 mod testout;
+mod view;
 
 struct Conn {
     stream: UnixStream,
@@ -483,6 +486,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         return restore::run(dry_run, yes, args.iter().any(|a| a == "--delete-data"));
+    }
+    if args[0] == "view" {
+        return view::run(&args[1..]);
     }
     if args[0] == "wait" {
         return wait(&args[1..], raw_json);

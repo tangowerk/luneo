@@ -84,6 +84,7 @@ luneo items [clear]                             luneo item rm <id> | item rm sou
 luneo run <action> key=value … [--dry-run] [--yes]
 luneo undo | journal | actions | introspect | subscribe [prefix …]
 luneo mcp                                       MCP server on stdio (for agents)
+luneo view FILE|-                               from a coding agent: ask the user in a small window (agents.md)
 luneo agent stop                                kill switch: end all agent screen/input access
 luneo app list | show N|ADDR [MONITOR] [--beside] | dual [on|off] | ratio R | swap
 luneo app place [ADDR] N | monitor [ADDR] MONITOR | note TEXT   the stage: apps, views, notes

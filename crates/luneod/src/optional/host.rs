@@ -203,6 +203,8 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             crate::agents::picture::take(app, &text("monitor"), size("w"), size("h"), move |app, r| crate::ipc::reply(app, client, id, r.map_err(failed)));
             return None;
         }
+        // {do, view, …}: the window of what an agent shows (agents/views.rs)
+        "app.view" if m.id == "agents" => return Some(crate::agents::views::ipc(app, client, &p).map_err(failed)),
         // {params}: shows the window
         "app.open" => {
             super::open(app, m, p["params"].as_object().unwrap_or(&Default::default()));

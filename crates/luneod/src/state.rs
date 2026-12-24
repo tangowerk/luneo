@@ -72,7 +72,7 @@ fn agents(app: &App) -> Json {
     let a = &app.core.agents;
     json!({
         "sessions": a.list.iter().map(|s| json!({
-            "agent": s.agent.command(), "pid": s.pid, "session": s.session_id, "name": s.name, "project": project(&s.dir), "phase": phase(s.phase), "since": secs(s.since),
+            "agent": s.agent.command(), "pid": s.pid, "session": s.session_id, "name": s.name, "project": project(&s.dir), "phase": phase(crate::agents::phase_of(app, s)), "since": secs(s.since),
         })).collect::<Vec<_>>(),
     })
 }

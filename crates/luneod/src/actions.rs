@@ -507,7 +507,8 @@ mod tests {
         const AREAS: [&str; 10] =
             ["audio.", "bluetooth.", "network.", "drive.", "media.", "system.", "session.", "agents.", "dictate.", "idle."];
         const NAMES: [&str; 4] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default"];
-        for d in all().filter(|d| d.guest) {
+        // session.view: a luneod only knows the views its own callers asked for, in a state folder of its own.
+        for d in all().filter(|d| d.guest && d.name != "session.view") {
             assert!(!AREAS.iter().any(|a| d.name.starts_with(a)) && !NAMES.contains(&d.name), "{} reaches the real system", d.name);
         }
     }

@@ -689,7 +689,7 @@ pub(super) fn agent_entries(app: &App, rest: &str) -> Vec<Entry> {
         .map(|(i, s)| {
             let key = format!("agent:{}", s.pid);
             let call = Call { name: "session.jump".into(), params: json!({ "pid": s.pid }) };
-            let sub = format!("{} · {} · {} · enter jumps in", s.agent.label(), s.phase.label(), s.dir);
+            let sub = format!("{} · {} · {} · enter jumps in", s.agent.label(), crate::agents::phase_of(app, s).label(), s.dir);
             let mut e = Entry::new(Kind::Action, &key, s.name.clone(), sub, Run::Call(call));
             e.order = i as i64;
             e

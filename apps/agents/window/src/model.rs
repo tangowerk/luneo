@@ -28,6 +28,19 @@ pub struct Session {
     pub context: u64,
     pub limit: u64,
     pub branch: String,
+    /// What it shows the user.
+    pub view: Option<Shown>,
+}
+
+/// An open view, in short.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Shown {
+    pub view: u64,
+    pub title: String,
+    pub questions: String,
+    pub asked: u64,
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -69,6 +82,9 @@ pub enum Row {
 /// Something to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    /// Opens the window of a view, or turns the view down.
+    View(u64),
+    Dismiss(u64),
     Jump(i64),
     Mirror(i64),
     Folder(String),
@@ -79,6 +95,8 @@ impl Act {
     /// luneod's action and its parameters.
     pub fn call(self) -> (&'static str, Value) {
         match self {
+            Act::View(id) => ("session.view", json!({ "view": id })),
+            Act::Dismiss(id) => ("app.view", json!({ "app": "agents", "do": "dismiss", "view": id })),
             Act::Jump(pid) => ("session.jump", json!({ "pid": pid })),
             Act::Mirror(pid) => ("session.mirror", json!({ "pid": pid })),
             Act::Folder(d) => ("file.open", json!({ "path": home(&d), "folder": true })),
@@ -149,6 +167,9 @@ impl Session {
     }
 
     pub fn state(&self, now: u64) -> String {
+        if let Some(v) = &self.view {
+            return format!("shows you something for {}", ago(now, v.asked));
+        }
         let t = ago(now, self.since);
         match self.phase.as_str() {
             "waiting" => format!("waiting for you for {t}"),
@@ -161,6 +182,9 @@ impl Session {
 
     /// Its state and what it does, on one line.
     pub fn line(&self, now: u64) -> String {
+        if let Some(v) = &self.view {
+            return format!("{}  ·  {}", self.state(now), v.title);
+        }
         let step = match (&self.activity, self.phase.as_str()) {
             (Some((tool, target)), "waiting") => format!("asks: {tool} {target}"),
             (Some((tool, target)), "working") => format!("{tool} {target}"),
@@ -172,7 +196,7 @@ impl Session {
 
     /// What it asks for or does now.
     pub fn step(&self) -> Option<(&'static str, String)> {
-        let (tool, target) = self.activity.as_ref()?;
+        let (tool, target) = self.activity.as_ref().filter(|_| self.view.is_none())?;
         let what = match self.phase.as_str() {
             "waiting" => "Asks",
             "working" => "Now",
@@ -200,7 +224,11 @@ impl Session {
     }
 
     pub fn acts(&self, agents: &[Agent]) -> Vec<(String, Act)> {
-        let mut v = vec![("Jump in".to_string(), Act::Jump(self.pid))];
+        let mut v = match &self.view {
+            Some(s) => vec![("Open view".to_string(), Act::View(s.view)), ("Dismiss it".to_string(), Act::Dismiss(s.view))],
+            None => Vec::new(),
+        };
+        v.push(("Jump in".to_string(), Act::Jump(self.pid)));
         if self.monitor.is_some() {
             v.push(("Watch its test monitor".into(), Act::Mirror(self.pid)));
         }
@@ -291,6 +319,10 @@ mod tests {
         assert_eq!(s.sessions[0].acts(&s.agents).len(), 5);
         assert_eq!(s.sessions[1].acts(&s.agents).len(), 4);
         assert_eq!(ago(3_600_000 * 2 + 60_000, 0), "2 h 1 min");
+        let mut w = s.sessions[0].clone();
+        w.view = Some(Shown { view: 4, title: "Layout".into(), ..Default::default() });
+        assert_eq!((w.line(60_000).as_str(), w.step()), ("shows you something for 1 min  ·  Layout", None));
+        assert_eq!(w.acts(&[])[0].1, Act::View(4));
     }
 
     #[test]

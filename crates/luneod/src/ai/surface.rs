@@ -29,6 +29,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("access_forget", "the user's row in Setup: what an agent was remembered with"),
     ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
+    ("session_view", "the user opens a view when it suits"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
     ("browser_open", "the http/https link handler's (`luneo url`); agents open pages with app:open"),
     ("wm_beam", "the flicker filter of a TV set is a matter of the user's eyes (Setup > Monitors)"),
@@ -313,6 +314,11 @@ pub const GROUPS: &[Group] = &[
         name: "event",
         intro: "Wait for desktop events instead of polling: a notification, a window, a process ending, a state condition.",
         ops: &[("wait", "event_wait")],
+    },
+    Group {
+        name: "view",
+        intro: "Ask the user something in a small luneo window (free, coding agents only): better than text when they should choose by sight, tick from many, or answer several things at once.",
+        ops: &[("ask", "view_ask"), ("answer", "view_answer"), ("withdraw", "view_withdraw")],
     },
     Group {
         name: "access",

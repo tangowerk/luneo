@@ -13,7 +13,9 @@ type C = Cx<Agents>;
 
 /// Runs an action of luneod off the loop; only an error is shown.
 pub fn act(cx: &C, name: &'static str, params: Value) {
-    let run = move || desk::luneod("action.run", json!({ "name": name, "params": params }), Some(Duration::from_secs(5)));
+    // `app.…` is a request of its own, no action.
+    let (method, params) = if name.starts_with("app.") { (name, params) } else { ("action.run", json!({ "name": name, "params": params })) };
+    let run = move || desk::luneod(method, params, Some(Duration::from_secs(5)));
     cx.spawn(run, |a: &mut Agents, cx, r| {
         a.note = r.err();
         cx.redraw();

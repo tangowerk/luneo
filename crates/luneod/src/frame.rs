@@ -382,7 +382,7 @@ pub fn redraw(app: &mut App, role: &Role) {
 
 fn refresh(app: &mut App) {
     use crate::agents::Phase;
-    let waiting = app.core.agents.list.iter().any(|s| matches!(s.phase, Phase::NeedsYou | Phase::Background));
+    let waiting = app.core.agents.list.iter().any(|s| matches!(crate::agents::phase_of(app, s), Phase::NeedsYou | Phase::Background));
     sync_blink(app, waiting);
     for r in app.roles() {
         if matches!(r, Role::FrameList(_)) {
@@ -669,7 +669,7 @@ fn top_view(app: &App, output: &str) -> TopView {
         .agents
         .list
         .iter()
-        .map(|s| match s.phase {
+        .map(|s| match crate::agents::phase_of(app, s) {
             Phase::NeedsYou => Dot::Waits,
             Phase::Working => Dot::Works,
             Phase::Done => Dot::Done,
@@ -752,6 +752,10 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
     // A test monitor's mirror: named by its monitor.
     if w.app_id == crate::capture::preview::MIRROR_ID {
         return ("Test monitor".to_string(), format!("mirror of {}", w.title), Some("\u{f06a9}".into()));
+    }
+    // What an agent shows: its title is the view's.
+    if w.app_id == crate::agents::views::WINDOW {
+        return ("Agent view".to_string(), w.title.clone(), Some("\u{f06a9}".into()));
     }
     if let Some(id) = crate::browser::identity(app, w) {
         return id;
@@ -910,7 +914,7 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
             _ => Seen::Hidden,
         };
         let addr = crate::wmc::addr(w.id);
-        let needs = app.core.agents.list.iter().any(|s| s.window.as_deref() == Some(addr.as_str()) && s.phase == crate::agents::Phase::NeedsYou);
+        let needs = app.core.agents.list.iter().any(|s| s.window.as_deref() == Some(addr.as_str()) && crate::agents::phase_of(app, s) == crate::agents::Phase::NeedsYou);
         // Its agent's state: waiting beats busy beats idle (several sessions in one window).
         let agent = app
             .core
@@ -918,7 +922,7 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
             .list
             .iter()
             .filter(|s| s.window.as_deref() == Some(addr.as_str()))
-            .map(|s| match s.phase {
+            .map(|s| match crate::agents::phase_of(app, s) {
                 crate::agents::Phase::NeedsYou => Dot::Waits,
                 crate::agents::Phase::Working => Dot::Works,
                 crate::agents::Phase::Background => Dot::Bg,
@@ -996,71 +1000,10 @@ pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f
     c.text(x + (size - w) / 2.0, y + size / 2.0, &letter, f, col);
 }
 
-/// `a` towards `b` by `k` (0: a, 1: b).
-fn blend(a: Rgba, b: Rgba, k: f32) -> Rgba {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * k).round() as u8;
-    Rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), 255)
-}
 
-/// luneo's own mark for a coding agent (B-189, the author: stylised, fitting the theme, no copy of a logo):
-/// a tile tinted with the agent's hue on the theme's surface, a simple line symbol on it.
+/// luneo's own mark for a coding agent.
 pub(crate) fn agent_mark(c: &mut Canvas, t: &Theme, x: f32, y: f32, s: f32, r: f32, a: &crate::optional::Agent) {
-    let hue = match a.command() {
-        "claude" => Rgba(222, 128, 92, 255),
-        "opencode" => Rgba(150, 172, 196, 255),
-        "agy" => Rgba(104, 150, 240, 255),
-        "codex" => Rgba(92, 190, 150, 255),
-        _ => mono_colour(a.command()),
-    };
-    // The hue softened towards the theme's text, the tile towards its surface: right on dark and light themes.
-    let fg = blend(hue, t.text, 0.25);
-    c.rrect(x, y, s, s, r, blend(t.surface_2, hue, 0.2));
-    let (cx, cy) = (x + s / 2.0, y + s / 2.0);
-    let w = (s * 0.085).max(1.5);
-    match a.command() {
-        // A spark: eight rays, long and short in turn.
-        "claude" => {
-            for i in 0..8 {
-                let ang = i as f32 * std::f32::consts::FRAC_PI_4 + std::f32::consts::FRAC_PI_8;
-                let (r0, r1) = if i % 2 == 0 { (s * 0.07, s * 0.31) } else { (s * 0.07, s * 0.2) };
-                let (dx, dy) = (ang.cos(), ang.sin());
-                c.line(cx + dx * r0, cy + dy * r0, cx + dx * r1, cy + dy * r1, w, fg);
-            }
-        }
-        // Brackets around a block cursor.
-        "opencode" => {
-            let (h, bw) = (s * 0.27, s * 0.09);
-            for side in [-1.0f32, 1.0] {
-                let ex = cx + side * s * 0.25;
-                c.line(ex, cy - h, ex, cy + h, w, fg);
-                c.line(ex, cy - h, ex - side * bw, cy - h, w, fg);
-                c.line(ex, cy + h, ex - side * bw, cy + h, w, fg);
-            }
-            c.rect(cx - s * 0.06, cy - s * 0.1, s * 0.12, s * 0.2, fg);
-        }
-        // Rising: an arrow up, lifted off the ground line.
-        "agy" => {
-            let top = cy - s * 0.27;
-            c.line(cx, top, cx, cy + s * 0.12, w, fg);
-            c.line(cx, top, cx - s * 0.16, top + s * 0.16, w, fg);
-            c.line(cx, top, cx + s * 0.16, top + s * 0.16, w, fg);
-            c.line(cx - s * 0.24, cy + s * 0.28, cx + s * 0.24, cy + s * 0.28, w, fg);
-        }
-        // A prompt: > and _.
-        "codex" => {
-            let lx = cx - s * 0.22;
-            c.line(lx, cy - s * 0.17, lx + s * 0.17, cy, w, fg);
-            c.line(lx + s * 0.17, cy, lx, cy + s * 0.17, w, fg);
-            c.line(cx + s * 0.02, cy + s * 0.2, cx + s * 0.24, cy + s * 0.2, w, fg);
-        }
-        // One luneo has no mark for: its initial.
-        _ => {
-            let f = panel::ui(t, (s * 0.47).round(), true);
-            let l: String = a.label().chars().take(1).flat_map(char::to_uppercase).collect();
-            let lw = c.measure(&l, f);
-            c.text(cx - lw / 2.0, cy, &l, f, fg);
-        }
-    }
+    luneo_render::marks::agent(c, t, [x, y, s, r], a.command(), a.label(), mono_colour(a.command()));
 }
 
 #[allow(clippy::too_many_arguments)]

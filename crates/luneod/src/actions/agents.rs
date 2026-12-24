@@ -28,6 +28,14 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false, // the guest's own sessions only (guest_fake)
     },
     Def {
+        name: "session.view",
+        class: Class::ReadOnly,
+        summary: "Open what a coding agent shows the user (a view: introspect .agents.views[].view)",
+        schema: schema::<ViewParams>,
+        run: session_view,
+        guest: true, // the guest's own views only
+    },
+    Def {
         name: "session.mirror",
         class: Class::ReadOnly,
         summary: "Open the mirror of the test monitor a coding-agent session made (watch it, take over)",
@@ -126,6 +134,19 @@ pub(super) fn session_jump(app: &mut App, p: Json, dry: bool) -> Result<Outcome,
     if !dry {
         crate::agents::jump(app, p.pid);
     }
+    Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ViewParams {
+    /// The view's number.
+    view: u64,
+}
+
+pub(super) fn session_view(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
+    let p: ViewParams = params(p)?;
+    let effect = crate::agents::views::open(app, p.view, dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 

@@ -16,6 +16,9 @@ use crate::optional::link::{self, Service};
 
 pub mod claude;
 pub mod picture;
+pub mod views;
+
+pub use views::phase_of;
 
 /// The app.
 const ID: &str = "agents";
@@ -134,6 +137,8 @@ pub struct State {
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
     /// they reached the transcript.
     pub sent: Vec<Sent>,
+    /// What agents show the user (views.rs).
+    pub views: views::Views,
 }
 
 /// A message typed into a session's terminal.
@@ -155,6 +160,7 @@ const TAIL: u64 = 1024 * 1024;
 /// The app was switched on or off, or a setting changed.
 pub fn sync(app: &mut App) {
     link::sync(app, &LOOKOUT);
+    views::sync(app, crate::optional::is_on(ID));
     if !crate::optional::is_on(ID) {
         app.core.agents.ended.clear();
         take(app, Vec::new(), false);
@@ -267,7 +273,7 @@ fn take(app: &mut App, list: Vec<Session>, news: bool) {
         }
         match s.phase {
             Phase::NeedsYou if news && crate::optional::flag(app, ID, "toast_waiting") => toast(app, s, "needs you"),
-            Phase::Done | Phase::Background if news && before == Some(Phase::Working) && crate::optional::flag(app, ID, "toast_done") => toast(app, s, "is done"),
+            Phase::Done | Phase::Background if news && before == Some(Phase::Working) && !views::tells(app, s.pid) && crate::optional::flag(app, ID, "toast_done") => toast(app, s, "is done"),
             // Working again: the old "needs you" / "done" is stale.
             Phase::Working => items |= app.core.items.remove(&item_id(s.pid)).is_some(),
             _ => {}
@@ -276,6 +282,12 @@ fn take(app: &mut App, list: Vec<Session>, news: bool) {
     if items {
         crate::status::items_changed(app);
     }
+    shown_changed(app);
+    views::turned(app);
+}
+
+/// What shows the sessions' states has news.
+fn shown_changed(app: &mut App) {
     if crate::card::is_open(app) {
         crate::card::refresh(app);
     }
@@ -308,7 +320,7 @@ fn view(app: &App) -> Json {
             let d = &s.detail;
             json!({
                 "agent": s.agent.command(), "label": s.agent.label(), "pid": s.pid, "project": project_of(s), "topic": topic(app, s), "dir": s.dir,
-                "phase": s.phase.word(), "since": s.since, "started": s.started, "terminal": s.window.is_some(), "monitor": monitor(app, s),
+                "phase": phase_of(app, s).word(), "view": views::brief(app, s.pid), "since": s.since, "started": s.started, "terminal": s.window.is_some(), "monitor": monitor(app, s),
                 "activity": d.activity, "last": d.last, "context": d.context, "limit": d.limit, "branch": d.branch,
             })
         })
@@ -562,12 +574,25 @@ fn toast(app: &mut App, s: &Session, what: &str) {
     // A changed title replaces the old toast of this session.
     app.core.items.remove(&item.id);
     crate::status::add_item(app, item);
+    sound(app);
+}
+
+/// The sound of these toasts, as the user wants it.
+fn sound(app: &mut App) {
     if crate::optional::flag(app, ID, "sound")
         && app.core.config.notify.sound
         && !crate::games::quiet(app)
         && let Some(p) = crate::notify::bundled("notify")
     {
         crate::notify::play_file(app, &p);
+    }
+}
+
+/// What a click on a waiting session leads to: what it shows, else its terminal.
+pub fn attend(app: &mut App, pid: i64) {
+    let Some(id) = views::open_of(app, pid).map(|v| v.id) else { return jump(app, pid) };
+    if let Err(e) = views::open(app, id, false) {
+        crate::palette::set_note(app, &e, true);
     }
 }
 
@@ -623,7 +648,7 @@ pub fn report(app: &App, limit: usize) -> Json {
                 })
                 .collect();
             json!({
-                "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "state": s.phase.label(), "state_since_s": secs(s.since),
+                "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "state": phase_of(app, s).label(), "state_since_s": secs(s.since),
                 "window": s.window, "workspace": win.map(|c| crate::wintypes::place_name(app, c)),
                 "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
                 "asks": (s.phase == Phase::NeedsYou).then(|| s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}"))).flatten(),
@@ -674,8 +699,9 @@ pub fn state(app: &App) -> Json {
     json!({
         "service": link::up(app, &LOOKOUT),
         "watched": app.core.agents.look,
+        "views": views::state(app),
         "sessions": app.core.agents.list.iter().map(|s| json!({
-            "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "phase": s.phase.label(), "since": s.since, "window": s.window,
+            "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "phase": phase_of(app, s).label(), "since": s.since, "window": s.window,
             "test_monitor": monitor(app, s),
             "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "branch": s.detail.branch,
         })).collect::<Vec<_>>(),

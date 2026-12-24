@@ -4,13 +4,13 @@
 //! enforced here, not left to a CLAUDE.md rule.
 //!
 //! The check walks up from a process to the first coding agent (Claude Code, opencode, agy,
-//! Codex, by program name) and looks at that agent's own working directory: a `cd` in a script
+//! Codex, Pi, by program name) and looks at that agent's own working directory: a `cd` in a script
 //! doesn't change it. No agent above: a person (a terminal) or a service, allowed.
 
 use std::path::Path;
 
 /// Programs of coding agents (as `luneod::agents::Agent::command`).
-const AGENTS: [&str; 4] = ["claude", "opencode", "agy", "codex"];
+const AGENTS: [&str; 5] = ["claude", "opencode", "agy", "codex", "pi"];
 
 /// The coding agent above `pid` (`pid` itself included) whose working directory is not a luneo
 /// checkout: its program and directory. None: no agent above, or one working on luneo.
