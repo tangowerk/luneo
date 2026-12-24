@@ -183,6 +183,15 @@ pub(super) fn wifi_bars(strength: u8) -> String {
     (0..4).map(|i| if i < n { bars[i] } else { "·" }).collect()
 }
 
+/// The switched-on Wi-Fi in words: "on" alone reads as if it were connected.
+fn wifi_state(active: &[crate::network::Active]) -> String {
+    match active.iter().filter(|a| a.kind == "wifi" && matches!(a.state, 1 | 2)).max_by_key(|a| a.state) {
+        Some(a) if a.state == 2 => format!("on · {}", a.id),
+        Some(a) => format!("on · connecting to {} …", a.id),
+        None => "on · not connected".into(),
+    }
+}
+
 /// The network mode (`mode`): the Wi-Fi row, active connections, saved ones, networks in
 /// range. In the full palette (`!mode`) saved connections only (Enter connects/disconnects).
 pub(super) fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
@@ -196,7 +205,7 @@ pub(super) fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
     if mode && n.radio.iface.is_some() {
         let detail = match (n.radio.enabled, n.radio.hw_enabled) {
             (_, false) => "off (hardware switch)".to_string(),
-            (true, _) => format!("on · {}", n.radio.iface.as_deref().unwrap_or("")),
+            (true, _) => wifi_state(&n.active),
             (false, _) => "off".to_string(),
         };
         let mut e = Entry::new(Kind::Menu, "menu:wifi", "Wi-Fi", detail, call("network.wifi", json!({ "on": !n.radio.enabled })))
@@ -519,5 +528,26 @@ pub fn level_step(app: &mut App, i: usize, steps: i32) {
         true
     }) {
         draw(app);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wifi_row_says_whether_it_is_connected() {
+        let c = |id: &str, kind: &str, state| crate::network::Active {
+            id: id.into(),
+            uuid: String::new(),
+            kind: kind.into(),
+            state,
+            path: String::new(),
+        };
+        assert_eq!(wifi_state(&[]), "on · not connected");
+        assert_eq!(wifi_state(&[c("Cable", "ethernet", 2)]), "on · not connected");
+        assert_eq!(wifi_state(&[c("Cable", "ethernet", 2), c("Home", "wifi", 2)]), "on · Home");
+        assert_eq!(wifi_state(&[c("Home", "wifi", 1)]), "on · connecting to Home …");
+        assert_eq!(wifi_state(&[c("Old", "wifi", 3), c("Home", "wifi", 1)]), "on · connecting to Home …");
     }
 }

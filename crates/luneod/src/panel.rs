@@ -21,7 +21,8 @@ const I_BAT_CHARGING: &str = "\u{f0084}";
 const I_WIFI: [&str; 5] = ["\u{f092f}", "\u{f091f}", "\u{f0922}", "\u{f0925}", "\u{f0928}"];
 const I_WIFI_OFF: &str = "\u{f05aa}";
 const I_ETHERNET: &str = "\u{f0200}";
-const I_LAN_OFF: &str = "\u{f0319}";
+/// Offline (md-web_off): neither the cable's nor the Wi-Fi's symbol, either could be the way back.
+const I_OFFLINE: &str = "\u{f0a8e}";
 const I_VPN: &str = "\u{f0483}";
 const I_VPN_OFF: &str = "\u{f099e}";
 const I_CPU: &str = "\u{f061a}";
@@ -47,7 +48,7 @@ pub(crate) fn battery_icon(p: u8, charging: bool) -> String {
 fn item_icon(it: &Item) -> &'static str {
     match it.source.as_str() {
         "battery" => I_BAT_ALERT,
-        "network" => I_LAN_OFF,
+        "network" => I_OFFLINE,
         "vpn" => I_VPN_OFF,
         "load" if it.id.ends_with("memory") => I_MEM,
         "load" => I_CPU,
@@ -372,7 +373,7 @@ pub fn claude_gauges(l: &luneo_proto::claude::Limits) -> Vec<Gauge> {
 /// with its strength, offline), whether that is bad, and whether a VPN is up.
 pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String, bool, bool) {
     let vpn = sys.is_some_and(|s| s.vpns.iter().any(|v| v.up));
-    let Some(n) = sys.and_then(|s| s.net.as_ref()) else { return (I_LAN_OFF, "unknown".into(), false, vpn) };
+    let Some(n) = sys.and_then(|s| s.net.as_ref()) else { return (I_OFFLINE, "unknown".into(), false, vpn) };
     match (n.connected(), n.kind) {
         (true, NetKind::Wifi) => {
             let i = n.strength.map_or(4, |s| ((s as usize + 12) / 25).clamp(1, 4));
@@ -380,9 +381,9 @@ pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String
         }
         (true, NetKind::Wired) => (I_ETHERNET, "LAN".into(), false, vpn),
         (true, _) => (I_ETHERNET, if n.name.is_empty() { "Connected".into() } else { n.name.clone() }, false, vpn),
-        (false, _) if n.unknown() => (I_LAN_OFF, "…".into(), false, false),
+        (false, _) if n.unknown() => (I_OFFLINE, "…".into(), false, false),
         (false, _) if wifi_off => (I_WIFI_OFF, "Offline · Wi-Fi off".into(), true, false),
-        (false, _) => (I_LAN_OFF, "Offline".into(), true, false),
+        (false, _) => (I_OFFLINE, "Offline".into(), true, false),
     }
 }
 
@@ -897,6 +898,18 @@ mod tests {
         }
         assert_eq!(battery_icon(100, false), "\u{f0079}");
         assert_eq!(battery_icon(50, false), "\u{f007e}");
+    }
+
+    #[test]
+    fn offline_shows_neither_cable_nor_wifi() {
+        let net = |state, kind| SysState { net: Some(crate::sysbus::Net { state, kind, name: String::new(), strength: None }), ..Default::default() };
+        let chip = |s: &SysState, wifi_off| {
+            let (g, text, bad, _) = net_chip(Some(s), wifi_off);
+            (g, text, bad)
+        };
+        assert_eq!(chip(&net(20, NetKind::None), false), (I_OFFLINE, "Offline".into(), true));
+        assert_eq!(chip(&net(70, NetKind::Wired), false), (I_ETHERNET, "LAN".into(), false));
+        assert!(I_WIFI.contains(&chip(&net(70, NetKind::Wifi), false).0));
     }
 
     #[test]
