@@ -631,13 +631,14 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
     let view = wm.space.output_geometry(output).unwrap_or_default();
     let all = active && wm.camera.view.zoom < 1.0;
     let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
+    let ors: Vec<_> = fs.iter().flat_map(|f| crate::xwm::ors_over(wm, f)).map(|(w, _)| w).collect();
     let mut released = crate::games::Released::for_output(output);
     let others: Vec<smithay::utils::Rectangle<i32, smithay::utils::Logical>> =
         wm.screens.iter().filter(|s| &s.output != output).filter_map(|s| wm.space.output_geometry(&s.output)).collect();
     for window in wm.space.elements() {
         let bbox = wm.space.element_bbox(window);
         let seen = match &fs {
-            Some(f) => f == window,
+            Some(f) => f == window || ors.contains(window),
             None => all || bbox.is_some_and(|b| b.overlaps(view)),
         };
         // A window another output shows gets its frames there; one no output shows, here (when
@@ -704,7 +705,7 @@ fn paced_elsewhere(wm: &Wm, here: &Output, window: &smithay::desktop::Window, bb
     // The active output shows every window in the map (or zoomed out), only the fullscreen one
     // under a fullscreen window.
     let all = wm.camera.view.zoom < 1.0;
-    let fs_other = wm.fullscreen_shown().is_some_and(|f| &f.window != window);
+    let fs_other = wm.fullscreen_shown().is_some_and(|f| &f.window != window && !crate::xwm::ors_over(wm, &f.window).iter().any(|(o, _)| o == window));
     (0..wm.screens.len()).filter(|&i| i != me).any(|i| {
         let o = &wm.screens[i].output;
         let active = wm.output.as_ref() == Some(o);

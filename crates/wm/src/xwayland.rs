@@ -83,6 +83,7 @@ pub struct Xwayland {
     /// (xtest.rs). The person's use `Wm::xw`.
     pub ors: Vec<smithay::desktop::Window>,
     pub focus: Option<std::sync::mpsc::Sender<crate::xwm::Focus>>,
+    pub keeper: Option<crate::xwm::Keeper>,
     pub focused_x: Option<u32>,
     /// This server run's X window ↔ wl_surface matching (xwm.rs `xwayland_shell_state`).
     pub shell: Option<smithay::wayland::xwayland_shell::XWaylandShellState>,
@@ -416,7 +417,7 @@ fn ended(wm: &mut Wm, key: &Key, crash: bool) {
         x.retired.extend(old);
     }
     x.client = None;
-    x.focus = None;
+    (x.focus, x.keeper) = (None, None);
     x.focused_x = None;
     if let Some(t) = x.server.take() {
         // Drops Smithay's XWayland: its lock file and path socket go with it.

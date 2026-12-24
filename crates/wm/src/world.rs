@@ -753,8 +753,9 @@ impl Wm {
         let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed && w.held().is_none())?;
         let out = self.space.output_geometry(self.output.as_ref()?)?;
         let at = self.space.element_location(&w.window)?;
-        // The window's geometry origin is where luneo-wm put it.
-        (at == out.loc).then_some(w)
+        // The window's geometry origin is where luneo-wm put it. With a dialog of its own above it isn't alone.
+        let over = |d: &Win| crate::xwm::dialog_of(d, w) && self.space.element_bbox(&d.window).is_some_and(|b| b.overlaps(out));
+        (at == out.loc && !self.wins.iter().any(over)).then_some(w)
     }
 
     /// Stacking: floating windows above tiles, a focused fullscreen window above all, an unfocused
@@ -803,9 +804,26 @@ impl Wm {
             focused.and_then(|id| self.win(id)).filter(|w| w.floating && !w.fullscreen).map(|w| w.window.clone());
         if let Some(f) = focused_float {
             self.space.raise_element(&f, false);
+            // Its dialogs stay above it: it may be waiting for their answer.
+            let own: Vec<Window> = self
+                .wins
+                .iter()
+                .filter(|d| d.parent.is_some() && d.parent == focused && d.floating && d.placed && !d.hidden && !d.fullscreen)
+                .map(|d| d.window.clone())
+                .collect();
+            for d in own {
+                self.space.raise_element(&d, false);
+            }
         }
         if let Some(f) = active_fs {
             self.space.raise_element(&f, false);
+            // Its own dialogs stay in sight: it may wait for their answer.
+            let fs = self.win_by_window(&f);
+            let own: Vec<Window> =
+                self.wins.iter().filter(|d| fs.is_some_and(|f| crate::xwm::dialog_of(d, f))).map(|d| d.window.clone()).collect();
+            for d in own {
+                self.space.raise_element(&d, false);
+            }
         }
         // X menus and tooltips above all.
         crate::xwm::raise_ors(self);

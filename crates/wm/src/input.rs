@@ -87,7 +87,12 @@ impl Wm {
         // A fullscreen window on screen covers everything but overlay layers.
         if let Some(w) = self.fullscreen_shown() {
             let loc = self.space.element_location(&w.window)? - w.window.geometry().loc;
-            return in_layer(Layer::Overlay).or_else(|| {
+            let ors = || {
+                crate::xwm::ors_over(self, &w.window).into_iter().find_map(|(o, at)| {
+                    o.surface_under(pos - at.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + at).to_f64()))
+                })
+            };
+            return in_layer(Layer::Overlay).or_else(ors).or_else(|| {
                 w.window
                     .surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, l)| (s, (l + loc).to_f64()))
@@ -827,7 +832,9 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
         if wm.exclusive_layer() {
             return;
         }
-        wm.focus_window(Some(window), serial);
+        if !crate::xwm::clicked_or(wm, &window, serial) {
+            wm.focus_window(Some(window), serial);
+        }
         return;
     }
     if let Some((surface, interactivity, _)) = layer_hit {

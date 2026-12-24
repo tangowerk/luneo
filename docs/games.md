@@ -60,7 +60,7 @@
   if the inside formats change. Path of such a game: `steam:APPID`. `LUNEO_STEAM_ROOT` for checks.
 - `luneo-games steam APPID`: starts Steam without its window if needed (unit `luneo-steam-TIME`, goes on afterwards), then `steam://rungameid`; follows Steam's
   `reaper SteamLaunch AppId=…`, brings the game's windows to the chosen screen (`tv` in `played.json`, the TV set keeps its desktop's mode), takes them out of full screen in their first 10 s
-  (unless `full`), closes the window
+  (unless `full`; then a window of at least 960x540 that isn't full screen after 2 s is made so: Dead or Alive 5 only opens a window), leaves small windows (messages) their size, closes the window
   Steam opens for a start. SIGTERM closes the game's windows; after 10 s the menu offers "Force quit".
 - Installing: through Steam's debug port (`-cef-enable-debugging`, 127.0.0.1:8080, JavaScript in the page `SharedJSContext`): `OpenInstallWizard`, `ContinueInstall`,
   while `window.open` does nothing, or Steam's dialog would show for a moment. Steam's defaults, no icon on the desktop. Licences, keys and errors go to Steam's own

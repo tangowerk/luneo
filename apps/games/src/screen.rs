@@ -114,6 +114,7 @@ pub struct Placed {
     pub id: u64,
     pub output: String,
     pub fullscreen: bool,
+    pub size: (u64, u64),
 }
 
 /// The windows of these processes, or named after this Steam game.
@@ -122,7 +123,7 @@ pub fn windows_of(steam: u32, pids: &[i32]) -> Vec<Placed> {
     let output = |w: &Value| state["workspaces"].as_array().into_iter().flatten().find(|v| v["id"] == w["workspace"]).and_then(|v| v["output"].as_str()).unwrap_or_default().to_string();
     let name = format!("steam_app_{steam}");
     let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| pids.contains(&(p as i32)));
-    state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true })).collect()
+    state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true, size: (w["w"].as_u64().unwrap_or(0), w["h"].as_u64().unwrap_or(0)) })).collect()
 }
 
 /// Puts a window on a screen; `full`: it fills that afterwards, else it is a window.

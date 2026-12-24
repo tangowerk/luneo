@@ -48,6 +48,8 @@ use crate::state::Wm;
 /// nothing.
 pub enum Focus {
     Window(u32, bool),
+    /// The same, but only if the X focus is on no window.
+    Check(u32, bool),
     None,
 }
 
@@ -56,6 +58,7 @@ pub struct Xw {
     /// Mapped override-redirect windows (menus, tooltips), in the space above everything.
     pub ors: Vec<Window>,
     focus: Option<mpsc::Sender<Focus>>,
+    keeper: Option<Keeper>,
     /// The X window the focus thread was told about last.
     focused_x: Option<u32>,
     /// The display, for the focus thread.
@@ -73,6 +76,7 @@ pub fn ready(wm: &mut Wm, sock: std::os::unix::net::UnixStream, client: smithay:
     }
     update_scale(wm);
     wm.xw.display = Some(n);
+    (wm.xw.focus, wm.xw.keeper) = start_focus(n).unzip();
     wm.xw.focused_x = None;
     eprintln!("luneo-wm: Xwayland ready on :{n}");
     // A window focused before (it was the first X client's) gets the X focus now.
@@ -91,7 +95,7 @@ pub fn gone(wm: &mut Wm) {
     for w in std::mem::take(&mut wm.xw.ors) {
         wm.space.unmap_elem(&w);
     }
-    wm.xw.focus = None;
+    (wm.xw.focus, wm.xw.keeper) = (None, None);
     wm.xw.focused_x = None;
     wm.xw.display = None;
     wm.schedule_redraw();
@@ -317,9 +321,76 @@ pub fn sync(wm: &Wm) {
 
 // ---- focus ----
 
+/// The thread that moves the X focus on display `n`. It lives as long as the server and starts before the first window:
+/// that would find the focus on nothing (`focus_thread`). Not counted among the clients that keep Xwayland (xwayland.rs).
+pub fn start_focus(n: u32) -> Option<(mpsc::Sender<Focus>, Keeper)> {
+    let keeper = Keeper::new(n).inspect_err(|e| eprintln!("luneo-wm: X focus on :{n}: {e}")).ok()?;
+    let (tx, rx) = mpsc::channel();
+    let _ = tx.send(Focus::None);
+    let rest = keeper.rest;
+    std::thread::Builder::new().name("x-focus".into()).spawn(move || focus_thread(&format!(":{n}"), rest, rx)).ok()?;
+    Some((tx, keeper))
+}
+
+/// Keeps the X focus from falling on nothing when the window that has it goes. The server then puts it on Smithay's frame
+/// around that window, and on nothing once Smithay destroys the frame. Before Smithay handles any event it asks for its
+/// window manager (`xwm_state`): there the focus is moved to our unseen window in time.
+pub struct Keeper {
+    conn: x11rb::rust_connection::RustConnection,
+    rest: u32,
+}
+
+impl Keeper {
+    fn new(n: u32) -> Result<Keeper, Box<dyn std::error::Error>> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, CreateWindowAux, InputFocus, WindowClass};
+        let (conn, screen) = x11rb::rust_connection::RustConnection::connect(Some(&format!(":{n}")))?;
+        let (root, rest) = (conn.setup().roots[screen].root, conn.generate_id()?);
+        conn.create_window(0, rest, root, -1, -1, 1, 1, 0, WindowClass::INPUT_ONLY, 0, &CreateWindowAux::new().override_redirect(1))?;
+        conn.map_window(rest)?;
+        conn.set_input_focus(InputFocus::NONE, rest, x11rb::CURRENT_TIME)?;
+        conn.flush()?;
+        Ok(Keeper { conn, rest })
+    }
+
+    /// `window` is about to be shown: it is heard when it goes.
+    pub fn watch(&self, window: u32) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask};
+        let _ = self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY));
+        let _ = self.conn.flush();
+    }
+
+    /// Asks the server only when a window has gone.
+    fn keep(&self) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+        use x11rb::wrapper::ConnectionExt as _;
+        let mut gone = false;
+        while let Ok(Some(e)) = self.conn.poll_for_event() {
+            gone |= matches!(e, x11rb::protocol::Event::UnmapNotify(_));
+        }
+        if !gone {
+            return;
+        }
+        let Some(f) = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).map(|r| r.focus) else { return };
+        let redirect = u32::from(x11rb::protocol::xproto::EventMask::SUBSTRUCTURE_REDIRECT);
+        // Only a frame is listened to that way (the root too, which is too late already: `focus_thread`).
+        let frame = f > 1
+            && f != self.rest
+            && self.conn.get_window_attributes(f).ok().and_then(|c| c.reply().ok()).is_some_and(|a| u32::from(a.all_event_masks) & redirect != 0);
+        if frame {
+            let _ = self.conn.set_input_focus(InputFocus::NONE, self.rest, x11rb::CURRENT_TIME);
+            let _ = self.conn.sync();
+        }
+    }
+}
+
 /// The person's keyboard moved: the X focus follows (an X window, or none).
 pub fn focus_changed(wm: &mut Wm, focused: Option<&WlSurface>) {
-    let Some(n) = wm.xw.display else { return };
+    if wm.xw.display.is_none() {
+        return;
+    }
     let x = focused.and_then(|s| {
         wm.wins.iter().find_map(|w| w.window.x11_surface().filter(|x| x.wl_surface().as_ref() == Some(s)).cloned())
     });
@@ -328,17 +399,6 @@ pub fn focus_changed(wm: &mut Wm, focused: Option<&WlSurface>) {
         return;
     }
     wm.xw.focused_x = id;
-    // The connection lives while X windows do: with it Xwayland's `-terminate` would never
-    // see its last client go (`forget`).
-    if wm.xw.focus.is_none() {
-        if x.is_none() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let display = format!(":{n}");
-        let _ = std::thread::Builder::new().name("x-focus".into()).spawn(move || focus_thread(&display, rx));
-        wm.xw.focus = Some(tx);
-    }
     let Some(tx) = &wm.xw.focus else { return };
     let msg = match &x {
         Some(x) => Focus::Window(x.window_id(), x.hints().and_then(|h| h.input).unwrap_or(true)),
@@ -350,42 +410,162 @@ pub fn focus_changed(wm: &mut Wm, focused: Option<&WlSurface>) {
     }
 }
 
-pub fn focus_thread(display: &str, rx: mpsc::Receiver<Focus>) {
+/// The focus threads' own windows (`focus_thread`): they hear when luneo-wm was told of a new place.
+struct Rest {
+    display: String,
+    window: u32,
+    moved: mpsc::Sender<()>,
+}
+
+static RESTS: std::sync::Mutex<Vec<Rest>> = std::sync::Mutex::new(Vec::new());
+
+/// Takes a thread's window off that list when the thread ends.
+struct Unlist(String, u32);
+
+impl Drop for Unlist {
+    fn drop(&mut self) {
+        RESTS.lock().unwrap().retain(|r| r.display != self.0 || r.window != self.1);
+    }
+}
+
+/// An override-redirect window on display `n` got a place.
+fn rest_moved(n: Option<u32>, x: &X11Surface) {
+    let Some(display) = n.map(|n| format!(":{n}")) else { return };
+    if let Some(r) = RESTS.lock().unwrap().iter().find(|r| r.window == x.window_id() && r.display == display) {
+        let _ = r.moved.send(());
+    }
+}
+
+/// Two things keep Wine (Proton 11) from giving its window's focus away again:
+/// - `_NET_ACTIVE_WINDOW` names the focused window before that hears of its focus.
+/// - The X focus never rests on nothing or on the root window, but on a window of ours nobody sees. Smithay writes
+///   the root window into `_NET_ACTIVE_WINDOW` at every focus event of the root, and those come only from there.
+fn focus_thread(display: &str, rest: u32, rx: mpsc::Receiver<Focus>) {
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt, EventMask, InputFocus};
-    let Ok((conn, _)) = x11rb::rust_connection::RustConnection::connect(Some(display)) else {
+    use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt, EventMask, InputFocus, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+    let Ok((conn, screen)) = x11rb::rust_connection::RustConnection::connect(Some(display)) else {
         eprintln!("luneo-wm: X focus connection to {display} failed");
         return;
     };
     let atom = |name: &str| conn.intern_atom(false, name.as_bytes()).ok().and_then(|c| c.reply().ok()).map(|r| r.atom);
-    let (Some(protocols), Some(take)) = (atom("WM_PROTOCOLS"), atom("WM_TAKE_FOCUS")) else { return };
-    while let Ok(mut msg) = rx.recv() {
-        // Only the newest matters.
+    let (Some(protocols), Some(take), Some(active)) = (atom("WM_PROTOCOLS"), atom("WM_TAKE_FOCUS"), atom("_NET_ACTIVE_WINDOW")) else { return };
+    let root = conn.setup().roots[screen].root;
+    let (tx, heard) = mpsc::channel();
+    RESTS.lock().unwrap().push(Rest { display: display.into(), window: rest, moved: tx });
+    let _gone = Unlist(display.into(), rest);
+    let focus = || conn.get_input_focus().ok().and_then(|c| c.reply().ok()).map_or(x11rb::NONE, |r| r.focus);
+    // The focus is on nothing or on the root (at the start, or its window went).
+    let astray = || {
+        let f = focus();
+        // 1: PointerRoot.
+        f == x11rb::NONE || f == 1 || f == root
+    };
+    // Smithay's wrong notes until now are written after this: our window changes its place, and events come in order, so
+    // once luneo-wm has heard of the new place it has dealt with the focus events before it.
+    let mut place = -1;
+    let mut settle = || {
+        while heard.try_recv().is_ok() {}
+        place = if place == -1 { -2 } else { -1 };
+        let _ = conn.configure_window(rest, &ConfigureWindowAux::new().x(place));
+        let _ = conn.flush();
+        let _ = heard.recv_timeout(std::time::Duration::from_secs(1));
+        // The server reads that note before what comes now.
+        let _ = conn.sync();
+        let _ = conn.sync();
+    };
+    let name = |w: u32| _ = conn.change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[w]);
+    let noted = || conn.get_property(false, root, active, AtomEnum::WINDOW, 0, 1).ok()?.reply().ok()?.value32()?.next();
+    let ask = |w: u32| {
+        let ev = ClientMessageEvent::new(32, w, protocols, [take, x11rb::CURRENT_TIME, 0, 0, 0]);
+        let _ = conn.send_event(false, w, EventMask::NO_EVENT, ev);
+        let _ = conn.flush();
+    };
+    // Wine doesn't listen while its window is being shown ("Ignoring … during WM_STATE change"): a window asked to take
+    // the focus is looked after for 0.6 s: asked again while it doesn't have it (another window of the program may take it
+    // back, too), and once in any case (Wine may have dropped it inside meanwhile). Not when the focus is on a menu: the
+    // program put it there. (window, how often)
+    let mut asked: Option<(u32, u32)> = None;
+    let menu = |f: u32| f > 1 && f != rest && conn.get_window_attributes(f).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.override_redirect);
+    loop {
+        let mut msg = match asked {
+            None => match rx.recv() {
+                Ok(m) => m,
+                Err(_) => return,
+            },
+            Some((w, n)) => match rx.recv_timeout(std::time::Duration::from_millis(40 << n)) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let f = focus();
+                    if (f != w || n == 1) && !menu(f) {
+                        ask(w);
+                    }
+                    asked = (n < 3).then_some((w, n + 1));
+                    continue;
+                }
+                Err(_) => return,
+            },
+        };
+        // Only the newest matters (a check says nothing new).
         while let Ok(m) = rx.try_recv() {
-            msg = m;
+            if !matches!(m, Focus::Check(..)) {
+                msg = m;
+            }
         }
+        let lost = astray();
+        if xdebug() {
+            let what = match &msg {
+                Focus::Window(w, _) => format!("to {w:#x}"),
+                Focus::Check(w, _) => format!("still at {w:#x}?"),
+                Focus::None => "to none".into(),
+            };
+            let t = smithay::utils::Clock::<smithay::utils::Monotonic>::new().now();
+            eprintln!("luneo-wm: X focus {what}, was astray: {lost}, at {}", std::time::Duration::from(t).as_millis() % 1_000_000);
+        }
+        if lost {
+            let _ = conn.set_input_focus(InputFocus::NONE, rest, x11rb::CURRENT_TIME);
+        }
+        // Always: the program may have taken the focus from the root itself just now.
+        settle();
         match msg {
-            Focus::Window(w, input) => {
+            Focus::Window(w, input) | Focus::Check(w, input) => {
                 let takes = conn
                     .get_property(false, w, protocols, AtomEnum::ATOM, 0, 32)
                     .ok()
                     .and_then(|c| c.reply().ok())
                     .is_some_and(|r| r.value32().is_some_and(|mut v| v.any(|a| a == take)));
+                let wrong = noted() != Some(w);
+                name(w);
+                if matches!(msg, Focus::Check(..)) && !lost && !wrong {
+                    continue;
+                }
                 if input {
                     let _ = conn.set_input_focus(InputFocus::NONE, w, x11rb::CURRENT_TIME);
                 }
+                asked = None;
                 if takes {
-                    let ev = ClientMessageEvent::new(32, w, protocols, [take, x11rb::CURRENT_TIME, 0, 0, 0]);
-                    let _ = conn.send_event(false, w, EventMask::NO_EVENT, ev);
+                    ask(w);
+                    asked = Some((w, 0));
                 }
             }
             Focus::None => {
-                let _ = conn.set_input_focus(InputFocus::NONE, x11rb::NONE, x11rb::CURRENT_TIME);
+                asked = None;
+                name(x11rb::NONE);
+                let _ = conn.set_input_focus(InputFocus::NONE, rest, x11rb::CURRENT_TIME);
             }
         }
         if conn.flush().is_err() {
             return;
         }
+    }
+}
+
+/// An X window went: when it had the X focus, the focused window gets it back.
+fn focus_check(wm: &Wm) {
+    let (Some(tx), Some(id)) = (&wm.xw.focus, wm.xw.focused_x) else { return };
+    let x = wm.wins.iter().find_map(|w| w.window.x11_surface().filter(|x| x.window_id() == id));
+    if let Some(x) = x {
+        let _ = tx.send(Focus::Check(id, x.hints().and_then(|h| h.input).unwrap_or(true)));
     }
 }
 
@@ -432,6 +612,64 @@ pub fn raise_ors(wm: &mut Wm) {
     }
 }
 
+/// Both are of one program: by process, or by name (Wine: a game's helpers have its class).
+fn same_program(a: &X11Surface, b: &X11Surface) -> bool {
+    (a.pid().is_some() && a.pid() == b.pid()) || (!a.class().is_empty() && a.class() == b.class())
+}
+
+/// The override-redirect windows of the fullscreen window `fs` on its output, front to back, with where their surface
+/// trees lie: a game's own menus and messages show over it (Steam's and others' don't).
+pub fn ors_over(wm: &Wm, fs: &Window) -> Vec<(Window, Point<i32, Logical>)> {
+    let Some(f) = fs.x11_surface() else { return Vec::new() };
+    if wm.xw.ors.is_empty() {
+        return Vec::new();
+    }
+    let view = wm.output.as_ref().and_then(|o| wm.space.output_geometry(o)).unwrap_or_default();
+    let over = |w: &&Window| {
+        let Some(x) = w.x11_surface() else { return false };
+        let size = x.geometry().size;
+        size.w > 1
+            && size.h > 1
+            && (x.is_transient_for() == Some(f.window_id()) || same_program(x, f))
+            && x.wl_surface().is_some_and(|s| {
+                smithay::backend::renderer::utils::with_renderer_surface_state(&s, |s| s.buffer().is_some()).unwrap_or(false)
+            })
+            && wm.space.element_bbox(w).is_some_and(|b| b.overlaps(view))
+    };
+    let shown = wm.space.elements().rev().filter(|e| wm.xw.ors.contains(e)).filter(over);
+    shown.filter_map(|w| Some((w.clone(), wm.space.element_location(w)? - w.geometry().loc))).collect()
+}
+
+/// `d` belongs above the fullscreen window `fs`: its dialog, or one its program opened later without saying whose it is
+/// (Windows messages). A launcher that was there before stays below.
+pub fn dialog_of(d: &crate::world::Win, fs: &crate::world::Win) -> bool {
+    if !d.floating || d.fullscreen || !d.placed || d.hidden || d.id == fs.id {
+        return false;
+    }
+    if d.parent == Some(fs.id) {
+        return true;
+    }
+    let (Some(x), Some(f)) = (d.window.x11_surface(), fs.window.x11_surface()) else { return false };
+    d.id > fs.id && x.geometry().size.w > 1 && same_program(x, f)
+}
+
+/// A click on an override-redirect window. The keyboard stays with its program's window (the program itself moves the X
+/// focus among its own); it goes there when another program had it.
+pub fn clicked_or(wm: &mut Wm, window: &Window, serial: smithay::utils::Serial) -> bool {
+    let Some(x) = window.x11_surface().filter(|_| wm.xw.ors.contains(window)) else { return false };
+    let focused = wm.focused.and_then(|f| wm.win(f)).and_then(|w| w.window.x11_surface());
+    if !wm.keyboard_on_layer() && focused.is_some_and(|f| same_program(x, f)) {
+        return true;
+    }
+    let of = |w: &&crate::world::Win| w.placed && !w.hidden && w.window.x11_surface().is_some_and(|o| x.is_transient_for() == Some(o.window_id()));
+    let kin = |w: &&crate::world::Win| w.placed && !w.hidden && w.window.x11_surface().is_some_and(|o| same_program(x, o));
+    let owner = wm.wins.iter().find(of).or_else(|| wm.wins.iter().rev().find(kin)).map(|w| w.window.clone());
+    if let Some(o) = owner {
+        wm.focus_window(Some(o), serial);
+    }
+    true
+}
+
 fn win_of(wm: &Wm, x: &X11Surface) -> Option<u32> {
     wm.wins.iter().find(|w| w.window.x11_surface() == Some(x)).map(|w| w.id)
 }
@@ -444,11 +682,14 @@ fn forget(wm: &mut Wm, x: &X11Surface) {
         let w = wm.xw.ors.remove(i);
         wm.space.unmap_elem(&w);
         wm.schedule_redraw();
+        focus_check(wm);
     }
-    // The last X window went: the focus connection closes, Xwayland may end (xwayland.rs).
+    // The last X window went: the X focus rests, Xwayland may end (xwayland.rs).
     if wm.wins.iter().all(|w| w.window.x11_surface().is_none()) {
-        wm.xw.focus = None;
         wm.xw.focused_x = None;
+        if let Some(tx) = &wm.xw.focus {
+            let _ = tx.send(Focus::None);
+        }
         crate::xwayland::idle(wm, &None, true);
     }
 }
@@ -488,6 +729,9 @@ fn x_focused(wm: &Wm) -> bool {
 
 impl XwmHandler for Wm {
     fn xwm_state(&mut self, xwm: XwmId) -> &mut X11Wm {
+        let vout = crate::xwayland::vout_of(self, xwm);
+        let keeper = if vout.is_some() { crate::xwayland::inst_ref(self, &vout).and_then(|x| x.keeper.as_ref()) } else { self.xw.keeper.as_ref() };
+        keeper.inspect(|k| k.keep());
         self.xshell_cur = Some(xwm);
         std::iter::once(&mut self.xwayland)
             .chain(self.xtests.iter_mut())
@@ -508,6 +752,7 @@ impl XwmHandler for Wm {
         if !live(self, xwm) {
             return;
         }
+        self.xw.keeper.iter().for_each(|k| k.watch(window.window_id()));
         if let Err(e) = window.set_mapped(true) {
             eprintln!("luneo-wm: X window {}: map: {e}", window.window_id());
             return;
@@ -609,8 +854,10 @@ impl XwmHandler for Wm {
         let _ = window.configure(None);
     }
 
-    fn configure_notify(&mut self, _xwm: XwmId, window: X11Surface, _geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
+    fn configure_notify(&mut self, xwm: XwmId, window: X11Surface, _geometry: Rectangle<i32, Logical>, _above: Option<u32>) {
         if window.is_override_redirect() {
+            let vout = crate::xwayland::vout_of(self, xwm);
+            rest_moved(if vout.is_some() { crate::xwayland::inst_ref(self, &vout).and_then(|x| x.n) } else { self.xw.display }, &window);
             place_or(self, &window);
         }
     }

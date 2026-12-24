@@ -4,7 +4,6 @@
 //! drawn and hit at their place in X's root window, relative to the output's place there; the X
 //! focus follows the output's test keyboard; nothing is shared with the person's clipboard.
 
-use std::sync::mpsc;
 
 use smithay::desktop::{Window, WindowSurfaceType};
 use smithay::input::Seat;
@@ -40,6 +39,7 @@ pub fn ready(wm: &mut Wm, name: &str, sock: std::os::unix::net::UnixStream, clie
     let Some(x) = crate::xwayland::inst(wm, &key(name)) else { return };
     x.xwm = Some(xwm);
     x.focused_x = None;
+    (x.focus, x.keeper) = crate::xwm::start_focus(n).unzip();
     eprintln!("luneo-wm: Xwayland of virtual output {name} ready on :{n}");
 }
 
@@ -61,7 +61,7 @@ pub fn gone(wm: &mut Wm, name: &str) {
     }
     if let Some(x) = crate::xwayland::inst(wm, &key(name)) {
         x.ors.clear();
-        x.focus = None;
+        (x.focus, x.keeper) = (None, None);
         x.focused_x = None;
     }
 }
@@ -74,6 +74,7 @@ pub fn has_windows(wm: &Wm, name: &str) -> bool {
 /// A window there wants to be shown: it becomes a window (at its first buffer it goes to the
 /// output, vout::claim).
 pub fn map(wm: &mut Wm, name: &str, window: X11Surface) {
+    crate::xwayland::inst_ref(wm, &key(name)).and_then(|x| x.keeper.as_ref()).inspect(|k| k.watch(window.window_id()));
     if let Err(e) = window.set_mapped(true) {
         eprintln!("luneo-wm: X window {} of {name}: map: {e}", window.window_id());
         return;
@@ -137,7 +138,9 @@ pub fn forget(wm: &mut Wm, name: &str, window: &X11Surface, destroyed: bool) {
     }
     if !has_windows(wm, name) {
         if let Some(x) = crate::xwayland::inst(wm, &key(name)) {
-            x.focus = None;
+            if let Some(tx) = &x.focus {
+                let _ = tx.send(crate::xwm::Focus::None);
+            }
             x.focused_x = None;
         }
         crate::xwayland::idle(wm, &key(name), true);
@@ -174,22 +177,14 @@ pub fn focus_changed(wm: &mut Wm, seat: &Seat<Wm>, focused: Option<&WlSurface>) 
         v.windows.iter().find_map(|w| w.x11_surface().filter(|x| x.wl_surface().as_ref() == Some(s)).cloned())
     });
     let Some(x) = crate::xwayland::inst(wm, &key(&name)) else { return };
-    let Some(n) = x.n.filter(|_| x.xwm.is_some()) else { return };
+    if x.n.is_none() || x.xwm.is_none() {
+        return;
+    }
     let id = xwin.as_ref().map(|w| w.window_id());
     if id == x.focused_x {
         return;
     }
     x.focused_x = id;
-    if x.focus.is_none() {
-        if xwin.is_none() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let display = format!(":{n}");
-        let thread = std::thread::Builder::new().name("x-focus-test".into());
-        let _ = thread.spawn(move || crate::xwm::focus_thread(&display, rx));
-        x.focus = Some(tx);
-    }
     let Some(tx) = &x.focus else { return };
     let msg = match &xwin {
         Some(w) => crate::xwm::Focus::Window(w.window_id(), w.hints().and_then(|h| h.input).unwrap_or(true)),

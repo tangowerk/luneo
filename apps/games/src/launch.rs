@@ -17,8 +17,24 @@ const PATIENCE: Duration = Duration::from_secs(20 * 60);
 const GONE: Duration = Duration::from_secs(3);
 /// Games go full screen by themselves, some a while after their window came. Later it is the user's doing.
 const SETTLES: Duration = Duration::from_secs(10);
+/// That long a game may take to go full screen by itself.
+const ITSELF: Duration = Duration::from_secs(2);
 /// Then quitting politely didn't work.
 const POLITE: Duration = Duration::from_secs(10);
+
+/// The size of a window is wrong: `full` as chosen for the game, `age` since the window came.
+fn wrong_size(monitor: bool, full: bool, w: &screen::Placed, age: Duration) -> bool {
+    // A message or a launcher keeps its size: stretched it would be hard to read.
+    let at_least = |x, y| w.size.0 >= x && w.size.1 >= y;
+    match (monitor, w.fullscreen) {
+        // The TV set has no room for a window beside others.
+        (false, false) => at_least(600, 400),
+        (false, true) => false,
+        (true, true) => !full && age < SETTLES,
+        // Some games only know a window, or have it in their own settings (Dead or Alive 5).
+        (true, false) => full && at_least(960, 540) && age > ITSELF && age < SETTLES,
+    }
+}
 
 /// Hands `what` to Steam, which is started without its window if it doesn't run.
 pub fn tell(what: &str) -> Result<(), String> {
@@ -97,12 +113,11 @@ pub fn run(id: u32) -> Result<(), String> {
                     screen::focus_window(w.id);
                 }
                 let (n, came) = placed.entry(w.id).or_insert((0, Instant::now()));
-                // The TV set has no room for a window beside others.
-                let size = if monitor { !full && w.fullscreen && came.elapsed() < SETTLES } else { !w.fullscreen };
+                let size = wrong_size(monitor, full, &w, came.elapsed());
                 let wrong = !w.output.is_empty() && (w.output != to || size);
                 if wrong && *n < 3 {
                     *n += 1;
-                    screen::place_window(w.id, &to, full && (!monitor || w.fullscreen));
+                    screen::place_window(w.id, &to, full && (size || w.fullscreen));
                 }
             }
         }
@@ -152,5 +167,28 @@ pub fn run(id: u32) -> Result<(), String> {
                 None => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_screen_is_the_users_choice() {
+        let w = |size, fullscreen| screen::Placed { id: 1, output: "DP-2".into(), fullscreen, size };
+        let s = Duration::from_secs;
+        // Chosen for a game that opens a window: it gets time to do it itself, later it is the user's doing.
+        assert!(!wrong_size(true, true, &w((1280, 720), false), s(1)));
+        assert!(wrong_size(true, true, &w((1280, 720), false), s(3)));
+        assert!(!wrong_size(true, true, &w((1280, 720), false), s(60)));
+        assert!(!wrong_size(true, true, &w((2560, 1440), true), s(3)));
+        // A window chosen.
+        assert!(wrong_size(true, false, &w((2560, 1440), true), s(1)));
+        assert!(!wrong_size(true, false, &w((1280, 720), false), s(3)));
+        // Messages stay as they are, on the TV set as well.
+        assert!(!wrong_size(true, true, &w((400, 180), false), s(3)));
+        assert!(!wrong_size(false, true, &w((400, 180), false), s(3)));
+        assert!(wrong_size(false, true, &w((640, 480), false), s(1)));
     }
 }

@@ -450,6 +450,10 @@ pub fn fullscreen_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, bg: Id) -> Vec
     let window = w.window.clone();
     let loc = wm.space.element_location(&window).unwrap_or_default() - window.geometry().loc - out_geo.loc;
     let at = loc.to_physical_precise_round(os);
+    for (o, at) in crate::xwm::ors_over(wm, &window) {
+        let at = (at - out_geo.loc).to_physical_precise_round(os);
+        out.extend(o.render_elements::<WaylandSurfaceRenderElement<R>>(renderer, at, UScale::from(os), 1.0).into_iter().map(MapElement::from));
+    }
     if !wm.live.is_empty() {
         out.extend(crate::live::window_front(wm, renderer, &window, at, os));
     }
@@ -639,10 +643,11 @@ fn send_frames(wm: &mut Wm) {
     let all = wm.camera.view.zoom < 1.0;
     // Under a fullscreen window nothing else is seen.
     let fs = wm.fullscreen_shown().map(|w| w.window.clone());
+    let ors: Vec<_> = fs.iter().flat_map(|f| crate::xwm::ors_over(wm, f)).map(|(w, _)| w).collect();
     let mut released = crate::games::Released::for_output(&output);
     for window in wm.space.elements() {
         let seen = match &fs {
-            Some(f) => f == window,
+            Some(f) => f == window || ors.contains(window),
             None => all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view)),
         };
         window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
