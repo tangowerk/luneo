@@ -3,13 +3,14 @@
 
 use std::io::Read;
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 use luneo_proto::method;
 use serde_json::{Value as Json, json};
 
 use crate::Conn;
 
-const USAGE: &str = "usage: luneo view FILE|- [--no-wait] | answer N [--timeout SECONDS] | withdraw N";
+const USAGE: &str = "usage: luneo view FILE|- [--no-wait] | answer N [--timeout SECONDS | --wait] | withdraw N";
 
 /// Exit codes: 0 answered (or done), 1 an error, 2 usage, 4 dismissed or withdrawn, 5 not answered yet.
 pub fn run(args: &[String]) -> ExitCode {
@@ -20,6 +21,7 @@ pub fn run(args: &[String]) -> ExitCode {
         ["answer", n, "--timeout", t] if number(n).is_some() && t.parse::<f64>().is_ok() => {
             call("answer", json!({ "view": number(n), "timeout": t.parse::<f64>().ok() }))
         }
+        ["answer", n, "--wait"] if number(n).is_some() => wait(json!({ "view": number(n) })),
         ["withdraw", n] if number(n).is_some() => return done(call("withdraw", json!({ "view": number(n) }))),
         ["answer" | "withdraw", ..] => return usage(),
         [file] if !file.starts_with("--") => read(file).and_then(|v| call("ask", v)).and_then(wait),
@@ -69,26 +71,50 @@ fn read(file: &str) -> Result<Json, String> {
     serde_json::from_str(&s).map_err(|e| format!("{file}: {e}"))
 }
 
-/// Until it is answered, however long that takes.
+/// Until it is answered, however long that takes; a restart of luneod doesn't end it.
 fn wait(asked: Json) -> Result<Json, String> {
+    let mut gone: Option<Instant> = None;
     loop {
-        let v = call("answer", json!({ "view": asked["view"], "timeout": 1800 }))?;
-        if v["state"] != "open" {
-            return Ok(v);
+        match ask("answer", json!({ "view": asked["view"], "timeout": 86400 })) {
+            Ok(v) if v["state"] != "open" => return Ok(v),
+            Ok(_) => gone = None,
+            Err(Failed::Said(e)) => return Err(e),
+            // Counted from when it was gone, not from the start of the wait.
+            Err(Failed::Away(e)) => {
+                if gone.get_or_insert_with(Instant::now).elapsed() > BACK {
+                    return Err(e);
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
         }
     }
 }
 
-fn call(op: &str, mut args: Json) -> Result<Json, String> {
+/// How long luneod may be away while an answer is waited for.
+const BACK: Duration = Duration::from_secs(180);
+
+enum Failed {
+    /// luneod isn't there, or went away.
+    Away(String),
+    Said(String),
+}
+
+fn call(op: &str, args: Json) -> Result<Json, String> {
+    ask(op, args).map_err(|e| match e {
+        Failed::Away(e) | Failed::Said(e) => e,
+    })
+}
+
+fn ask(op: &str, mut args: Json) -> Result<Json, Failed> {
     if !args.is_object() {
-        return Err("a JSON object with title and blocks, please".into());
+        return Err(Failed::Said("a JSON object with title and blocks, please".into()));
     }
     args["op"] = json!(op);
-    let r = Conn::open()?.call(method::MCP_CALL, json!({ "tool": "view", "args": args }))?;
-    let v = r.result.ok_or_else(|| r.error.map_or("no answer".into(), |e| e.message))?;
+    let r = Conn::open().and_then(|mut c| c.call(method::MCP_CALL, json!({ "tool": "view", "args": args }))).map_err(Failed::Away)?;
+    let v = r.result.ok_or_else(|| Failed::Said(r.error.map_or("no answer".into(), |e| e.message)))?;
     let text = v["text"].as_str().unwrap_or_default();
     if v["is_error"] == true {
-        return Err(text.trim_start_matches("error: ").to_string());
+        return Err(Failed::Said(text.trim_start_matches("error: ").to_string()));
     }
-    serde_json::from_str(text).map_err(|e| format!("{e}: {text}"))
+    serde_json::from_str(text).map_err(|e| Failed::Said(format!("{e}: {text}")))
 }

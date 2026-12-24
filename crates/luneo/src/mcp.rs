@@ -27,6 +27,10 @@ const VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-0
 /// so clients that reset their timeout on progress keep waiting for long waits and recordings.
 const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 
+/// How often a waiting call looks for a luneod that went away, and for how long.
+const RETRY: Duration = Duration::from_secs(1);
+const BACK: Duration = Duration::from_secs(180);
+
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (luneo-wm, luneo's own compositor). Tools are grouped: each takes `op` \
 plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
 (address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
@@ -42,7 +46,8 @@ drives app content through accessibility, app:exec starts programs and window:wa
 event:wait waits for a notification, a window, a process ending or a state instead of polling; `luneo events` \
 follows them in the background (one JSON line each). \
 view:ask shows the user a small window with a choice (also between pictures), a list to tick, a question or a picture (before and after, a mockup to open in the browser) and view:answer fetches what they \
-said: free, for a coding agent that needs a decision better made by looking than by reading. \
+said: free, for a coding agent that needs a decision better made by looking than by reading. The user may answer hours later: always leave a view:answer \
+waiting in the background (timeout 86400, or the command `luneo view answer N --wait`), their Send ends it and wakes you. \
 test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \
 While the user is using mouse or keyboard, input on their screens is refused for a few seconds: look again before retrying. Input on your test monitor isn't paused by the user's work.";
@@ -96,19 +101,22 @@ const RESOURCES: &[Resource] = &[
 ];
 
 /// What a request sent to luneod was for.
+#[derive(Clone)]
 enum Kind {
     /// `tools/list` of the client.
     Tools,
     /// The list fetched again after a (re)connect, compared with what the client has.
     Refresh,
-    /// `tools/call` of the client (its progress token, when it sent one).
-    Call { token: Option<Json>, since: Instant, last: Instant },
+    /// `tools/call` of the client (its progress token, when it sent one). `again`: only waits (view:answer), so it is
+    /// asked again when luneod restarts meanwhile.
+    Call { token: Option<Json>, since: Instant, last: Instant, again: Option<Json> },
     /// `resources/read`: the resource's index; `introspect` first for the config file.
     Resource(usize),
     /// A reply nobody waits for (mcp.cancel).
     Ignore,
 }
 
+#[derive(Clone)]
 struct Pend {
     /// The client's request id (Null for our own requests).
     id: Json,
@@ -144,6 +152,9 @@ struct Server {
     scope: Option<String>,
     /// The tool list the client was given (to notice changes).
     served: Option<Json>,
+    /// Waits whose luneod went away: asked again once it is back, given up at the time.
+    retry: Vec<(Pend, Json, Instant)>,
+    tried: Instant,
 }
 
 impl Server {
@@ -217,12 +228,31 @@ impl Server {
         let ids: Vec<u64> = self.pending.iter().filter(|(_, p)| p.on == seq).map(|(k, _)| *k).collect();
         for p in ids.into_iter().filter_map(|k| self.pending.remove(&k)) {
             match p.kind {
+                Kind::Call { again: Some(ref a), .. } => {
+                    let a = a.clone();
+                    self.retry.push((p, a, Instant::now() + BACK));
+                }
                 Kind::Call { .. } => {
                     let r = json!({ "content": [{ "type": "text", "text": "luneod closed the connection (restarted?): the call may or may not have run" }], "isError": true });
                     reply(out, &p.id, Ok(r));
                 }
                 Kind::Tools | Kind::Resource(_) => reply(out, &p.id, Err((-32603, "luneod closed the connection".into()))),
                 Kind::Refresh | Kind::Ignore => {}
+            }
+        }
+    }
+
+    /// Asks again for what waited when luneod went away.
+    fn retry(&mut self, out: &mut impl Write) {
+        if self.retry.is_empty() || self.tried.elapsed() < RETRY {
+            return;
+        }
+        self.tried = Instant::now();
+        for (p, params, until) in std::mem::take(&mut self.retry) {
+            match self.send(method::MCP_CALL, params.clone(), p.clone()) {
+                Ok(_) => {}
+                Err(_) if Instant::now() < until => self.retry.push((p, params, until)),
+                Err(e) => reply(out, &p.id, Ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true }))),
             }
         }
     }
@@ -325,7 +355,8 @@ impl Server {
                     "profile": self.profile, "scope": self.scope });
                 let token = params["_meta"].get("progressToken").cloned();
                 let now = Instant::now();
-                let kind = Kind::Call { token, since: now, last: now };
+                let waits = name == "view" && params["arguments"]["op"] == "answer";
+                let kind = Kind::Call { token, since: now, last: now, again: waits.then(|| p.clone()) };
                 if let Err(e) = self.send(method::MCP_CALL, p, Pend { id: id.clone(), kind, on: 0 }) {
                     reply(out, &id, Ok(json!({ "content": [{ "type": "text", "text": e }], "isError": true })));
                 }
@@ -336,6 +367,7 @@ impl Server {
 
     /// `notifications/cancelled` for the client's request `id`: luneod stops it, its reply is dropped.
     fn cancel(&mut self, id: &Json) {
+        self.retry.retain(|(p, ..)| &p.id != id);
         let Some(&daemon) = self.pending.iter().find(|(_, p)| &p.id == id && matches!(p.kind, Kind::Call { .. })).map(|(k, _)| k)
         else {
             return;
@@ -405,7 +437,7 @@ impl Server {
     fn progress(&mut self, out: &mut impl Write) {
         let now = Instant::now();
         for p in self.pending.values_mut() {
-            if let Kind::Call { token: Some(t), since, last } = &mut p.kind
+            if let Kind::Call { token: Some(t), since, last, .. } = &mut p.kind
                 && now.duration_since(*last) >= PROGRESS_EVERY
             {
                 *last = now;
@@ -424,6 +456,7 @@ impl Server {
                 Kind::Call { token: Some(_), last, .. } => Some(PROGRESS_EVERY.saturating_sub(last.elapsed())),
                 _ => None,
             })
+            .chain((!self.retry.is_empty()).then(|| RETRY.saturating_sub(self.tried.elapsed())))
             .min()
     }
 }
@@ -491,6 +524,8 @@ pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> Exi
         profile,
         scope,
         served: None,
+        retry: Vec::new(),
+        tried: Instant::now(),
     };
     // stdin on its own thread: the end of the client is noticed while a call waits in luneod (a grant or a
     // confirmation question). After a short grace the process exits; that closes the luneod connection, and
@@ -528,6 +563,7 @@ pub fn serve(profile: Option<String>, scope: Option<String>, guest: bool) -> Exi
             Some(Msg::Gone(seq)) => srv.gone(seq, &mut out),
             None => {}
         }
+        srv.retry(&mut out);
         srv.progress(&mut out);
         if eof && srv.pending.is_empty() {
             break;

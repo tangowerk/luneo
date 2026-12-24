@@ -29,7 +29,7 @@ const EVENT: &str = "view";
 
 /// How long `answer` waits: below the 60 s after which Codex gives up on a tool; longer only when asked to.
 const WAIT_DEFAULT: f64 = 45.0;
-const WAIT_MAX: f64 = 1800.0;
+const WAIT_MAX: f64 = 7.0 * 86400.0;
 /// An answer nobody has fetched for this long, from an agent whose state luneo doesn't know: the user hears about it.
 const UNFETCHED: Duration = Duration::from_secs(20);
 /// Answered views kept per session (the agent may ask twice).
@@ -201,7 +201,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": ANSWER,
-            "description": "The user's answer; waits up to timeout s (default 45, max 1800). state open: not answered yet, call again. Before you end your turn without the answer, tell the user to write to you once they have answered",
+            "description": "The user's answer; waits up to timeout s (default 45, max 604800) and returns the moment they send. Leave it waiting in the background with timeout 86400 (or run `luneo view answer N --wait` as a background command) before you end your turn: only a waiting call wakes you. state open: not answered yet, call again. If you can't wait in the background, tell the user to write to you once they have answered",
             "inputSchema": { "type": "object", "properties": { "view": { "type": "integer" }, "timeout": { "type": "number" } }, "required": ["view"] },
         }),
         json!({
@@ -448,7 +448,7 @@ fn ask(app: &mut App, who: Who, mut a: AskArgs) -> Result<Json, String> {
     let shown = open_due(app);
     tell_user(app, id, !shown && crate::optional::flag(app, ID, "toast_waiting"));
     changed(app);
-    Ok(json!({ "view": id, "state": "open", "hint": "it opens over your terminal once the user has that on screen, they answer when it suits; fetch the answer with view:answer (CLI: luneo view answer)" }))
+    Ok(json!({ "view": id, "state": "open", "hint": format!("it opens over your terminal once the user has that on screen, they answer when it suits, maybe hours later. Now leave a wait running in the background, their Send ends it and wakes you: view:answer with timeout 86400 (when your client moves long calls to the background) or `luneo view answer {id} --wait` as a background command. If you can do neither, end your turn by telling the user to write to you once they have answered") }))
 }
 
 /// The view goes when its agent does.

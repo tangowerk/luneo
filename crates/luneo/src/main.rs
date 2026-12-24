@@ -83,7 +83,7 @@ usage: luneo [--json] <command>   (luneo --version)
                          under a coding agent luneo asks once for read access (until then no
                          texts or titles). For Claude Code's Monitor tool
   view FILE|- [--no-wait]   from a coding agent: show the user a view (JSON: title, blocks), print the answer
-  view answer N [--timeout S] | withdraw N
+  view answer N [--timeout S | --wait] | withdraw N
   reload                 re-read luneo.toml now
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes] [--delete-data]

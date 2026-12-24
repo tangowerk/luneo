@@ -177,12 +177,16 @@ name. It describes blocks, luneo draws them in the user's theme and keeps the an
   `{"type": "picture", "question", "pictures": [{"image", "label", "detail", "open"}]}` (one large, or two side by side as before and
   after; only to look at, a choice or text below asks about it). No HTML inside the window: an agent renders a mockup to a picture. Below them there is always a line for a note; a note
   alone is an answer too ("none of these, rather …").
-- `view:answer {view, timeout}` waits (default 45 s, at most 1800; some clients end a tool call after a minute) and returns
+- `view:answer {view, timeout}` waits (default 45 s, at most a week; some clients end a tool call after a minute) and returns
   `state`: `answered` with `answers` in the order of the blocks (`picked` + `number`, `ticked` + `not_ticked`, `text`, `shown`) and
   `note`; `dismissed`; or `open`: not answered yet, call again or do something else first.
 - `view:withdraw {view}` takes it back. One open view per session; it ends with the session. A restart of luneod keeps it.
 - Without MCP: `luneo view FILE|-` asks and waits for the answer (exit 0 answered, 4 dismissed, 5 still open), `--no-wait`,
   `luneo view answer N`, `luneo view withdraw N`.
+
+The user may answer hours later, and luneo never types into a session: what wakes the agent is its own waiting call. So every
+`view:ask` tells it to leave one in the background, `view:answer` with a long timeout or `luneo view answer N --wait`. Both outlast a restart of
+luneod. An agent that can't do that is told to ask the user for a word, and luneo shows the user a toast when an answer lies there unfetched.
 
 No grant is asked: a view reads and changes nothing. So it is only for coding agents luneo knows by their process (Claude
 Code, opencode, agy, Codex, Pi), run by the user, and luneo writes above every view whose it is. The window opens
