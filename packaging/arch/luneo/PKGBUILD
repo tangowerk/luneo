@@ -1,7 +1,7 @@
 # Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
 pkgname=luneo
 _pkgname=luneo
-pkgver=0.8.0
+pkgver=0.8.1
 pkgrel=1
 pkgdesc='Wayland desktop with its own compositor: panel, notifications, lock screen, capture, agents'
 arch=(x86_64)
