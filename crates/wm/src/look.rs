@@ -617,6 +617,23 @@ pub(crate) struct Shade {
     pub(crate) program: Option<GlesTexProgram>,
 }
 
+impl Shade {
+    /// `opaque` (relative to the surface) without what the clip cuts away: the corners and everything outside.
+    fn uncut(&self, opaque: OpaqueRegions<i32, Physical>) -> OpaqueRegions<i32, Physical> {
+        let clip = Rectangle::new(self.clip.loc - self.own.loc, self.clip.size);
+        // A pixel more than the rounding: its soft edge, and what rounding a scaled picture shifts.
+        let r = self.radius.ceil() as i32 + 1;
+        let (w, h) = (clip.size.w, clip.size.h);
+        if w <= 2 * r || h <= 2 * r {
+            return OpaqueRegions::default();
+        }
+        // The middle over the whole width, and the strips between the corners.
+        let parts = [((0, r), (w, h - 2 * r)), ((r, 0), (w - 2 * r, r)), ((r, h - r), (w - 2 * r, r))];
+        let parts = parts.map(|(at, size)| Rectangle::new(clip.loc + Point::from(at), size.into()));
+        opaque.iter().flat_map(|o| parts.iter().filter_map(|p| p.intersection(*o))).collect()
+    }
+}
+
 impl<E> Clip<E> {
     pub(crate) fn plain(inner: E) -> Clip<E> {
         Clip { inner, look: None }
@@ -660,8 +677,8 @@ impl<E: Element> Element for Clip<E> {
     }
     fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         match &self.look {
-            // Corners cut away: nothing is sure to be opaque (blending stays on).
-            Some(s) if s.radius > 0.0 => OpaqueRegions::default(),
+            // All but the corners: what lies below a window isn't drawn with each of its frames.
+            Some(s) if s.radius > 0.0 => s.uncut(self.inner.opaque_regions(scale)),
             _ => self.inner.opaque_regions(scale),
         }
     }
@@ -728,6 +745,23 @@ pub(crate) fn clip_in_dst(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rounded_window_is_opaque_but_for_its_corners() {
+        // A surface with a shadow margin of 20, its window 400x300 with corners of 9 (10 with the soft edge).
+        let rect = |x, y, w, h| Rectangle::<i32, Physical>::new((x, y).into(), (w, h).into());
+        let shade = |clip| Shade { id: Id::new(), own: rect(100, 50, 440, 340), clip, radius: 9.0, dim: 0.0, gray: 0.0, light: 0.0, program: None };
+        let all: OpaqueRegions<i32, Physical> = [rect(0, 0, 440, 340)].into_iter().collect();
+        let got = shade(rect(120, 70, 400, 300)).uncut(all.iter().copied().collect());
+        let covers = |x: i32, y: i32| got.iter().any(|r| r.contains(Point::from((x, y))));
+        assert!(covers(220, 170) && covers(20, 170) && covers(419, 170) && covers(220, 20) && covers(220, 319));
+        // The corners and the margin.
+        assert!(!covers(20, 20) && !covers(29, 29) && !covers(419, 20) && !covers(20, 319) && !covers(419, 319) && !covers(10, 170) && !covers(220, 5));
+        assert_eq!(got.iter().map(|r| r.size.w * r.size.h).sum::<i32>(), 400 * 300 - 4 * 100);
+        // Nothing opaque stays nothing; too small for its corners.
+        assert!(shade(rect(120, 70, 400, 300)).uncut(OpaqueRegions::default()).is_empty());
+        assert!(shade(rect(120, 70, 20, 300)).uncut(all).is_empty());
+    }
 
     #[test]
     fn clip_follows_move_zoom_and_crop() {
