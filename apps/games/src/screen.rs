@@ -115,6 +115,7 @@ pub struct Placed {
     pub output: String,
     pub fullscreen: bool,
     pub size: (u64, u64),
+    pub floating: bool,
 }
 
 /// The windows of these processes, or named after this Steam game.
@@ -123,7 +124,7 @@ pub fn windows_of(steam: u32, pids: &[i32]) -> Vec<Placed> {
     let output = |w: &Value| state["workspaces"].as_array().into_iter().flatten().find(|v| v["id"] == w["workspace"]).and_then(|v| v["output"].as_str()).unwrap_or_default().to_string();
     let name = format!("steam_app_{steam}");
     let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| pids.contains(&(p as i32)));
-    state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true, size: (w["w"].as_u64().unwrap_or(0), w["h"].as_u64().unwrap_or(0)) })).collect()
+    state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true, size: (w["w"].as_u64().unwrap_or(0), w["h"].as_u64().unwrap_or(0)), floating: w["floating"] == true })).collect()
 }
 
 /// Puts a window on a screen; `full`: it fills that afterwards, else it is a window.
@@ -136,6 +137,14 @@ pub fn place_window(id: u64, output: &str, full: bool) {
         // Each size has to arrive before the next.
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// A window that floats becomes an app with a place of its own, like others.
+pub fn give_place(id: u64) {
+    // Full screen for a moment: Wine otherwise draws a window of a fixed size 20 lines too low for its new size.
+    msg(&["fullscreen", &id.to_string(), "1"]);
+    std::thread::sleep(Duration::from_millis(500));
+    msg(&["float", &id.to_string(), "0"]);
 }
 
 /// Steam's main window, if it is open.

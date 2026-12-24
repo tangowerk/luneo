@@ -1,7 +1,7 @@
 //! `luneo-games steam APPID`: starts a Steam game, stays while it runs and brings its window to the screen it belongs on.
 //! Steam itself runs in a unit of its own and goes on afterwards.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -34,6 +34,12 @@ fn wrong_size(monitor: bool, full: bool, w: &screen::Placed, age: Duration) -> b
         // Some games only know a window, or have it in their own settings (Dead or Alive 5).
         (true, false) => full && at_least(960, 540) && age > ITSELF && age < SETTLES,
     }
+}
+
+/// A game's window of a fixed size floats above the other apps (luneo-wm takes it for a dialog). Chosen as a window it
+/// gets a place; messages and launchers keep floating.
+fn wants_place(monitor: bool, full: bool, w: &screen::Placed) -> bool {
+    monitor && !full && w.floating && !w.fullscreen && w.size.0 >= 960 && w.size.1 >= 540
 }
 
 /// Hands `what` to Steam, which is started without its window if it doesn't run.
@@ -78,6 +84,8 @@ pub fn run(id: u32) -> Result<(), String> {
     let begun = Instant::now();
     // The game's windows, and how often each was placed: games make a new one for another resolution.
     let mut placed: HashMap<u64, (u32, Instant)> = HashMap::new();
+    // Once each: afterwards the user may let it float.
+    let mut given: HashSet<u64> = HashSet::new();
     let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
     let mut rests: Option<Frozen> = None;
     loop {
@@ -118,6 +126,8 @@ pub fn run(id: u32) -> Result<(), String> {
                 if wrong && *n < 3 {
                     *n += 1;
                     screen::place_window(w.id, &to, full && (size || w.fullscreen));
+                } else if came.elapsed() > ITSELF / 2 && wants_place(monitor, full, &w) && given.insert(w.id) {
+                    screen::give_place(w.id);
                 }
             }
         }
@@ -176,7 +186,7 @@ mod tests {
 
     #[test]
     fn full_screen_is_the_users_choice() {
-        let w = |size, fullscreen| screen::Placed { id: 1, output: "DP-2".into(), fullscreen, size };
+        let w = |size, fullscreen| screen::Placed { id: 1, output: "DP-2".into(), fullscreen, size, floating: true };
         let s = Duration::from_secs;
         // Chosen for a game that opens a window: it gets time to do it itself, later it is the user's doing.
         assert!(!wrong_size(true, true, &w((1280, 720), false), s(1)));
@@ -186,6 +196,9 @@ mod tests {
         // A window chosen.
         assert!(wrong_size(true, false, &w((2560, 1440), true), s(1)));
         assert!(!wrong_size(true, false, &w((1280, 720), false), s(3)));
+        assert!(wants_place(true, false, &w((1284, 724), false)));
+        assert!(!wants_place(true, false, &w((400, 180), false)));
+        assert!(!wants_place(true, true, &w((1284, 724), false)));
         // Messages stay as they are, on the TV set as well.
         assert!(!wrong_size(true, true, &w((400, 180), false), s(3)));
         assert!(!wrong_size(false, true, &w((400, 180), false), s(3)));
