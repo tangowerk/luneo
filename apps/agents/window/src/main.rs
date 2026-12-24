@@ -585,7 +585,7 @@ fn size(s: &str) -> Option<(u32, u32)> {
 fn run() -> Result<(), String> {
     let mut theme = ThemeArgs::default();
     let (mut given, mut scale120) = (false, 120);
-    let (mut view, mut room, mut shot) = (None, (1280, 800), None);
+    let (mut view, mut room, mut unasked, mut shot) = (None, (1280, 800), false, None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         if theme.take(&a, || args.next())? {
@@ -595,6 +595,7 @@ fn run() -> Result<(), String> {
         match a.as_str() {
             "--scale120" => scale120 = args.next().and_then(|s| s.parse().ok()).ok_or("--scale120 needs a number")?,
             "--view" => view = Some(args.next().and_then(|s| s.parse().ok()).ok_or("--view needs a number")?),
+            "--unasked" => unasked = true,
             "--room" => room = args.next().and_then(|s| size(&s)).ok_or("--room needs WxH")?,
             "--snapshot" => {
                 let mut next = || args.next().ok_or("--snapshot needs FILE WxH VIEW.json");
@@ -602,7 +603,7 @@ fn run() -> Result<(), String> {
                 shot = Some((out, size(&wh).ok_or("--snapshot needs FILE WxH VIEW.json")?, file));
             }
             "-h" | "--help" => {
-                println!("usage: luneo-agents [--theme T] [--override K=V]… [--scale120 N] [--view N [--room WxH]]");
+                println!("usage: luneo-agents [--theme T] [--override K=V]… [--scale120 N] [--view N [--room WxH] [--unasked]]");
                 return Ok(());
             }
             _ => return Err(format!("unknown argument {a}")),
@@ -615,7 +616,7 @@ fn run() -> Result<(), String> {
         return view::snapshot(&file, size, theme, &out);
     }
     if let Some(id) = view {
-        return view::run(id, room, theme, scale120);
+        return view::run(id, room, unasked, theme, scale120);
     }
     let o = Options { app_id: "luneo-agents", title: "Agents".into(), min_size: Some((420, 320)), theme: theme.theme(), scale120, image_budget: 16 << 20 };
     luneo_kit::run(o, |cx| {

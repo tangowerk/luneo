@@ -29,7 +29,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("access_forget", "the user's row in Setup: what an agent was remembered with"),
     ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
-    ("session_view", "the user opens a view when it suits"),
+    ("session_view", "the view opens over the terminal by itself, else the user opens it"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
     ("browser_open", "the http/https link handler's (`luneo url`); agents open pages with app:open"),
     ("wm_beam", "the flicker filter of a TV set is a matter of the user's eyes (Setup > Monitors)"),

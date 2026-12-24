@@ -723,6 +723,7 @@ pub fn hide(app: &mut App) {
     crate::capture::portal::palette_closed(app);
     restore_previews(app);
     let Some(mut p) = app.ui.pal.open.take() else { return };
+    crate::agents::views::panel_closed(app);
     if p.mode == Mode::Network || crate::pages::hosting(app) == Some(Mode::Network) {
         crate::network::mode(app, false);
     }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use luneo_kit::draw::{centred, fit, icon, tint, ui};
 use luneo_kit::images::Fit;
@@ -35,6 +35,10 @@ const BTN: f32 = 30.0;
 const WIDE: u32 = 880;
 const SLIM: u32 = 660;
 const BTN_LEFT: u32 = 0x110;
+/// A window that came by itself takes no keys until the user, who may be typing elsewhere, has paused this long.
+const PAUSE: Duration = Duration::from_millis(700);
+/// How long it may take to get the keyboard for the first time.
+const START: Duration = Duration::from_secs(4);
 const WAIT: Option<Duration> = Some(Duration::from_secs(4));
 
 #[derive(Clone, Debug, Deserialize)]
@@ -130,6 +134,8 @@ pub struct View {
     error: Option<String>,
     /// The pictures by path.
     keys_of: HashMap<String, u64>,
+    /// Nobody asked for the window: keys before this aren't meant for it.
+    deaf: Option<Instant>,
 }
 
 type C = Cx<View>;
@@ -146,7 +152,7 @@ impl View {
         let note = field(a.draft["note"].as_str(), 2000);
         let mut v = View {
             id, room, a, fill, note, stop: Stop::Note, keys: false, zoom: None, hits: Hits::default(), hover: None, scroll: 0.0, max: 0.0, places: Vec::new(), follow: false,
-            over: false, error: None, keys_of: HashMap::new(),
+            over: false, error: None, keys_of: HashMap::new(), deaf: None,
         };
         v.stop = v.stops()[0];
         v
@@ -205,6 +211,13 @@ impl View {
             },
             _ => None,
         }
+    }
+
+    /// Whether a key at `now` still belongs to what the user was typing when the window came.
+    fn stray(&mut self, now: Instant) -> bool {
+        let stray = self.deaf.is_some_and(|t| now < t);
+        self.deaf = stray.then(|| now + PAUSE);
+        stray
     }
 
     fn walk(&mut self, by: i64) {
@@ -538,6 +551,12 @@ impl View {
     }
 }
 
+/// Until when keys are strays after the keyboard came (`on`) or went: the pause counts from its first coming. Once it
+/// went, the user brings it back on purpose.
+fn attention(deaf: Option<Instant>, on: bool, now: Instant) -> Option<Instant> {
+    deaf.filter(|t| on && now < *t).map(|_| now + PAUSE)
+}
+
 fn field(text: Option<&str>, max: usize) -> Input {
     let mut i = Input::new(1);
     i.max = max;
@@ -607,6 +626,9 @@ impl luneo_kit::App for View {
     }
 
     fn key(&mut self, cx: &mut C, e: &KeyEvent, repeat: bool) {
+        if self.stray(Instant::now()) {
+            return;
+        }
         cx.redraw();
         let enter = matches!(e.keysym, Keysym::Return | Keysym::KP_Enter);
         if let Some((b, i)) = self.zoom {
@@ -690,7 +712,7 @@ impl luneo_kit::App for View {
         match p {
             Pointer::Press { button: BTN_LEFT, .. } if self.zoom.is_some() => self.zoom = None,
             Pointer::Press { button: BTN_LEFT, clicks } => {
-                self.keys = false;
+                (self.keys, self.deaf) = (false, None);
                 match hit {
                     Some(Hit::Pick(b, i)) => {
                         self.stop = Stop::Choice(b);
@@ -732,7 +754,8 @@ impl luneo_kit::App for View {
         cx.redraw();
     }
 
-    fn focus(&mut self, cx: &mut C, _: bool) {
+    fn focus(&mut self, cx: &mut C, on: bool) {
+        self.deaf = attention(self.deaf, on, Instant::now());
         cx.redraw();
     }
 
@@ -777,12 +800,14 @@ fn follow(cx: &C, id: u64) {
     });
 }
 
-pub fn run(id: u64, room: (u32, u32), theme: ThemeArgs, scale120: u32) -> Result<(), String> {
+pub fn run(id: u64, room: (u32, u32), unasked: bool, theme: ThemeArgs, scale120: u32) -> Result<(), String> {
     let a = get(id)?;
     let o = Options { app_id: APP, title: a.window.clone(), min_size: None, theme: theme.theme(), scale120, image_budget: 32 << 20 };
     luneo_kit::run(o, |cx| {
         follow(cx, id);
-        Ok(View::new(id, room, a))
+        let mut v = View::new(id, room, a);
+        v.deaf = unasked.then(|| Instant::now() + START);
+        Ok(v)
     })
     .map(|_| ())
 }
@@ -822,6 +847,20 @@ mod tests {
         let mut v = view(Value::Null);
         v.note.insert("none of these");
         assert!(v.complete());
+    }
+
+    #[test]
+    fn typing_goes_on_elsewhere() {
+        let (mut v, t) = (view(Value::Null), Instant::now());
+        assert!(!v.stray(t), "the user opened it");
+        v.deaf = Some(t + PAUSE);
+        assert!(v.stray(t) && v.stray(t + PAUSE / 2) && v.stray(t + PAUSE), "still typing");
+        assert!(!v.stray(t + PAUSE * 3) && !v.stray(t + PAUSE * 3));
+        // The keyboard comes with the window; gone and back, the user means it.
+        let first = attention(Some(t + START), true, t + PAUSE);
+        assert_eq!(first, Some(t + PAUSE * 2));
+        assert_eq!(attention(first, false, t + PAUSE), None);
+        assert_eq!((attention(None, true, t), attention(Some(t), true, t + START)), (None, None));
     }
 
     #[test]

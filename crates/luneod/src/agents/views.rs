@@ -3,8 +3,9 @@
 //! answer until the agent fetches it. MCP `view:ask|answer|withdraw`, `luneo view`.
 //!
 //! No grant is asked: nothing is read or changed, the agent only asks something. So it must be a coding agent luneo
-//! knows by its process, it has one open view at a time, and luneo says whose view it is. It appears quietly (a toast, the
-//! session's dot); the window opens when the user wants it, over the session's terminal. A view ends with its session. luneo never types into a session:
+//! knows by its process, it has one open view at a time, and luneo says whose view it is. The window opens at once
+//! over the session's terminal, and the keyboard stays where the user works. While no monitor shows the terminal a toast and the
+//! session's dot say so, and the window opens when the terminal comes back. A view ends with its session. luneo never types into a session:
 //! when the agent's turn is over before it has the answer, a toast says so and leads there.
 
 use std::path::Path;
@@ -160,6 +161,10 @@ pub struct Views {
     loaded: bool,
     /// The views' windows that lie over their session's terminal.
     over: Vec<u32>,
+    /// Open views whose window opens by itself as soon as a monitor shows their terminal.
+    due: Vec<u64>,
+    /// Views opened by themselves, with the window that keeps the keyboard.
+    back: Vec<(u64, u32)>,
 }
 
 pub fn tools() -> Vec<Json> {
@@ -370,9 +375,11 @@ fn ask(app: &mut App, who: Who, mut a: AskArgs) -> Result<Json, String> {
     let mine: Vec<u64> = vs.list.iter().filter(|v| v.who() == who.proc && v.state != State::Open).map(|v| v.id).collect();
     mine.iter().take(mine.len().saturating_sub(KEEP)).for_each(|old| vs.list.retain(|v| v.id != *old));
     watch(app, who.proc);
-    tell_user(app, id, crate::optional::flag(app, ID, "toast_waiting"));
+    app.core.agents.views.due.push(id);
+    let shown = open_due(app);
+    tell_user(app, id, !shown && crate::optional::flag(app, ID, "toast_waiting"));
     changed(app);
-    Ok(json!({ "view": id, "state": "open", "hint": "the user sees a notification and opens it when it suits; fetch the answer with view:answer (CLI: luneo view answer)" }))
+    Ok(json!({ "view": id, "state": "open", "hint": "it opens over your terminal once the user has that on screen, they answer when it suits; fetch the answer with view:answer (CLI: luneo view answer)" }))
 }
 
 /// The view goes when its agent does.
@@ -558,17 +565,74 @@ pub fn brief(app: &App, pid: i64) -> Json {
     })
 }
 
-/// Opens the view's window, or brings it to the front.
-pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
-    let v = app.core.agents.views.list.iter().find(|v| v.id == id && v.state == State::Open).ok_or("this view is over")?;
-    let effect = format!("view {id} of {}", v.project());
-    if dry {
-        return Ok(format!("would open {effect}"));
+/// Opens the windows of the views that wait for their terminal, where a monitor shows it now. True: one opened.
+fn open_due(app: &mut App) -> bool {
+    // The panel has the keyboard: once it is closed.
+    if app.core.agents.views.due.is_empty() || crate::card::is_open(app) {
+        return false;
     }
-    let (title, pid) = (title(v), v.pid);
-    if crate::card::is_open(app) {
+    let mut opened = false;
+    for id in app.core.agents.views.due.clone() {
+        let pid = app.core.agents.views.list.iter().find(|v| v.id == id && v.state == State::Open).map(|v| v.pid);
+        let on = pid.and_then(|p| terminal(app, p)).filter(|t| shown_on(&app.core.wm, *t).is_some());
+        if pid.is_some() && on.is_none() {
+            continue;
+        }
+        app.core.agents.views.due.retain(|d| *d != id);
+        let Some(term) = on else { continue };
+        let keeps = crate::wmc::focused_id(&app.core.wm).filter(|w| *w != term);
+        match start(app, id, false) {
+            Ok(_) => {
+                opened = true;
+                app.core.agents.views.back.extend(keeps.map(|w| (id, w)));
+                // The toast has done its work.
+                if app.core.items.get(&item_id(id)).is_some() {
+                    tell_user(app, id, false);
+                }
+            }
+            Err(e) => eprintln!("luneod: view {id}: {e}"),
+        }
+    }
+    opened
+}
+
+/// The panel closed: a view that came meanwhile may open now (once the panel has given the keyboard back).
+pub fn panel_closed(app: &mut App) {
+    if !app.core.agents.views.due.is_empty() {
+        crate::capture::control::later(app, Duration::from_millis(50), |app| {
+            open_due(app);
+        });
+    }
+}
+
+/// The monitor that shows the window.
+fn shown_on(st: &crate::wmc::State, id: u32) -> Option<String> {
+    let w = crate::wmc::window(st, id).filter(|w| !w.hidden && !w.minimized)?;
+    st.workspaces.iter().find(|s| s.id == w.workspace && s.shown).map(|s| s.output.clone())
+}
+
+/// Opens the view's window, or brings it to the front: the user wants it.
+pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
+    if !dry {
+        app.core.agents.views.due.retain(|d| *d != id);
+        app.core.agents.views.back.retain(|b| b.0 != id);
+    }
+    if !dry && crate::card::is_open(app) {
         crate::card::close(app);
     }
+    if dry { effect(app, id).map(|e| format!("would open {e}")) } else { start(app, id, true) }
+}
+
+fn effect(app: &App, id: u64) -> Result<String, String> {
+    let v = app.core.agents.views.list.iter().find(|v| v.id == id && v.state == State::Open).ok_or("this view is over")?;
+    Ok(format!("view {id} of {}", v.project()))
+}
+
+/// `asked`: by the user, so the terminal comes to the front; else the window appears where the terminal is.
+fn start(app: &mut App, id: u64, asked: bool) -> Result<String, String> {
+    let effect = effect(app, id)?;
+    let v = app.core.agents.views.list.iter().find(|v| v.id == id && v.state == State::Open).ok_or("this view is over")?;
+    let (title, pid) = (title(v), v.pid);
     if let Some(w) = app.core.wm.windows.iter().find(|w| w.app_id == WINDOW && w.title == title).map(|w| w.id) {
         crate::wmc::focus_window(app, w);
         return Ok(format!("showed {effect}"));
@@ -577,18 +641,17 @@ pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
     // The session's terminal comes to the front, the window lies over it (`wm_changed`).
     let term = terminal(app, pid);
     let st = &app.core.wm;
-    let ws = term.and_then(|t| crate::wmc::window(st, t)).filter(|w| !w.hidden).map(|w| w.workspace);
-    let out = ws.and_then(|id| st.workspaces.iter().find(|s| s.id == id)).map(|s| s.output.clone()).or_else(|| crate::wmc::active_output(app));
+    let out = term.and_then(|t| shown_on(st, t)).or_else(|| crate::wmc::active_output(app));
     // Narrower than the app (in a dual view: a half) it lies over: centred there it would leave the screen.
     let tiles = out.as_deref().map(|o| crate::wmc::tiles(st, o)).unwrap_or_default();
     let tile = tiles.iter().filter_map(|t| crate::wmc::window(st, *t)).map(|w| w.place.2).filter(|w| *w > 0).min();
-    if let Some(t) = term {
+    if let Some(t) = term.filter(|_| asked) {
         crate::wmc::focus_window(app, t);
     }
     let (w, h) = app.output_size(out.as_deref()).unwrap_or((1280.0, 800.0));
     // The window keeps RIM of its room free; a bit of the terminal stays visible on both sides.
     let w = tile.filter(|_| term.is_some()).map_or(w, |tile| w.min(tile as f32 + RIM - 48.0));
-    crate::ui::exec_app(app, &format!("exec '{bin}' --view {id} --room {}x{}", w as u32, h as u32), Some(WINDOW))?;
+    crate::ui::exec_app(app, &format!("exec '{bin}' --view {id} --room {}x{}{}", w as u32, h as u32, if asked { "" } else { " --unasked" }), Some(WINDOW))?;
     Ok(format!("opened {effect}"))
 }
 
@@ -602,17 +665,28 @@ fn terminal(app: &App, pid: i32) -> Option<u32> {
 /// The window model changed: a view's new window becomes a dialog of its session's terminal. Without one (the agent runs
 /// elsewhere) it stays a window of its own.
 pub fn wm_changed(app: &mut App) {
+    open_due(app);
     let (st, vs) = (&app.core.wm, &app.core.agents.views);
-    let new: Vec<(u32, Option<i32>)> = st.windows.iter().filter(|w| w.app_id == WINDOW && !vs.over.contains(&w.id))
-        .map(|w| (w.id, vs.list.iter().find(|v| title(v) == w.title).map(|v| v.pid))).collect();
+    let new: Vec<(u32, Option<(u64, i32)>)> = st.windows.iter().filter(|w| w.app_id == WINDOW && !vs.over.contains(&w.id))
+        .map(|w| (w.id, vs.list.iter().find(|v| title(v) == w.title).map(|v| (v.id, v.pid)))).collect();
     let alive: Vec<u32> = st.windows.iter().map(|w| w.id).collect();
     app.core.agents.views.over.retain(|id| alive.contains(id));
     for (w, pid) in new {
         // Its title may still be to come.
-        let Some(pid) = pid else { continue };
+        let Some((id, pid)) = pid else { continue };
         app.core.agents.views.over.push(w);
         if let Some(t) = terminal(app, pid) {
+            // It was born on the active monitor: set_parent would fetch the terminal there from its own.
+            if let Some(o) = shown_on(&app.core.wm, t).filter(|o| shown_on(&app.core.wm, w).as_ref() != Some(o)) {
+                crate::wmc::show_app(app, w, &o, false);
+            }
             crate::wmc::set_parent(app, w, t, (0, 0));
+        }
+        // It came by itself: the user goes on where they were.
+        let vs = &mut app.core.agents.views;
+        if let Some(i) = vs.back.iter().position(|b| b.0 == id) {
+            let keeps = vs.back.remove(i).1;
+            crate::wmc::focus_window_quiet(app, keeps);
         }
     }
 }
@@ -729,6 +803,7 @@ pub fn sync(app: &mut App, on: bool) {
     for v in l {
         watch(app, v.who());
         match v.state {
+            // Its window, or the user's "later", outlived luneod: it doesn't open again by itself.
             State::Open => tell_user(app, v.id, false),
             _ => unfetched(app, v.id, false),
         }
@@ -738,7 +813,7 @@ pub fn sync(app: &mut App, on: bool) {
 
 /// For `introspect`.
 pub fn state(app: &App) -> Json {
-    let one = |v: &View| json!({ "view": v.id, "pid": v.pid, "agent": v.agent, "title": v.title, "state": v.state, "fetched": v.fetched });
+    let one = |v: &View| json!({ "view": v.id, "pid": v.pid, "agent": v.agent, "title": v.title, "state": v.state, "fetched": v.fetched, "due": app.core.agents.views.due.contains(&v.id) });
     app.core.agents.views.list.iter().map(one).collect()
 }
 

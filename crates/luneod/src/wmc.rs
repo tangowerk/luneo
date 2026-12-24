@@ -607,6 +607,11 @@ pub fn any_clients(app: &App) -> Vec<crate::wintypes::Client> {
     clients(app)
 }
 
+/// The window with the keyboard.
+pub fn focused_id(st: &State) -> Option<u32> {
+    Some(st.focus.0).filter(|f| *f != 0)
+}
+
 /// The focused window's address in either session (luneo-wm: `0x<id>`).
 pub fn focused_address(app: &App) -> Option<String> {
     Some(app.core.wm.focus.0).filter(|f| *f != 0).map(|f| format!("0x{f:x}"))

@@ -44,7 +44,7 @@ label = "Pi"
 [[setting]]
 key = "views"
 label = "Agents may show you something"
-about = "a choice, a list or a question in a small window; you open it when it suits"
+about = "a choice, a list or a question in a small window over the terminal they run in"
 default = true
 
 [[setting]]
