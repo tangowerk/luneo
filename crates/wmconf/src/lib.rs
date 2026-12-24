@@ -73,8 +73,26 @@ pub struct Beam {
     /// "off", "light" or "strong": against flickering thin lines in interlaced modes (576i50, 480i60).
     #[serde(default, skip_serializing_if = "Flicker::is_default")]
     pub flicker_filter: Flicker,
+    /// The same over a fullscreen game. Off for old games, whose pixels are the TV's own.
+    #[serde(default, skip_serializing_if = "Flicker::is_default")]
+    pub game_filter: Flicker,
+    /// [width, height] the windows are drawn in, made smaller or larger to fit the picture. [0, 0]: the TV's own pixels.
+    #[serde(default, skip_serializing_if = "drawn_as_it_is")]
+    pub render: [u16; 2],
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+fn drawn_as_it_is(r: &[u16; 2]) -> bool {
+    *r == [0, 0]
+}
+
+impl Beam {
+    /// Whether `render` is a size a screen can have.
+    pub fn render_ok(&self) -> bool {
+        let [w, h] = self.render;
+        drawn_as_it_is(&self.render) || ((320..=1920).contains(&w) && (200..=1200).contains(&h))
+    }
 }
 
 /// `[render]` (B-141): what luneo-wm draws with. Read at its start (a change needs a new login).
@@ -828,6 +846,9 @@ impl WmConfig {
             }
             if b.address.trim().is_empty() {
                 return err(format!("[[beam]] #{} ({:?}): address is empty", i + 1, b.name));
+            }
+            if !b.render_ok() {
+                return err(format!("[[beam]] #{} ({:?}): render {:?} is outside 320x200 … 1920x1200", i + 1, b.name, b.render));
             }
             for (mode, g) in &b.geometry {
                 g.check().or_else(|e| err(format!("[[beam]] #{} ({:?}): geometry {mode}: {e}", i + 1, b.name)))?;

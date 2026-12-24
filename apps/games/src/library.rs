@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use luneo_wmconf::Flicker;
 use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Norm;
@@ -96,6 +97,39 @@ pub struct Played {
     /// A Steam game on the TV set: those are on the monitor otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tv: bool,
+    /// How a Steam game is shown there.
+    #[serde(skip_serializing_if = "Look::is_default")]
+    pub look: Look,
+}
+
+/// A Steam game's picture on the TV set.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// What the game draws; [0, 0]: the TV set's own pixels.
+    pub size: [u16; 2],
+    pub filter: Flicker,
+    /// 576 lines at 50 Hz instead of 480 at 60.
+    pub hz50: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { size: Look::SIZES[2], filter: Flicker::Light, hz50: false }
+    }
+}
+
+impl Look {
+    /// Those with square pixels are 4:3 as the TV set is.
+    pub const SIZES: [[u16; 2]; 3] = [[0, 0], [800, 600], [1280, 960]];
+
+    fn is_default(&self) -> bool {
+        *self == Look::default()
+    }
+
+    pub fn mode(&self) -> &'static str {
+        if self.hz50 { "576i50" } else { "480i60" }
+    }
 }
 
 pub fn played() -> BTreeMap<PathBuf, Played> {

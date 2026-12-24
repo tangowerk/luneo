@@ -201,7 +201,7 @@ impl luneo_kit::App for Adjust {
 }
 
 /// luneo-wm has to know the setting: one replaced by an update but not started again would refuse the whole file.
-fn fresh_wm() -> bool {
+pub fn fresh_wm() -> bool {
     let var = |k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
     let (Some(dir), Some(display)) = (var("XDG_RUNTIME_DIR"), var("WAYLAND_DISPLAY")) else { return true };
     let Ok(s) = std::os::unix::net::UnixStream::connect(dir.join(display)) else { return true };

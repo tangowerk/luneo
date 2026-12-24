@@ -51,6 +51,8 @@ pub fn run(id: u32) -> Result<(), String> {
     let known = library::played().remove(&path).unwrap_or_default();
     let monitor = !known.tv;
     let full = known.full || known.tv;
+    // Before the game: it asks for the screen's size at its start. Put back when dropped.
+    let _tv = if !monitor && screen::tv() { Some(screen::Screen::look(luneo_wmconf::default_path(), &state, &known.look)?) } else { None };
     let to = screen::outputs().into_iter().find(|o| o.0.starts_with("NET-") != monitor);
     let to = to.ok_or(if monitor { "No monitor found." } else { "The TV set isn't on. The game's page can put it on the monitor." })?.0;
     let title = steam::name_of(id).unwrap_or_else(|| "Game".into());

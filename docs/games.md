@@ -68,6 +68,10 @@
 - Stopping a download: pause, wait, then remove. Without the pause Steam writes the game's manifest once more after removing it.
 - "Controller" → "Translated by Steam" is Steam Input for one game (`SetThirdPartyControllerConfiguration` 2, `UseSteamControllerConfig` in `localconfig.vdf`): the
   game sees an ordinary Xbox 360 controller. For games whose tables don't know a newer one (Sky Force: Xbox controllers by Bluetooth only with the product number 02e0).
+- On the TV set (`look` in `played.json`, `Screen::look`): while the game runs `[[beam]]` gets `render` (the size the game draws in, default 1280x960; luneo-wm makes it
+  fit the picture's area), `game_filter` (flicker filter over a fullscreen game, default light) and the mode 480i60 or 576i50. All of it is put back afterwards, also by the
+  next start after a crash. Without `render` a game takes the TV set's pixels for square ones and everything is 11 % too narrow. A luneo-wm older than these keys
+  would refuse luneo.toml, so they are left out while the running one isn't the installed one (`luneo restart-wm`).
 - The overlay is opened through the port too (`SetOverlayState` 2); without it the menu has no such entry.
 
 ## Settings of a game
@@ -93,7 +97,7 @@
 - luneo-wm (`beam.rs` `picture`) always sends the mode's whole picture. The screen has the size of the area, the rest is black: a pixel stays a pixel, the
   receiver doesn't switch. The bends move the ends of each line (about 0.9 ms per picture); they never mix lines, only the flicker filter does.
 - Flicker filter: `flicker_filter = "off" | "light" | "strong"` (default off: full sharpness) in `[[beam]]`, Setup > Monitors, action `wm.beam`. Only in interlaced modes and never
-  over a fullscreen game (content type game, or started by Steam). `calmed` in `beam.rs` mixes neighbouring lines in linear light on the sending thread.
+  over a fullscreen game (content type game, or started by Steam; that has `game_filter`). `calmed` in `beam.rs` mixes neighbouring lines in linear light on the sending thread.
 - Rotation and bent upper/lower edges are left to the TV set for that reason. Games have modes of their own, without geometry.
 - Games nobody moved take the middle of the area as their position when the rate is the same (`shift_of`).
 - While it is open the mode's geometry is out of luneo.toml; `geometry-NAME` in the state folder keeps it for the next start after a crash.

@@ -21,7 +21,7 @@ pub struct BeamGeometry {
 }
 
 /// `flicker_filter`: mixes every line with its neighbours in interlaced modes, where a line lights up only every other
-/// field and thin ones flicker. Fullscreen games never get it.
+/// field and thin ones flicker. Fullscreen games have their own setting, `game_filter`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

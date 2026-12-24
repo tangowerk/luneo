@@ -23,7 +23,7 @@ use smithay::backend::allocator::Fourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTexture};
-use smithay::backend::renderer::{Bind, ExportMem, Offscreen};
+use smithay::backend::renderer::{Bind, Blit, ExportMem, Offscreen, TextureFilter};
 use smithay::desktop::utils::OutputPresentationFeedback;
 use smithay::output::Output;
 use smithay::reexports::calloop::RegistrationToken;
@@ -63,10 +63,13 @@ struct Beam {
 /// The network display while the receiver answers.
 struct Screen {
     output: Output,
+    /// What the windows are drawn in; made to fit the picture's area when that differs.
     size: Size<i32, Physical>,
     raster: (usize, usize),
     damage: Option<OutputDamageTracker>,
     texture: Option<GlesTexture>,
+    /// In the size of the area, and that size.
+    fitted: Option<(Size<i32, Physical>, GlesTexture)>,
     fs_bg: Id,
     /// Callbacks went out after this vsync, the game's frame isn't there yet.
     waiting: Option<Tick>,
@@ -176,7 +179,8 @@ pub fn widths(wm: &Wm, output: &Output) -> Vec<i32> {
     let scale = output.current_scale().fractional_scale();
     let areas = b.conf.geometry.values().map(|g| g.area[2] as usize).filter(|w| *w > 0);
     let modes = Mode::PRESETS.iter().map(|(_, m)| m).filter(|m| m.is_scart()).map(|m| m.width());
-    let mut all: Vec<i32> = areas.chain(modes).map(|w| (w as f64 / scale).round() as i32).collect();
+    let render = Some(b.conf.render[0] as usize).filter(|w| *w > 0);
+    let mut all: Vec<i32> = areas.chain(modes).chain(render).map(|w| (w as f64 / scale).round() as i32).collect();
     all.sort_unstable_by(|a, b| b.cmp(a));
     all.dedup();
     all
@@ -212,7 +216,7 @@ pub fn config_changed(wm: &mut Wm) {
         match wm.beams.list.iter_mut().find(|b| b.conf.name == conf.name) {
             Some(b) => {
                 let old = std::mem::replace(&mut *b.link.mode.lock().unwrap(), mode);
-                let moved = geometry_of(&b.conf) != geometry_of(&conf) || b.conf.flicker_filter != conf.flicker_filter;
+                let moved = geometry_of(&b.conf) != geometry_of(&conf) || b.conf.flicker_filter != conf.flicker_filter || b.conf.game_filter != conf.game_filter || b.conf.render != conf.render;
                 b.conf = conf;
                 // In another mode the receiver's answer does it.
                 if moved && old == mode && b.screen.is_some() {
@@ -257,7 +261,9 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
     let Some(i) = wm.beams.list.iter().position(|b| b.conf.name == name) else { return };
     match msg {
         Msg::Up(mode) => {
-            let [_, _, w, h] = geometry_of(&wm.beams.list[i].conf).area_in(mode.width(), mode.height()).map(|v| v as i32);
+            let conf = &wm.beams.list[i].conf;
+            let [_, _, w, h] = geometry_of(conf).area_in(mode.width(), mode.height()).map(|v| v as i32);
+            let (w, h) = if conf.render_ok() && conf.render != [0, 0] { (conf.render[0].into(), conf.render[1].into()) } else { (w, h) };
             if wm.beams.list[i].screen.as_ref().is_some_and(|s| (s.size.w, s.size.h) == (w, h)) {
                 if let Some(s) = &mut wm.beams.list[i].screen {
                     s.damage = None;
@@ -275,6 +281,7 @@ fn heard(wm: &mut Wm, name: &str, msg: Msg) {
                 raster: (mode.width(), mode.height()),
                 damage: None,
                 texture: None,
+                fitted: None,
                 fs_bg: Id::new(),
                 waiting: None,
                 game: None,
@@ -381,6 +388,7 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     s.game = covered.then(|| s.game.unwrap_or(drawn));
     let cursor = shows_pointer(s.game, moved, drawn);
     let elems = crate::capture::elements(wm, renderer, &crate::capture::Src::Output(name), cursor, fs_bg);
+    let geometry = geometry_of(&wm.beams.list[i].conf);
     let Some(s) = &mut wm.beams.list[i].screen else { return Ok(false) };
     let damage = s.damage.get_or_insert_with(|| OutputDamageTracker::new(size, scale, Transform::Normal));
     let states = match damage.damage_output(1, &elems) {
@@ -397,8 +405,20 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     OutputDamageTracker::new(size, scale, Transform::Normal)
         .render_output(renderer, &mut fb, 0, &elems, [0.0, 0.0, 0.0, 1.0])
         .map_err(|e| e.to_string())?;
-    let region = Rectangle::new((0, 0).into(), bsize);
-    let mapping = renderer.copy_framebuffer(&fb, region, Fourcc::Abgr8888).map_err(|e| e.to_string())?;
+    let area = geometry.area_in(s.raster.0, s.raster.1);
+    let fit = Size::<i32, Physical>::from((area[2] as i32, area[3] as i32));
+    let mapping = if fit == size {
+        renderer.copy_framebuffer(&fb, Rectangle::new((0, 0).into(), bsize), Fourcc::Abgr8888).map_err(|e| e.to_string())?
+    } else {
+        let small = Size::from((fit.w, fit.h));
+        if s.fitted.as_ref().is_none_or(|f| f.0 != fit) {
+            s.fitted = Some((fit, renderer.create_buffer(Fourcc::Abgr8888, small).map_err(|e| e.to_string())?));
+        }
+        let (_, texture) = s.fitted.as_mut().expect("just made");
+        let mut to = renderer.bind(texture).map_err(|e| e.to_string())?;
+        renderer.blit(&fb, &mut to, Rectangle::from_size(size), Rectangle::from_size(fit), TextureFilter::Linear).map_err(|e| e.to_string())?;
+        renderer.copy_framebuffer(&to, Rectangle::new((0, 0).into(), small), Fourcc::Abgr8888).map_err(|e| e.to_string())?
+    };
     drop(fb);
     let pixels = renderer.map_texture(&mapping).map_err(|e| e.to_string())?.to_vec();
     let feedback = crate::present::take(wm, &output, &states);
@@ -414,8 +434,9 @@ fn draw_with(wm: &mut Wm, renderer: &mut GlesRenderer, i: usize, tick: Tick) -> 
     });
     let raster = b.screen.as_ref().map_or((size.w as usize, size.h as usize), |s| s.raster);
     let interlaced = b.link.mode.lock().unwrap().timing().interlaced;
-    let flicker = if interlaced && !real_game { b.conf.flicker_filter } else { Flicker::Off };
-    let frame = Frame { id, tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: size.w as usize, height: size.h as usize, raster, geometry: geometry_of(&b.conf), flicker };
+    let game = real_game || (covered && b.conf.game_filter != Flicker::Off);
+    let flicker = if !interlaced { Flicker::Off } else if game { b.conf.game_filter } else { b.conf.flicker_filter };
+    let frame = Frame { id, tick, app: (drawn - tick.at).as_micros() as u32, pixels, width: fit.w as usize, height: fit.h as usize, raster, geometry, flicker };
     if stats_on() {
         let mut st = b.link.stats.lock().unwrap();
         st.app.push((drawn - tick.at).as_micros() as u32);
@@ -480,6 +501,8 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
     let mut up: Option<Mode> = None;
     let (mut heard, mut asked, mut told) = (Instant::now(), None::<Instant>, Instant::now());
     let mut last: Option<Vsync> = None;
+    // Pictures shown with lines missing, and those lines, since the last note in the log.
+    let (mut torn, mut noted) = ((0u32, 0u32), Instant::now());
     // This computer's clock minus the receiver's, us.
     let mut offset: Option<i64> = None;
     while !link.stop.load(Ordering::Relaxed) {
@@ -514,6 +537,7 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
             }
             *link.played.lock().unwrap() = v.audio.map(|a| (a.position, heard));
             if v.missing_lines > 0 {
+                torn = (torn.0 + 1, torn.1 + v.missing_lines as u32);
                 let _ = tx.send(Msg::Again);
             }
             last = Some(v);
@@ -545,6 +569,10 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
             Some(s) => (s.at_us - time).min(20_000),
             None => 20_000,
         };
+        if torn.0 > 0 && noted.elapsed() > Duration::from_secs(5) {
+            eprintln!("luneo-wm: beam {name}: {} pictures shown with {} lines missing (packets lost)", torn.0, torn.1);
+            (torn, noted) = ((0, 0), Instant::now());
+        }
         if stats_on() && told.elapsed() > Duration::from_secs(5) {
             told = Instant::now();
             print_stats(link, pacer.delay_us());
@@ -857,7 +885,7 @@ mod tests {
 
     #[test]
     fn modes_from_the_config() {
-        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, geometry: Default::default(), flicker_filter: Default::default(), enabled: true };
+        let beam = |mode: &str, shift| luneo_wmconf::Beam { name: "tv".into(), address: "tv".into(), mode: mode.into(), shift, geometry: Default::default(), flicker_filter: Default::default(), game_filter: Default::default(), render: [0, 0], enabled: true };
         assert_eq!(mode_of(&beam("240p60-256", [0, 0])).unwrap().name(), Some("240p60-256"));
         let moved = mode_of(&beam("240p60-256", [22, 1])).unwrap();
         assert_eq!((moved.name(), moved.width()), (None, 256));

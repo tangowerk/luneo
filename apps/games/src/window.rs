@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use luneo_wmconf::Flicker;
 use luneo_kit::draw::{centred, fit, icon, mix, tint, ui};
 use luneo_kit::images::Fit;
 use luneo_kit::input::{Edit, Input};
@@ -15,7 +16,7 @@ use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba};
 
 use crate::catalogue::{self, Norm, SYSTEMS, System};
-use crate::library::{self, Conf, Entry, Now};
+use crate::library::{self, Conf, Entry, Look, Now};
 use crate::joypad::{Press, Reader};
 use crate::pad::{self, BUTTONS, NOTHING};
 use crate::engine::{self, Index, Settings, State};
@@ -72,6 +73,8 @@ enum Hit {
     SteamPage(u32),
     /// Fill the monitor or not.
     Full(PathBuf, bool),
+    /// The picture on the TV set.
+    Look(PathBuf, Look),
     /// Steam's own controller for the game.
     Input(u32, bool),
     Norm(PathBuf, Norm),
@@ -660,6 +663,14 @@ impl Games {
                 }
                 if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
                     e.played.full = full;
+                }
+            }
+            Hit::Look(p, look) => {
+                if let Err(e) = library::change(&p, |x| x.look = look) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.played.look = look;
                 }
             }
             Hit::Input(id, on) => {
@@ -1331,13 +1342,27 @@ impl Games {
         let why = match (tv, self.tv) {
             _ if runs.is_some() => "Takes effect at the next start",
             (true, Some(false)) => "The TV set isn't on",
-            (true, _) => "In the picture the TV set has as a desktop",
+            (true, _) => "As large as the desktop there",
             (false, _) => "On the monitor you use",
         };
         self.setting(c, t, k, "Screen", why, &[("Monitor".into(), !tv, Hit::Screen(path.clone(), true)), ("TV set".into(), tv, Hit::Screen(path.clone(), false))]);
         if !tv {
             let why = if runs.is_some() { "Takes effect at the next start" } else { "Beside your other windows, or alone" };
             self.size_setting(c, t, k, why, &path, e.played.full);
+        }
+        if tv {
+            let l = e.played.look;
+            let later = |s: &str| if runs.is_some() { "Takes effect at the next start".to_string() } else { s.to_string() };
+            let hit = |look| Hit::Look(path.clone(), look);
+            let sizes = Look::SIZES.map(|size| {
+                let name = if size == [0, 0] { "The TV's pixels".into() } else { format!("{} × {}", size[0], size[1]) };
+                (name, l.size == size, hit(Look { size, ..l }))
+            });
+            self.setting(c, t, k, "Drawn in", &later("More is finer, less makes the writing larger"), &sizes);
+            let filters = [(Flicker::Off, "Off"), (Flicker::Light, "Light"), (Flicker::Strong, "Strong")].map(|(filter, s)| (s.to_string(), l.filter == filter, hit(Look { filter, ..l })));
+            self.setting(c, t, k, "Flicker filter", &later("Calms thin lines, a little softer"), &filters);
+            let rates = [(false, "60 Hz"), (true, "50 Hz")].map(|(hz50, s)| (s.to_string(), l.hz50 == hz50, hit(Look { hz50, ..l })));
+            self.setting(c, t, k, "Rate", &later("50 Hz has more lines and a picture geometry of its own"), &rates);
         }
         let pads = [("As it is".into(), !s.input, Hit::Input(s.id, false)), ("Translated by Steam".into(), s.input, Hit::Input(s.id, true))];
         self.setting(c, t, k, "Controller", "Buttons do nothing or the wrong thing? Let Steam translate them", &pads);

@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use crate::library::Look;
 use luneo_beam_proto::Mode;
-use luneo_wmconf::BeamGeometry;
+use luneo_wmconf::{BeamGeometry, Flicker};
 use serde_json::Value;
 use toml_edit::DocumentMut;
 
@@ -25,6 +26,11 @@ pub struct Screen {
 pub struct Setting {
     pub mode: String,
     pub shift: Option<[i16; 2]>,
+    /// `render` and `game_filter`, for Steam's games.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<[u16; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Flicker>,
 }
 
 /// Where the picture sits in each mode, set in the window. A mode nobody set has the TV's own `shift`.
@@ -59,7 +65,7 @@ pub fn set_place(mode: &str, to: [i16; 2]) -> Result<bool, String> {
         && let Ok((name, now)) = find(&text, None)
         && now.mode == mode
     {
-        write(&conf, &name, &Setting { mode: mode.into(), shift: Some(to) })?;
+        write(&conf, &name, &Setting { shift: Some(to), ..now })?;
     }
     Ok(true)
 }
@@ -234,18 +240,42 @@ fn shift_of(text: &str, mode: Mode) -> Option<[i16; 2]> {
 impl Screen {
     /// Switches the TV set `name` (none: the first one) and waits until its screen has the size.
     pub fn switch(conf: PathBuf, state: &Path, name: Option<&str>, mode: &str) -> Result<Screen, String> {
+        Screen::with(conf, state, name, |text, before| {
+            let shift = places().get(mode).copied().or_else(|| Mode::from_name(mode).and_then(|m| shift_of(text, m))).or(before.shift);
+            Setting { mode: mode.into(), shift, render: None, filter: None }
+        })
+    }
+
+    /// For a Steam game: a mode with the desktop's geometry, and how the game's picture gets into it.
+    pub fn look(conf: PathBuf, state: &Path, look: &Look) -> Result<Screen, String> {
+        // One from before these settings would refuse luneo.toml.
+        let new = crate::geometry::fresh_wm();
+        if !new {
+            eprintln!("luneo-games: luneo was updated, picture size and flicker filter need `luneo restart-wm`");
+        }
+        Screen::with(conf, state, None, |_, before| Setting {
+            mode: look.mode().into(),
+            shift: before.shift,
+            render: Some(look.size).filter(|s| new && *s != [0, 0]),
+            filter: Some(look.filter).filter(|f| new && *f != Flicker::Off),
+        })
+    }
+
+    fn with(conf: PathBuf, state: &Path, name: Option<&str>, ours: impl FnOnce(&str, &Setting) -> Setting) -> Result<Screen, String> {
         let text = std::fs::read_to_string(&conf).map_err(|e| format!("{}: {e}", conf.display()))?;
         let (name, now) = find(&text, name)?;
         let note = state.join(format!("mode-{name}"));
         let known = std::fs::read(&note).ok().and_then(|b| serde_json::from_slice::<Setting>(&b).ok());
         let before = known.filter(|s| Mode::from_name(&s.mode).is_some()).unwrap_or(now);
         crate::library::write(&note, &serde_json::to_string(&before).map_err(|e| e.to_string())?)?;
-        let shift = places().get(mode).copied().or_else(|| Mode::from_name(mode).and_then(|m| shift_of(&text, m))).or(before.shift);
-        let screen = Screen { conf, note, name, before, ours: Setting { mode: mode.into(), shift } };
+        let ours = ours(&text, &before);
+        let mode = ours.mode.clone();
+        let screen = Screen { conf, note, name, before, ours };
         // From here on dropping it puts the mode back.
         write(&screen.conf, &screen.name, &screen.ours)?;
-        let m = Mode::from_name(mode).ok_or_else(|| format!("unknown mode {mode}"))?;
-        let size = format!("{}x{}@", m.width(), m.height());
+        let m = Mode::from_name(&mode).ok_or_else(|| format!("unknown mode {mode}"))?;
+        let [_, _, w, h] = geometry(&text, &screen.name, &mode).unwrap_or_default().area_in(m.width(), m.height());
+        let size = screen.ours.render.map_or(format!("{w}x{h}@"), |[w, h]| format!("{w}x{h}@"));
         let end = Instant::now() + Duration::from_secs(10);
         while !shows(&screen.output(), &size) {
             if Instant::now() > end {
@@ -312,6 +342,13 @@ pub fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String>
         let n = |i| a.get(i).and_then(|v: &toml_edit::Value| v.as_integer()).and_then(|v| i16::try_from(v).ok());
         Some([n(0)?, n(1)?])
     };
+    let render = |b: &toml_edit::Table| {
+        let a = b.get("render")?.as_array()?;
+        let n = |i| a.get(i).and_then(|v: &toml_edit::Value| v.as_integer()).and_then(|v| u16::try_from(v).ok());
+        Some([n(0)?, n(1)?])
+    };
+    let filter = |b: &toml_edit::Table| [Flicker::Off, Flicker::Light, Flicker::Strong].into_iter().find(|f| b.get("game_filter").and_then(|v| v.as_str()) == Some(word(*f)));
+    let setting = |b: &toml_edit::Table| Some(Setting { mode: b.get("mode")?.as_str()?.to_string(), shift: shift(b), render: render(b), filter: filter(b) });
     let doc = parse(text)?;
     if luneo_wmconf::beam_off(text) {
         return Err("Beam is switched off (Setup → Features): no TV set.".into());
@@ -321,12 +358,20 @@ pub fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String>
         .into_iter()
         .flatten()
         .filter(|b| b.get("enabled").and_then(|e| e.as_bool()).unwrap_or(true))
-        .filter_map(|b| Some((b.get("name")?.as_str()?.to_string(), Setting { mode: b.get("mode")?.as_str()?.to_string(), shift: shift(b) })))
+        .filter_map(|b| Some((b.get("name")?.as_str()?.to_string(), setting(b)?)))
         .find(|(n, _)| name.is_none_or(|want| want == n))
         .ok_or_else(|| "No TV set in luneo.toml ([[beam]]).".to_string())
 }
 
-/// Only mode and shift change; comments and the rest stay as they are.
+fn word(f: Flicker) -> &'static str {
+    match f {
+        Flicker::Off => "off",
+        Flicker::Light => "light",
+        Flicker::Strong => "strong",
+    }
+}
+
+/// Only these settings change; comments and the rest stay as they are.
 fn with(text: &str, name: &str, s: &Setting) -> Result<String, String> {
     let mut doc = parse(text)?;
     let beam = beam_mut(&mut doc, name)?;
@@ -334,6 +379,12 @@ fn with(text: &str, name: &str, s: &Setting) -> Result<String, String> {
     let decor = value.decor().clone();
     *value = s.mode.as_str().into();
     *value.decor_mut() = decor;
+    for (key, v) in [("render", s.render.map(|r| toml_edit::Value::from_iter(r.map(i64::from)))), ("game_filter", s.filter.map(|f| word(f).into()))] {
+        match v {
+            Some(v) => _ = beam.insert(key, toml_edit::Item::Value(v)),
+            None => _ = beam.remove(key),
+        }
+    }
     match s.shift {
         Some([x, y]) => {
             let new = toml_edit::Value::from_iter([i64::from(x), i64::from(y)]);
@@ -374,7 +425,7 @@ mod tests {
     const CONF: &str = "# mine\n[[beam]] # off\nname = \"old\"\naddress = \"y\"\nmode = \"576i50\"\nenabled = false\n\n[[beam]]\nname = \"tv\"\naddress = \"x\"\nmode   = \"240p60-256\"  # NES\n\n[look]\ngap = 3\n";
 
     fn set(mode: &str, shift: Option<[i16; 2]>) -> Setting {
-        Setting { mode: mode.into(), shift }
+        Setting { mode: mode.into(), shift, render: None, filter: None }
     }
 
     #[test]
@@ -388,6 +439,12 @@ mod tests {
         assert_eq!(find(&moved, None).unwrap().1, set("288p50-320", Some([8, -1])));
         assert_eq!(luneo_wmconf::parse(&moved).unwrap().beams[1].shift, [8, -1]);
         assert_eq!(with(&moved, "tv", &set("240p60-256", None)).unwrap(), CONF);
+        let look = Setting { render: Some([1280, 960]), filter: Some(Flicker::Light), ..set("480i60", None) };
+        let steam = with(CONF, "tv", &look).unwrap();
+        assert_eq!(find(&steam, None).unwrap().1, look);
+        let b = &luneo_wmconf::parse(&steam).unwrap().beams[1];
+        assert_eq!((b.render, b.game_filter), ([1280, 960], Flicker::Light));
+        assert_eq!(with(&steam, "tv", &set("240p60-256", None)).unwrap(), CONF);
     }
 
     #[test]
