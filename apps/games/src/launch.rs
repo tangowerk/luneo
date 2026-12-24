@@ -132,7 +132,8 @@ pub fn run(id: u32) -> Result<(), String> {
                     ratio = screen::pixel_ratio();
                 }
                 let (n, came) = placed.entry(w.id).or_insert((0, Instant::now()));
-                let size = wrong_size(monitor, full, &w, ratio, came.elapsed());
+                // With a place of its own the game is settled: full screen is the user's doing then (Super+F).
+                let size = !given.contains(&w.id) && wrong_size(monitor, full, &w, ratio, came.elapsed());
                 let wrong = !w.output.is_empty() && (w.output != to || size);
                 if wrong && *n < 3 {
                     *n += 1;
