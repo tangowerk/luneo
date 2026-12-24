@@ -26,6 +26,7 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   over the clipboard, in an area of fixed height (about three) that scrolls by itself. A click
   opens one, × or a right-click (`[notify] right_click`) removes it, the arrow unfolds a long text;
   quiet ones are one line. While a recording or a screen share runs only their number shows.
+- A column lower than 600 px (a small network display) leaves notifications and clipboard out, for the apps.
 - **Bottom block**: the agent control pill and the recording pill when they are on (their own
   surfaces, placed in the column; kept off a recorded monitor as before), the playing music with
   play/pause, then the status chips (volume, network, Bluetooth, battery, downloads;

@@ -36,6 +36,9 @@ pub use slim::address_rect;
 const LIST_W: u32 = 244;
 const LIST_W_SMALL: u32 = 170;
 const SMALL_BELOW: f32 = 1600.0;
+/// Columns lower than this (a phone or a small window as a network display) leave notifications and
+/// clipboard out: the apps need the room.
+const SHORT_BELOW: f32 = 600.0;
 /// App list geometry.
 const PAD: f32 = 10.0;
 const ROW_H: f32 = 42.0;
@@ -437,10 +440,14 @@ fn draw(app: &mut App, role: &Role) {
     let o = o.clone();
     let t = app.theme;
     let mut top = top_view(app, &o);
-    top.clip = crate::clipcard::view(app, &o);
     top.slim = slim::view(app, &o);
     let v = list_view(app, &o);
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
+    if h > 0.0 && h < SHORT_BELOW {
+        top.nots = None;
+    } else {
+        top.clip = crate::clipcard::view(app, &o);
+    }
     let pills = pills_h(app, &o);
     let mut tray = crate::tray::view(app, &o);
     let (mut lay, nl) = app.measure(1.0, |_, c| (layout(c, &t, &top, w, h, pills), top.nots.as_ref().map(|n| nots::lay(c, &t, n, w)).unwrap_or_default()));
