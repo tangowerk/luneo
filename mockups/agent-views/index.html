@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>luneo – Ansichten von Agenten</title>
+<style>
+@font-face { font-family: "VT323"; src: url(VT323-Regular.ttf); }
+body { --bg:#000; --s2:#120f0b; --hi:#24190a; --line:#2c261e; --line2:#443a2d; --text:#ece5d8; --muted:#a39a8b; --faint:#8e8678;
+  --accent:#f29a1f; --on:#000; --warn:#d35f5f; --ok:#8ec07c; --r:16px; --r2:10px; --pill:99px; --ui:"Adwaita Sans",sans-serif; --k:1; --ic:"JetBrainsMono Nerd Font",monospace; }
+body.lunar { --bg:#17181b; --s2:#1e1f23; --hi:#2a2c31; --line:#2c2e33; --line2:#3b3e44; --text:#e6e6e3; --muted:#a6a8ad; --faint:#90939a; --accent:#c9d3e6; --on:#101114; --warn:#e5826b; --ok:#a7c4a0; --r:10px; --r2:8px; }
+body.glass { --bg:#1a1d27; --s2:#262934; --hi:#343846; --line:#323643; --line2:#454a58; --text:#f2f3f7; --muted:#b4b9c5; --faint:#9aa0ae; --accent:#8fb0ff; --on:#0c1020; --warn:#ff8a78; --ok:#8fe0b0; }
+body.wopr { --bg:#03080a; --s2:#07141a; --hi:#0c2a34; --line:#12343f; --line2:#2a7488; --text:#c4f3ff; --muted:#86c9d9; --faint:#69a9b8; --accent:#63e6ff; --on:#02080a; --warn:#ff6a4d; --ok:#86f7b4; --r:0px; --r2:0px; --pill:0px; --ui:"VT323",monospace; --k:1.3; }
+* { box-sizing:border-box; }
+html,body { margin:0; background:#23262c; color:#ddd; font:14px/1.45 "Adwaita Sans",sans-serif; }
+.ctl { position:sticky; top:0; z-index:50; display:flex; gap:6px; align-items:center; padding:9px 18px; background:#111; border-bottom:1px solid #333; flex-wrap:wrap; }
+.ctl button { background:#222; color:#ccc; border:1px solid #444; border-radius:5px; padding:4px 11px; font:inherit; font-size:13px; cursor:pointer; }
+.ctl button.on { background:#eee; color:#000; border-color:#eee; }
+.ctl .l { color:#999; margin:0 4px 0 14px; font-size:13px; } #var { margin-left:10px; } .ctl .l:first-child { margin-left:0; }
+main { max-width:1180px; margin:0 auto; padding:18px 18px 60px; }
+.why { color:#b5b5b5; max-width:86ch; margin:0 0 16px; } .why b { color:#fff; }
+.hidden { display:none !important; }
+i.g { font:normal 1em/1 var(--ic); }
+
+/* window */
+.win { background:var(--bg); color:var(--text); border:1px solid var(--line2); border-radius:var(--r); font:calc(14px*var(--k))/1.4 var(--ui); display:flex; flex-direction:column; max-width:100%; margin:0 auto; overflow:hidden; box-shadow:0 12px 40px #0006; }
+.hd { display:flex; gap:12px; align-items:center; padding:14px 18px 12px; }
+.mark { width:34px; height:34px; border-radius:var(--r2); background:color-mix(in srgb,#de805c 20%,var(--s2)); color:color-mix(in srgb,#de805c 75%,var(--text)); display:grid; place-items:center; flex:none; }
+.mark svg { width:22px; height:22px; stroke:currentColor; stroke-width:2; fill:none; stroke-linecap:round; }
+.hd .t { font-size:calc(16px*var(--k)); font-weight:600; } .wopr .hd .t { font-weight:400; }
+.sm { font-size:calc(12px*var(--k)); color:var(--muted); }
+.hd .go { margin-left:auto; }
+.bd { padding:4px 18px 16px; display:flex; flex-direction:column; gap:22px; }
+.q { display:flex; align-items:baseline; gap:10px; margin-bottom:10px; } .q b { font-weight:600; } .wopr .q b { font-weight:400; color:var(--accent); }
+.q .sm { margin-left:auto; }
+.btn { border:1px solid var(--line2); background:none; color:var(--text); border-radius:var(--pill); padding:5px 14px; font:inherit; font-size:calc(12px*var(--k)); cursor:pointer; white-space:nowrap; }
+.btn:hover { background:var(--hi); } .btn.pri { background:var(--accent); color:var(--on); border-color:var(--accent); } .btn.pri:disabled { background:none; color:var(--faint); border-color:var(--line); cursor:default; }
+.btn.bare { border-color:transparent; color:var(--muted); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+/* pictures */
+.cards { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.card { background:var(--s2); border:1px solid var(--line); border-radius:var(--r2); padding:8px; cursor:pointer; text-align:left; color:inherit; font:inherit; position:relative; }
+.card:hover { border-color:var(--line2); }
+.card.on { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent); background:var(--hi); }
+.pic { aspect-ratio:16/10; border-radius:calc(var(--r2)*.6); overflow:hidden; background:#0b0d12; display:block; width:100%; }
+.pic svg { width:100%; height:100%; display:block; }
+.cap { display:flex; gap:8px; align-items:center; padding:9px 4px 2px; } .cap .sm { display:block; }
+.key { min-width:20px; height:20px; border:1px solid var(--line2); border-radius:min(6px,var(--r2)); display:grid; place-items:center; font-size:calc(12px*var(--k)); color:var(--muted); flex:none; }
+.on .key { background:var(--accent); color:var(--on); border-color:var(--accent); }
+.zoom { position:absolute; right:14px; top:14px; background:#000b; color:#fff; border-radius:min(8px,var(--r2)); padding:5px 7px; opacity:0; } .card:hover .zoom { opacity:1; }
+.big { display:grid; grid-template-columns:1fr 178px; gap:12px; }
+.big .strip { display:flex; flex-direction:column; gap:10px; } .big .strip .card { padding:6px; } .big .strip .cap { padding:6px 2px 0; } .big .strip .cap .sm { display:none; }
+.big .main .pic { border-radius:var(--r2); } .big .main p { margin:9px 2px 0; }
+
+/* list */
+.rows { border:1px solid var(--line); border-radius:var(--r2); overflow:hidden; }
+.row { display:flex; gap:12px; align-items:center; width:100%; padding:9px 12px; background:none; border:0; border-top:1px solid var(--line); color:inherit; font:inherit; text-align:left; cursor:pointer; }
+.row:first-child { border-top:0; } .row:hover { background:var(--s2); }
+.box { width:18px; height:18px; border:1px solid var(--line2); border-radius:min(5px,var(--r2)); display:grid; place-items:center; flex:none; color:transparent; font-size:13px; }
+.row.on .box { background:var(--accent); border-color:var(--accent); color:var(--on); }
+.row .x { flex:1; min-width:0; } .row .x .sm { display:block; } .tag { font-size:calc(12px*var(--k)); color:var(--muted); } .tag.w { color:var(--warn); }
+.pick { color:var(--accent); cursor:pointer; background:none; border:0; font:inherit; font-size:calc(12px*var(--k)); padding:0 4px; }
+
+.in { width:100%; background:var(--s2); border:1px solid var(--line2); color:var(--text); border-radius:var(--r2); font:inherit; padding:8px 12px; resize:none; } .in::placeholder { color:var(--faint); }
+.ft { border-top:1px solid var(--line); padding:12px 18px 14px; display:flex; flex-direction:column; gap:11px; }
+.ft .n { display:flex; gap:12px; align-items:center; } .ft .n label { color:var(--muted); }
+.ft .a { display:flex; gap:8px; align-items:center; } .ft .a .sp { flex:1; }
+
+/* desktop */
+.desk { display:grid; grid-template-columns:230px 1fr; height:600px; background:linear-gradient(140deg,#232a38,#3a2c30); border:1px solid #444; position:relative; overflow:hidden; color:var(--text); font:calc(14px*var(--k))/1.4 var(--ui); }
+.col { background:var(--bg); padding:12px 12px; }
+.clock { font-size:calc(22px*var(--k)); color:var(--accent); font-weight:600; } .lunar .clock,.glass .clock { color:var(--text); }
+.dots { display:flex; gap:7px; align-items:center; margin:6px 0 16px; } .dot { width:9px; height:9px; border-radius:50%; background:var(--accent); } .wopr .dot { border-radius:0; }
+.dot.ask { background:var(--warn); animation:bl 1s steps(2,jump-none) infinite; } .dot.ok { background:var(--ok); } @keyframes bl { to { opacity:.25; } }
+@media (prefers-reduced-motion:reduce) { .dot.ask { animation:none; } }
+.ent { display:flex; gap:10px; align-items:center; padding:6px; border-radius:var(--r2); } .ent.f { background:var(--hi); } .ent .mark { width:30px; height:30px; } .ent .sm { display:block; }
+.area { padding:8px; position:relative; min-width:0; }
+.term { height:100%; background:var(--bg); border-radius:var(--r2); padding:16px 18px; font:13px/1.6 "JetBrainsMono Nerd Font",monospace; color:var(--muted); overflow:hidden; } .term b { color:var(--text); font-weight:400; } .term em { color:var(--accent); font-style:normal; }
+.toast { position:absolute; right:18px; top:18px; width:350px; background:var(--bg); border:1px solid var(--line2); border-radius:var(--r); padding:13px 14px; display:flex; gap:12px; box-shadow:0 12px 40px #0008; text-align:left; font:inherit; color:inherit; }
+.toast .acts { display:flex; gap:8px; margin-top:10px; }
+.over { position:absolute; inset:0; display:grid; place-items:center; padding:14px; } .over .win { width:690px; }
+.steps { display:flex; gap:8px; margin:0 0 12px; flex-wrap:wrap; } .steps button { background:#1b1d22; border:1px solid #444; color:#ccc; border-radius:5px; padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; } .steps button.on { border-color:#fff; color:#fff; }
+
+/* agents app */
+.ag { display:grid; grid-template-columns:1fr 1fr; min-height:400px; } .ag .left { padding:6px 12px 14px; } .ag .right { border-left:1px solid var(--line); padding:14px 18px; }
+.ar { display:flex; gap:12px; align-items:center; padding:9px 10px; border-radius:min(12px,var(--r2)); } .ar.f { background:var(--hi); } .ar .g { font-size:18px; width:22px; text-align:center; } .ar .sm { display:block; }
+.viewcard { border:1px solid var(--line2); border-radius:var(--r2); padding:12px; margin:14px 0; }
+dl { display:grid; grid-template-columns:80px 1fr; gap:4px 10px; margin:14px 0; font-size:calc(12px*var(--k)); } dt { color:var(--faint); } dd { margin:0; }
+.lb { position:fixed; inset:0; background:#000d; z-index:99; display:grid; place-items:center; cursor:zoom-out; } .lb .pic { width:min(1100px,92vw); }
+</style>
+</head>
+<body>
+<div class="ctl">
+  <span class="l">Ansicht</span><span id="tabs"></span>
+  <span class="l">Theme</span><span id="themes"></span>
+  <span id="var"><span class="l">Bilder</span><span id="vars"></span></span>
+</div>
+<main><p class="why" id="why"></p><div id="stage"></div></main>
+<script>
+const S = { tab:"choice", theme:"", pics:"A", step:0, pick:{}, ticks:null, note:"", name:"" };
+const SPARK = `<span class="mark"><svg viewBox="0 0 24 24">${[...Array(8)].map((_,i)=>{const a=i*Math.PI/4+Math.PI/8,r=i%2?5:8;return `<path d="M${12+2*Math.cos(a)} ${12+2*Math.sin(a)}L${12+r*Math.cos(a)} ${12+r*Math.sin(a)}"/>`}).join("")}</svg></span>`;
+// Invented pictures: three layouts of a games page.
+const cov = (x,y,w,h,i) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="hsl(${(i*67+20)%360} 45% ${32+i%3*7}%)"/><circle cx="${x+w*.6}" cy="${y+h*.4}" r="${Math.min(w,h)*.2}" fill="#fff3"/>`;
+const bar = `<rect width="320" height="200" fill="#0e1118"/><rect x="14" y="11" width="60" height="7" rx="3" fill="#dfe3ea"/><rect x="236" y="10" width="70" height="9" rx="4" fill="#2a3040"/>`;
+const PIC = [
+  bar + [...Array(10)].map((_,i)=>cov(14+i%5*59,32+(i/5|0)*82,54,74,i)).join(""),
+  bar + [...Array(6)].map((_,i)=>`<rect x="14" y="${31+i*27}" width="292" height="23" rx="4" fill="#191e2a"/>${cov(18,34+i*27,24,17,i)}<rect x="50" y="${37+i*27}" width="${70+i*17%50}" height="4" rx="2" fill="#cdd3de"/><rect x="50" y="${44+i*27}" width="46" height="3" rx="1" fill="#697085"/><rect x="262" y="${40+i*27}" width="34" height="4" rx="2" fill="#697085"/>`).join(""),
+  bar + cov(14,30,292,92,3) + `<rect x="26" y="92" width="92" height="7" rx="3" fill="#fff"/><rect x="26" y="104" width="38" height="11" rx="5" fill="#f29a1f"/>` + [...Array(6)].map((_,i)=>cov(14+i*49.5,132,44,56,i+4)).join("") ];
+const svg = i => `<span class="pic"><svg viewBox="0 0 320 200" role="img" aria-label="Layout ${i+1}">${PIC[i]}</svg></span>`;
+const LAY = [["Cover grid","Most games at once"],["List","Playtime and size per row"],["Stage","Last played large on top"]];
+const FIND = [["Panel opens twice after a fast double press","panel.rs · seen in 2 of 40 runs","bug",1],["Toast text runs under its button","notify · long titles only","bug",1],["Cover cache is never emptied","games · grows about 40 MB a month","bug",1],["Two spellings of “Test monitor”","Setup and the guide","text",0],["Unused setting “toast_scale”","config · no effect since 0.7","cleanup",0],["Date format ignores the system locale","podcasts","text",0]];
+S.ticks = FIND.map(f=>!!f[3]);
+const head = (t,ago) => `<div class="hd">${SPARK}<div><div class="t">${t}</div><div class="sm">games · Claude Code · asked ${ago}</div></div><button class="btn go">Go to session</button></div>`;
+const choice = (id,q) => {
+  const p = S.pick[id];
+  const c = (i,z=1) => `<button class="card ${p===i?"on":""}" data-pick="${id}:${i}" aria-pressed="${p===i}">${svg(i)}${z?`<span class="zoom" data-zoom="${i}" title="Larger (Space)"><i class="g">\uf00e</i></span>`:""}<span class="cap"><span class="key">${i+1}</span><span>${LAY[i][0]}<span class="sm">${LAY[i][1]}</span></span></span></button>`;
+  const body = S.pics==="A" ? `<div class="cards">${[0,1,2].map(i=>c(i)).join("")}</div>`
+    : `<div class="big"><div class="main">${svg(p??0)}<p>${LAY[p??0][0]} <span class="sm">· ${LAY[p??0][1]}</span></p></div><div class="strip">${[0,1,2].map(i=>c(i,0)).join("")}</div></div>`;
+  return `<section><div class="q"><b>${q}</b><span class="sm">pick one</span></div>${body}</section>`; };
+const list = (q,n=FIND.length) => `<section><div class="q"><b>${q}</b><span class="sm">${S.ticks.slice(0,n).filter(Boolean).length} of ${n}</span><button class="pick" data-all="1">All</button><button class="pick" data-all="0">None</button></div><div class="rows">${FIND.slice(0,n).map((f,i)=>`<button class="row ${S.ticks[i]?"on":""}" data-tick="${i}" role="checkbox" aria-checked="${S.ticks[i]}"><span class="box"><i class="g">\uf00c</i></span><span class="x">${f[0]}<span class="sm">${f[1]}</span></span><span class="tag ${f[2]==="bug"?"w":""}">${f[2]}</span></button>`).join("")}</div></section>`;
+const text = (q,ph) => `<section><div class="q"><b>${q}</b></div><input class="in" id="name" placeholder="${ph}" value="${S.name}"></section>`;
+const foot = ok => `<div class="ft"><div class="n"><label for="note">Note</label><input class="in" id="note" placeholder="Anything else, or “none of these, rather …”" value="${S.note}"></div><div class="a"><button class="btn bare" data-end="dismissed">Dismiss</button><span class="sp"></span><button class="btn" data-end="later">Later <span class="sm">Esc</span></button><button class="btn pri" id="send" data-ok="${ok?1:""}" data-end="sent" ${ok||S.note?"":"disabled"}>Send &nbsp;Ctrl ↵</button></div></div>`;
+const win = (w,h,b,ok) => `<div class="win" style="width:${w}px">${h}<div class="bd">${b}</div>${foot(ok)}</div>`;
+const V = {
+  choice: { n:"Bildauswahl", why:"<b>Der häufigste Fall: nach Augenschein wählen.</b> Klick oder Zifferntaste wählt, die Lupe zeigt ein Bild groß. „Send“ wird erst aktiv, wenn etwas gewählt oder eine Notiz geschrieben ist. Oben kannst du zwei Varianten vergleichen: A zeigt alle nebeneinander, B eines groß.",
+    r:()=>win(880, head("Layout for the games page","4 min ago"), choice("c","Which layout do you want?"), S.pick.c!=null) },
+  list: { n:"Abhakliste", why:"<b>Aus vielen Funden auswählen, was getan wird.</b> Der Agent kann Vorschläge vorab anhaken. Auch „keiner“ ist eine gültige Antwort, darum lässt sich die Liste immer absenden.",
+    r:()=>win(660, head("Findings of the review","12 min ago"), list("What should I fix now?"), true) },
+  mixed: { n:"Gemischt", why:"<b>Mehrere Fragen, ein Senden.</b> Höchstens vier Blöcke; wird es höher als der Bildschirm, scrollt nur der mittlere Teil. „Note“ und „Send“ bleiben immer sichtbar.",
+    r:()=>win(800, head("Before I build the games page","1 min ago"), choice("m","Which layout do you want?")+list("Which fixes go in with it?",3)+text("What should the page be called?","Games"), S.pick.m!=null) },
+  flow: { n:"Ablauf", why:"<b>So kommt eine Ansicht zu dir und die Antwort zurück.</b> Klick dich durch die Schritte oder nutze die Knöpfe im Bild.", r:flow },
+  agents: { n:"Agents-App", why:"<b>Offene Ansichten liegen bei ihrer Sitzung.</b> Hier findest du sie wieder, wenn du „Later“ gewählt oder das Fenster geschlossen hast.", r:agents } };
+const STEPS = ["1 Meldung","2 Fenster","3 Abgeholt","3b Zug schon vorbei"];
+function flow() {
+  const s=S.step, dot=["ask","ask","","ok"][s];
+  const toast = (t,b,a) => `<div class="toast">${SPARK}<div><div>${t}</div><div class="sm">${b}</div>${a?`<div class="acts">${a}</div>`:""}</div></div>`;
+  const over = s===0 ? toast("games shows you something","Layout for the games page · 1 question",`<button class="btn pri" data-step="1">Open</button><button class="btn" data-end="later">Later</button>`)
+    : s===1 ? `<div class="over">${win(690, head("Layout for the games page","just now"), choice("c","Which layout do you want?"), S.pick.c!=null)}</div>`
+    : s===3 ? toast("Your answer is ready for games","Its turn is over: write “go on” in the session and it picks the answer up.",`<button class="btn pri">Go to session</button>`) : "";
+  const st = ["waits for your choice","waits for your choice","working","done · answer ready"][s];
+  const end = s===2 ? `<em>●</em> <b>Answer: ${S.pick.c!=null?LAY[S.pick.c][0]:"Cover grid"}</b><br>&nbsp; Good, I build that layout now …` : "";
+  const page = s===2 ? `<em>●</em> luneo · view answered<br><br>${end}` : `<b>index.md</b><br><br><em># Opening hours</em><br><br><b>We are open from Monday to Friday, nine to five.</b><br>In December the shop also opens on Saturdays.<br><br><em>## How to find us</em><br><br>Take the tram to the old harbour, then walk along<br>the water for two minutes.<span style="color:var(--text)">▍</span>`;
+  return `<div class="steps">${STEPS.map((x,i)=>`<button class="${i===s?"on":""}" data-step="${i}">${x}</button>`).join("")}</div>
+  <div class="desk"><div class="col"><div class="clock">14:32</div><div class="dots"><span class="dot"></span><span class="dot ${dot}"></span><span class="dot ok"></span></div>
+    <div class="ent ${s===2?"":"f"}"><span class="mark" style="background:var(--s2);color:var(--ok)"><i class="g">\uf121</i></span><span>website<span class="sm">Editor</span></span></div>
+    <div class="ent ${s===2?"f":""}">${SPARK}<span>games<span class="sm">${st}</span></span></div></div>
+    <div class="area"><div class="term">${page}</div>${over}</div></div>`; }
+function agents() {
+  const row=(g,c,t,d,f)=>`<div class="ar ${f?"f":""}"><i class="g" style="color:var(--${c})">${g}</i><span>${t}<span class="sm" ${c==="warn"?'style="color:var(--warn)"':""}>${d}</span></span></div>`;
+  return `<div class="win" style="width:1040px"><div class="hd"><span class="sm" style="font-size:calc(14px*var(--k));color:var(--faint)">Search sessions</span></div><div class="ag" style="border-top:1px solid var(--line)"><div class="left">
+    <p class="sm" style="margin:8px 10px">Need you</p>${row("\u{f0026}","warn","games  ·  Claude Code","shows you a choice · for 4 min",1)}
+    <p class="sm" style="margin:14px 10px 8px">Running</p>${row("\u{f0954}","accent","website  ·  opencode","working · for 11 min")}${row("\u{f012c}","ok","notes  ·  agy","done · for 25 min")}</div>
+    <div class="right"><div style="font-size:calc(16px*var(--k))">games</div><div class="viewcard"><div style="display:flex;gap:12px;align-items:center"><span style="width:112px;flex:none">${svg(0)}</span><span>Layout for the games page<span class="sm" style="display:block">1 question · not answered yet</span></span></div><div style="display:flex;gap:8px;margin-top:12px"><button class="btn pri" data-tab="choice">Open view</button><button class="btn bare">Dismiss</button></div></div>
+    <dl><dt>Agent</dt><dd>Claude Code</dd><dt>Folder</dt><dd>~/projects/games</dd><dt>Started</dt><dd>13:58</dd></dl><button class="btn">Go to session</button></div></div></div>`; }
+const $ = q => document.querySelector(q);
+function draw() {
+  document.body.className = S.theme;
+  $("#tabs").innerHTML = Object.entries(V).map(([k,v])=>`<button class="${k===S.tab?"on":""}" data-tab="${k}">${v.n}</button>`).join(" ");
+  $("#themes").innerHTML = [["","Ember"],["lunar","Lunar"],["glass","Glass"],["wopr","Wopr"]].map(([k,n])=>`<button class="${k===S.theme?"on":""}" data-theme="${k}">${n}</button>`).join(" ");
+  $("#vars").innerHTML = [["A","A · nebeneinander"],["B","B · eines groß"]].map(([k,n])=>`<button class="${k===S.pics?"on":""}" data-pics="${k}">${n}</button>`).join(" ");
+  $("#var").classList.toggle("hidden", S.tab==="list"||S.tab==="agents"||(S.tab==="flow"&&S.step!==1));
+  $("#why").innerHTML = V[S.tab].why; $("#stage").innerHTML = V[S.tab].r(); location.hash = [S.tab,S.theme||"ember",S.pics,S.step].join(","); }
+function end(how) { S.tab = how==="sent" ? "flow" : "agents"; if (how==="sent") { if (S.pick.c==null&&S.pick.m!=null) S.pick.c=S.pick.m; S.step=2; } draw(); }
+function zoom(i) { const d=document.createElement("div"); d.className="lb"; d.innerHTML=svg(i); d.onclick=()=>d.remove(); document.body.append(d); }
+document.addEventListener("click", e => { const t=e.target.closest("[data-zoom],[data-tab],[data-theme],[data-pics],[data-pick],[data-tick],[data-all],[data-step],[data-end]"); if(!t) return; const d=t.dataset;
+  if(d.zoom) return zoom(+d.zoom); if(d.end) return end(d.end);
+  if(d.tab) S.tab=d.tab; if("theme" in d) S.theme=d.theme; if(d.pics) S.pics=d.pics; if(d.step) S.step=+d.step;
+  if(d.pick){ const [k,i]=d.pick.split(":"); S.pick[k]=S.pick[k]===+i&&S.pics==="A"?null:+i; }
+  if(d.tick) S.ticks[d.tick]=!S.ticks[d.tick]; if(d.all) S.ticks=S.ticks.map((v,i)=>S.tab==="mixed"&&i>2?v:d.all==="1"); draw(); });
+document.addEventListener("input", e => { if(e.target.id==="note"){ S.note=e.target.value.replace(/["<&]/g,""); const b=$("#send"); b.disabled=!(S.note||b.dataset.ok); } if(e.target.id==="name") S.name=e.target.value.replace(/["<&]/g,""); });
+document.addEventListener("keydown", e => { const lb=$(".lb"); if(lb&&(e.key==="Escape"||e.key===" ")){ e.preventDefault(); lb.remove(); return; }
+  const w=["choice","list","mixed"].includes(S.tab)||(S.tab==="flow"&&S.step===1); if(!w) return;
+  if(e.ctrlKey&&e.key==="Enter"){ if(!$("#send").disabled) end("sent"); return; } if(e.key==="Escape") return end("later");
+  if(e.target.matches("input")) return; const k=S.tab==="mixed"?"m":"c"; if(S.tab!=="list"&&"123".includes(e.key)){ S.pick[k]=+e.key-1; draw(); }
+  if(S.tab!=="list"&&e.key===" "&&S.pick[k]!=null&&!e.target.matches("button")){ e.preventDefault(); zoom(S.pick[k]); } });
+const h=location.hash.slice(1).split(","); if(V[h[0]]){ S.tab=h[0]; S.theme=h[1]==="ember"?"":h[1]||""; S.pics=h[2]||"A"; S.step=+h[3]||0; }
+draw();
+</script>
+</body></html>
