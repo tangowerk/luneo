@@ -444,14 +444,18 @@ fn draw(app: &mut App, role: &Role) {
     let pills = pills_h(app, &o);
     let mut tray = crate::tray::view(app, &o);
     let (mut lay, nl) = app.measure(1.0, |_, c| (layout(c, &t, &top, w, h, pills), top.nots.as_ref().map(|n| nots::lay(c, &t, n, w)).unwrap_or_default()));
-    // The background apps between the notifications and the pills.
+    // From the bottom up: the notifications at their fixed height, the background apps, the list.
+    let bottom_y = lay.list_bottom;
+    let nots_h = nots::height((bottom_y - lay.list_top).max(0.0), nl.full);
+    if nots_h > 0.0 {
+        lay.list_bottom -= nots_h + nots::GAP;
+    }
     lay.list_bottom -= tray.as_mut().map_or(0.0, |v| crate::tray::height(v, lay.list_bottom - lay.list_top));
-    // The apps' rows, then the notifications in what is left.
     let apps_h = v.len() as f32 * (ROW_H + ROW_GAP);
-    let (list_h, nots_h) = nots::split((lay.list_bottom - lay.list_top).max(0.0), apps_h, nl.full);
+    let list_h = (lay.list_bottom - lay.list_top).max(0.0);
     app.ui.frame.list_h.insert(o.clone(), list_h);
-    let nscroll = nots::clamp(app, &o, nl.full, nots_h);
-    app.ui.frame.lists.insert(o.clone(), (lay.list_top, lay.list_bottom));
+    let nscroll = nots::clamp(app, &o, nl.full, nots_h, bottom_y - nots_h);
+    app.ui.frame.lists.insert(o.clone(), (lay.list_top, bottom_y));
     let bottom = h - lay.bottom_top;
     let moved = app.ui.frame.bottoms.insert(o.clone(), bottom).is_none_or(|b| (b - bottom).abs() > 0.5);
     // Apps that went leave no gap above the rest.
@@ -463,7 +467,7 @@ fn draw(app: &mut App, role: &Role) {
         if app.present(role, move |app, c, w, h| {
             let mut hits = paint_col(app, c, &t, &top, &v, &lay, list_h, compact, scroll, w, h);
             if let Some(n) = &top.nots {
-                nots::paint(c, &t, n, &nl, lay.list_bottom - nots_h, nots_h, nscroll, w, compact, &mut hits);
+                nots::paint(c, &t, n, &nl, bottom_y - nots_h, nots_h, nscroll, w, compact, &mut hits);
             }
             if let Some(v) = &tray {
                 crate::tray::paint(app, c, &t, v, PAD, lay.list_bottom, w - 2.0 * PAD, &mut hits);
@@ -1592,9 +1596,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             if slim::is_open(app, &o) {
                 return true;
             }
-            let (top, _) = app.ui.frame.lists.get(&o).copied().unwrap_or_default();
             let avail = app.ui.frame.list_h.get(&o).copied().unwrap_or(0.0);
-            if app.ui.frame.at.as_ref().is_some_and(|(a, y)| *a == o && *y > top + avail) {
+            if app.ui.frame.at.as_ref().is_some_and(|(a, y)| *a == o && nots::holds(app, &o, *y)) {
                 nots::scroll(app, &o, *dy as f32);
             } else {
                 let max = (list_len(app) as f32 * (ROW_H + ROW_GAP) - ROW_GAP - avail).max(0.0);

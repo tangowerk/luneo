@@ -1,6 +1,6 @@
 //! The notifications in the frame (mockups/frame-calm): everything the panel's feed has, and the
-//! waiting agents, between the app list and the bottom block. They take the room the apps leave
-//! and scroll; a click does what it does in the panel, × removes one, the arrow unfolds a long
+//! waiting agents, at the bottom of the column, over the bottom block. Their area has a fixed
+//! height and scrolls; a click does what it does in the panel, × removes one, the arrow unfolds a long
 //! text. While a recording or a screen share runs only their number shows.
 
 use luneo_render::Canvas;
@@ -21,15 +21,17 @@ const LINES: usize = 2;
 const LINES_FULL: usize = 14;
 /// Rows laid out at most (the header counts all).
 const MAX: usize = 60;
-/// Room between the app list and the header.
-const GAP: f32 = 8.0;
-/// The room kept for them while many apps are open.
-const MIN: f32 = 124.0;
+/// Room over the header.
+pub const GAP: f32 = 8.0;
+/// Height of their area, header included: about three.
+const H: f32 = 206.0;
 
 #[derive(Default)]
 pub struct State {
     scroll: f32,
     max: f32,
+    /// Where their area starts and ends (column y).
+    area: (f32, f32),
     hover: Option<String>,
     /// Unfolded texts (item ids).
     full: Vec<String>,
@@ -140,23 +142,24 @@ pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32) -> Lay {
     Lay { rows, full: HEAD + body }
 }
 
-/// Shares `avail` between the app list (`apps` high) and the notifications (`full` high, 0: none):
-/// the list's height and theirs. The apps keep their rows, a few notifications always show.
-pub fn split(avail: f32, apps: f32, full: f32) -> (f32, f32) {
-    if full <= 0.0 {
-        return (avail, 0.0);
-    }
-    let min = full.min(MIN).min(avail * 0.4);
-    let list = apps.min(avail - GAP - min).max(0.0);
-    (list, (avail - GAP - list).max(0.0))
+/// Height of their area where the apps and they share `avail`; `full`: what all of them take (0:
+/// none). Fixed however many there are, so the header stays in place; smaller in a short column.
+pub fn height(avail: f32, full: f32) -> f32 {
+    if full <= 0.0 { 0.0 } else { H.min(avail * 0.4) }
 }
 
-/// Keeps the scroll offset inside what there is; returns it.
-pub fn clamp(app: &mut App, out: &str, full: f32, h: f32) -> f32 {
+/// Their area starts at `y`; keeps the scroll offset inside what there is and returns it.
+pub fn clamp(app: &mut App, out: &str, full: f32, h: f32, y: f32) -> f32 {
     let s = app.ui.frame.nots.entry(out.to_string()).or_default();
+    s.area = (y, y + h);
     s.max = if h > 0.0 { (full - h).max(0.0) } else { 0.0 };
     s.scroll = s.scroll.clamp(0.0, s.max);
     s.scroll
+}
+
+/// Column height y lies in their area.
+pub fn holds(app: &App, out: &str, y: f32) -> bool {
+    app.ui.frame.nots.get(out).is_some_and(|s| y >= s.area.0 && y < s.area.1)
 }
 
 pub fn scroll(app: &mut App, out: &str, dy: f32) {
@@ -322,17 +325,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn apps_keep_their_rows_and_notifications_get_the_rest() {
-        // No notifications: the list has everything.
-        assert_eq!(split(800.0, 300.0, 0.0), (800.0, 0.0));
-        // Room for both: the list is as high as its rows.
-        assert_eq!(split(800.0, 300.0, 900.0), (300.0, 800.0 - GAP - 300.0));
-        // Many apps: the list scrolls, some notifications stay.
-        assert_eq!(split(500.0, 900.0, 900.0), (500.0 - GAP - MIN, MIN));
-        // One short notification takes no more than it needs.
-        assert_eq!(split(500.0, 900.0, 60.0), (500.0 - GAP - 60.0, 60.0));
+    fn their_area_is_fixed() {
+        assert_eq!(height(800.0, 0.0), 0.0);
+        // One or many: the same height.
+        assert_eq!((height(800.0, 60.0), height(800.0, 2000.0)), (H, H));
         // A short column: the apps keep the larger part.
-        let (l, n) = split(200.0, 900.0, 900.0);
-        assert!(l > n && n >= 79.0);
+        assert_eq!(height(300.0, 2000.0), 120.0);
     }
 }

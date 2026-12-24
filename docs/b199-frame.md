@@ -22,8 +22,8 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   monitor are highlighted, the focused one with an accent bar. A click shows the app on this
   monitor (step 1b); the wheel scrolls the list. Every entry has the same height; notes and tabs are a
   number on it.
-- **Notifications** (`frame/nots.rs`): what the panel's feed has and the waiting agents, in the room
-  between the apps and the bottom block (with many apps at least about two), scrolled by themselves. A click
+- **Notifications** (`frame/nots.rs`): what the panel's feed has and the waiting agents, at the bottom
+  over the clipboard, in an area of fixed height (about three) that scrolls by itself. A click
   opens one, × or a right-click (`[notify] right_click`) removes it, the arrow unfolds a long text;
   quiet ones are one line. While a recording or a screen share runs only their number shows.
 - **Bottom block**: the agent control pill and the recording pill when they are on (their own
