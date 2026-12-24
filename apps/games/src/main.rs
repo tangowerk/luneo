@@ -13,6 +13,7 @@ mod covers;
 mod engine;
 mod game;
 mod geometry;
+mod joypad;
 mod lag;
 mod library;
 mod pad;

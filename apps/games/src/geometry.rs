@@ -1,9 +1,7 @@
 //! `luneo-games geometry`: a test picture on the TV set to put the desktop's picture right, as in a TV's own menu.
 //! It shows the whole picture of the mode and draws what would be used of it. Saving writes `[beam.geometry.<mode>]`.
 
-use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -14,6 +12,7 @@ use luneo_kit::{Cx, Options};
 use luneo_render::{Canvas, Rgba};
 use luneo_wmconf::{BeamGeometry, MAX_BEND, MIN_AREA};
 
+use crate::joypad::{Press, Reader};
 use crate::screen;
 
 const APP: &str = "luneo-geometry";
@@ -51,8 +50,8 @@ struct Adjust {
     aspect: f32,
     row: usize,
     save: bool,
-    pads: Vec<Pad>,
-    looked: Instant,
+    /// The controllers.
+    _pads: Option<Reader>,
 }
 
 /// Where to begin: about what a TV set shows.
@@ -110,25 +109,6 @@ impl Adjust {
             _ => format!("{:+.1}", self.g.bow),
         }
     }
-
-    /// Controllers may come while it is open; asks all of them again and again.
-    fn poll(&mut self, cx: &mut Cx<Self>) {
-        if self.looked.elapsed() > Duration::from_secs(2) || self.pads.is_empty() {
-            self.looked = Instant::now();
-            self.pads.retain(|p| p.path.exists());
-            for i in 0..8 {
-                let path = PathBuf::from(format!("/dev/input/js{i}"));
-                if !self.pads.iter().any(|p| p.path == path) {
-                    self.pads.extend(Pad::open(path));
-                }
-            }
-        }
-        let acts: Vec<Act> = self.pads.iter_mut().flat_map(Pad::acts).collect();
-        for a in acts {
-            self.act(cx, a, false);
-        }
-        cx.after(Duration::from_millis(30), Self::poll);
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -138,69 +118,6 @@ enum Act {
     Reset,
     Save,
     Cancel,
-}
-
-/// A controller by the kernel's joystick interface: directions, A saves, B cancels, Y resets.
-struct Pad {
-    path: PathBuf,
-    file: std::fs::File,
-    axes: Vec<i16>,
-    /// The direction held, since when, and when it was reported last.
-    held: Option<(Act, Instant, Instant)>,
-}
-
-impl Pad {
-    fn open(path: PathBuf) -> Option<Pad> {
-        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(&path).ok()?;
-        Some(Pad { path, file, axes: Vec::new(), held: None })
-    }
-
-    fn acts(&mut self) -> Vec<Act> {
-        let mut out = Vec::new();
-        let mut e = [0u8; 8];
-        while matches!(self.file.read(&mut e), Ok(8)) {
-            let (value, kind, number) = (i16::from_le_bytes([e[4], e[5]]), e[6], e[7] as usize);
-            match (kind & 0x7f, kind & 0x80 != 0) {
-                (2, _) => {
-                    if self.axes.len() <= number {
-                        self.axes.resize(number + 1, 0);
-                    }
-                    self.axes[number] = value;
-                }
-                (1, false) if value == 1 => out.extend(match number {
-                    0 => Some(Act::Save),
-                    1 => Some(Act::Cancel),
-                    3 => Some(Act::Reset),
-                    _ => None,
-                }),
-                _ => {}
-            }
-        }
-        // The left stick, and the cross: its axes are the last two.
-        let n = self.axes.len();
-        let pushed = |i: usize| self.axes.get(i).map_or(0, |v| if v.unsigned_abs() > 20_000 { v.signum() as i32 } else { 0 });
-        let cross = |i: usize| if n >= 6 { pushed(n - i) } else { 0 };
-        let (x, y) = (if cross(2) != 0 { cross(2) } else { pushed(0) }, if cross(1) != 0 { cross(1) } else { pushed(1) });
-        let now = Instant::now();
-        let want = if y != 0 { Some(Act::Row(y)) } else { (x != 0).then_some(Act::By(x)) };
-        self.held = match (want, self.held) {
-            (None, _) => None,
-            (Some(a), Some((b, since, last))) if a == b => {
-                let every = Duration::from_millis(if matches!(a, Act::Row(_)) { 200 } else { 50 });
-                if now - since > Duration::from_millis(400) && now - last >= every {
-                    out.push(a);
-                    Some((a, since, now))
-                } else {
-                    Some((b, since, last))
-                }
-            }
-            (Some(a), _) => {
-                out.push(a);
-                Some((a, now, now))
-            }
-        };
-        out
-    }
 }
 
 impl luneo_kit::App for Adjust {
@@ -315,8 +232,22 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
     // Pixels as in BT.601: 480 lines have narrower ones, 576 wider ones.
     let aspect = if size.1.is_multiple_of(240) { 10.0 / 11.0 } else { 12.0 / 11.0 } * 720.0 / size.0 as f32 * if size.1 < 400 { 0.5 } else { 1.0 };
     let make = move |cx: &mut Cx<Adjust>| {
-        cx.after(Duration::from_millis(30), Adjust::poll);
-        Ok(Adjust { g, size, aspect, row: 0, save: false, pads: Vec::new(), looked: Instant::now() })
+        let tx = cx.sender();
+        let every = |p| Duration::from_millis(if matches!(p, Press::Up | Press::Down) { 200 } else { 50 });
+        let pads = Reader::new(every, move |p| {
+            let a = match p {
+                Press::Up => Act::Row(-1),
+                Press::Down => Act::Row(1),
+                Press::Left => Act::By(-1),
+                Press::Right => Act::By(1),
+                Press::A => Act::Save,
+                Press::B => Act::Cancel,
+                Press::Y => Act::Reset,
+                _ => return true,
+            };
+            tx.send(Box::new(move |s: &mut Adjust, cx: &mut Cx<Adjust>| s.act(cx, a, false))).is_ok()
+        });
+        Ok(Adjust { g, size, aspect, row: 0, save: false, _pads: pads })
     };
     let theme = luneo_kit::desk::theme().unwrap_or_default().theme();
     let o = Options { app_id: APP, title: "TV picture".into(), min_size: None, theme, scale120: 120, image_budget: 4 << 20 };

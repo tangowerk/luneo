@@ -16,6 +16,10 @@
   transient unit (`luneo-game-TIME`) and goes on when the window closes; "Save and quit" sends its launcher SIGTERM (`running.json` in the state folder).
 - Start while another game runs: a question in the middle of the window (quit and start the other, only quit, cancel). The other one starts once the old launcher
   is gone, not when `running.json` is: the launcher still puts the TV set's mode back after that.
+- Controller (`joypad.rs`, also for the geometry): cross or left stick go by place to every button of the page, A selects, B goes back, LB/RB change the
+  system, LT/RT go a page on. The first press only shows the selection, a line below says what the buttons do until the mouse moves. The search needs a
+  keyboard. The reader is a sleeping thread that lives only while the window has the focus; while a game runs the window ignores the controller, as the
+  game hears it too. On RetroArch's page nothing is selected by itself (it would be "Remove").
 - `~/.config/luneo/games.toml`: `folder` (default `~/Games/Retro`; everything in it is in the list), `collections` (folders the search looks into, e.g. on a NAS).
   "Add" and dropped files are copied into `folder/SYSTEM/`; a dropped folder becomes a collection.
 - `played.json`: last played, time, chosen norm. Covers: `covers/SYSTEM/`, from github.com/libretro-thumbnails (thumbnails.libretro.com was empty on 2026-12-23);

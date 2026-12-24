@@ -16,6 +16,7 @@ use luneo_render::{Canvas, Rgba};
 
 use crate::catalogue::{self, Norm, SYSTEMS, System};
 use crate::library::{self, Conf, Entry, Now};
+use crate::joypad::{Press, Reader};
 use crate::pad::{self, BUTTONS, NOTHING};
 use crate::engine::{self, Index, Settings, State};
 use crate::{covers, program, retroarch, screen};
@@ -24,6 +25,8 @@ const NARROW: f32 = 700.0;
 const SIDE_W: f32 = 320.0;
 const FIND_H: f32 = 60.0;
 const BAR_H: f32 = 76.0;
+/// What the controller's buttons do, below everything.
+const HINT_H: f32 = 34.0;
 const LABEL: f32 = 44.0;
 const ROW: f32 = 64.0;
 /// Rows of the search in the collections.
@@ -117,7 +120,8 @@ struct Games {
     /// Order of the list, and whether turned round.
     sort: (Sort, bool),
     page: Page,
-    trail: Vec<(Page, f32)>,
+    /// Where one came from: scrolled how far, what was selected.
+    trail: Vec<(Page, f32, Option<Hit>)>,
     find: Input,
     finding: bool,
     /// The files of the collections, once somebody searched.
@@ -128,9 +132,17 @@ struct Games {
     added: HashSet<PathBuf>,
     scroll: f32,
     max: f32,
-    /// What the arrow keys reach: hit, x, top, bottom in the page.
-    cells: Vec<(Hit, f32, f32, f32)>,
+    /// What the arrow keys and the controller reach, and where in the page it is (x, y, w, h).
+    cells: Vec<(Hit, [f32; 4])>,
     sel: Option<usize>,
+    /// What `sel` stands on: it may be somewhere else in the next frame.
+    want: Option<Hit>,
+    /// Listens while the window has the focus.
+    pads: Option<Reader>,
+    /// The controller was used last: something is always selected, and its buttons are explained.
+    padded: bool,
+    /// Where the pointer was last: a window that comes back under it hears of it without any movement.
+    pointed: Option<(f32, f32)>,
     follow: bool,
     hits: Hits<Hit>,
     hover: Option<Hit>,
@@ -215,7 +227,7 @@ impl Games {
     fn new(page: Page) -> Games {
         Games {
             conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
-            collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, follow: false, hits: Hits::default(),
+            collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, want: None, pads: None, padded: false, pointed: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
     }
@@ -279,6 +291,8 @@ impl Games {
                 cx.redraw();
             }
             if ended {
+                // Its page has other buttons now: "Continue" is the one to begin with.
+                (a.sel, a.want) = (None, None);
                 a.reload(cx);
             }
             a.asked(cx);
@@ -348,14 +362,15 @@ impl Games {
         if matches!(self.page, Page::List(_)) {
             self.trail.clear();
         } else {
-            self.trail.push((old, self.scroll));
+            self.trail.push((old, self.scroll, self.want.take()));
         }
-        (self.scroll, self.sel, self.finding) = (0.0, None, self.page == Page::Find);
+        (self.scroll, self.sel, self.want, self.finding) = (0.0, None, None, self.page == Page::Find);
     }
 
     fn back(&mut self) {
-        let (p, y) = self.trail.pop().unwrap_or((Page::List(None), 0.0));
-        (self.page, self.scroll, self.sel) = (p, y, None);
+        let (p, y, was) = self.trail.pop().unwrap_or((Page::List(None), 0.0, None));
+        // Without a controller nothing is selected again: the pointer shows where one is.
+        (self.page, self.scroll, self.sel, self.want) = (p, y, None, was.filter(|_| self.padded));
         self.finding = self.page == Page::Find;
     }
 
@@ -369,7 +384,7 @@ impl Games {
     }
 
     fn typed(&mut self, cx: &mut Cx<Self>) {
-        (self.sel, self.scroll) = (None, 0.0);
+        (self.sel, self.want, self.scroll) = (None, None, 0.0);
         self.added.clear();
         if self.find.text().trim().is_empty() {
             if self.page == Page::Find {
@@ -609,6 +624,7 @@ impl Games {
                     self.say(cx, e);
                 }
                 self.pad_open = None;
+                self.want = Some(Hit::PadOpen(i));
             }
             Hit::PadReset(p) => {
                 let Some(s) = self.entry(&p).map(|e| e.game.system) else { return };
@@ -623,23 +639,122 @@ impl Games {
 
     /// The next cell in a direction, by place.
     fn step(&mut self, k: Keysym) {
-        let Some(i) = self.sel.filter(|i| *i < self.cells.len()) else {
-            self.sel = (!self.cells.is_empty()).then_some(0);
-            self.follow = true;
-            return;
+        self.sel = match self.sel.filter(|i| *i < self.cells.len()) {
+            Some(i) => next(&self.cells.iter().map(|c| c.1).collect::<Vec<_>>(), i, k).or(Some(i)),
+            None => self.first(),
         };
-        let (x, y) = (self.cells[i].1, self.cells[i].2);
-        let next = match k {
-            Keysym::Right => Some(i + 1).filter(|i| *i < self.cells.len()),
-            Keysym::Left => i.checked_sub(1),
-            _ => {
-                let down = k == Keysym::Down;
-                let far = |c: &(Hit, f32, f32, f32)| ((c.2 - y).abs() * 100.0 + (c.1 - x).abs()) as i64;
-                (0..self.cells.len()).filter(|j| if down { self.cells[*j].2 > y } else { self.cells[*j].2 < y }).min_by_key(|j| far(&self.cells[*j]))
-            }
-        };
-        self.sel = next.or(self.sel);
+        self.want = self.sel.map(|i| self.cells[i].0.clone());
         self.follow = true;
+    }
+
+    /// Where a page begins: at its first game, at the button that starts one.
+    fn first(&self) -> Option<usize> {
+        let main = |h: &Hit| match self.page {
+            Page::List(_) => matches!(h, Hit::Go(Page::Game(_))),
+            Page::Game(_) => matches!(h, Hit::Start(..) | Hit::Quit | Hit::Fetch(_)),
+            Page::Pad(_) => matches!(h, Hit::PadOpen(_)),
+            _ => true,
+        };
+        self.cells.iter().position(|c| main(&c.0)).or((!self.cells.is_empty()).then_some(0))
+    }
+
+    /// Finds the selection again after a frame, which may have moved or lost it. Whether it is another cell now.
+    fn found(&mut self) -> bool {
+        let was = self.sel;
+        let same = self.sel.filter(|i| self.cells.get(*i).is_some_and(|c| Some(&c.0) == self.want.as_ref()));
+        self.sel = same
+            .or_else(|| self.want.as_ref().and_then(|h| self.cells.iter().position(|c| c.0 == *h)))
+            .or(self.sel.filter(|i| *i < self.cells.len()))
+            // Not beside "Remove": there a direction comes first.
+            .or_else(|| self.first().filter(|_| self.padded && self.page != Page::Engine));
+        self.want = self.sel.map(|i| self.cells[i].0.clone());
+        self.sel != was
+    }
+
+    /// A cell of the page, before it is drawn: whether it is the selected one.
+    fn cell(&mut self, hit: &Hit, r: [f32; 4]) -> bool {
+        self.cells.push((hit.clone(), r));
+        self.sel == Some(self.cells.len() - 1)
+    }
+
+    /// A button of the controller.
+    fn pressed(&mut self, cx: &mut Cx<Self>, p: Press) {
+        // Sent before the focus went; and a game that runs hears the controller too, whatever has the focus.
+        if !cx.focused || (self.now.is_some() && self.ask.is_none()) {
+            return;
+        }
+        cx.redraw();
+        if self.ask.is_some() {
+            return match p {
+                Press::A => self.click(cx, Hit::Switch),
+                Press::B if self.ask.as_ref().is_some_and(|a| a.waits.is_none()) => self.ask = None,
+                _ => {}
+            };
+        }
+        // The first press only shows where one is.
+        let shown = std::mem::replace(&mut self.padded, true);
+        self.finding = false;
+        match p {
+            Press::Up | Press::Down | Press::Left | Press::Right if shown => self.step(match p {
+                Press::Up => Keysym::Up,
+                Press::Down => Keysym::Down,
+                Press::Left => Keysym::Left,
+                _ => Keysym::Right,
+            }),
+            Press::A if shown => {
+                if let Some(h) = self.sel.and_then(|i| self.cells.get(i)).map(|c| c.0.clone()) {
+                    self.click(cx, h);
+                }
+            }
+            Press::B if self.page == Page::Find => self.clear_find(),
+            Press::B => self.back(),
+            Press::PrevTab | Press::NextTab => {
+                let counts = library::counts(&self.list);
+                let systems = SYSTEMS.iter().filter(|s| counts.contains_key(s.id)).map(|s| Page::List(Some(s.id)));
+                let all: Vec<_> = std::iter::once(Page::List(None)).chain(systems).chain([Page::Engine]).collect();
+                // From a game's page: beside the list it was opened from.
+                let at = all.iter().position(|p| *p == self.page || self.trail.first().is_some_and(|t| t.0 == *p)).unwrap_or(0);
+                let to = if p == Press::NextTab { at + 1 } else { at + all.len() - 1 } % all.len();
+                self.click(cx, Hit::Go(all[to].clone()));
+                // Side by side, not one behind the other: B leads to all games.
+                self.trail.clear();
+            }
+            Press::PageUp | Press::PageDown => {
+                let by = cx.size().1 * if p == Press::PageUp { -0.6 } else { 0.6 };
+                let Some(from) = self.sel.and_then(|i| self.cells.get(i)).map(|c| c.1[1]) else { return self.step(Keysym::Down) };
+                let near = (0..self.cells.len()).min_by_key(|i| (self.cells[*i].1[1] - from - by).abs() as i64);
+                self.want = near.map(|i| self.cells[i].0.clone());
+                (self.sel, self.follow) = (near, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn listen(&mut self, cx: &Cx<Self>, on: bool) {
+        if !on {
+            self.pads = None;
+        } else if self.pads.is_none() {
+            let tx = cx.sender();
+            let every = |_| Duration::from_millis(110);
+            self.pads = Reader::new(every, move |p| tx.send(Box::new(move |a: &mut Games, cx: &mut Cx<Games>| a.pressed(cx, p))).is_ok());
+        }
+    }
+
+    fn hint(&self, c: &mut Canvas, t: &Theme, y: f32, w: f32) {
+        c.rect(0.0, y, w, HINT_H, mix(t.surface, t.surface_2, 0.6));
+        c.rect(0.0, y, w, 1.0, t.line);
+        let (bf, f) = (ui(t, t.fs_small, true), ui(t, t.fs_small, false));
+        let list = matches!(self.page, Page::List(_));
+        let mut x = 20.0;
+        for (button, does) in [("A", if list { "Open" } else { "Select" }), ("B", "Back"), ("LB RB", "System"), ("LT RT", "Page")] {
+            if button == "B" && self.page == Page::List(None) {
+                continue;
+            }
+            c.text(x, y + HINT_H / 2.0, button, bf, t.accent);
+            x += c.measure(button, bf) + 7.0;
+            c.text(x, y + HINT_H / 2.0, does, f, t.muted);
+            x += c.measure(does, f) + 24.0;
+        }
     }
 
     fn cover(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], s: &System, name: &str) {
@@ -679,6 +794,12 @@ impl Games {
             let on = *by == Some(self.sort.0);
             let hit = by.map(Hit::Sort);
             let s = if on { format!("{name} {}", if self.sort.1 { "↑" } else { "↓" }) } else { name.to_string() };
+            if let Some(h) = &hit
+                && self.cell(h, [at - 6.0, k.y, w.min(120.0), 34.0])
+            {
+                let sw = c.measure(&s, f);
+                c.rrect(at - 10.0, k.y + 4.0, sw + 20.0, 28.0, 8.0, t.surface_hi);
+            }
             c.text(at, k.y + 18.0, &s, f, if on || (hit.is_some() && hit == self.hover) { t.text } else { t.faint });
             if let Some(h) = hit {
                 self.hits.push([at - 6.0, k.y, w.min(120.0), 34.0], h);
@@ -695,14 +816,14 @@ impl Games {
     fn game_row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, e: &Entry) {
         let (y, g) = (k.y, &e.game);
         let hit = Hit::Go(Page::Game(g.path.clone()));
-        self.cells.push((hit.clone(), k.x, y, y + ROW));
+        let on = self.cell(&hit, [k.x, y, k.w, ROW]);
         let sees = k.sees(ROW);
         k.y += ROW;
         if !sees {
             return;
         }
         let runs = self.now.as_ref().is_some_and(|n| n.path == g.path);
-        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+        if on || self.hover.as_ref() == Some(&hit) {
             c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
         }
         self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], g.system, &g.name);
@@ -791,6 +912,9 @@ impl Games {
             }
             c.border(x, y, w, 30.0, 15.0, 1.0, t.line_strong);
         }
+        if self.cell(&hit, [x, y, w, 30.0]) {
+            c.border(x - 4.0, y - 4.0, w + 8.0, 38.0, 19.0, 2.0, t.text);
+        }
         c.text(x + 14.0, y + 15.0, s, f, if on { t.on_accent } else { t.text });
         self.hits.push([x, y, w, 30.0], hit);
         w
@@ -804,7 +928,10 @@ impl Games {
             return;
         };
         let g = &e.game;
-        let cw = if narrow { k.w - 20.0 } else { 340.0 };
+        // A window as low as a TV set's picture: a small cover, or the buttons would be below the edge.
+        let low = k.bottom - k.top < 560.0;
+        let narrow = narrow && !low;
+        let cw = if narrow { k.w - 20.0 } else if low { (k.w * 0.36).min(340.0) } else { 340.0 };
         let ch = cw * 0.75;
         self.cover(cx, c, t, [k.x + 10.0, k.y, cw, ch], g.system, &g.name);
         let (x, w, mut y) = if narrow { (k.x + 10.0, k.w - 20.0, k.y + ch + 26.0) } else { (k.x + cw + 38.0, k.w - cw - 48.0, k.y + ch / 2.0 - 62.0) };
@@ -1012,8 +1139,8 @@ impl Games {
         self.setting(c, t, k, "Change for", why, &scopes);
         for (i, (now, (button, ..))) in pad::layout(s, game).into_iter().zip(BUTTONS).enumerate() {
             let (y, hit) = (k.y, Hit::PadOpen(i));
-            self.cells.push((hit.clone(), k.x, y, y + 44.0));
-            if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+            let on = self.cell(&hit, [k.x, y, k.w, 44.0]);
+            if on || self.hover.as_ref() == Some(&hit) {
                 c.rrect(k.x, y, k.w, 44.0, 12.0, t.surface_hi);
             }
             let bf = ui(t, t.fs_body, false);
@@ -1042,13 +1169,13 @@ impl Games {
     }
 
     fn row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, s: &'static System, hit: Hit, right: &str) {
-        self.cells.push((hit.clone(), k.x, k.y, k.y + ROW));
         let y = k.y;
+        let on = self.cell(&hit, [k.x, y, k.w, ROW]);
         k.y += ROW;
         if y + ROW < k.top || y > k.bottom {
             return;
         }
-        if self.sel == Some(self.cells.len() - 1) || self.hover.as_ref() == Some(&hit) {
+        if on || self.hover.as_ref() == Some(&hit) {
             c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
         }
         self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], s, name);
@@ -1225,6 +1352,26 @@ impl Games {
     }
 }
 
+/// The cell next to `i` in the direction of an arrow key: beside it in its line, or in the nearest line above or below.
+fn next(cells: &[[f32; 4]], i: usize, k: Keysym) -> Option<usize> {
+    let [x, y, w, h] = cells[i];
+    let line = |r: &[f32; 4]| r[1] < y + h - 1.0 && r[1] + r[3] > y + 1.0;
+    let all = cells.iter().enumerate().filter(|(j, _)| *j != i);
+    let far = |v: f32| (v * 10.0) as i64;
+    match k {
+        Keysym::Right => all.filter(|(_, r)| line(r) && r[0] > x).min_by_key(|(_, r)| far(r[0] - x)),
+        Keysym::Left => all.filter(|(_, r)| line(r) && r[0] < x).min_by_key(|(_, r)| far(x - r[0])),
+        _ => {
+            let down = k == Keysym::Down;
+            let way = |r: &[f32; 4]| if down { r[1] - y } else { y + h - r[1] - r[3] };
+            // In that line: what lies over or under it, then what is nearest.
+            let gap = |r: &[f32; 4]| (r[0] - x - w).max(x - r[0] - r[2]).max(0.0);
+            all.filter(|(_, r)| !line(r) && way(r) > 0.0).min_by_key(|(_, r)| (far(way(r)), far(gap(r)), far((r[0] - x).abs())))
+        }
+    }
+    .map(|(j, _)| j)
+}
+
 /// Last played and most played first; what is equal by title.
 fn sort(list: &mut [Entry], (by, turned): (Sort, bool)) {
     list.sort_by_cached_key(|e| {
@@ -1294,7 +1441,8 @@ impl luneo_kit::App for Games {
         let narrow = w < NARROW;
         let bar = self.now.clone().filter(|n| self.page != Page::Game(n.path.clone()));
         let full = h;
-        let h = if bar.is_some() { h - BAR_H } else { h };
+        let hint = self.padded && self.now.is_none();
+        let h = h - if bar.is_some() { BAR_H } else { 0.0 } - if hint { HINT_H } else { 0.0 };
         let left = if narrow { 0.0 } else { SIDE_W };
         let game = matches!(self.page, Page::Game(_) | Page::Pad(_) | Page::Engine);
         let head = if narrow && !game { FIND_H } else { 0.0 };
@@ -1326,14 +1474,18 @@ impl luneo_kit::App for Games {
         self.hits.clip_since(0, [left, head, w - left, view]);
         self.max = (k.y - top + 24.0 - view).max(0.0);
         for e in &mut self.cells {
-            (e.2, e.3) = (e.2 - top, e.3 - top);
+            e.1[1] -= top;
         }
-        self.sel = self.sel.filter(|i| *i < self.cells.len());
+        if self.found() {
+            self.follow |= self.padded;
+            cx.redraw();
+        }
+        let page = self.cells.len();
         let mut y = self.scroll;
         if std::mem::take(&mut self.follow)
             && let Some(e) = self.sel.map(|i| &self.cells[i])
         {
-            y = y.min(if e.2 < 120.0 { 0.0 } else { e.2 - 16.0 }).max(e.3 + 16.0 - view);
+            y = y.min(if e.1[1] < 120.0 { 0.0 } else { e.1[1] - 16.0 }).max(e.1[1] + e.1[3] + 16.0 - view);
         }
         y = y.clamp(0.0, self.max);
         if y != self.scroll {
@@ -1349,6 +1501,9 @@ impl luneo_kit::App for Games {
         if let Some(n) = &bar {
             self.bar(cx, c, &t, h, w, n);
         }
+        if hint {
+            self.hint(c, &t, h, w);
+        }
         if let Some(n) = self.note.clone() {
             let f = ui(&t, t.fs_body, false);
             let s = fit(c, &n, f, w - left - 80.0);
@@ -1360,6 +1515,8 @@ impl luneo_kit::App for Games {
             self.hits.push(r, Hit::ClearNote);
         }
         self.question(cx, c, &t, w, full);
+        // The buttons of the bar and the question have keys of their own.
+        self.cells.truncate(page);
     }
 
     fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
@@ -1386,10 +1543,10 @@ impl luneo_kit::App for Games {
             Keysym::Page_Up | Keysym::Page_Down => {
                 let d = cx.size().1 * 0.75;
                 self.scroll = (self.scroll + if e.keysym == Keysym::Page_Down { d } else { -d }).clamp(0.0, self.max);
-                self.sel = None;
+                (self.sel, self.want, self.padded) = (None, None, false);
             }
             Keysym::Escape if self.finding || self.page == Page::Find => self.clear_find(),
-            Keysym::Escape if self.sel.is_some() => self.sel = None,
+            Keysym::Escape if self.sel.is_some() && !self.padded => (self.sel, self.want) = (None, None),
             Keysym::Escape => self.back(),
             Keysym::Return | Keysym::KP_Enter => {
                 let first = (self.page == Page::Find).then_some(0);
@@ -1431,6 +1588,12 @@ impl luneo_kit::App for Games {
                 if matches!(&self.press, Some((_, _, Hit::Find))) {
                     self.find.drag(x, y);
                     return cx.redraw();
+                }
+                // The mouse took over: what it points at is enough.
+                let moved = self.pointed.replace((x, y)).is_some_and(|o| (o.0 - x).abs().max((o.1 - y).abs()) > 2.0);
+                if moved && std::mem::take(&mut self.padded) {
+                    (self.sel, self.want) = (None, None);
+                    cx.redraw();
                 }
                 if hit != self.hover {
                     cx.cursor(match hit {
@@ -1509,6 +1672,7 @@ impl luneo_kit::App for Games {
     }
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
+        self.listen(cx, on);
         if on {
             // Started or added elsewhere meanwhile.
             self.reload(cx);
@@ -1599,6 +1763,16 @@ mod tests {
         ] {
             assert_eq!(by_folder(Path::new(p)).map(|s| s.id), id, "{p}");
         }
+    }
+
+    #[test]
+    fn arrows_go_by_place() {
+        // A row over the whole width, a line of three buttons, one at the right, another row.
+        let c = [[0.0, 0.0, 500.0, 64.0], [300.0, 100.0, 60.0, 30.0], [10.0, 100.0, 60.0, 30.0], [100.0, 100.0, 60.0, 30.0], [400.0, 160.0, 90.0, 30.0], [0.0, 220.0, 500.0, 64.0]];
+        let go = |i, k| next(&c, i, k);
+        assert_eq!([go(0, Keysym::Down), go(2, Keysym::Right), go(3, Keysym::Right), go(1, Keysym::Right)], [Some(2), Some(3), Some(1), None]);
+        assert_eq!([go(1, Keysym::Left), go(2, Keysym::Down), go(4, Keysym::Down), go(5, Keysym::Up), go(4, Keysym::Up)], [Some(3), Some(4), Some(5), Some(4), Some(1)]);
+        assert_eq!([go(2, Keysym::Up), go(0, Keysym::Up), go(5, Keysym::Down), go(0, Keysym::Left)], [Some(0), None, None, None]);
     }
 
     #[test]
