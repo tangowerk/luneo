@@ -13,7 +13,7 @@ pub mod input;
 pub mod textedit;
 pub mod window;
 
-pub use window::{App, Cx, Job, Options, Paste, Pointer, ThemeArgs, run, snapshot};
+pub use window::{App, Cx, Job, Options, Paste, Pointer, ThemeArgs, run, run_over, snapshot};
 
 /// Hit regions of a frame, the last pushed on top.
 pub struct Hits<T>(Vec<([f32; 4], T)>);

@@ -3,6 +3,7 @@
 //! `luneo-games`               the window
 //! `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]`
 //! `luneo-games show FILE …`   says what `run` would do
+//! `luneo-games steam APPID`   starts a Steam game and stays while it runs
 //! `luneo-games geometry`      puts the desktop's picture on the TV set right
 //! `luneo-games lag`           measures with a camera how much later than a monitor the TV set is
 //! `luneo-games retroarch`     RetroArch's own menu, for its settings
@@ -10,15 +11,20 @@
 
 mod catalogue;
 mod covers;
+mod debug;
 mod engine;
 mod game;
 mod geometry;
 mod joypad;
 mod lag;
+mod launch;
 mod library;
+mod menu;
 mod pad;
+mod procs;
 mod retroarch;
 mod screen;
+mod steam;
 mod window;
 
 use std::io::Write;
@@ -32,7 +38,7 @@ use std::time::{Duration, Instant};
 use catalogue::Norm;
 use game::Game;
 
-const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games geometry [--screen NAME]\n       luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]\n       luneo-games retroarch\n       luneo-games systems";
+const USAGE: &str = "usage: luneo-games [--theme T] [--override K=V]…\n       luneo-games run|show FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]\n       luneo-games steam APPID\n       luneo-games geometry [--screen NAME]\n       luneo-games lag [--screen NAME] [--monitor OUTPUT] [--camera FILE]\n       luneo-games retroarch\n       luneo-games systems";
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -42,8 +48,42 @@ extern "C" fn stop(_: libc::c_int) {
 
 static MENU: AtomicBool = AtomicBool::new(false);
 
-extern "C" fn menu(_: libc::c_int) {
+extern "C" fn wants_menu(_: libc::c_int) {
     MENU.store(true, Ordering::Relaxed);
+}
+
+static WAKE: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn wake(_: libc::c_int) {
+    WAKE.store(true, Ordering::Relaxed);
+}
+
+/// SIGUSR1 opens the menu over the game, SIGUSR2 goes on with one that rests.
+fn menu_signals() {
+    // SAFETY: the handlers only set flags.
+    unsafe {
+        libc::signal(libc::SIGUSR1, wants_menu as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGUSR2, wake as *const () as libc::sighandler_t);
+    }
+}
+
+/// A switch of this app in Setup; all are on by default.
+pub fn setting(key: &str) -> bool {
+    let doc: Option<toml::Table> = std::fs::read_to_string(luneo_wmconf::default_path()).ok().and_then(|t| t.parse().ok());
+    doc.and_then(|d| d.get("app")?.get("games")?.get(key)?.as_bool()).unwrap_or(true)
+}
+
+/// `program` in a unit of its own, on this desktop: it stays when we end.
+pub fn unit(name: &str, program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = luneo_proto::spawn::command("systemd-run");
+    c.args(["--user", "--quiet", "--collect", &format!("--unit={name}-{}", library::now())]);
+    for k in ["WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP", "DBUS_SESSION_BUS_ADDRESS", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "LUNEO_CONFIG", "LUNEO_GAMES_EXTRA", "PIPEWIRE_REMOTE", "PULSE_SERVER"] {
+        if let Ok(v) = std::env::var(k) {
+            c.arg(format!("--setenv={k}={v}"));
+        }
+    }
+    c.arg(program);
+    c
 }
 
 #[derive(Default)]
@@ -93,7 +133,7 @@ fn args(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(a)
 }
 
-/// One RetroArch at a time; signals end it in order.
+/// One game at a time; signals end it in order.
 fn alone(state: &Path) -> Result<std::fs::File, String> {
     let lock = std::fs::File::create(state.join("lock")).map_err(|e| e.to_string())?;
     // SAFETY: plain syscall on an open file.
@@ -116,7 +156,7 @@ fn retroarch_menu() -> Result<(), String> {
     let config = retroarch::prepare_menu(&state, rate)?;
     let _running = library::Running::menu()?;
     screen::to_output("retroarch", output);
-    play(None, &config, None)
+    play(None, &config, None, None)
 }
 
 fn start(a: &Args, dry: bool) -> Result<(), String> {
@@ -139,25 +179,25 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
     let state = state_dir();
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let _lock = alone(&state)?;
-    // SAFETY: as above.
-    unsafe { libc::signal(libc::SIGUSR1, menu as *const () as libc::sighandler_t) };
+    menu_signals();
     let cut = way.cut(known.cut, monitor);
     let config = |rate| retroarch::prepare(&state, &game, way, cut, a.resume, rate);
     if monitor {
         let (output, rate) = screen::outputs().into_iter().find(|o| !o.0.starts_with("NET-")).ok_or("No monitor found.")?;
         let config = config(Some(rate))?;
-        let _running = library::Running::begin(&game, true)?;
-        screen::to_output("retroarch", output);
-        return play(Some((&core, &game.path)), &config, None);
+        let mut running = library::Running::begin(&game, true)?;
+        screen::to_output("retroarch", output.clone());
+        return play(Some((&core, &game.path)), &config, None, Some((&mut running, output)));
     }
     let config = config(None)?;
     let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
-    let _running = library::Running::begin(&game, false)?;
-    play(Some((&core, &game.path)), &config, Some(&screen.name))
+    let mut running = library::Running::begin(&game, false)?;
+    play(Some((&core, &game.path)), &config, Some(&screen.name), Some((&mut running, format!("NET-{}", screen.name))))
 }
 
 /// Runs RetroArch until it ends or we are asked to stop.
-fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>) -> Result<(), String> {
+/// `over`: where the menu over the game goes.
+fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>, mut over: Option<(&mut library::Running, String)>) -> Result<(), String> {
     let mut cmd = Command::new("retroarch");
     cmd.arg("-c").arg(config);
     match game {
@@ -182,14 +222,37 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>) -> Re
     };
     let mut child = cmd.spawn().map_err(|e| format!("retroarch: {e}"))?;
     let mut asked: Option<Instant> = None;
+    let title = game.map(|g| library::title(&g.1.file_stem().unwrap_or_default().to_string_lossy())).unwrap_or_default();
+    // RetroArch pauses itself: its sound ends cleanly.
+    let mut rests = false;
     loop {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             return if status.success() || asked.is_some() { Ok(()) } else { Err(format!("RetroArch ended with {status}.")) };
         }
-        if MENU.swap(false, Ordering::Relaxed)
-            && let Some(Err(e)) = child.stdin.as_mut().map(|i| i.write_all(b"MENU_TOGGLE\n"))
-        {
-            eprintln!("luneo-games: {e}");
+        let (wants, wake) = (MENU.swap(false, Ordering::Relaxed), WAKE.swap(false, Ordering::Relaxed));
+        if let Some((running, output)) = over.as_mut().filter(|_| asked.is_none() && (wants || (wake && rests))) {
+            if !std::mem::replace(&mut rests, true) {
+                tell(&mut child, "PAUSE_TOGGLE");
+            }
+            let choice = if wants { menu::ask(output, &title, menu::Kind::Retro, || STOP.load(Ordering::Relaxed) || !matches!(child.try_wait(), Ok(None))) } else { None };
+            // Pressed while the menu was open.
+            MENU.store(false, Ordering::Relaxed);
+            if choice == Some(menu::Choice::Games) {
+                running.phase(library::Phase::Rests)?;
+                screen::show_games();
+                continue;
+            }
+            tell(&mut child, "PAUSE_TOGGLE");
+            rests = false;
+            running.phase(library::Phase::Runs)?;
+            screen::windows_of(0, &[child.id() as i32]).iter().for_each(|w| screen::focus_window(w.id));
+            match choice {
+                Some(menu::Choice::Save) => tell(&mut child, "SAVE_STATE"),
+                Some(menu::Choice::Load) => tell(&mut child, "LOAD_STATE"),
+                Some(menu::Choice::RetroArch) => tell(&mut child, "MENU_TOGGLE"),
+                Some(menu::Choice::Quit) => STOP.store(true, Ordering::Relaxed),
+                _ => {}
+            }
         }
         match asked {
             None if STOP.load(Ordering::Relaxed) => {
@@ -206,6 +269,15 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>) -> Re
     }
 }
 
+/// One of RetroArch's commands.
+fn tell(child: &mut std::process::Child, what: &str) {
+    if let Some(Err(e)) = child.stdin.as_mut().map(|i| i.write_all(format!("{what}\n").as_bytes())) {
+        eprintln!("luneo-games: {e}");
+    }
+    // It reads one command a frame.
+    std::thread::sleep(Duration::from_millis(60));
+}
+
 fn main() -> ExitCode {
     let mut it = std::env::args().skip(1);
     let command = it.next().unwrap_or_default();
@@ -218,6 +290,8 @@ fn main() -> ExitCode {
             Ok(())
         }
         "retroarch" => retroarch_menu(),
+        "steam" => it.next().and_then(|a| a.parse().ok()).ok_or(USAGE.into()).and_then(launch::run),
+        "menu" => menu::run(it),
         "geometry" => geometry::run(it),
         "lag" => lag::run(it),
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),
@@ -227,7 +301,7 @@ fn main() -> ExitCode {
     let Err(e) = done else { return ExitCode::SUCCESS };
     eprintln!("luneo-games: {e}");
     // Started from the menu nobody sees stderr.
-    if ["run", "retroarch", "geometry", "lag"].contains(&command.as_str()) {
+    if ["run", "steam", "retroarch", "geometry", "lag"].contains(&command.as_str()) {
         let _ = Command::new("notify-send").args(["-a", "luneo", "Games", &e]).status();
     }
     ExitCode::FAILURE

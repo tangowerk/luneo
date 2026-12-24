@@ -1,5 +1,6 @@
 //! The Xbox (guide) button of a controller opens the Games window. While one of its games runs the button
-//! is RetroArch's (its menu), in any other full screen game the game's. It is the app's (apps/games) one part in
+//! opens the app's menu over the game (the launcher does, asked with SIGUSR1; the menu then has the controllers for itself),
+//! in any other full screen game it is the game's. It is the app's (apps/games) one part in
 //! luneod, which knows the lock screen, the focus and other games: while the app or its setting is off, no device is
 //! open and nothing listens.
 //!
@@ -46,7 +47,7 @@ pub fn sync(app: &mut App) {
         g.watch.into_iter().chain(g.pads.into_iter().map(|p| p.1)).for_each(|t| app.handle().remove(t));
     }
     if !crate::optional::is_on("games")
-        && let Some(pid) = playing()
+        && let Some((pid, _)) = playing()
     {
         // Its game ends as with the window's own button; the launcher puts the TV set's mode back.
         // SAFETY: plain kill of luneo's own launcher.
@@ -162,17 +163,28 @@ fn pressed(e: &[u8]) -> bool {
     n(16) == EV_KEY as u16 && usize::from(n(18)) == BTN_MODE && i32::from_ne_bytes([e[20], e[21], e[22], e[23]]) == 1
 }
 
-/// The launcher of the Games window's game that runs.
-fn playing() -> Option<i32> {
+/// The launcher of the Games window's game that runs, and whether it can open its menu now.
+fn playing() -> Option<(i32, bool)> {
     let now = std::fs::read(luneo_proto::apps::dir("games").join("running.json")).ok()?;
-    let pid = i32::try_from(serde_json::from_slice::<serde_json::Value>(&now).ok()?["pid"].as_i64()?).ok().filter(|p| *p > 1)?;
-    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim() == "luneo-games").then_some(pid)
+    let now: serde_json::Value = serde_json::from_slice(&now).ok()?;
+    let pid = i32::try_from(now["pid"].as_i64()?).ok().filter(|p| *p > 1)?;
+    std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|n| n.trim() == "luneo-games").then_some((pid, now["menu"] == true))
 }
 
 fn button(app: &mut App) {
     let twice = app.core.guide.last.is_some_and(|t| t.elapsed() < Duration::from_millis(600));
     app.core.guide.last = Some(Instant::now());
-    if twice || crate::lock::is_locked(app) || crate::games::in_game(app) || playing().is_some() {
+    if twice || crate::lock::is_locked(app) {
+        return;
+    }
+    if let Some((pid, menu)) = playing() {
+        if menu {
+            // SAFETY: plain kill of luneo's own launcher, which handles this signal (`menu`).
+            unsafe { libc::kill(pid, libc::SIGUSR1) };
+        }
+        return;
+    }
+    if crate::games::in_game(app) {
         return;
     }
     if crate::palette::is_open(app) {

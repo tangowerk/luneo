@@ -39,9 +39,34 @@ pub fn prepare(dir: &Path, game: &Game, way: &Way, cut: Option<&Cut>, resume: bo
     std::fs::write(&options, merged(&old, game.system.first, &fixed)).map_err(|e| fail(&options, e))?;
     let path = dir.join("retroarch.cfg");
     let ours = config(&home(), &options, way, cut, resume, monitor, engine::settings())? + &format!("input_remapping_directory = \"{}\"\n", dir.join("remaps").display());
+    // Without that button luneo's menu doesn't open, then RetroArch's does.
+    let ours = if crate::setting("guide_button") { ours.replace(&home().join("autoconfig").display().to_string(), &profiles(dir)?.display().to_string()) } else { ours };
     let old = std::fs::read_to_string(&path).unwrap_or_default();
     std::fs::write(&path, ours.clone() + &kept(&old, &ours)).map_err(|e| fail(&path, e))?;
     Ok(path)
+}
+
+/// RetroArch's profiles of controllers without their button for its menu: luneo's menu is on the Xbox button. An empty
+/// binding in the settings doesn't do, the profile's goes first then.
+fn profiles(dir: &Path) -> Result<PathBuf, String> {
+    let (from, to) = (home().join("autoconfig"), dir.join("autoconfig"));
+    let time = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    let newer = |a: &Path, b: &Path| time(b).is_some_and(|b| time(a) <= Some(b));
+    for d in std::fs::read_dir(&from).into_iter().flatten().flatten().filter(|d| d.path().is_dir()) {
+        let out = to.join(d.file_name());
+        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
+            let file = out.join(f.file_name());
+            if newer(&f.path(), &file) {
+                continue;
+            }
+            // Some aren't UTF-8.
+            let text = std::fs::read(f.path()).unwrap_or_default();
+            let text = String::from_utf8_lossy(&text).lines().filter(|l| !l.trim_start().starts_with("input_menu_toggle")).fold(String::new(), |s, l| s + l + "\n");
+            std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+        }
+    }
+    Ok(to)
 }
 
 /// RetroArch's own menu without a game, on the monitor: what is changed there counts for all games.

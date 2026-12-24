@@ -1,6 +1,6 @@
 # Games (B-198)
 
-`luneo-games` (`apps/games`, a feature: docs/apps.md) starts games of old systems on a `[[beam]]` TV set. RetroArch is the engine.
+`luneo-games` (`apps/games`, a feature: docs/apps.md) starts games of old systems on a `[[beam]]` TV set, and Steam's games. RetroArch is the engine of the old ones.
 
 - `luneo-games run FILE [--resume] [--system ID] [--norm pal|ntsc] [--screen NAME | --monitor]`; `show FILE` says what it would do, `systems` lists the systems.
 - `catalogue.rs`: per system the core, file types and for PAL and NTSC the mode with the console's own pixels, the picture's place, sound buffer, options.
@@ -18,8 +18,8 @@
   is gone, not when `running.json` is: the launcher still puts the TV set's mode back after that.
 - Controller (`joypad.rs`, also for the geometry): cross or left stick go by place to every button of the page, A selects, B goes back, LB/RB change the
   system, LT/RT go a page on. The first press only shows the selection, a line below says what the buttons do until the mouse moves. The search needs a
-  keyboard. The reader is a sleeping thread that lives only while the window has the focus; while a game runs the window ignores the controller, as the
-  game hears it too. On RetroArch's page nothing is selected by itself (it would be "Remove").
+  keyboard. The reader is a sleeping thread that lives only while the window has the focus; while a game runs (and doesn't rest) the window ignores the
+  controller, as the game hears it too. On RetroArch's page nothing is selected by itself (it would be "Remove").
 - `~/.config/luneo/games.toml`: `folder` (default `~/Games/Retro`; everything in it is in the list), `collections` (folders the search looks into, e.g. on a NAS).
   "Add" and dropped files are copied into `folder/SYSTEM/`; a dropped folder becomes a collection.
 - `played.json`: last played, time, chosen norm. Covers: `covers/SYSTEM/`, from github.com/libretro-thumbnails (thumbnails.libretro.com was empty on 2026-12-23);
@@ -42,8 +42,30 @@
 
 ## Xbox button
 - luneod (`guide.rs`) listens to BTN_MODE alone (EVIOCSMASK: nothing else wakes it) and opens the Games window; `[app.games] guide_button`, Setup → Features. While the app is off nothing listens; a game that runs ends.
-  While one of our games runs it is RetroArch's menu; full screen games keep it. Steam reads the controller too: its "Guide Button Focuses Steam" has to be off.
+  While one of our games runs it opens the menu over the game (SIGUSR1 to the launcher); other full screen games keep it. Steam reads the controller too: its "Guide Button Focuses Steam" has to be off.
 - Don't press it on a uinput pad in tests while the user's Steam runs: Big Picture opens on their screen. A guest listens only with `LUNEO_GUEST_PADS=1`.
+
+## Menu over a game (`menu.rs`)
+- `luneo-games menu OUTPUT retro|steam|bare|stuck TITLE`: a program of its own, started by the launcher on SIGUSR1 (`menu` in `running.json`: it knows the signal).
+  An overlay surface over the whole screen (`luneo_kit::run_over`), rows by the screen's height so that it can be read at 240 lines; says the choice on stdout.
+- It takes the controllers for itself (EVIOCGRAB on the event devices, `Reader::alone`), once no button is held: the game sees every release and nothing of what
+  is pressed in the menu. luneod doesn't hear the Xbox button then either, so the menu closes itself with it.
+- The game sleeps meanwhile: RetroArch by its own `PAUSE_TOGGLE`, Steam's by SIGSTOP to everything below Steam's `reaper` (`procs.rs`). Other programs' sound goes on.
+- "Games": the game stays asleep (`phase` Rests) and the Games window comes; its "Continue" is SIGUSR2, the controller works there.
+- RetroArch's profiles of controllers are copied without their menu button (`autoconfig` in the state folder) while the Xbox button is luneo's.
+
+## Steam (`steam.rs`, `launch.rs`, `debug.rs`)
+- The list comes from Steam's own files, without network: `appcache/packageinfo.vdf` (what the user has), `appcache/appinfo/*` (names, kind, controller, Deck),
+  `steamapps/appmanifest_*.acf` (installed, loading), `localconfig.vdf` (last played, time), `appcache/librarycache` (covers). Installed games are found even
+  if the inside formats change. Path of such a game: `steam:APPID`. `LUNEO_STEAM_ROOT` for checks.
+- `luneo-games steam APPID`: starts Steam without its window if needed (unit `luneo-steam-TIME`, goes on afterwards), then `steam://rungameid`; follows Steam's
+  `reaper SteamLaunch AppId=…`, brings the game's windows to the chosen screen (`tv` in `played.json`, the TV set keeps its desktop's mode), closes the window
+  Steam opens for a start. SIGTERM closes the game's windows; after 10 s the menu offers "Force quit".
+- Installing: through Steam's debug port (`-cef-enable-debugging`, 127.0.0.1:8080, JavaScript in the page `SharedJSContext`): `OpenInstallWizard`, `ContinueInstall`,
+  while `window.open` does nothing, or Steam's dialog would show for a moment. Steam's defaults, no icon on the desktop. Licences, keys and errors go to Steam's own
+  dialog (`steam://install/ID`), as does everything when the port isn't there: Steam started by hand, or `[app.games] steam_install` off.
+- Stopping a download: pause, wait, then remove. Without the pause Steam writes the game's manifest once more after removing it.
+- The overlay is opened through the port too (`SetOverlayState` 2); without it the menu has no such entry.
 
 ## Settings of a game
 - Screen: TV set or monitor (`monitor` in `played.json`). On the monitor the picture is 4:3 and as large as fits, the sound goes to the default output,
@@ -53,7 +75,7 @@
   `[[beam]]` at once. A mode nobody moved has the `shift` of luneo.toml. One step sideways is 3/720 of the width (one or two pixels).
 - Borders (`cut` in `played.json`, `Way.cut` in the catalogue): the C64's frame, the outer 8 pixels of the NES. The rest keeps its place on the TV set and its
   shape on the monitor. Mega Drive, Master System and SNES PAL only on the monitor: black on the TV set anyway, and games choose their number of lines.
-- "RetroArch menu" while a game runs: SIGUSR1 to the launcher (`menu` in `running.json`: it knows the signal), which writes `MENU_TOGGLE` to RetroArch's
+- "RetroArch menu" in the menu over the game: the launcher writes `MENU_TOGGLE` to RetroArch's
   stdin (`stdin_cmd_enable`; the network interface would be open to the whole network). Core options changed there stay with the game.
 - Controller: `pad.rs`, `pads.json`: default per system, changes per system, then per game. Written as RetroArch's remap file (`remaps/`); keys of the C64 are
   options of VICE (`vice_mapper_*`). Button 0 is the joystick's fire there, so a key on A goes over the unused L3.

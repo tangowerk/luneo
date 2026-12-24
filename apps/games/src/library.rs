@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Norm;
 use crate::game::Game;
-use crate::{retroarch, state_dir};
+use crate::{retroarch, state_dir, steam};
 
 /// `games.toml` beside luneo.toml.
 #[derive(Debug, Clone, Deserialize)]
@@ -90,6 +90,9 @@ pub struct Played {
     /// Without the borders around the picture.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// A Steam game on the TV set: those are on the monitor otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub tv: bool,
 }
 
 pub fn played() -> BTreeMap<PathBuf, Played> {
@@ -102,6 +105,20 @@ pub fn change(path: &Path, f: impl FnOnce(&mut Played)) -> Result<(), String> {
     write(&state_dir().join("played.json"), &serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Phase {
+    /// Steam prepares it.
+    Starts,
+    #[default]
+    Runs,
+    /// Asleep while the Games window is used.
+    Rests,
+    /// Asked to quit.
+    Ends,
+    /// Asked long ago.
+    Stuck,
+}
+
 /// What the launcher notes while a game runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Now {
@@ -110,9 +127,11 @@ pub struct Now {
     pub pid: i32,
     #[serde(default)]
     pub monitor: bool,
-    /// Its launcher opens RetroArch's menu on SIGUSR1; an older one would end by it.
+    /// Its launcher opens the menu over the game on SIGUSR1; an older one would end by it.
     #[serde(default)]
     pub menu: bool,
+    #[serde(default)]
+    pub phase: Phase,
 }
 
 pub struct Running(Now);
@@ -120,22 +139,47 @@ pub struct Running(Now);
 impl Running {
     /// RetroArch without a game.
     pub fn menu() -> Result<Running, String> {
-        let now = Now { path: "RetroArch".into(), since: now(), pid: std::process::id() as i32, monitor: true, menu: false };
+        let now = Now { path: "RetroArch".into(), since: now(), pid: std::process::id() as i32, monitor: true, menu: false, phase: Phase::Runs };
         write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
         Ok(Running(now))
     }
 
     pub fn begin(game: &Game, monitor: bool) -> Result<Running, String> {
-        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor, menu: true };
+        let now = Now { path: game.path.clone(), since: now(), pid: std::process::id() as i32, monitor, menu: true, phase: Phase::Runs };
         write(&state_dir().join("running.json"), &serde_json::to_string(&now).map_err(|e| e.to_string())?)?;
         change(&now.path, |p| p.last = now.since)?;
         Ok(Running(now))
+    }
+
+    pub fn steam(path: PathBuf, monitor: bool) -> Result<Running, String> {
+        let mut r = Running(Now { path, since: now(), pid: std::process::id() as i32, monitor, menu: false, phase: Phase::Runs });
+        r.phase(Phase::Starts)?;
+        change(&r.0.path, |p| p.last = r.0.since)?;
+        Ok(r)
+    }
+
+    /// The menu needs a game that is there.
+    pub fn phase(&mut self, p: Phase) -> Result<(), String> {
+        if self.0.phase == p {
+            return Ok(());
+        }
+        // Counted from its first picture on.
+        if self.0.phase == Phase::Starts {
+            self.0.since = now();
+        }
+        (self.0.phase, self.0.menu) = (p, p != Phase::Starts);
+        write(&state_dir().join("running.json"), &serde_json::to_string(&self.0).map_err(|e| e.to_string())?)
+    }
+
+    pub fn now(&self) -> &Now {
+        &self.0
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(state_dir().join("running.json"));
+        // Steam counts its games' time itself.
         if self.0.path.is_relative() {
             return;
         }
@@ -165,6 +209,14 @@ pub struct Entry {
     pub played: Played,
     /// Quitting left a state to go on from.
     pub saved: bool,
+    pub steam: Option<steam::Info>,
+}
+
+impl Entry {
+    /// Whether it can be started now.
+    pub fn here(&self) -> bool {
+        self.steam.as_ref().is_none_or(|s| matches!(s.state, steam::State::Ready { .. }))
+    }
 }
 
 /// "Legend of Zelda, The - A Link (USA) (Rev 1)" → "The Legend of Zelda - A Link".
@@ -197,21 +249,37 @@ fn files(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
 
 /// The games on this computer: last played first, then by title.
 pub fn load(conf: &Conf) -> Vec<Entry> {
-    let (mut all, mut played) = (Vec::new(), played());
+    let mut played = played();
+    let mut list = retro(conf, &mut played);
+    list.extend(steams(&mut played));
+    list.sort_by(|a, b| b.played.last.cmp(&a.played.last).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    list
+}
+
+fn steams(played: &mut BTreeMap<PathBuf, Played>) -> Vec<Entry> {
+    let all = steam::root().map(|r| steam::games(&r)).unwrap_or_default();
+    let entry = |o: steam::Owned| {
+        let mut played = played.remove(&steam::path(o.info.id)).unwrap_or_default();
+        (played.last, played.secs) = (played.last.max(o.last), o.secs);
+        let game = Game { path: steam::path(o.info.id), name: o.name.clone(), system: &crate::catalogue::STEAM, norm: Norm::Ntsc };
+        Entry { title: o.name, played, saved: false, steam: Some(o.info), game }
+    };
+    all.into_iter().map(entry).collect()
+}
+
+fn retro(conf: &Conf, played: &mut BTreeMap<PathBuf, Played>) -> Vec<Entry> {
+    let mut all = Vec::new();
     files(&conf.folder(), 3, &mut all);
     let states = retroarch::home().join("states");
-    let mut list: Vec<Entry> = all
-        .iter()
+    all.iter()
         .filter_map(|p| Game::open(p, None, None).ok())
         .map(|mut game| {
             let played = played.remove(&game.path).unwrap_or_default();
             game.norm = played.norm.filter(|n| game.system.way(*n).is_some()).unwrap_or(game.norm);
             let saved = states.join(game.system.folder).join(format!("{}.state.auto", game.name)).is_file();
-            Entry { title: title(&game.name), played, saved, game }
+            Entry { title: title(&game.name), played, saved, steam: None, game }
         })
-        .collect();
-    list.sort_by(|a, b| b.played.last.cmp(&a.played.last).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
-    list
+        .collect()
 }
 
 /// Every word of `q` is in `name`.
@@ -251,9 +319,9 @@ pub fn add(conf: &Conf, from: &Path) -> Result<PathBuf, String> {
     Ok(to)
 }
 
-/// How many games each system has.
+/// How many games each system has that can be started.
 pub fn counts(list: &[Entry]) -> HashMap<&'static str, usize> {
-    list.iter().fold(HashMap::new(), |mut m, e| {
+    list.iter().filter(|e| e.here()).fold(HashMap::new(), |mut m, e| {
         *m.entry(e.game.system.id).or_default() += 1;
         m
     })
@@ -292,7 +360,7 @@ mod tests {
         assert_eq!(to, dir.join("mine/Commodore 64/Moss Castle (Europe).d64"));
         assert!(add(&conf, &found[0]).is_err(), "twice");
         assert!(add(&conf, &dir.join("nas/notes.txt")).is_err());
-        let list = load(&conf);
+        let list = retro(&conf, &mut BTreeMap::new());
         assert_eq!((list.len(), list[0].title.as_str(), list[0].game.norm), (1, "Moss Castle", Norm::Pal));
         std::fs::remove_dir_all(&dir).unwrap();
     }

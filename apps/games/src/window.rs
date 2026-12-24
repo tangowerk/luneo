@@ -19,7 +19,9 @@ use crate::library::{self, Conf, Entry, Now};
 use crate::joypad::{Press, Reader};
 use crate::pad::{self, BUTTONS, NOTHING};
 use crate::engine::{self, Index, Settings, State};
-use crate::{covers, program, retroarch, screen};
+use crate::library::Phase;
+use crate::steam::{self, State as Steam};
+use crate::{covers, debug, launch, procs, program, retroarch, screen};
 
 const NARROW: f32 = 700.0;
 const SIDE_W: f32 = 320.0;
@@ -57,9 +59,17 @@ enum Hit {
     Go(Page),
     Back,
     Start(PathBuf, bool),
+    /// Asks first when that loses something.
     Quit,
-    /// RetroArch's own menu, in the game.
+    /// Goes on with a game that rests.
+    Wake,
+    /// The menu over the game.
     Menu,
+    /// Load a Steam game, and stop loading it.
+    SteamInstall(u32),
+    SteamCancel(u32),
+    /// Steam's own page of it.
+    SteamPage(u32),
     Norm(PathBuf, Norm),
     /// On the monitor?
     Screen(PathBuf, bool),
@@ -92,9 +102,10 @@ enum Hit {
     Question,
 }
 
-/// Wanted while another game ran.
+/// Another game is wanted while one runs, or that one is to quit.
 struct Ask {
-    path: PathBuf,
+    /// `None`: nothing starts afterwards.
+    path: Option<PathBuf>,
     resume: bool,
     /// The launcher that was told to quit, and when: the other game starts once it is gone.
     waits: Option<(i32, Instant)>,
@@ -116,6 +127,14 @@ struct Games {
     /// Cores on their way.
     fetching: HashSet<&'static str>,
     installing: bool,
+    /// Steam games that were asked for, and those on their way: percent, seconds left.
+    wanted: HashSet<u32>,
+    loads: HashMap<u32, (u8, u64)>,
+    /// Steam said yes to these; its files say so a moment later.
+    agreed: HashMap<u32, Instant>,
+    /// Being thrown away.
+    stopping: HashSet<u32>,
+    watching: bool,
     settings: Settings,
     /// Order of the list, and whether turned round.
     sort: (Sort, bool),
@@ -216,6 +235,25 @@ fn tags(name: &str) -> String {
     all.filter(|g| g.chars().any(char::is_alphanumeric)).collect::<Vec<_>>().join(" · ")
 }
 
+fn doing(n: &Now) -> &'static str {
+    match n.phase {
+        Phase::Starts => "Starting",
+        Phase::Runs => "Running",
+        Phase::Rests => "Paused",
+        Phase::Ends => "Quitting",
+        Phase::Stuck => "Doesn't quit",
+    }
+}
+
+fn quit_word(n: &Now) -> &'static str {
+    match n.phase {
+        Phase::Starts => "Cancel",
+        Phase::Stuck => "Force quit",
+        _ if steam::id(&n.path).is_some() => "Quit",
+        _ => "Save and quit",
+    }
+}
+
 fn norm_name(n: Norm) -> &'static str {
     match n {
         Norm::Pal => "PAL",
@@ -226,7 +264,7 @@ fn norm_name(n: Norm) -> &'static str {
 impl Games {
     fn new(page: Page) -> Games {
         Games {
-            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, wanted: HashSet::new(), loads: HashMap::new(), agreed: HashMap::new(), stopping: HashSet::new(), watching: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
             collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, want: None, pads: None, padded: false, pointed: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
@@ -257,11 +295,13 @@ impl Games {
                 Err(e) => a.say(cx, e),
             }
             (a.list, a.tv) = (list, Some(tv));
+            a.agree();
             a.set_now(now);
             if !std::mem::replace(&mut a.ready, true) {
                 a.covers(cx);
             }
             a.tick(cx);
+            a.watch(cx);
             cx.show();
         });
     }
@@ -269,6 +309,10 @@ impl Games {
     fn set_now(&mut self, now: Option<Now>) {
         if now.is_some() || self.starting.as_ref().is_some_and(|s| s.1.elapsed() > Duration::from_secs(20)) {
             self.starting = None;
+        }
+        // Its page has other buttons now.
+        if now.as_ref().map(|n| n.phase) != self.now.as_ref().map(|n| n.phase) && matches!(self.page, Page::Game(_)) {
+            (self.sel, self.want) = (None, None);
         }
         self.now = now;
     }
@@ -307,7 +351,9 @@ impl Games {
             Some(Some((pid, _))) if !library::launcher(pid) => {
                 let Some(a) = self.ask.take() else { return };
                 self.now = None;
-                self.start(cx, a.path, a.resume);
+                if let Some(p) = a.path {
+                    self.start(cx, p, a.resume);
+                }
             }
             Some(Some((_, at))) if at.elapsed() > Duration::from_secs(20) => {
                 self.ask = None;
@@ -321,7 +367,7 @@ impl Games {
 
     fn covers(&self, cx: &Cx<Self>) {
         let want: Vec<(&'static System, String)> =
-            self.list.iter().map(|e| (e.game.system, e.game.name.clone())).filter(|(s, n)| covers::wanted(s, n)).collect();
+            self.list.iter().filter(|e| e.steam.is_none()).map(|e| (e.game.system, e.game.name.clone())).filter(|(s, n)| covers::wanted(s, n)).collect();
         if want.is_empty() || std::env::var_os("LUNEO_GAMES_OFFLINE").is_some() {
             return;
         }
@@ -418,20 +464,15 @@ impl Games {
         // Asked again: it may have been started elsewhere.
         self.now = library::running();
         if self.now.is_some() {
-            self.ask = Some(Ask { path: p, resume, waits: None });
+            self.ask = Some(Ask { path: Some(p), resume, waits: None });
             self.tick(cx);
             return;
         }
         // Its own unit: it goes on when this window closes.
-        let mut c = luneo_proto::spawn::command("systemd-run");
-        c.args(["--user", "--quiet", "--collect", &format!("--unit=luneo-game-{}", library::now())]);
-        for k in ["WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_CONFIG_HOME", "LUNEO_CONFIG", "LUNEO_GAMES_EXTRA"] {
-            if let Ok(v) = std::env::var(k) {
-                c.arg(format!("--setenv={k}={v}"));
-            }
-        }
-        c.arg(program("luneo-games"));
-        if p.is_relative() {
+        let mut c = crate::unit("luneo-game", program("luneo-games"));
+        if let Some(id) = steam::id(&p) {
+            c.arg("steam").arg(id.to_string());
+        } else if p.is_relative() {
             c.arg("retroarch");
         } else {
             c.arg("run").arg(&p);
@@ -562,25 +603,50 @@ impl Games {
                 let pid = library::running().map_or(0, |n| n.pid);
                 if let Some(a) = self.ask.as_mut().filter(|a| a.waits.is_none()) {
                     a.waits = Some((pid, Instant::now()));
-                    self.click(cx, Hit::Quit);
+                    self.quit();
                     self.tick(cx);
                 }
             }
             Hit::QuitOnly => {
                 self.ask = None;
-                self.click(cx, Hit::Quit);
+                self.quit();
             }
             Hit::Sort(by) => self.sort = (by, self.sort.0 == by && !self.sort.1),
-            Hit::Quit => {
-                // Asked again: the number may belong to something else by now.
-                if let Some(n) = library::running() {
-                    // SAFETY: plain syscall; it is our launcher, which quits the game and puts the TV back.
-                    unsafe { libc::kill(n.pid, libc::SIGTERM) };
+            Hit::Quit => match library::running() {
+                Some(n) if steam::id(&n.path).is_some() && matches!(n.phase, Phase::Runs | Phase::Rests) => self.ask = Some(Ask { path: None, resume: false, waits: None }),
+                _ => self.quit(),
+            },
+            Hit::Wake => {
+                if let Some(n) = library::running().filter(|n| n.phase == Phase::Rests) {
+                    // SAFETY: plain syscall; our launcher wakes its game.
+                    unsafe { libc::kill(n.pid, libc::SIGUSR2) };
+                }
+            }
+            Hit::SteamInstall(id) => self.steam_install(cx, id),
+            Hit::SteamCancel(id) => {
+                self.agreed.remove(&id);
+                if !self.stopping.insert(id) {
+                    return;
+                }
+                (self.sel, self.want) = (None, None);
+                cx.spawn(move || debug::cancel(id), move |a: &mut Games, cx, r| {
+                    a.stopping.remove(&id);
+                    if r.is_err() {
+                        // Without the port Steam's own dialog does it.
+                        let r = launch::tell(&format!("steam://uninstall/{id}"));
+                        a.say(cx, r.map_or_else(|e| e, |()| "Steam asks you first: see its window".into()));
+                    }
+                    a.reload(cx);
+                });
+            }
+            Hit::SteamPage(id) => {
+                if let Err(e) = launch::tell(&format!("steam://nav/games/details/{id}")) {
+                    self.say(cx, e);
                 }
             }
             Hit::Menu => {
                 if let Some(n) = library::running().filter(|n| n.menu) {
-                    // SAFETY: plain syscall; our launcher passes it on to RetroArch.
+                    // SAFETY: plain syscall; our launcher opens it.
                     unsafe { libc::kill(n.pid, libc::SIGUSR1) };
                 }
             }
@@ -601,11 +667,11 @@ impl Games {
                 }
             }
             Hit::Screen(p, monitor) => {
-                if let Err(e) = library::change(&p, |x| x.monitor = monitor) {
+                if let Err(e) = library::change(&p, |x| if steam::id(&p).is_some() { x.tv = !monitor } else { x.monitor = monitor }) {
                     return self.say(cx, e);
                 }
                 if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
-                    e.played.monitor = monitor;
+                    if e.steam.is_some() { e.played.tv = !monitor } else { e.played.monitor = monitor }
                 }
             }
             Hit::Move(mode, by) => {
@@ -651,7 +717,7 @@ impl Games {
     fn first(&self) -> Option<usize> {
         let main = |h: &Hit| match self.page {
             Page::List(_) => matches!(h, Hit::Go(Page::Game(_))),
-            Page::Game(_) => matches!(h, Hit::Start(..) | Hit::Quit | Hit::Fetch(_)),
+            Page::Game(_) => matches!(h, Hit::Start(..) | Hit::Quit | Hit::Wake | Hit::Fetch(_) | Hit::SteamInstall(_) | Hit::SteamCancel(_)),
             Page::Pad(_) => matches!(h, Hit::PadOpen(_)),
             _ => true,
         };
@@ -665,10 +731,15 @@ impl Games {
         self.sel = same
             .or_else(|| self.want.as_ref().and_then(|h| self.cells.iter().position(|c| c.0 == *h)))
             .or(self.sel.filter(|i| *i < self.cells.len()))
-            // Not beside "Remove": there a direction comes first.
-            .or_else(|| self.first().filter(|_| self.padded && self.page != Page::Engine));
+            // Not beside "Remove", nor on "Cancel" when "Install" was just pressed: there a direction comes first.
+            .or_else(|| self.first().filter(|i| self.padded && self.page != Page::Engine && !self.busy() && !matches!(self.cells[*i].0, Hit::SteamCancel(_))));
         self.want = self.sel.map(|i| self.cells[i].0.clone());
         self.sel != was
+    }
+
+    /// Its page has no button now: Steam is asked.
+    fn busy(&self) -> bool {
+        matches!(&self.page, Page::Game(p) if steam::id(p).is_some_and(|id| self.wanted.contains(&id) || self.stopping.contains(&id)))
     }
 
     /// A cell of the page, before it is drawn: whether it is the selected one.
@@ -680,13 +751,14 @@ impl Games {
     /// A button of the controller.
     fn pressed(&mut self, cx: &mut Cx<Self>, p: Press) {
         // Sent before the focus went; and a game that runs hears the controller too, whatever has the focus.
-        if !cx.focused || (self.now.is_some() && self.ask.is_none()) {
+        let plays = self.now.as_ref().is_some_and(|n| !matches!(n.phase, Phase::Starts | Phase::Rests));
+        if !cx.focused || (plays && self.ask.is_none()) {
             return;
         }
         cx.redraw();
         if self.ask.is_some() {
             return match p {
-                Press::A => self.click(cx, Hit::Switch),
+                Press::A => self.click(cx, self.yes()),
                 Press::B if self.ask.as_ref().is_some_and(|a| a.waits.is_none()) => self.ask = None,
                 _ => {}
             };
@@ -709,9 +781,7 @@ impl Games {
             Press::B if self.page == Page::Find => self.clear_find(),
             Press::B => self.back(),
             Press::PrevTab | Press::NextTab => {
-                let counts = library::counts(&self.list);
-                let systems = SYSTEMS.iter().filter(|s| counts.contains_key(s.id)).map(|s| Page::List(Some(s.id)));
-                let all: Vec<_> = std::iter::once(Page::List(None)).chain(systems).chain([Page::Engine]).collect();
+                let all: Vec<_> = self.tabs().into_iter().map(|s| Page::List(s.0)).chain([Page::Engine]).collect();
                 // From a game's page: beside the list it was opened from.
                 let at = all.iter().position(|p| *p == self.page || self.trail.first().is_some_and(|t| t.0 == *p)).unwrap_or(0);
                 let to = if p == Press::NextTab { at + 1 } else { at + all.len() - 1 } % all.len();
@@ -727,6 +797,120 @@ impl Games {
                 (self.sel, self.follow) = (near, true);
             }
             _ => {}
+        }
+    }
+
+    /// What "yes" means in the question.
+    fn yes(&self) -> Hit {
+        if self.ask.as_ref().is_some_and(|a| a.path.is_none()) { Hit::QuitOnly } else { Hit::Switch }
+    }
+
+    fn quit(&self) {
+        // Asked again: the number may belong to something else by now.
+        if let Some(n) = library::running() {
+            // SAFETY: plain syscall; it is our launcher, which quits the game and puts the TV back.
+            unsafe { libc::kill(n.pid, libc::SIGTERM) };
+        }
+    }
+
+    /// The lists at the left: all games, then what has any. Steam's counts what is installed.
+    fn tabs(&self) -> Vec<(Option<&'static str>, &'static str, usize)> {
+        let counts = library::counts(&self.list);
+        let of = |s: &'static System| (Some(s.id), s.name, counts.get(s.id).copied().unwrap_or(0));
+        let steam = self.list.iter().any(|e| e.steam.is_some()).then(|| of(&catalogue::STEAM));
+        std::iter::once((None, "All games", counts.values().sum())).chain(SYSTEMS.iter().map(of).filter(|s| s.2 > 0)).chain(steam).collect()
+    }
+
+    fn steam_install(&mut self, cx: &mut Cx<Self>, id: u32) {
+        if !self.wanted.insert(id) {
+            return;
+        }
+        // The button is gone; the next one means something else.
+        (self.sel, self.want) = (None, None);
+        let ask = move || {
+            if debug::on() {
+                let new = procs::steam().is_none();
+                if new {
+                    launch::start(None)?;
+                }
+                // A Steam that wasn't started here has no port.
+                if debug::ready(Duration::from_secs(if new { 90 } else { 2 })) {
+                    match debug::install(id) {
+                        Ok(debug::Asked::Dialog) | Err(_) => {}
+                        done => return done,
+                    }
+                }
+            }
+            launch::tell(&format!("steam://install/{id}")).map(|()| debug::Asked::Dialog)
+        };
+        cx.spawn(ask, move |a: &mut Games, cx, r| {
+            a.wanted.remove(&id);
+            match r {
+                Ok(debug::Asked::Loads) => _ = a.agreed.insert(id, Instant::now()),
+                Ok(debug::Asked::Dialog) => a.say(cx, "Steam asks you something first: see its window".into()),
+                Ok(debug::Asked::NoRoom(needs, free)) => a.say(cx, format!("Not enough room: it needs {}, {} are free", bytes(needs), bytes(free))),
+                Err(e) => a.say(cx, e),
+            }
+            a.reload(cx);
+        });
+    }
+
+    fn agree(&mut self) {
+        self.agreed.retain(|_, t| t.elapsed() < Duration::from_secs(20));
+        for s in self.list.iter_mut().filter_map(|e| e.steam.as_mut()) {
+            if s.state != Steam::Missing {
+                self.agreed.remove(&s.id);
+            } else if self.agreed.contains_key(&s.id) {
+                s.state = Steam::Loading(0, 0);
+            }
+        }
+    }
+
+    /// Follows what Steam loads, as long as it does.
+    fn watch(&mut self, cx: &mut Cx<Self>) {
+        let ids: Vec<u32> = self.list.iter().filter_map(|e| e.steam.as_ref()).filter(|s| matches!(s.state, Steam::Loading(..))).map(|s| s.id).collect();
+        if self.watching || ids.is_empty() {
+            return;
+        }
+        self.watching = true;
+        cx.after(Duration::from_millis(if cx.focused { 1000 } else { 5000 }), move |_: &mut Games, cx| {
+            let look = move || (ids.into_iter().map(|id| (id, steam::state_of(id))).collect::<Vec<_>>(), debug::on().then(debug::loading).flatten());
+            cx.spawn(look, |a: &mut Games, cx, (states, now)| {
+                a.watching = false;
+                a.loads = now.into_iter().map(|(id, percent, left)| (id, (percent, left))).collect();
+                let mut done = None;
+                for (id, state) in states {
+                    let Some(e) = a.list.iter_mut().find(|e| e.game.path == steam::path(id)) else { continue };
+                    if matches!(state, Steam::Ready { .. }) {
+                        done = Some(e.title.clone());
+                    }
+                    e.steam.as_mut().into_iter().for_each(|s| s.state = state);
+                }
+                a.agree();
+                if let Some(title) = done {
+                    // "Start" is there now.
+                    (a.sel, a.want) = (None, None);
+                    a.say(cx, format!("{title} is installed"));
+                    a.reload(cx);
+                }
+                a.watch(cx);
+                cx.redraw();
+            });
+        });
+    }
+
+    /// What a Steam game that can't be started waits for.
+    fn waits(&self, s: &steam::Info) -> String {
+        match (s.state, self.loads.get(&s.id)) {
+            _ if self.wanted.contains(&s.id) => "asking Steam …".into(),
+            _ if self.stopping.contains(&s.id) => "removing …".into(),
+            (Steam::Loading(..), Some((p, 0))) => format!("{p} % loaded"),
+            (Steam::Loading(..), Some((p, left))) => format!("{p} % loaded, {} left", span(*left)),
+            (Steam::Loading(there, all), _) if all > 0 => format!("{} of {} loaded", bytes(there), bytes(all)),
+            (Steam::Loading(..), _) => "waits for Steam".into(),
+            (Steam::Ready { update: true }, _) => "an update is waiting".into(),
+            (Steam::Ready { .. }, _) => "installed".into(),
+            (Steam::Missing, _) => "not installed".into(),
         }
     }
 
@@ -757,20 +941,17 @@ impl Games {
         }
     }
 
-    fn cover(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], s: &System, name: &str) {
-        let [x, y, w, h] = r;
-        let round = (h * 0.09).clamp(5.0, 14.0);
-        let p = covers::path(s, name);
-        if p.exists() {
-            c.rrect(x, y, w, h, round, t.surface_2);
-            let key = cx.images.file_fit(&p, Fit::Contain);
-            c.image(x, y, w, h, round, key);
-            return;
+    /// The cover of a game in the list.
+    fn cover_of(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], e: &Entry) {
+        match e.steam.as_ref().map(|s| &s.cover) {
+            Some(p) => draw_cover(cx, c, t, r, p.as_deref(), &e.title),
+            None => self.cover(cx, c, t, r, e.game.system, &e.game.name),
         }
-        let title = library::title(name);
-        c.rrect(x, y, w, h, round, mix(tint(&title), Rgba(0, 0, 0, 255), 0.25));
-        let first: String = title.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect();
-        centred(c, x + w / 2.0, y + h / 2.0, &first.to_uppercase(), ui(t, (h * 0.34).round(), true), Rgba(0, 0, 0, 150));
+    }
+
+    fn cover(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], s: &System, name: &str) {
+        let p = covers::path(s, name);
+        draw_cover(cx, c, t, r, p.exists().then_some(&p), &library::title(name));
     }
 
     /// The columns right of the title that have room: heading, width, order.
@@ -826,20 +1007,25 @@ impl Games {
         if on || self.hover.as_ref() == Some(&hit) {
             c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
         }
-        self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], g.system, &g.name);
+        self.cover_of(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], e);
+        let here = e.here();
+        if !here {
+            // Pale: it isn't there yet.
+            c.rrect(k.x + 10.0, y + 9.0, 61.0, 46.0, 5.0, Rgba(t.surface.0, t.surface.1, t.surface.2, 150));
+        }
         let cols = Self::columns(k.w);
         let mut x = k.x + k.w - 10.0 - cols.iter().map(|x| x.1).sum::<f32>();
         let (bf, sf, left) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), k.x + 86.0);
         let w = x - left - 14.0;
         let title = fit(c, &e.title, bf, w);
-        c.text(left, y + 22.0, &title, bf, t.text);
+        c.text(left, y + 22.0, &title, bf, if here { t.text } else { t.muted });
         let mut at = left;
         if runs || e.saved {
-            let s = if runs { "Running" } else { "Saved" };
+            let s = if runs { self.now.as_ref().map_or("", |n| doing(n)) } else { "Saved" };
             c.text(at, y + 42.0, s, sf, if runs { t.accent } else { t.ok });
             at += c.measure(s, sf) + 8.0;
         }
-        let mut under = vec![g.system.name.to_string(), tags(&g.name)];
+        let mut under = vec![g.system.name.to_string(), e.steam.as_ref().map_or_else(|| tags(&g.name), |s| if here && s.state == (Steam::Ready { update: false }) { String::new() } else { self.waits(s) })];
         if cols.is_empty() && e.played.last > 0 {
             under.insert(1, when(e.played.last));
         }
@@ -851,7 +1037,9 @@ impl Games {
                 "Last played" => when(e.played.last),
                 "Time" if e.played.secs < 60 => "–".into(),
                 "Time" => span(e.played.secs),
+                "Norm" if e.steam.is_some() => "–".into(),
                 "Norm" => norm_name(g.norm).into(),
+                _ if e.steam.is_some() => if e.played.tv { "TV set" } else { "Monitor" }.into(),
                 _ => if e.played.monitor { "Monitor" } else { "TV set" }.into(),
             };
             c.text(x, y + ROW / 2.0, &s, sf, if s == "never" || s == "–" { t.faint } else { t.muted });
@@ -861,7 +1049,7 @@ impl Games {
     }
 
     fn list_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>, narrow: bool) {
-        let mut list: Vec<Entry> = self.list.iter().filter(|e| system.is_none_or(|s| e.game.system.id == s)).cloned().collect();
+        let mut list: Vec<Entry> = self.list.iter().filter(|e| system.map_or(e.here(), |s| e.game.system.id == s)).cloned().collect();
         if narrow {
             self.chips(c, t, k, system);
         }
@@ -880,17 +1068,17 @@ impl Games {
         k.y += 8.0;
         self.head(c, t, k);
         sort(&mut list, self.sort);
+        // What isn't installed stands below, what is on its way first there.
+        list.sort_by_key(|e| e.steam.as_ref().map_or(0, |s| match s.state { Steam::Ready { .. } => 0, Steam::Loading(..) => 1, Steam::Missing => 2 }));
         for e in &list {
             self.game_row(cx, c, t, k, e);
         }
     }
 
     fn chips(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, system: Option<&'static str>) {
-        let counts = library::counts(&self.list);
         let (mut x, x0, right) = (k.x + 10.0, k.x + 10.0, k.x + k.w - 10.0);
         k.y += 14.0;
-        let all = std::iter::once((None, "All games")).chain(SYSTEMS.iter().filter(|s| counts.contains_key(s.id)).map(|s| (Some(s.id), s.name)));
-        let all = all.map(|(id, name)| (name, id == system, Page::List(id))).chain([("RetroArch", false, Page::Engine)]);
+        let all = self.tabs().into_iter().map(|(id, name, _)| (name, id == system, Page::List(id))).chain([("RetroArch", false, Page::Engine)]);
         for (name, on, page) in all {
             let w = c.measure(name, ui(t, 13.0, false)) + 28.0;
             if x > x0 && x + w > right {
@@ -927,6 +1115,9 @@ impl Games {
             }
             return;
         };
+        if let Some(s) = e.steam.clone() {
+            return self.steam_page(cx, c, t, k, &e, &s, narrow);
+        }
         let g = &e.game;
         // A window as low as a TV set's picture: a small cover, or the buttons would be below the edge.
         let low = k.bottom - k.top < 560.0;
@@ -941,7 +1132,7 @@ impl Games {
         let runs = self.now.clone().filter(|n| n.path == g.path);
         let starts = self.starting.as_ref().is_some_and(|s| s.0 == g.path);
         let state = match &runs {
-            Some(n) => format!("running on the {} for {}", if n.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(n.since))),
+            Some(n) => format!("{} on the {} for {}", doing(n).to_lowercase(), if n.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(n.since))),
             None if starts => "starting …".into(),
             None if e.played.last == 0 => "not played yet".into(),
             None => format!("played {}, {} in all", ago(e.played.last), span(e.played.secs)),
@@ -953,9 +1144,7 @@ impl Games {
         // The program for this system.
         let gone = retroarch::core(g.system.core).is_none();
         let first = if runs.is_some() {
-            let w = self.pill(c, t, x, y, "Save and quit", true, Hit::Quit);
-            let menu = runs.as_ref().is_some_and(|n| n.menu);
-            w + if menu { 10.0 + self.pill(c, t, x + w + 10.0, y, "RetroArch menu", false, Hit::Menu) } else { 0.0 }
+            self.running_pills(c, t, x, y, runs.as_ref())
         } else if starts {
             0.0
         } else if gone {
@@ -972,7 +1161,7 @@ impl Games {
         let hint = if gone {
             "The emulator for this system, from libretro's server."
         } else if runs.is_some() {
-            "The Xbox button opens the menu too."
+            "The Xbox button opens the menu over the game."
         } else if e.saved {
             "Continue goes on where you quit."
         } else {
@@ -1026,6 +1215,109 @@ impl Games {
         let shown = fit(c, &shown, ui(t, t.fs_small, false), k.w - 20.0);
         c.text(k.x + 10.0, k.y + 6.0, &shown, ui(t, t.fs_small, false), t.muted);
         k.y += 24.0;
+    }
+
+    /// The buttons for the game that runs; how wide they are.
+    fn running_pills(&mut self, c: &mut Canvas, t: &Theme, x: f32, y: f32, now: Option<&Now>) -> f32 {
+        let Some(n) = now else { return 0.0 };
+        let mut w = 0.0;
+        if n.phase == Phase::Rests {
+            w = self.pill(c, t, x, y, "Continue", true, Hit::Wake) + 10.0;
+        }
+        if n.phase != Phase::Ends {
+            w += self.pill(c, t, x + w, y, quit_word(n), n.phase != Phase::Rests, Hit::Quit);
+        }
+        if n.menu && n.phase == Phase::Runs {
+            w += 10.0 + self.pill(c, t, x + w + 10.0, y, "Menu", false, Hit::Menu);
+        }
+        w.max(1.0)
+    }
+
+    fn steam_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, e: &Entry, s: &steam::Info, narrow: bool) {
+        // Steam's covers stand upright.
+        let low = k.bottom - k.top < 560.0;
+        let ch = if low { (k.bottom - k.top - 90.0).clamp(150.0, 300.0) } else { 340.0 };
+        let cw = ch / 1.5;
+        self.cover_of(cx, c, t, [k.x + 10.0, k.y, cw, ch], e);
+        let below = narrow && !low;
+        let (x, w, mut y) = if below { (k.x + 10.0, k.w - 20.0, k.y + ch + 26.0) } else { (k.x + cw + 38.0, k.w - cw - 48.0, k.y + ch / 2.0 - 62.0) };
+        let (f, bf, sf) = (ui(t, 24.0, true), ui(t, t.fs_body, false), ui(t, t.fs_small, false));
+        let name = fit(c, &e.title, f, w);
+        c.text(x, y, &name, f, t.text);
+        let path = &e.game.path;
+        let runs = self.now.clone().filter(|n| n.path == *path);
+        let starts = self.starting.as_ref().is_some_and(|s| s.0 == *path);
+        let line = match &runs {
+            Some(n) if n.phase == Phase::Starts => "Steam is getting it ready …".to_string(),
+            Some(n) => format!("{} on the {} for {}", doing(n).to_lowercase(), if n.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(n.since))),
+            None if starts => "starting …".into(),
+            None if !e.here() => self.waits(s),
+            None if e.played.last == 0 => "not played yet".into(),
+            None => format!("played {}, {} in all", ago(e.played.last), span(e.played.secs)),
+        };
+        let line = fit(c, &format!("Steam · {line}"), bf, w);
+        c.text(x, y + 30.0, &line, bf, t.muted);
+        y += 56.0;
+        let hint = match (&runs, s.state) {
+            (Some(n), _) => {
+                self.running_pills(c, t, x, y, Some(n));
+                match n.phase {
+                    Phase::Starts => "It may load an update first.",
+                    Phase::Ends => "Quitting …",
+                    Phase::Stuck => "The game doesn't quit by itself.",
+                    _ => "The Xbox button opens the menu over the game.",
+                }
+            }
+            (None, _) if starts => "",
+            (None, Steam::Ready { update }) => {
+                self.pill(c, t, x, y, "Start", true, Hit::Start(path.clone(), false));
+                if update { "An update is waiting: Steam loads it first." } else { "" }
+            }
+            (None, _) if self.stopping.contains(&s.id) => "",
+            (None, Steam::Loading(..)) => {
+                let share = self.loads.get(&s.id).map(|l| f32::from(l.0) / 100.0).or(match s.state {
+                    Steam::Loading(there, all) if all > 0 => Some(there as f32 / all as f32),
+                    _ => None,
+                });
+                let bw = w.min(320.0);
+                c.rrect(x, y + 12.0, bw, 6.0, 3.0, t.surface_hi);
+                c.rrect(x, y + 12.0, (bw * share.unwrap_or(0.0)).max(6.0), 6.0, 3.0, t.accent);
+                self.pill(c, t, x, y + 32.0, "Cancel", false, Hit::SteamCancel(s.id));
+                y += 32.0;
+                "Steam goes on with it when this window is closed."
+            }
+            (None, Steam::Missing) if self.wanted.contains(&s.id) => "Steam starts first if it isn't running.",
+            (None, Steam::Missing) => {
+                self.pill(c, t, x, y, "Install", true, Hit::SteamInstall(s.id));
+                ""
+            }
+        };
+        let hint = fit(c, hint, sf, w);
+        c.text(x, y + 48.0, &hint, sf, t.faint);
+        k.y = (k.y + ch).max(y + 60.0) + 12.0;
+        label(c, t, k, "Settings for this game");
+        let tv = e.played.tv;
+        let why = match (tv, self.tv) {
+            _ if runs.is_some() => "Takes effect at the next start",
+            (true, Some(false)) => "The TV set isn't on",
+            (true, _) => "In the picture the TV set has as a desktop",
+            (false, _) => "On the monitor you use",
+        };
+        self.setting(c, t, k, "Screen", why, &[("Monitor".into(), !tv, Hit::Screen(path.clone(), true)), ("TV set".into(), tv, Hit::Screen(path.clone(), false))]);
+        self.setting(c, t, k, "Everything else", "Versions, language and add-ons are Steam's", &[("Open in Steam".into(), false, Hit::SteamPage(s.id))]);
+        label(c, t, k, "What Steam says about it");
+        let pad = match s.pad.as_str() {
+            "full" => "Can be played with a controller",
+            "partial" => "A controller works, some menus need the mouse",
+            _ => "Made for keyboard and mouse",
+        };
+        let runs_how = if s.native { "Made for Linux" } else { "Made for Windows, runs through Proton" };
+        let deck = ["Not tested on a Steam Deck", "Doesn't run on a Steam Deck", "Playable on a Steam Deck", "Runs well on a Steam Deck"][usize::from(s.deck.min(3))];
+        let size = if s.size > 0 { format!("{} on the disk", bytes(s.size)) } else { String::new() };
+        for l in [pad, runs_how, deck, &size].into_iter().filter(|l| !l.is_empty()) {
+            c.text(k.x + 10.0, k.y + 8.0, l, sf, t.muted);
+            k.y += 24.0;
+        }
     }
 
     /// `find:WORDS`, `game:TITLE` or `pad:TITLE`, for checks.
@@ -1168,7 +1460,7 @@ impl Games {
         k.y += 40.0;
     }
 
-    fn row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, s: &'static System, hit: Hit, right: &str) {
+    fn row(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, s: &'static System, own: Option<&Entry>, hit: Hit, right: &str) {
         let y = k.y;
         let on = self.cell(&hit, [k.x, y, k.w, ROW]);
         k.y += ROW;
@@ -1178,7 +1470,10 @@ impl Games {
         if on || self.hover.as_ref() == Some(&hit) {
             c.rrect(k.x, y, k.w, ROW, 12.0, t.surface_hi);
         }
-        self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], s, name);
+        match own {
+            Some(e) => self.cover_of(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], e),
+            None => self.cover(cx, c, t, [k.x + 10.0, y + 9.0, 61.0, 46.0], s, name),
+        }
         let f = ui(t, 13.0, false);
         let rw = c.measure(right, f);
         c.text(k.x + k.w - rw - 16.0, y + ROW / 2.0, right, f, if right == "Add" { t.accent } else { t.muted });
@@ -1198,8 +1493,8 @@ impl Games {
         if !mine.is_empty() {
             label(c, t, k, "Your games");
             for e in &mine {
-                let s = if e.saved { "saved" } else { "" };
-                self.row(cx, c, t, k, &e.game.name, e.game.system, Hit::Go(Page::Game(e.game.path.clone())), s);
+                let s = if e.saved { "saved" } else if e.here() { "" } else { "not installed" };
+                self.row(cx, c, t, k, &e.game.name, e.game.system, Some(e), Hit::Go(Page::Game(e.game.path.clone())), s);
             }
         }
         if self.conf.collections.is_empty() {
@@ -1227,7 +1522,7 @@ impl Games {
                 }
                 None => (Hit::Add(p.clone()), if self.adding.contains(p) { "copying …" } else { "Add" }),
             };
-            self.row(cx, c, t, k, &name, s, hit, right);
+            self.row(cx, c, t, k, &name, s, None, hit, right);
         }
         if n == 0 {
             lines(c, t, k, "Nothing found there", &self.conf.collections.join(", "));
@@ -1254,11 +1549,9 @@ impl Games {
     fn side(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, h: f32) {
         c.rect(0.0, 0.0, SIDE_W, h, mix(t.surface, t.surface_2, 0.6));
         self.find_field(cx, c, t, 0.0, SIDE_W);
-        let counts: HashMap<_, _> = library::counts(&self.list);
-        let rows = std::iter::once((None, "All games", self.list.len())).chain(SYSTEMS.iter().map(|s| (Some(s.id), s.name, counts.get(s.id).copied().unwrap_or(0))));
         let mut y = FIND_H;
         let f = ui(t, t.fs_body, false);
-        for (id, name, n) in rows.filter(|r| r.0.is_none() || r.2 > 0) {
+        for (id, name, n) in self.tabs() {
             let hit = Hit::Go(Page::List(id));
             let on = self.page == Page::List(id);
             if on || self.hover.as_ref() == Some(&hit) {
@@ -1286,7 +1579,8 @@ impl Games {
     /// In the middle, over everything: another game is running.
     fn question(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, w: f32, h: f32) {
         let (Some(a), Some(now)) = (&self.ask, self.now.clone().or_else(library::running)) else { return };
-        let (waits, wanted) = (a.waits.is_some(), self.entry(&a.path).map(|e| e.title.clone()).unwrap_or_default());
+        let (waits, wanted) = (a.waits.is_some(), a.path.as_ref().and_then(|p| self.entry(p)).map(|e| e.title.clone()));
+        let steam = steam::id(&now.path).is_some();
         self.hits.push([0.0, 0.0, w, h], if waits { Hit::Question } else { Hit::Stay });
         c.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 170));
         let bw = (w - 32.0).min(520.0);
@@ -1297,10 +1591,11 @@ impl Games {
         c.border(x, y, bw, bh, 18.0, 1.0, t.line_strong);
         self.hits.push([x, y, bw, bh], Hit::Question);
         let file = now.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let (title, system) = self.entry(&now.path).map_or((library::title(&file), None), |e| (e.title.clone(), Some(e.game.system)));
+        let runs = self.entry(&now.path).cloned();
+        let title = runs.as_ref().map_or(library::title(&file), |e| e.title.clone());
         let mut left = x + 24.0;
-        if let Some(s) = system {
-            self.cover(cx, c, t, [left, y + 24.0, 93.0, 70.0], s, &file);
+        if let Some(e) = &runs {
+            self.cover_of(cx, c, t, [left, y + 24.0, 93.0, 70.0], e);
             left += 111.0;
         }
         let (hf, bf, tw) = (ui(t, 18.0, true), ui(t, t.fs_body, false), x + bw - 24.0 - left);
@@ -1308,9 +1603,13 @@ impl Games {
         c.text(left, y + 38.0, &head, hf, t.text);
         let place = if now.monitor { "monitor" } else { "TV set" };
         let (one, two) = if waits {
-            ("Saving and quitting …".to_string(), format!("Then {wanted} starts."))
+            (if steam { "Quitting …" } else { "Saving and quitting …" }.to_string(), format!("Then {} starts.", wanted.unwrap_or_default()))
         } else {
-            (format!("is running on the {place} for {}.", span(library::now().saturating_sub(now.since))), "Only one game can run. Quitting saves it.".into())
+            (format!("is running on the {place} for {}.", span(library::now().saturating_sub(now.since))), match (wanted.is_some(), steam) {
+                (true, false) => "Only one game can run. Quitting saves it.",
+                (true, true) => "Only one can run. Unsaved progress is lost.",
+                _ => "Unsaved progress is lost.",
+            }.into())
         };
         for (i, s) in [one, two].iter().enumerate() {
             let s = fit(c, s, bf, tw);
@@ -1320,7 +1619,9 @@ impl Games {
             return;
         }
         let (mut px, mut py) = (x + 24.0, y + 124.0);
-        for (s, on, hit) in [("Quit and start the other", true, Hit::Switch), ("Only quit", false, Hit::QuitOnly), ("Cancel", false, Hit::Stay)] {
+        let all = [("Quit and start the other", true, Hit::Switch), ("Only quit", false, Hit::QuitOnly), ("Cancel", false, Hit::Stay)];
+        let quit = [("Quit", true, Hit::QuitOnly), ("Cancel", false, Hit::Stay)];
+        for (s, on, hit) in if self.ask.as_ref().is_some_and(|a| a.path.is_none()) { &quit[..] } else { &all[..] }.iter().cloned() {
             let pw = self.pill(c, t, px, py, s, on, hit);
             if slim {
                 py += 42.0;
@@ -1335,18 +1636,20 @@ impl Games {
         c.rect(0.0, y, w, 1.0, t.line);
         self.hits.push([0.0, y, w, BAR_H], Hit::Go(Page::Game(now.path.clone())));
         let mut x = 20.0;
-        let name = now.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut name = library::title(&now.path.file_stem().unwrap_or_default().to_string_lossy());
         if let Some(e) = self.entry(&now.path).cloned() {
-            self.cover(cx, c, t, [x, y + 15.0, 61.0, 46.0], e.game.system, &e.game.name);
+            self.cover_of(cx, c, t, [x, y + 15.0, 61.0, 46.0], &e);
+            name = e.title;
             x += 77.0;
         }
-        let pw = c.measure("Save and quit", ui(t, 13.0, false)) + 28.0;
-        self.pill(c, t, w - pw - 20.0, y + 23.0, "Save and quit", true, Hit::Quit);
+        let (word, hit) = if now.phase == Phase::Rests { ("Continue", Hit::Wake) } else { (quit_word(now), Hit::Quit) };
+        let pw = c.measure(word, ui(t, 13.0, false)) + 28.0;
+        self.pill(c, t, w - pw - 20.0, y + 23.0, word, true, hit);
         let f = ui(t, t.fs_body, false);
-        let shown = fit(c, &library::title(&name), f, w - x - pw - 40.0);
+        let shown = fit(c, &name, f, w - x - pw - 40.0);
         c.text(x, y + 28.0, &shown, f, t.text);
-        c.text(x, y + 48.0, "Running", ui(t, t.fs_small, false), t.accent);
-        x += c.measure("Running", ui(t, t.fs_small, false)) + 6.0;
+        c.text(x, y + 48.0, doing(now), ui(t, t.fs_small, false), t.accent);
+        x += c.measure(doing(now), ui(t, t.fs_small, false)) + 6.0;
         let s = format!("on the {} · {}", if now.monitor { "monitor" } else { "TV set" }, span(library::now().saturating_sub(now.since)));
         c.text(x, y + 48.0, &s, ui(t, t.fs_small, false), t.muted);
     }
@@ -1404,6 +1707,27 @@ fn by_folder(p: &Path) -> Option<&'static System> {
     })
 }
 
+/// The picture, else a tile with the first letters.
+fn draw_cover(cx: &Cx<Games>, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4], picture: Option<&Path>, title: &str) {
+    let round = (h * 0.09).clamp(5.0, 14.0);
+    if let Some(p) = picture {
+        c.rrect(x, y, w, h, round, t.surface_2);
+        let key = cx.images.file_fit(p, Fit::Contain);
+        c.image(x, y, w, h, round, key);
+        return;
+    }
+    c.rrect(x, y, w, h, round, mix(tint(title), Rgba(0, 0, 0, 255), 0.25));
+    let first: String = title.split_whitespace().filter_map(|w| w.chars().find(|c| c.is_alphanumeric())).take(2).collect();
+    centred(c, x + w / 2.0, y + h / 2.0, &first.to_uppercase(), ui(t, (h * 0.34).round(), true), Rgba(0, 0, 0, 150));
+}
+
+fn bytes(n: u64) -> String {
+    match n as f64 / f64::from(1 << 30) {
+        g if g < 1.0 => format!("{:.0} MB", g * 1024.0),
+        g => format!("{g:.1} GB"),
+    }
+}
+
 fn label(c: &mut Canvas, t: &Theme, k: &mut Col, s: &str) {
     if k.sees(LABEL) {
         c.text(k.x + 10.0, k.y + 26.0, s, ui(t, t.fs_small, false), t.faint);
@@ -1441,7 +1765,7 @@ impl luneo_kit::App for Games {
         let narrow = w < NARROW;
         let bar = self.now.clone().filter(|n| self.page != Page::Game(n.path.clone()));
         let full = h;
-        let hint = self.padded && self.now.is_none();
+        let hint = self.padded && self.now.as_ref().is_none_or(|n| n.phase == Phase::Rests);
         let h = h - if bar.is_some() { BAR_H } else { 0.0 } - if hint { HINT_H } else { 0.0 };
         let left = if narrow { 0.0 } else { SIDE_W };
         let game = matches!(self.page, Page::Game(_) | Page::Pad(_) | Page::Engine);
@@ -1524,7 +1848,7 @@ impl luneo_kit::App for Games {
         let m = cx.mods;
         if self.ask.is_some() {
             return match e.keysym {
-                Keysym::Return | Keysym::KP_Enter => self.click(cx, Hit::Switch),
+                Keysym::Return | Keysym::KP_Enter => self.click(cx, self.yes()),
                 Keysym::Escape if self.ask.as_ref().is_some_and(|a| a.waits.is_none()) => self.ask = None,
                 _ => {}
             };
@@ -1783,7 +2107,7 @@ mod tests {
             game: crate::game::Game { path: title.into(), name: title.into(), system: &SYSTEMS[0], norm: Norm::Pal },
             title: title.into(),
             played: library::Played { last, secs, ..Default::default() },
-            saved: false,
+            saved: false, steam: None,
         };
         let mut l = vec![entry("b", 5, 100), entry("C", 0, 0), entry("a", 0, 0), entry("d", 9, 50)];
         for (by, want) in [((Sort::Last, false), "dbaC"), ((Sort::Time, false), "bdaC"), ((Sort::Title, false), "abCd"), ((Sort::Title, true), "dCba")] {

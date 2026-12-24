@@ -33,6 +33,7 @@ use smithay_client_toolkit::{
     },
     shell::{
         WaylandSurface,
+        wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure},
         xdg::{
             XdgShell,
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
@@ -41,7 +42,7 @@ use smithay_client_toolkit::{
 };
 use wayland_client::{
     Connection, Proxy, QueueHandle,
-    globals::registry_queue_init,
+    globals::{GlobalList, registry_queue_init},
     protocol::{
         wl_buffer, wl_data_device::WlDataDevice, wl_data_device_manager::DndAction, wl_data_source::WlDataSource, wl_keyboard, wl_output,
         wl_pointer, wl_seat, wl_shm, wl_surface,
@@ -196,6 +197,22 @@ impl ThemeArgs {
     }
 }
 
+/// What the app draws on.
+enum Shell {
+    Window(Window),
+    /// Over everything on a screen ([`run_over`]).
+    Over(LayerSurface),
+}
+
+impl Shell {
+    fn wl_surface(&self) -> &wl_surface::WlSurface {
+        match self {
+            Shell::Window(w) => w.wl_surface(),
+            Shell::Over(l) => l.wl_surface(),
+        }
+    }
+}
+
 /// The window's side of an app: what it draws on and asks the desktop for.
 pub struct Cx<A: App> {
     pub theme: Theme,
@@ -227,7 +244,7 @@ pub struct Cx<A: App> {
     serial: u32,
     shape: Shape,
     clicks: (u32, u32, Instant, (f32, f32)),
-    window: Option<Window>,
+    window: Option<Shell>,
     viewport: Option<wp_viewport::WpViewport>,
     sync: Option<wp_linux_drm_syncobj_surface_v1::WpLinuxDrmSyncobjSurfaceV1>,
     configured: bool,
@@ -442,7 +459,7 @@ impl<A: App> Cx<A> {
     }
 
     pub fn set_title(&self, title: &str) {
-        if let Some(w) = &self.window {
+        if let Some(Shell::Window(w)) = &self.window {
             w.set_title(title);
         }
     }
@@ -806,16 +823,16 @@ impl<A: App> Win<A> {
     }
 }
 
+type Connected<A> = (Win<A>, Loop<A>, GlobalList, Option<wp_viewporter::WpViewporter>);
 type Loop<A> = EventLoop<'static, Win<A>>;
 
-fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String>) -> Result<(Win<A>, Loop<A>, XdgShell, Option<wp_viewporter::WpViewporter>), String> {
+fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String>) -> Result<Connected<A>, String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland display: {e}"))?;
     let (globals, queue) = registry_queue_init::<Win<A>>(&conn).map_err(|e| e.to_string())?;
     let qh = queue.handle();
     let mut event_loop: Loop<A> = EventLoop::try_new().map_err(|e| e.to_string())?;
     let handle = event_loop.handle();
     let (jobs, rx) = channel::<Job<A>>();
-    let xdg = XdgShell::bind(&globals, &qh).map_err(|_| "compositor lacks xdg-shell")?;
     let viewporter = globals.bind(&qh, 1..=1, GlobalData).ok();
     let mut cx = Cx {
         theme: o.theme,
@@ -887,27 +904,65 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         event_loop.dispatch(Some(Duration::from_millis(50)), &mut win).map_err(|e| e.to_string())?;
     }
     win.cx.init_gpu()?;
-    Ok((win, event_loop, xdg, viewporter))
+    Ok((win, event_loop, globals, viewporter))
 }
 
 /// Opens the window and runs until it is closed; returns the app.
 pub fn run<A: App>(o: Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String>) -> Result<A, String> {
-    let (mut win, mut event_loop, xdg, viewporter) = connect(&o, make)?;
+    let (app_id, title, min) = (o.app_id, o.title.clone(), o.min_size);
+    open(o, make, |win, surface, globals, _| {
+        let qh = win.cx.qh.clone();
+        let xdg = XdgShell::bind(globals, &qh).map_err(|_| "compositor lacks xdg-shell")?;
+        let w = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
+        w.set_app_id(app_id);
+        w.set_title(title);
+        let fixed = win.fixed();
+        w.set_min_size(fixed.or(min));
+        w.set_max_size(fixed);
+        w.commit();
+        // The compositor leaves the size to us: then that one.
+        win.cx.logical = fixed.unwrap_or_default();
+        Ok(Shell::Window(w))
+    })
+}
+
+/// Covers a whole screen, over fullscreen windows too, and has the keyboard until the app ends. `output`: its name, else the active one.
+pub fn run_over<A: App>(o: Options, output: Option<&str>, make: impl FnOnce(&mut Cx<A>) -> Result<A, String>) -> Result<A, String> {
+    let app_id = o.app_id;
+    open(o, make, |win, surface, globals, event_loop| {
+        let qh = win.cx.qh.clone();
+        let shell = LayerShell::bind(globals, &qh).map_err(|_| "compositor lacks wlr-layer-shell")?;
+        let find = |win: &Win<A>| win.output_state.outputs().find(|w| win.output_state.info(w).is_some_and(|i| i.name.as_deref() == output));
+        let t = Instant::now();
+        while output.is_some() && find(win).is_none() && t.elapsed() < Duration::from_secs(1) {
+            event_loop.dispatch(Some(Duration::from_millis(20)), win).map_err(|e| e.to_string())?;
+        }
+        let on = output.and_then(|_| find(win));
+        if output.is_some() && on.is_none() {
+            return Err("this screen isn't there".into());
+        }
+        let l = shell.create_layer_surface(&qh, surface, Layer::Overlay, Some(app_id), on.as_ref());
+        l.set_anchor(Anchor::all());
+        l.set_exclusive_zone(-1);
+        l.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        l.commit();
+        Ok(Shell::Over(l))
+    })
+}
+
+fn open<A: App>(
+    o: Options,
+    make: impl FnOnce(&mut Cx<A>) -> Result<A, String>,
+    shell: impl FnOnce(&mut Win<A>, wl_surface::WlSurface, &GlobalList, &mut Loop<A>) -> Result<Shell, String>,
+) -> Result<A, String> {
+    let (mut win, mut event_loop, globals, viewporter) = connect(&o, make)?;
     let qh = win.cx.qh.clone();
     let surface = win.cx.compositor.create_surface(&qh);
     let _frac = win.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, GlobalData));
     win.cx.viewport = viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, GlobalData));
     win.cx.update_sync(&surface);
-    let w = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
-    w.set_app_id(o.app_id);
-    w.set_title(o.title);
-    let fixed = win.fixed();
-    w.set_min_size(fixed.or(o.min_size));
-    w.set_max_size(fixed);
-    w.commit();
-    // The compositor leaves the size to us: then that one.
-    win.cx.logical = fixed.unwrap_or_default();
-    win.cx.window = Some(w);
+    let shell = shell(&mut win, surface, &globals, &mut event_loop)?;
+    win.cx.window = Some(shell);
     let tx = win.cx.jobs.clone();
     let follow = move || {
         crate::desk::follow_theme(|t| {
@@ -1022,6 +1077,23 @@ impl<A: App> WindowHandler for Win<A> {
         };
         if size != self.cx.logical || !self.cx.configured {
             self.cx.logical = size;
+            self.cx.configured = true;
+            self.app.resized(&mut self.cx);
+        }
+        self.cx.dirty = true;
+    }
+}
+
+impl<A: App> LayerShellHandler for Win<A> {
+    /// Its screen is gone.
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
+        self.app.close(&mut self.cx);
+        self.cx.exit = true;
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
+        if cfg.new_size != self.cx.logical || !self.cx.configured {
+            self.cx.logical = cfg.new_size;
             self.cx.configured = true;
             self.app.resized(&mut self.cx);
         }

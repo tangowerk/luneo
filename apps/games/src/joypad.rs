@@ -1,6 +1,7 @@
 //! Controllers for our own windows (not for games: those are RetroArch's, `pad.rs`), by the kernel's joystick
 //! interface. One thread sleeps until something is pressed; it lives as long as its [`Reader`], which a window
-//! keeps only while it has the focus, so nothing wakes up while somebody plays.
+//! keeps only while it has the focus, so nothing wakes up while somebody plays. Over a game the event devices are used
+//! instead, for ourselves alone ([`Reader::alone`]): the game must not get what is pressed in our menu.
 
 use std::fs::File;
 use std::io::Read;
@@ -30,6 +31,8 @@ pub enum Press {
     /// The triggers.
     PageUp,
     PageDown,
+    /// The Xbox button; only [`Reader::alone`] hears it.
+    Guide,
 }
 
 /// Reads all controllers, also those that come later, until it is dropped.
@@ -40,6 +43,15 @@ pub struct Reader {
 impl Reader {
     /// `send` runs on the reader's thread; false ends it. `every`: how fast a direction repeats.
     pub fn new(every: fn(Press) -> Duration, send: impl FnMut(Press) -> bool + Send + 'static) -> Option<Reader> {
+        Reader::start(false, every, send)
+    }
+
+    /// Takes the controllers away from everybody else, once no button is held any more.
+    pub fn alone(every: fn(Press) -> Duration, send: impl FnMut(Press) -> bool + Send + 'static) -> Option<Reader> {
+        Reader::start(true, every, send)
+    }
+
+    fn start(alone: bool, every: fn(Press) -> Duration, send: impl FnMut(Press) -> bool + Send + 'static) -> Option<Reader> {
         let mut p = [0; 2];
         // SAFETY: plain syscall, the kernel writes both ends into the array.
         if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -47,19 +59,21 @@ impl Reader {
         }
         // SAFETY: both are new and nobody else's.
         let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
-        std::thread::Builder::new().name("luneo-pads".into()).spawn(move || read(&r, every, send)).ok()?;
+        std::thread::Builder::new().name("luneo-pads".into()).spawn(move || read(&r, alone, every, send)).ok()?;
         Some(Reader { _stop: w })
     }
 }
 
-fn read(stop: &OwnedFd, every: fn(Press) -> Duration, mut send: impl FnMut(Press) -> bool) {
+fn read(stop: &OwnedFd, alone: bool, every: fn(Press) -> Duration, mut send: impl FnMut(Press) -> bool) {
     let watch = watch();
     let mut pads: Vec<Pad> = Vec::new();
     let mut leads: Option<(PathBuf, Instant)> = None;
-    look(&mut pads);
+    look(&mut pads, alone);
     loop {
         let now = Instant::now();
-        let wait = pads.iter().filter_map(|p| p.sticks.next(every)).min().map(|t| t.saturating_duration_since(now));
+        pads.iter_mut().filter(|p| p.waits).for_each(Pad::take);
+        let soon = pads.iter().any(|p| p.waits).then(|| now + Duration::from_millis(20));
+        let wait = pads.iter().filter_map(|p| p.sticks.next(every)).chain(soon).min().map(|t| t.saturating_duration_since(now));
         // Rounded up, or the last part of a millisecond would be spent in a busy loop.
         let ms = wait.map_or(-1, |d| d.as_micros().div_ceil(1000) as i32);
         let one = |fd: RawFd| libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
@@ -89,7 +103,7 @@ fn read(stop: &OwnedFd, every: fn(Press) -> Duration, mut send: impl FnMut(Press
         if fds[1].revents != 0 {
             let mut buf = [0u8; 4096];
             while watch.as_ref().is_some_and(|mut w| matches!(w.read(&mut buf), Ok(n) if n > 0)) {}
-            look(&mut pads);
+            look(&mut pads, alone);
         }
     }
 }
@@ -105,11 +119,12 @@ fn watch() -> Option<File> {
     }
 }
 
-fn look(pads: &mut Vec<Pad>) {
+fn look(pads: &mut Vec<Pad>, alone: bool) {
+    let kind = if alone { "event" } else { "js" };
     for e in std::fs::read_dir(DIR).into_iter().flatten().flatten() {
         let path = e.path();
-        if e.file_name().to_string_lossy().starts_with("js") && !pads.iter().any(|p| p.path == path) {
-            pads.extend(Pad::open(path));
+        if e.file_name().to_string_lossy().starts_with(kind) && !pads.iter().any(|p| p.path == path) {
+            pads.extend(if alone { Pad::event(path) } else { Pad::open(path) });
         }
     }
 }
@@ -121,6 +136,10 @@ struct Pad {
     buttons: Vec<u16>,
     axes: Vec<u8>,
     sticks: Sticks,
+    /// Of an event device: least and largest value of each axis.
+    ranges: Option<Vec<(i32, i32)>>,
+    /// Still to be taken away from the others.
+    waits: bool,
 }
 
 impl Pad {
@@ -133,11 +152,71 @@ impl Pad {
         let ok = unsafe { libc::ioctl(fd, 0x8400_6a34u32 as libc::Ioctl, buttons.as_mut_ptr()) >= 0 && libc::ioctl(fd, 0x8040_6a32u32 as libc::Ioctl, axes.as_mut_ptr()) >= 0 };
         let sticks = Sticks::new(&axes);
         // Mice and tablets are joysticks to some kernels: a controller has the lower button of the four.
-        (ok && buttons.contains(&0x130)).then_some(Pad { path, file, buttons, axes, sticks })
+        (ok && buttons.contains(&0x130)).then_some(Pad { path, file, buttons, axes, sticks, ranges: None, waits: false })
+    }
+
+    fn event(path: PathBuf) -> Option<Pad> {
+        let file = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(&path).ok()?;
+        let fd = file.as_raw_fd();
+        // EVIOCGBIT(EV_KEY) and EVIOCGBIT(EV_ABS).
+        let (mut keys, mut abs) = ([0u8; 96], [0u8; 8]);
+        // SAFETY: the kernel writes at most the 96 and 8 bytes named in the requests.
+        let ok = unsafe { libc::ioctl(fd, 0x8060_4521u32 as libc::Ioctl, keys.as_mut_ptr()) >= 0 && libc::ioctl(fd, 0x8008_4523u32 as libc::Ioctl, abs.as_mut_ptr()) >= 0 };
+        if !ok || !bit(&keys, 0x130) {
+            return None;
+        }
+        let axes: Vec<u8> = (0..64).filter(|a| bit(&abs, *a as usize)).collect();
+        let mut sticks = Sticks::new(&axes);
+        let mut ranges = vec![(0, 0); 64];
+        for a in &axes {
+            let mut info = [0i32; 6];
+            // SAFETY: EVIOCGABS writes the six numbers of a struct input_absinfo.
+            if unsafe { libc::ioctl(fd, (0x8018_4540u32 + u32::from(*a)) as libc::Ioctl, info.as_mut_ptr()) } >= 0 {
+                ranges[*a as usize] = (info[1], info[2]);
+                sticks.axis(*a, scaled(info[0], (info[1], info[2])), true);
+            }
+        }
+        // Nobody tells where the sticks are at the beginning: that was just asked.
+        sticks.stale = sticks.direction().is_some();
+        let mut p = Pad { path, file, buttons: Vec::new(), axes, sticks, ranges: Some(ranges), waits: true };
+        p.take();
+        Some(p)
+    }
+
+    /// Whoever saw a button go down has to see it come up: only then the others hear nothing more.
+    fn take(&mut self) {
+        let (fd, mut held) = (self.file.as_raw_fd(), [0u8; 96]);
+        // SAFETY: EVIOCGKEY writes at most 96 bytes.
+        let ok = unsafe { libc::ioctl(fd, 0x8060_4518u32 as libc::Ioctl, held.as_mut_ptr()) >= 0 };
+        if ok && (0x130..0x140).chain(0x220..0x224).any(|k| bit(&held, k)) {
+            return;
+        }
+        // SAFETY: EVIOCGRAB takes a plain number. It ends when the file is closed.
+        self.waits = unsafe { libc::ioctl(fd, 0x4004_4590u32 as libc::Ioctl, 1) } != 0 && ok;
     }
 
     /// False: it is gone.
     fn read(&mut self, out: &mut Vec<(PathBuf, Press)>) -> bool {
+        if let Some(ranges) = &self.ranges {
+            // type, code and value behind the time.
+            let mut e = [0u8; 24];
+            loop {
+                match self.file.read(&mut e) {
+                    Ok(24) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => return false,
+                }
+                let (kind, code, value) = (u16::from_ne_bytes([e[16], e[17]]), u16::from_ne_bytes([e[18], e[19]]), i32::from_ne_bytes([e[20], e[21], e[22], e[23]]));
+                let press = match kind {
+                    1 if value == 1 && code == 0x13c => Some(Press::Guide),
+                    1 if value == 1 => button(code),
+                    3 if code < 64 => self.sticks.axis(code as u8, scaled(value, ranges[code as usize]), false),
+                    _ => None,
+                };
+                out.extend(press.map(|p| (self.path.clone(), p)));
+            }
+        }
         let mut e = [0u8; 8];
         loop {
             match self.file.read(&mut e) {
@@ -156,6 +235,19 @@ impl Pad {
             out.extend(press.map(|p| (self.path.clone(), p)));
         }
     }
+}
+
+fn bit(b: &[u8], i: usize) -> bool {
+    b.get(i / 8).is_some_and(|v| v >> (i % 8) & 1 == 1)
+}
+
+/// As the joystick interface has it: from -32767 to 32767.
+fn scaled(v: i32, (lo, hi): (i32, i32)) -> i16 {
+    if hi <= lo {
+        return 0;
+    }
+    let part = (i64::from(v.clamp(lo, hi)) - i64::from(lo)) * 65_534 / (i64::from(hi) - i64::from(lo));
+    (part - 32_767) as i16
 }
 
 fn button(code: u16) -> Option<Press> {
@@ -270,6 +362,12 @@ mod tests {
         s.axis(16, 0, false);
         s.axis(1, 9000, false);
         assert_eq!((s.held(at(430), every), s.next(every)), (None, None));
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!([(0, (0, 255)), (255, (0, 255)), (0, (-1, 1)), (-1, (-1, 1)), (40_000, (0, 65_535)), (5, (0, 0))].map(|(v, r)| scaled(v, r)), [-32767, 32767, 0, -32767, 7232, 0]);
+        assert!(bit(&[0, 4], 10) && !bit(&[0, 4], 11) && !bit(&[0, 4], 99));
     }
 
     #[test]

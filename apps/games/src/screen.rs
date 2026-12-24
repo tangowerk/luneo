@@ -105,6 +105,59 @@ pub fn to_output(app: &'static str, output: String) {
     });
 }
 
+fn msg(args: &[&str]) {
+    let _ = Command::new(crate::program("luneo-wm")).arg("msg").args(args).status();
+}
+
+/// A window of a game: where it is.
+pub struct Placed {
+    pub id: u64,
+    pub output: String,
+    pub fullscreen: bool,
+}
+
+/// The windows of these processes, or named after this Steam game.
+pub fn windows_of(steam: u32, pids: &[i32]) -> Vec<Placed> {
+    let Some(state) = state() else { return Vec::new() };
+    let output = |w: &Value| state["workspaces"].as_array().into_iter().flatten().find(|v| v["id"] == w["workspace"]).and_then(|v| v["output"].as_str()).unwrap_or_default().to_string();
+    let name = format!("steam_app_{steam}");
+    let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| pids.contains(&(p as i32)));
+    state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true })).collect()
+}
+
+/// Puts a window on a screen; `full`: it fills that afterwards.
+pub fn place_window(id: u64, output: &str, full: bool) {
+    let id = id.to_string();
+    // Off and on: as in `to_output`.
+    let steps = [vec!["show-app", &id, output], vec!["fullscreen", &id, "0"], vec!["fullscreen", &id, "1"], vec!["focus", &id]];
+    for s in steps.iter().filter(|s| full || s[0] != "fullscreen") {
+        msg(s);
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Steam's main window, if it is open.
+pub fn steam_window() -> Option<u64> {
+    state()?["windows"].as_array()?.iter().find(|w| w["app_id"] == "steam" && w["title"] == "Steam")?["id"].as_u64()
+}
+
+pub fn close_window(id: u64) {
+    msg(&["close", &id.to_string()]);
+}
+
+pub fn focus_window(id: u64) {
+    msg(&["focus", &id.to_string()]);
+}
+
+/// The Games window, opened if it isn't there.
+pub fn show_games() {
+    let open = state().and_then(|s| s["windows"].as_array()?.iter().find(|w| w["app_id"] == "luneo-games")?["id"].as_u64());
+    match open {
+        Some(id) => focus_window(id),
+        None => _ = crate::unit("luneo-games-window", crate::program("luneo-games")).output(),
+    }
+}
+
 /// The window a screen shows.
 pub fn window_on(output: &str) -> Option<u64> {
     let state = state()?;

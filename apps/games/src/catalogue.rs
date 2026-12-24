@@ -76,6 +76,24 @@ impl System {
     }
 }
 
+/// Not one of `SYSTEMS`: nothing of RetroArch is behind it.
+pub static STEAM: System = System {
+    id: "steam",
+    name: "Steam",
+    core: "",
+    folder: "",
+    covers: "",
+    types: &[],
+    prefers: Norm::Ntsc,
+    pal: None,
+    ntsc: None,
+    first: &[],
+    does: &[],
+    pad: [""; 10],
+    keys: "",
+    files: &[],
+};
+
 const NES_PAL: &[(&str, &str)] = &[
     ("nestopia_favored_system", "pal"),
     ("nestopia_overscan_h_left", "0"),

@@ -1,0 +1,149 @@
+//! `luneo-games steam APPID`: starts a Steam game, stays while it runs and brings its window to the screen it belongs on.
+//! Steam itself runs in a unit of its own and goes on afterwards.
+
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use crate::library::{self, Phase, Running};
+use crate::menu::{self, Choice, Kind};
+use crate::procs::{self, Frozen};
+use crate::{MENU, STOP, WAKE, debug, screen, steam};
+
+/// Steam may update itself or the game first, or ask something.
+const PATIENCE: Duration = Duration::from_secs(20 * 60);
+/// A game may start another program and end; that long nothing may run.
+const GONE: Duration = Duration::from_secs(3);
+/// Then quitting politely didn't work.
+const POLITE: Duration = Duration::from_secs(10);
+
+/// Hands `what` to Steam, which is started without its window if it doesn't run.
+pub fn tell(what: &str) -> Result<(), String> {
+    if procs::steam().is_none() {
+        return start(Some(what));
+    }
+    // This one only passes it on.
+    let mut c = Command::new("steam").arg(what).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map_err(|e| format!("Steam: {e}"))?;
+    std::thread::spawn(move || c.wait());
+    Ok(())
+}
+
+/// Starts Steam without its window.
+pub fn start(what: Option<&str>) -> Result<(), String> {
+    let mut c = crate::unit("luneo-steam", "steam");
+    c.arg("-silent");
+    if debug::on() {
+        c.arg("-cef-enable-debugging");
+    }
+    let done = c.args(what).output().map_err(|e| e.to_string())?;
+    if done.status.success() { Ok(()) } else { Err(format!("Steam couldn't be started: {}", String::from_utf8_lossy(&done.stderr).trim())) }
+}
+
+pub fn run(id: u32) -> Result<(), String> {
+    let path = steam::path(id);
+    let state = crate::state_dir();
+    std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let _lock = crate::alone(&state)?;
+    crate::menu_signals();
+    let monitor = library::played().get(&path).is_none_or(|p| !p.tv);
+    let to = screen::outputs().into_iter().find(|o| o.0.starts_with("NET-") != monitor);
+    let to = to.ok_or(if monitor { "No monitor found." } else { "The TV set isn't on. The game's page can put it on the monitor." })?.0;
+    let title = steam::name_of(id).unwrap_or_else(|| "Game".into());
+    let mut running = Running::steam(path, monitor)?;
+    let mut steam_open = screen::steam_window().is_some();
+    tell(&format!("steam://rungameid/{id}"))?;
+    let begun = Instant::now();
+    // The game's windows, and how often each was placed: games make a new one for another resolution.
+    let mut placed: HashMap<u64, u32> = HashMap::new();
+    let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
+    let mut rests: Option<Frozen> = None;
+    loop {
+        std::thread::sleep(Duration::from_millis(if rests.is_some() || asked.is_some() || seen.is_none() { 100 } else { 250 }));
+        // Its process while it lives, else a look at all of them.
+        top = top.filter(|p| procs::reaper_is(*p, id)).or_else(|| procs::reaper(id));
+        let Some(reaper) = top else {
+            if seen.is_some_and(|t| t.elapsed() > GONE) || (seen.is_some() && asked.is_some()) {
+                return Ok(());
+            }
+            if seen.is_none() && STOP.load(Ordering::Relaxed) {
+                debug::stop(id);
+                return Ok(());
+            }
+            if seen.is_none() && begun.elapsed() > PATIENCE {
+                return Err("Steam didn't start the game.".into());
+            }
+            continue;
+        };
+        if seen.is_none() {
+            running.phase(Phase::Runs)?;
+        }
+        seen = Some(Instant::now());
+        // New windows come at the start, for a new resolution, and rarely later.
+        let look = begun.elapsed() < Duration::from_secs(120) || begun.elapsed().as_millis() % 2000 < 260;
+        if rests.is_none() && look {
+            for w in screen::windows_of(id, &procs::below(reaper)) {
+                // It opens its own window for a start; only now, it may have asked something in it.
+                if !std::mem::replace(&mut steam_open, true)
+                    && let Some(s) = screen::steam_window()
+                {
+                    screen::close_window(s);
+                    screen::focus_window(w.id);
+                }
+                let n = placed.entry(w.id).or_default();
+                // The TV set has no room for a window beside others.
+                let wrong = !w.output.is_empty() && (w.output != to || (!monitor && !w.fullscreen));
+                if wrong && *n < 3 {
+                    *n += 1;
+                    screen::place_window(w.id, &to, !monitor || w.fullscreen);
+                }
+            }
+        }
+        let (wants, wake) = (MENU.swap(false, Ordering::Relaxed), WAKE.swap(false, Ordering::Relaxed));
+        if asked.is_none() && (wants || (wake && rests.is_some())) {
+            let frozen = rests.take().unwrap_or_else(|| Frozen::new(procs::below(reaper)));
+            // The Xbox button may have opened Steam's overlay as well.
+            let kind = if wants && debug::overlay(id, false) { Kind::Steam } else { Kind::Bare };
+            let choice = if wants { menu::ask(&to, &title, kind, || STOP.load(Ordering::Relaxed) || !procs::reaper_is(reaper, id)) } else { None };
+            // Pressed while the menu was open.
+            MENU.store(false, Ordering::Relaxed);
+            if choice == Some(Choice::Games) {
+                rests = Some(frozen);
+                running.phase(Phase::Rests)?;
+                screen::show_games();
+                continue;
+            }
+            drop(frozen);
+            running.phase(Phase::Runs)?;
+            screen::windows_of(id, &procs::below(reaper)).last().inspect(|w| screen::focus_window(w.id));
+            match choice {
+                Some(Choice::Overlay) => _ = debug::overlay(id, true),
+                Some(Choice::Quit) => STOP.store(true, Ordering::Relaxed),
+                _ => {}
+            }
+        }
+        if STOP.swap(false, Ordering::Relaxed) {
+            // A sleeping one couldn't answer.
+            rests = None;
+            if running.now().phase == Phase::Stuck {
+                procs::signal(&procs::below(reaper), libc::SIGKILL);
+            } else if asked.is_none() {
+                running.phase(Phase::Ends)?;
+                screen::windows_of(id, &procs::below(reaper)).iter().for_each(|w| screen::close_window(w.id));
+                asked = Some(Instant::now());
+            }
+        }
+        if running.now().phase == Phase::Ends && asked.is_some_and(|t| t.elapsed() > POLITE) {
+            running.phase(Phase::Stuck)?;
+            match menu::ask(&to, &title, Kind::Stuck, || STOP.load(Ordering::Relaxed) || !procs::reaper_is(reaper, id)) {
+                Some(Choice::Force) => STOP.store(true, Ordering::Relaxed),
+                // It gets its time; the next quit asks again.
+                Some(_) => {
+                    running.phase(Phase::Runs)?;
+                    asked = None;
+                }
+                None => {}
+            }
+        }
+    }
+}

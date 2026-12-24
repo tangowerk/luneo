@@ -2,8 +2,8 @@
 api = 1
 id = "games"
 name = "Games"
-about = "Retro games on the TV set"
-words = "retro games spiele tv fernseher nes snes c64 amiga retroarch"
+about = "Retro games on the TV set, and Steam's"
+words = "steam retro games spiele tv fernseher nes snes c64 amiga retroarch"
 glyph = "\U000F0297"
 window = "luneo-games"
 core = true
@@ -18,5 +18,11 @@ window = true
 [[setting]]
 key = "guide_button"
 label = "Xbox button opens Games"
-about = "with a controller; turn off \"Guide Button Focuses Steam\" in Steam > Settings > Controller, else Steam opens too"
+about = "over a game its menu; turn off \"Guide Button Focuses Steam\" in Steam > Settings > Controller, else Steam opens too"
+default = true
+
+[[setting]]
+key = "steam_install"
+label = "Install Steam games in Games"
+about = "through Steam's debug port, which every program of yours can use while Steam runs; off: Steam's own dialog"
 default = true
