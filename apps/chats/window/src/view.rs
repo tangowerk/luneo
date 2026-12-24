@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use luneo_kit::Cx;
+use luneo_kit::clip::{Probe, probe};
 use luneo_kit::images::Fit;
 use luneo_kit::textedit::wrap_by;
 use luneo_kit::window::keyboard::Keysym;
@@ -128,13 +129,6 @@ pub struct View {
     seq: u64,
 }
 
-struct Probe {
-    dur: f64,
-    src: Option<(u32, u32)>,
-    sound: bool,
-    fps: f64,
-}
-
 enum Ready {
     Video(Probe),
     Doc(Doc),
@@ -145,40 +139,9 @@ pub fn showable(m: &Msg) -> bool {
     m.media && !m.deleted && matches!(m.kind.as_str(), "image" | "sticker" | "video" | "document")
 }
 
-/// ffprobe's frame rate ("30000/1001"), at most 60.
-fn rate(s: &str) -> Option<f64> {
-    let (a, b) = s.split_once('/')?;
-    let f = a.parse::<f64>().ok()? / b.parse::<f64>().ok()?;
-    (f.is_finite() && f > 0.0).then_some(f.clamp(1.0, 60.0))
-}
-
 fn kill(mut c: Child) {
     crate::media::signal(&c, libc::SIGKILL);
     let _ = c.wait();
-}
-
-fn probe(p: &Path) -> Probe {
-    let out = luneo_proto::spawn::command("ffprobe")
-        .args(["-v", "error", "-show_entries", "stream=codec_type,width,height,avg_frame_rate:stream_side_data=rotation:format=duration", "-of", "json"])
-        .arg(p)
-        .stdin(Stdio::null())
-        .output();
-    let j: serde_json::Value = out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default();
-    let mut r = Probe { dur: j["format"]["duration"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0.0), src: None, sound: false, fps: 30.0 };
-    for s in j["streams"].as_array().into_iter().flatten() {
-        match s["codec_type"].as_str() {
-            Some("video") => {
-                if let Some(f) = s["avg_frame_rate"].as_str().and_then(rate) {
-                    r.fps = f;
-                }
-                let turned = s["side_data_list"].as_array().into_iter().flatten().any(|d| d["rotation"].as_i64().is_some_and(|r| r % 180 != 0));
-                r.src = s["width"].as_u64().zip(s["height"].as_u64()).map(|(w, h)| if turned { (h as u32, w as u32) } else { (w as u32, h as u32) });
-            }
-            Some("audio") => r.sound = true,
-            _ => {}
-        }
-    }
-    r
 }
 
 fn drop_pages(d: &Doc) {
@@ -739,12 +702,5 @@ mod tests {
         assert_eq!(p.take(5.4), Some(vec![4]));
         assert!(p.take(9.0).is_none() && p.done);
         let _ = p.child.wait();
-    }
-
-    #[test]
-    fn frame_rates() {
-        assert_eq!(rate("30/1"), Some(30.0));
-        assert!((rate("30000/1001").unwrap() - 29.97).abs() < 0.01);
-        assert_eq!((rate("240/1"), rate("0/0"), rate("x")), (Some(60.0), None, None));
     }
 }

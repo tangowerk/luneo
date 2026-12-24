@@ -171,7 +171,7 @@ name. It describes blocks, luneo draws them in the user's theme and keeps the an
 
 - `view:ask {title, blocks}` returns the view's number at once. 1–4 blocks, answered together with one Send:
   `{"type": "choice", "question", "options": [{"label", "detail", "image", "open"}]}` (one of 2–6; `image`: absolute path of a png,
-  jpg or svg, shown side by side and large on demand; `open`: an http(s) address or the absolute path of an HTML file, a button
+  jpg or svg, or of a short video (mp4, webm, mov, mkv, gif: without sound, over and over, while it is in sight; needs ffmpeg), shown side by side and large on demand; `open`: an http(s) address or the absolute path of an HTML file, a button
   opens it in the browser, for a mockup to try), `{"type": "list", "question", "items": [{"label", "detail", "tag",
   "ticked"}]}` (any of up to 50), `{"type": "text", "question", "hint"}`,
   `{"type": "picture", "question", "pictures": [{"image", "label", "detail", "open"}]}` (one large, or two side by side as before and

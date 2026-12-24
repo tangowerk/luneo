@@ -1,9 +1,10 @@
 //! What luneo's own apps share: a window on luneo's renderer with keyboard, pointer, clipboard and
-//! drag and drop ([`window`]), images ([`images`]), text fields ([`textedit`], [`input`]), questions to luneod ([`desk`]).
+//! drag and drop ([`window`]), images ([`images`]), videos ([`clip`]), text fields ([`textedit`], [`input`]), questions to luneod ([`desk`]).
 //!
 //! An app is one struct that implements [`App`]; [`run`] owns the window and the event loop and
 //! calls it. Nothing runs while nothing changes: a frame is drawn only after [`Cx::redraw`].
 
+pub mod clip;
 pub mod desk;
 pub mod draw;
 pub mod emoji;

@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use luneo_kit::clip::{self, Clip};
 use luneo_kit::draw::{centred, fit, icon, tint, ui};
 use luneo_kit::images::Fit;
 use luneo_kit::input::{Edit, Input};
@@ -143,7 +144,8 @@ pub struct View {
     error: Option<String>,
     /// The pictures by path.
     keys_of: HashMap<String, u64>,
-    /// Their sizes in pixels.
+    clips: Vec<Clip>,
+    /// The sizes in pixels.
     sizes: HashMap<String, (u32, u32)>,
     /// Nobody asked for the window: keys before this aren't meant for it.
     deaf: Option<Instant>,
@@ -163,10 +165,11 @@ impl View {
         let fill: Vec<Fill> = a.blocks.iter().enumerate().map(fill).collect();
         let shown = a.blocks.iter().filter_map(|b| if let Block::Picture { pictures, .. } = b { Some(pictures) } else { None }).flatten();
         let sizes = shown.filter_map(|p| Some((p.image.clone(), luneo_kit::images::probe(Path::new(&p.image))?))).collect();
+        let (clips, sizes) = films(&a.blocks, sizes);
         let note = field(a.draft["note"].as_str(), 2000);
         let mut v = View {
             id, room, a, fill, note, stop: Stop::Note, keys: false, zoom: None, hits: Hits::default(), hover: None, scroll: 0.0, max: 0.0, places: Vec::new(), follow: false,
-            over: false, error: None, keys_of: HashMap::new(), sizes, deaf: None,
+            over: false, error: None, keys_of: HashMap::new(), clips, sizes, deaf: None,
         };
         v.stop = v.stops()[0];
         v
@@ -327,7 +330,7 @@ impl View {
     }
 
     /// The blocks from `y` on, `w` wide; only laid out without `draw`. Returns where they end.
-    fn blocks(&mut self, c: &mut Canvas, t: &Theme, y: f32, w: f32, focused: bool, draw: bool) -> f32 {
+    fn blocks(&mut self, cx: &mut C, c: &mut Canvas, t: &Theme, y: f32, w: f32, focused: bool, draw: bool) -> f32 {
         let (bf, sf, qf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), ui(t, t.fs_body, true));
         let lh = (t.fs_body * 1.45).round();
         let round = t.radius.min(10.0);
@@ -377,12 +380,12 @@ impl View {
             match block {
                 Block::Choice { options, .. } => {
                     let from = y;
-                    y = self.cards(c, t, b, options, y, inner, draw);
+                    y = self.cards(cx, c, t, b, options, y, inner, draw);
                     self.places.push((Stop::Choice(b), from - top, y - top));
                 }
                 Block::Picture { pictures, .. } => {
                     let from = y;
-                    y = self.look(c, t, b, pictures, y, inner, draw);
+                    y = self.look(cx, c, t, b, pictures, y, inner, draw);
                     self.places.push((Stop::Look(b), from - top, y - top));
                 }
                 Block::List { items, .. } => {
@@ -440,7 +443,7 @@ impl View {
 
     /// Pictures to look at: as large as the width allows, two side by side at one height.
     #[allow(clippy::too_many_arguments)]
-    fn look(&mut self, c: &mut Canvas, t: &Theme, b: usize, l: &[Choice], y: f32, inner: f32, draw: bool) -> f32 {
+    fn look(&mut self, app: &mut C, c: &mut Canvas, t: &Theme, b: usize, l: &[Choice], y: f32, inner: f32, draw: bool) -> f32 {
         let (bf, sf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false));
         let round = t.radius.min(10.0);
         let w = (inner - CARD_GAP * (l.len() - 1) as f32) / l.len() as f32;
@@ -453,12 +456,7 @@ impl View {
         for (i, p) in l.iter().enumerate().filter(|_| draw) {
             let (x, hit) = (PAD + i as f32 * (w + CARD_GAP), Hit::Zoom(b, i));
             c.rrect(x, y, w, h, round, t.surface_2);
-            match self.picture(&p.image) {
-                Some(k) => {
-                    c.image(x, y, w, h, round, k);
-                }
-                None => centred(c, x + w / 2.0, y + h / 2.0, "this picture can't be shown", sf, t.faint),
-            }
+            self.show(app, c, t, &p.image, [x, y, w, h], round);
             c.border(x, y, w, h, round, 1.0, if self.hover == Some(hit) { t.line_strong } else { t.line });
             self.hits.push([x, y, w, h], hit);
             let (mid, mut room) = (y + h + 21.0, w);
@@ -483,7 +481,7 @@ impl View {
 
     /// The options of a choice, side by side; without pictures one below the other.
     #[allow(clippy::too_many_arguments)]
-    fn cards(&mut self, c: &mut Canvas, t: &Theme, b: usize, options: &[Choice], y: f32, inner: f32, draw: bool) -> f32 {
+    fn cards(&mut self, app: &mut C, c: &mut Canvas, t: &Theme, b: usize, options: &[Choice], y: f32, inner: f32, draw: bool) -> f32 {
         let (bf, sf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false));
         let round = t.radius.min(10.0);
         let shown = options.iter().any(|o| !o.image.is_empty());
@@ -512,13 +510,7 @@ impl View {
                 if o.image.is_empty() {
                     centred(c, cx + cw / 2.0, cy + 8.0 + ih / 2.0, "no picture", sf, t.faint);
                 } else {
-                    let key = self.picture(&o.image);
-                    if key.is_none() {
-                        centred(c, cx + cw / 2.0, cy + 8.0 + ih / 2.0, "this picture can't be shown", sf, t.faint);
-                    } else if let Some(k) = key
-                        && c.image(cx + 8.0, cy + 8.0, iw, ih, round * 0.6, k)
-                        && over
-                    {
+                    if self.show(app, c, t, &o.image, [cx + 8.0, cy + 8.0, iw, ih], round * 0.6) && over {
                         let z = [cx + cw - 44.0, cy + 14.0, 30.0, 28.0];
                         c.rrect(z[0], z[1], z[2], z[3], 8.0_f32.min(t.radius), Rgba(0, 0, 0, 190));
                         centred(c, z[0] + 15.0, z[1] + 14.0, "\u{f034b}", icon(16.0), Rgba(255, 255, 255, 255));
@@ -552,16 +544,24 @@ impl View {
         end
     }
 
-    /// The picture's key for the renderer, unless it is gone.
-    fn picture(&self, path: &str) -> Option<u64> {
-        self.keys_of.get(path).copied()
+    /// Draws a picture or a video whole into the box; false: not there (yet).
+    fn show(&mut self, cx: &mut C, c: &mut Canvas, t: &Theme, path: &str, r: [f32; 4], round: f32) -> bool {
+        let clip = self.clips.iter_mut().find(|v| v.path() == Path::new(path));
+        let why = match (clip, self.keys_of.get(path)) {
+            (Some(v), _) if v.failed => "this video can't be played",
+            (Some(v), _) => return v.draw(cx, c, r[0], r[1], r[2], r[3], round),
+            (None, Some(k)) => return c.image(r[0], r[1], r[2], r[3], round, *k),
+            _ => "this picture can't be shown",
+        };
+        centred(c, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, why, ui(t, t.fs_small, false), t.faint);
+        false
     }
 
     /// Makes the pictures known to the window's images.
     fn know(&mut self, cx: &C) {
         for b in &self.a.blocks {
             let (Block::Choice { options: l, .. } | Block::Picture { pictures: l, .. }) = b else { continue };
-            for p in l.iter().map(|o| &o.image).filter(|p| Path::new(p).is_file()) {
+            for p in l.iter().map(|o| &o.image).filter(|p| Path::new(p).is_file() && !clip::is_video(Path::new(p))) {
                 self.keys_of.insert(p.clone(), cx.images.file_fit(Path::new(p), Fit::Contain));
             }
         }
@@ -668,6 +668,23 @@ fn attention(deaf: Option<Instant>, on: bool, now: Instant) -> Option<Instant> {
     deaf.filter(|t| on && now < *t).map(|_| now + PAUSE)
 }
 
+/// The videos among the pictures, and all sizes.
+fn films(blocks: &[Block], mut sizes: HashMap<String, (u32, u32)>) -> (Vec<Clip>, HashMap<String, (u32, u32)>) {
+    let all = blocks.iter().flat_map(|b| match b {
+        Block::Choice { options: l, .. } | Block::Picture { pictures: l, .. } => l.as_slice(),
+        _ => &[],
+    });
+    let mut paths: Vec<&Path> = all.map(|p| Path::new(&p.image)).filter(|p| clip::is_video(p)).collect();
+    paths.sort();
+    paths.dedup();
+    let clips: Vec<Clip> = std::thread::scope(|s| {
+        let l: Vec<_> = paths.iter().map(|p| s.spawn(|| Clip::new(p))).collect();
+        l.into_iter().filter_map(|t| t.join().ok()).collect()
+    });
+    sizes.extend(clips.iter().filter_map(|v| Some((v.path().to_string_lossy().into_owned(), v.src?))));
+    (clips, sizes)
+}
+
 /// The button's words in a card `w` wide.
 fn browser(w: f32) -> &'static str {
     if w < 340.0 { "Open" } else { BROWSER }
@@ -686,12 +703,16 @@ impl luneo_kit::App for View {
         // Room for the frame around the desktop and a rim.
         let (rw, rh) = (self.room.0.saturating_sub(120).max(420), self.room.1.saturating_sub(120).max(320));
         let w = if self.pictures() { WIDE } else { SLIM }.min(rw);
-        let end = self.blocks(c, &t, 0.0, w as f32, false, false);
+        let end = self.blocks(cx, c, &t, 0.0, w as f32, false, false);
         Some((w, ((HEAD + end + PAD + FOOT).ceil() as u32).min(rh)))
     }
 
     fn resized(&mut self, cx: &mut C) {
         self.know(cx);
+    }
+
+    fn prepare(&mut self, cx: &mut C) {
+        self.clips.iter_mut().for_each(|v| v.step(cx));
     }
 
     fn first_size(&self, _: f32) -> (u32, u32) {
@@ -706,9 +727,7 @@ impl luneo_kit::App for View {
             && let Some(p) = self.image(b, i).map(String::from)
         {
             let label = self.options(b).get(i).map(|o| o.label.clone()).unwrap_or_default();
-            if let Some(k) = self.picture(&p) {
-                c.image(12.0, 12.0, w - 24.0, h - 52.0, 0.0, k);
-            }
+            self.show(cx, c, &t, &p, [12.0, 12.0, w - 24.0, h - 52.0], 0.0);
             let pick = matches!(self.a.blocks[b], Block::Choice { .. });
             let parts = [label.as_str(), if self.options(b).len() > 1 { "←→ the others" } else { "" }, if pick { "Enter picks it" } else { "" }, "Esc back"];
             let s = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ");
@@ -718,7 +737,7 @@ impl luneo_kit::App for View {
         }
         let (top, bottom) = (HEAD, h - FOOT);
         let view = bottom - top;
-        let end = self.blocks(c, &t, 0.0, w, false, false);
+        let end = self.blocks(cx, c, &t, 0.0, w, false, false);
         self.max = (end + PAD - view).max(0.0);
         if std::mem::take(&mut self.follow)
             && let Some((_, a, b)) = self.places.iter().find(|p| p.0 == self.stop)
@@ -727,7 +746,8 @@ impl luneo_kit::App for View {
         }
         self.scroll = self.scroll.clamp(0.0, self.max);
         c.clip(0.0, top, w, view);
-        self.blocks(c, &t, top - self.scroll, w, cx.focused, true);
+        let focused = cx.focused;
+        self.blocks(cx, c, &t, top - self.scroll, w, focused, true);
         c.unclip();
         self.hits.clip_since(0, [0.0, top, w, view]);
         if self.max > 0.0 {

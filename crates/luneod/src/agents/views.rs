@@ -38,6 +38,9 @@ const BLOCKS: usize = 4;
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=6;
 const ITEMS: std::ops::RangeInclusive<usize> = 1..=50;
 const MAX_PICTURE: u64 = 32 << 20;
+/// Videos (they play without sound, over and over) and their files, as `luneo_kit::clip` plays them.
+const MAX_VIDEO: u64 = 200 << 20;
+const VIDEOS: [&str; 5] = ["mp4", "webm", "mov", "mkv", "gif"];
 /// What the window leaves free of `--room` (apps/agents/window/src/view.rs `fixed`).
 const RIM: f32 = 120.0;
 
@@ -190,7 +193,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": ASK,
-            "description": "Show a view. Blocks (1-4), answered together, a free note is always possible: {type: \"choice\", question, options: [{label, detail?, image?, open?}]} (one of 2-6; image: absolute path of a png, jpg or svg; open: a page the user can open in the browser to try it, an http(s) address or the absolute path of an HTML file), {type: \"list\", question, items: [{label, detail?, tag?, ticked?}]} (any of up to 50), {type: \"text\", question, hint?}, {type: \"picture\", question, pictures: [{image, label?, detail?, open?}]} (one large, or two side by side as before and after; only to look at, question is its heading: put a choice or text below to ask about it). Render a mockup to a picture yourself. Returns the view's number at once: go on working, or fetch the answer with view_answer. One open view per session. Never ask for passwords or secrets",
+            "description": "Show a view. Blocks (1-4), answered together, a free note is always possible: {type: \"choice\", question, options: [{label, detail?, image?, open?}]} (one of 2-6; image: absolute path of a png, jpg or svg, or of a short video (mp4, webm, mov, mkv, gif: plays without sound, over and over); open: a page the user can open in the browser to try it, an http(s) address or the absolute path of an HTML file), {type: \"list\", question, items: [{label, detail?, tag?, ticked?}]} (any of up to 50), {type: \"text\", question, hint?}, {type: \"picture\", question, pictures: [{image, label?, detail?, open?}]} (one large, or two side by side as before and after; only to look at, question is its heading: put a choice or text below to ask about it). Render a mockup to a picture yourself. Returns the view's number at once: go on working, or fetch the answer with view_answer. One open view per session. Never ask for passwords or secrets",
             "inputSchema": { "type": "object", "properties": {
                 "title": texts("what it is about, a few words"),
                 "blocks": { "type": "array", "items": { "type": "object" } },
@@ -374,7 +377,11 @@ fn check(a: &mut AskArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// The whole path of a picture that can be shown.
+fn ends(path: &Path, of: &[&str]) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| of.contains(&e.to_lowercase().as_str()))
+}
+
+/// The whole path of a picture or video that can be shown.
 fn picture(p: &str) -> Result<String, String> {
     let path = crate::wsdir::expand(p);
     if !path.is_absolute() {
@@ -382,12 +389,17 @@ fn picture(p: &str) -> Result<String, String> {
     }
     // A file, not a pipe that would hold luneod up.
     let m = std::fs::metadata(&path).map_err(|e| format!("image {p:?}: {e}"))?;
-    if !m.is_file() || m.len() > MAX_PICTURE {
-        return Err(format!("image {p:?}: a file of at most {} MB, please", MAX_PICTURE >> 20));
+    let video = ends(&path, &VIDEOS);
+    let max = if video { MAX_VIDEO } else { MAX_PICTURE };
+    if !m.is_file() || m.len() > max {
+        return Err(format!("image {p:?}: a file of at most {} MB, please", max >> 20));
     }
-    let known = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "svg"].contains(&e.to_lowercase().as_str()));
-    if !known {
-        return Err(format!("image {p:?}: png, jpg or svg"));
+    if !video && !ends(&path, &["png", "jpg", "jpeg", "svg"]) {
+        return Err(format!("image {p:?}: png, jpg, svg, or a video ({})", VIDEOS.join(", ")));
+    }
+    let has = |bin: &str| std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()));
+    if video && !(has("ffmpeg") && has("ffprobe")) {
+        return Err("a video needs ffmpeg, which isn't installed: show a picture of it".into());
     }
     Ok(path.to_string_lossy().into_owned())
 }
@@ -401,8 +413,7 @@ fn page(p: &str) -> Result<String, String> {
         return Ok(p.into());
     }
     let path = crate::wsdir::expand(p);
-    let html = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm"].contains(&e.to_lowercase().as_str()));
-    if !path.is_absolute() || !html || !path.is_file() {
+    if !path.is_absolute() || !ends(&path, &["html", "htm"]) || !path.is_file() {
         return Err(format!("open {p:?}: an http(s) address or the absolute path of an HTML file"));
     }
     let mut url = String::from("file://");
@@ -614,11 +625,12 @@ pub fn has_row(app: &App, item: &str) -> bool {
 
 /// For the Agents window: what a session shows.
 pub fn brief(app: &App, pid: i64) -> Json {
+    let still = |p: &str| !p.is_empty() && !ends(Path::new(p), &VIDEOS);
     open_of(app, pid).map_or(Json::Null, |v| {
         let image = v.blocks.iter().find_map(|b| match b {
-            Block::Choice { options, .. } => options.iter().find(|o| !o.image.is_empty()).map(|o| o.image.clone()),
+            Block::Choice { options, .. } => options.iter().find(|o| still(&o.image)).map(|o| o.image.clone()),
             // The later one: how it is now.
-            Block::Picture { pictures, .. } => pictures.last().map(|p| p.image.clone()),
+            Block::Picture { pictures, .. } => pictures.iter().rev().find(|p| still(&p.image)).map(|p| p.image.clone()),
             _ => None,
         });
         json!({ "view": v.id, "title": v.title, "questions": v.questions(), "asked": v.asked, "image": image })
