@@ -76,7 +76,8 @@
 
 ## Settings of a game
 - Screen: TV set or monitor (`monitor` in `played.json`). On the monitor the picture is 4:3 and as large as fits, the sound goes to the default output,
-  the TV's mode stays. There every game is a window unless "Size" says full screen (`full`). RetroArch still opens full screen and is made a window after its
+  the TV's mode stays. There every game is a window unless "Size" says full screen (`full`). A Steam game's window of a fixed size would float: it gets a
+  place like other apps (`give_place`, from 960x540 up), where luneo-wm keeps its size in the middle, black around it, and makes it smaller in the same shape when it doesn't fit (`Win.own`). RetroArch still opens full screen and is made a window after its
   first picture: opened as one it keeps a size of its own, and sizes sent earlier are lost. A window rule may send RetroArch to the TV set, so the launcher
   moves the window itself. For full screen it goes off and on again
   after that: luneo-wm leaves a full screen window its old size when it changes the screen.

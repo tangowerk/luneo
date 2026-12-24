@@ -4,7 +4,7 @@
 
 use smithay::desktop::{Window, layer_map_for_output};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
-use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER};
+use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 
 use crate::camera::View;
 use crate::state::Wm;
@@ -35,6 +35,10 @@ pub struct Win {
     pub want_fullscreen: bool,
     /// Pseudo fullscreen (P1, pseudofs.rs): the app hears fullscreen, the window keeps its place.
     pub pseudo_fs: bool,
+    /// An X window of a fixed size with a place (Wine games): it keeps that size in the middle of it (`own_rect`).
+    pub own: Option<(i32, i32)>,
+    /// The black around it (render element).
+    pub band: smithay::backend::renderer::element::Id,
     /// Fills its workspace's tiling area above the other tiles (A-07; never floating).
     pub maximized: bool,
     /// Asked for the focus without a valid xdg-activation token (A-07); cleared when focused.
@@ -587,6 +591,16 @@ impl Wm {
         }
     }
 
+    /// The place around a window that keeps its own size in it: drawn black.
+    pub fn band(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
+        if w.own.is_none() || w.fullscreen || w.floating || w.hidden {
+            return None;
+        }
+        let r = if w.maximized { self.stage.max_rect(w.id) } else { None }.or_else(|| self.stage.rect(w.id))?;
+        let h = self.header_space(w).min(r.h as i32 - 1).max(0);
+        Some(Rectangle::new((r.x as i32, r.y as i32 + h).into(), (r.w as i32, r.h as i32 - h).into()))
+    }
+
     /// Where relayout puts a window: top-left, size (None: its own), tiled.
     fn target(&self, w: &Win) -> Option<(Point<i32, Logical>, Option<(i32, i32)>, bool)> {
         if w.fullscreen {
@@ -600,7 +614,9 @@ impl Wm {
             let r = maxed.or_else(|| self.stage.rect(w.id))?;
             // A header (R3) takes the top of the tile.
             let h = self.header_space(w).min(r.h as i32 - 1).max(0);
-            Some((Point::from((r.x as i32, r.y as i32 + h)), Some((r.w as i32, r.h as i32 - h)), maxed.is_none()))
+            let place = Rectangle::new((r.x as i32, r.y as i32 + h).into(), (r.w as i32, r.h as i32 - h).into());
+            let r = w.own.map_or(place, |own| own_rect(place, own));
+            Some((r.loc, Some((r.size.w, r.size.h)), maxed.is_none()))
         }
     }
 
@@ -864,7 +880,13 @@ impl Wm {
             }
         } else {
             self.stage.unfloat(id);
+            // Stretched, a Wine game's picture would be too wide or too narrow, and Wine draws a title bar's height too little.
+            let own = self.win(id).filter(|w| w.window.x11_surface().is_some()).and_then(|w| {
+                let (min, max) = crate::xwm::min_max(&w.window);
+                (min.w > 0 && min == max).then(|| geo.map(|g| (g.size.w, g.size.h))).flatten()
+            });
             if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
+                w.own = own.or(w.own);
                 w.floating = false;
                 w.float_size = None;
             }
@@ -1563,6 +1585,13 @@ impl Wm {
     }
 }
 
+/// A window of size `own` in the middle of its place: as it is, smaller with the same shape when it doesn't fit.
+fn own_rect(place: Rectangle<i32, Logical>, own: (i32, i32)) -> Rectangle<i32, Logical> {
+    let k = (place.size.w as f64 / own.0.max(1) as f64).min(place.size.h as f64 / own.1.max(1) as f64).min(1.0);
+    let size = Size::<i32, Logical>::from(((own.0 as f64 * k).round().max(1.0) as i32, (own.1 as f64 * k).round().max(1.0) as i32));
+    Rectangle::new((place.loc.x + (place.size.w - size.w) / 2, place.loc.y + (place.size.h - size.h) / 2).into(), size)
+}
+
 /// Where the stage's places are kept.
 fn places_path() -> Option<std::path::PathBuf> {
     state_path("app-places")
@@ -1594,4 +1623,17 @@ pub const DIRS: [(&str, (i32, i32)); 4] = [("l", (-1, 0)), ("r", (1, 0)), ("u", 
 
 pub fn dir(s: &str) -> Option<(i32, i32)> {
     DIRS.iter().find(|(n, _)| *n == s).map(|(_, d)| *d)
+}
+
+#[cfg(test)]
+mod own_tests {
+    use super::*;
+
+    #[test]
+    fn a_fixed_window_keeps_its_shape() {
+        let place = |w, h| Rectangle::<i32, Logical>::new((-100, 50).into(), (w, h).into());
+        assert_eq!(own_rect(place(2560, 1440), (1280, 720)), Rectangle::new((540, 410).into(), (1280, 720).into()));
+        // Half a monitor: smaller, not squeezed.
+        assert_eq!(own_rect(place(960, 1080), (1280, 720)), Rectangle::new((-100, 320).into(), (960, 540).into()));
+    }
 }

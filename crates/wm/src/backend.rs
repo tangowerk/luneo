@@ -607,6 +607,11 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         if let Some((id, frame, alpha)) = frame {
             out.extend(R::shadow(wm, renderer, id, frame, alpha).map(|s| MapElement::Shadow(crate::shadow::Shadow::new(s))));
         }
+        // Black around a game that keeps its own size.
+        if let Some((band, r)) = wm.win_by_window(window).and_then(|w| Some((w.band.clone(), wm.band(w)?))) {
+            let r = Rectangle::new(r.loc - out_geo.loc, r.size).to_physical_precise_round(os);
+            out.push(MapElement::from(SolidColorRenderElement::new(band, r, CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
+        }
     }
     out.extend(below);
     out.extend(sky);

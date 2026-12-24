@@ -850,6 +850,14 @@ impl XwmHandler for Wm {
             }
             return;
         }
+        // One that keeps its own size in its place chose another one (a game's resolution).
+        if win.own.is_some() && !win.fullscreen && (w.is_some() || h.is_some()) && want.size != g.size && want.size.w > 1 && want.size.h > 1 {
+            if let Some(win) = self.wins.iter_mut().find(|w| w.id == id) {
+                win.own = Some((want.size.w, want.size.h));
+            }
+            self.relayout();
+            self.schedule_redraw();
+        }
         // Its place stays: a synthetic configure says so.
         let _ = window.configure(None);
     }

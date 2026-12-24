@@ -950,6 +950,8 @@ impl Wm {
             fullscreen: false,
             want_fullscreen: false,
             pseudo_fs: false,
+            own: None,
+            band: smithay::backend::renderer::element::Id::new(),
             maximized: false,
             urgent: false,
             hidden: false,

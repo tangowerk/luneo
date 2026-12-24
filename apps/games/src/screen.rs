@@ -141,9 +141,6 @@ pub fn place_window(id: u64, output: &str, full: bool) {
 
 /// A window that floats becomes an app with a place of its own, like others.
 pub fn give_place(id: u64) {
-    // Full screen for a moment: Wine otherwise draws a window of a fixed size 20 lines too low for its new size.
-    msg(&["fullscreen", &id.to_string(), "1"]);
-    std::thread::sleep(Duration::from_millis(500));
     msg(&["float", &id.to_string(), "0"]);
 }
 
