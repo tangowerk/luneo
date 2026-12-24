@@ -158,13 +158,14 @@ pub enum Asked {
 
 /// Goes through Steam's steps with its defaults. Its dialog would open for a moment although it is answered already:
 /// Steam's page opens windows with `window.open`, which does nothing meanwhile. No icon on the desktop.
-const INSTALL: &str = r#"(async()=>{const id=ID,I=SteamClient.Installs,open=window.open;let end;const done=new Promise(r=>end=r);
-window.open=()=>null;
+/// It returns only when windows open again: after "dialog" the caller has Steam show its own. `real`: two at once.
+const INSTALL: &str = r#"(async()=>{const id=ID,I=SteamClient.Installs,open=window.open.real||window.open;let end;const done=new Promise(r=>end=r);
+window.open=Object.assign(()=>null,{real:open});
 const h=I.RegisterForShowInstallWizard(i=>{if(i.currentAppID&&i.currentAppID!=id)return;const s=i.eInstallState;
 if(s==7){if(i.nDiskSpaceRequired>=i.nDiskSpaceAvailable){I.CancelInstall();end(["room",i.nDiskSpaceRequired,i.nDiskSpaceAvailable])}else{I.SetCreateShortcuts(false,true);I.ContinueInstall()}}
 else if(s==14)end(["ok"]);else if([4,6,8,11,13,15,16].includes(s)){I.CancelInstall();end(["dialog",s,i.eAppError])}});
 try{I.OpenInstallWizard([id],"0");return await Promise.race([done,new Promise(r=>setTimeout(()=>{I.CancelInstall();r(["dialog",-1])},20000))])}
-finally{h.unregister();setTimeout(()=>{window.open=open},700)}})()"#;
+finally{h.unregister();await new Promise(r=>setTimeout(r,700));window.open=open}})()"#;
 
 pub fn install(id: u32) -> Result<Asked, String> {
     let v = eval(&INSTALL.replace("ID", &id.to_string()), Duration::from_secs(25))?;
