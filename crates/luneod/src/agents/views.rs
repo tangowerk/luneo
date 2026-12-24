@@ -53,6 +53,8 @@ pub enum Block {
         #[serde(default)]
         hint: String,
     },
+    /// One or two side by side, only to look at.
+    Picture { question: String, pictures: Vec<Shot> },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -64,6 +66,21 @@ pub struct Choice {
     /// A file.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     image: String,
+    /// A page for the browser: an address or an HTML file.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    open: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Shot {
+    image: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    open: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -140,7 +157,8 @@ impl View {
     }
 
     pub fn questions(&self) -> String {
-        match self.blocks.len() {
+        match self.blocks.iter().filter(|b| !matches!(b, Block::Picture { .. })).count() {
+            0 => "to look at".into(),
             1 => "1 question".into(),
             n => format!("{n} questions"),
         }
@@ -172,7 +190,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": ASK,
-            "description": "Show a view. Blocks (1-4), answered together, a free note is always possible: {type: \"choice\", question, options: [{label, detail?, image?}]} (one of 2-6; image: absolute path of a picture file), {type: \"list\", question, items: [{label, detail?, tag?, ticked?}]} (any of up to 50), {type: \"text\", question, hint?}. Returns the view's number at once: go on working, or fetch the answer with view_answer. One open view per session. Never ask for passwords or secrets",
+            "description": "Show a view. Blocks (1-4), answered together, a free note is always possible: {type: \"choice\", question, options: [{label, detail?, image?, open?}]} (one of 2-6; image: absolute path of a png, jpg or svg; open: a page the user can open in the browser to try it, an http(s) address or the absolute path of an HTML file), {type: \"list\", question, items: [{label, detail?, tag?, ticked?}]} (any of up to 50), {type: \"text\", question, hint?}, {type: \"picture\", question, pictures: [{image, label?, detail?, open?}]} (one large, or two side by side as before and after; only to look at, question is its heading: put a choice or text below to ask about it). Render a mockup to a picture yourself. Returns the view's number at once: go on working, or fetch the answer with view_answer. One open view per session. Never ask for passwords or secrets",
             "inputSchema": { "type": "object", "properties": {
                 "title": texts("what it is about, a few words"),
                 "blocks": { "type": "array", "items": { "type": "object" } },
@@ -317,6 +335,9 @@ fn check(a: &mut AskArgs) -> Result<(), String> {
                     if !o.image.is_empty() {
                         o.image = picture(&o.image)?;
                     }
+                    if !o.open.is_empty() {
+                        o.open = page(&o.open)?;
+                    }
                 }
             }
             Block::List { question, items } => {
@@ -334,6 +355,20 @@ fn check(a: &mut AskArgs) -> Result<(), String> {
                 text("question", question, 200, true)?;
                 text("hint", hint, 120, false)?;
             }
+            Block::Picture { question, pictures } => {
+                text("question", question, 200, true)?;
+                if !(1..=2).contains(&pictures.len()) {
+                    return Err("picture: 1 or 2 pictures (a choice shows up to 6)".into());
+                }
+                for p in pictures {
+                    text("label", &p.label, 80, false)?;
+                    text("detail", &p.detail, 160, false)?;
+                    p.image = picture(&p.image)?;
+                    if !p.open.is_empty() {
+                        p.open = page(&p.open)?;
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -350,11 +385,34 @@ fn picture(p: &str) -> Result<String, String> {
     if !m.is_file() || m.len() > MAX_PICTURE {
         return Err(format!("image {p:?}: a file of at most {} MB, please", MAX_PICTURE >> 20));
     }
-    let known = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "webp", "svg"].contains(&e.to_lowercase().as_str()));
+    let known = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["png", "jpg", "jpeg", "svg"].contains(&e.to_lowercase().as_str()));
     if !known {
-        return Err(format!("image {p:?}: png, jpg, webp or svg"));
+        return Err(format!("image {p:?}: png, jpg or svg"));
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// The address of a page to open in the browser: http(s), or an HTML file.
+fn page(p: &str) -> Result<String, String> {
+    if p.len() > 2000 || p.chars().any(|c| c.is_control() || c.is_whitespace() && p.contains("://")) {
+        return Err("open: not an address".into());
+    }
+    if ["http://", "https://"].iter().any(|s| p.starts_with(s) && p.len() > s.len()) {
+        return Ok(p.into());
+    }
+    let path = crate::wsdir::expand(p);
+    let html = path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["html", "htm"].contains(&e.to_lowercase().as_str()));
+    if !path.is_absolute() || !html || !path.is_file() {
+        return Err(format!("open {p:?}: an http(s) address or the absolute path of an HTML file"));
+    }
+    let mut url = String::from("file://");
+    for b in path.to_string_lossy().bytes() {
+        match b {
+            b'/' | b'-' | b'_' | b'.' | b'~' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z' => url.push(b as char),
+            _ => url.push_str(&format!("%{b:02X}")),
+        }
+    }
+    Ok(url)
 }
 
 fn ask(app: &mut App, who: Who, mut a: AskArgs) -> Result<Json, String> {
@@ -559,6 +617,8 @@ pub fn brief(app: &App, pid: i64) -> Json {
     open_of(app, pid).map_or(Json::Null, |v| {
         let image = v.blocks.iter().find_map(|b| match b {
             Block::Choice { options, .. } => options.iter().find(|o| !o.image.is_empty()).map(|o| o.image.clone()),
+            // The later one: how it is now.
+            Block::Picture { pictures, .. } => pictures.last().map(|p| p.image.clone()),
             _ => None,
         });
         json!({ "view": v.id, "title": v.title, "questions": v.questions(), "asked": v.asked, "image": image })
@@ -722,6 +782,16 @@ pub fn ipc(app: &mut App, client: u64, p: &Json) -> Result<Json, String> {
             let a = answer(&v.blocks, &p["draft"])?;
             close(app, id, State::Answered, a).map(|()| json!({}))
         }
+        Some("open") => {
+            let item = p["item"].as_u64().unwrap_or(u64::MAX) as usize;
+            let url = match p["block"].as_u64().and_then(|b| v.blocks.get(b as usize)) {
+                Some(Block::Choice { options, .. }) => options.get(item).map(|o| o.open.clone()),
+                Some(Block::Picture { pictures, .. }) => pictures.get(item).map(|p| p.open.clone()),
+                _ => None,
+            };
+            let url = url.filter(|u| !u.is_empty()).ok_or("nothing to open there")?;
+            crate::browser::open(app, &url).map(|()| json!({}))
+        }
         Some("dismiss") => close(app, id, State::Dismissed, Json::Null).map(|()| json!({})),
         d => Err(format!("unknown: {d:?}")),
     }
@@ -745,6 +815,7 @@ fn answer(blocks: &[Block], draft: &Json) -> Result<Json, String> {
                 json!({ "question": question, "ticked": list(true), "not_ticked": list(false) })
             }
             Block::Text { question, .. } => json!({ "question": question, "text": v.as_str().unwrap_or("").trim() }),
+            Block::Picture { question, .. } => json!({ "question": question, "shown": true }),
         });
     }
     let mut a = json!({ "answers": out });
@@ -841,6 +912,16 @@ mod tests {
         let p = std::env::temp_dir().join(format!("luneo-view-{}.png", std::process::id()));
         std::fs::write(&p, b"x").unwrap();
         assert!(with(&p.to_string_lossy()));
+        let shots = |n: usize| ok(json!([{ "type": "picture", "question": "Q", "pictures": vec![json!({ "image": p, "label": "Before" }); n] }]));
+        assert!(!shots(0) && shots(1) && shots(2) && !shots(3) && !ok(json!([{ "type": "picture", "question": "Q", "pictures": [{ "label": "a" }] }])));
+        let h = p.with_file_name(format!("luneo view-{}#.html", std::process::id()));
+        std::fs::write(&h, b"x").unwrap();
+        let url = page(&h.to_string_lossy()).unwrap();
+        assert!(url.starts_with("file:///") && url.ends_with("%23.html") && url.contains("luneo%20view"));
+        std::fs::remove_file(&h).unwrap();
+        assert!(page(&h.to_string_lossy()).is_err(), "gone");
+        assert_eq!(page("http://localhost:8080/a?b=c#d").unwrap(), "http://localhost:8080/a?b=c#d");
+        assert!(["javascript:alert(1)", "file:///etc/passwd", "/etc/passwd", "chrome://settings", "https://", "https://a b", "a.html"].iter().all(|u| page(u).is_err()));
         std::fs::remove_file(&p).unwrap();
     }
 

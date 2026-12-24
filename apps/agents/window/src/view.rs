@@ -34,6 +34,7 @@ const BTN: f32 = 30.0;
 /// Width with and without pictures.
 const WIDE: u32 = 880;
 const SLIM: u32 = 660;
+const BROWSER: &str = "Open in browser";
 const BTN_LEFT: u32 = 0x110;
 /// A window that came by itself takes no keys until the user, who may be typing elsewhere, has paused this long.
 const PAUSE: Duration = Duration::from_millis(700);
@@ -47,6 +48,8 @@ enum Block {
     Choice { question: String, options: Vec<Choice> },
     List { question: String, items: Vec<Tick> },
     Text { question: String, #[serde(default)] hint: String },
+    /// One or two side by side, only to look at.
+    Picture { question: String, pictures: Vec<Choice> },
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -55,6 +58,8 @@ struct Choice {
     label: String,
     detail: String,
     image: String,
+    /// What "Open in browser" opens.
+    open: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -87,6 +92,7 @@ enum Fill {
     Choice(Option<usize>),
     List(Vec<bool>),
     Text(Input),
+    Look,
 }
 
 /// What the keyboard can be on, in the window's order.
@@ -95,6 +101,9 @@ enum Stop {
     Choice(usize),
     Item(usize, usize),
     Text(usize),
+    /// The pictures of a block.
+    Look(usize),
+    Open(usize, usize),
     Note,
     Dismiss,
     Later,
@@ -134,6 +143,8 @@ pub struct View {
     error: Option<String>,
     /// The pictures by path.
     keys_of: HashMap<String, u64>,
+    /// Their sizes in pixels.
+    sizes: HashMap<String, (u32, u32)>,
     /// Nobody asked for the window: keys before this aren't meant for it.
     deaf: Option<Instant>,
 }
@@ -147,12 +158,15 @@ impl View {
             Block::Choice { options, .. } => Fill::Choice(v[i].as_u64().map(|n| n as usize).filter(|n| *n < options.len())),
             Block::List { items, .. } => Fill::List(items.iter().enumerate().map(|(k, x)| v[i][k].as_bool().unwrap_or(x.ticked)).collect()),
             Block::Text { .. } => Fill::Text(field(v[i].as_str(), 1000)),
+            Block::Picture { .. } => Fill::Look,
         };
         let fill: Vec<Fill> = a.blocks.iter().enumerate().map(fill).collect();
+        let shown = a.blocks.iter().filter_map(|b| if let Block::Picture { pictures, .. } = b { Some(pictures) } else { None }).flatten();
+        let sizes = shown.filter_map(|p| Some((p.image.clone(), luneo_kit::images::probe(Path::new(&p.image))?))).collect();
         let note = field(a.draft["note"].as_str(), 2000);
         let mut v = View {
             id, room, a, fill, note, stop: Stop::Note, keys: false, zoom: None, hits: Hits::default(), hover: None, scroll: 0.0, max: 0.0, places: Vec::new(), follow: false,
-            over: false, error: None, keys_of: HashMap::new(), deaf: None,
+            over: false, error: None, keys_of: HashMap::new(), sizes, deaf: None,
         };
         v.stop = v.stops()[0];
         v
@@ -165,17 +179,27 @@ impl View {
                 Fill::Choice(_) => v.push(Stop::Choice(b)),
                 Fill::List(l) => v.extend((0..l.len()).map(|i| Stop::Item(b, i))),
                 Fill::Text(_) => v.push(Stop::Text(b)),
+                Fill::Look => v.push(Stop::Look(b)),
             }
+            v.extend(self.options(b).iter().enumerate().filter(|(_, o)| !o.open.is_empty()).map(|(i, _)| Stop::Open(b, i)));
         }
         v.extend([Stop::Note, Stop::Dismiss, Stop::Later, Stop::Send]);
         v
+    }
+
+    /// The options of a choice, or the pictures shown.
+    fn options(&self, b: usize) -> &[Choice] {
+        match self.a.blocks.get(b) {
+            Some(Block::Choice { options: l, .. } | Block::Picture { pictures: l, .. }) => l,
+            _ => &[],
+        }
     }
 
     /// A note says enough; else every choice is made and every text written (a list may stay empty).
     fn complete(&self) -> bool {
         let done = |f: &Fill| match f {
             Fill::Choice(c) => c.is_some(),
-            Fill::List(_) => true,
+            Fill::List(_) | Fill::Look => true,
             Fill::Text(t) => !t.text().trim().is_empty(),
         };
         !self.note.text().trim().is_empty() || self.fill.iter().all(done)
@@ -186,19 +210,17 @@ impl View {
             Fill::Choice(c) => json!(c),
             Fill::List(l) => json!(l),
             Fill::Text(t) => json!(t.text()),
+            Fill::Look => Value::Null,
         };
         json!({ "values": self.fill.iter().map(one).collect::<Vec<_>>(), "note": self.note.text() })
     }
 
     fn pictures(&self) -> bool {
-        self.a.blocks.iter().any(|b| matches!(b, Block::Choice { options, .. } if options.iter().any(|o| !o.image.is_empty())))
+        (0..self.a.blocks.len()).any(|b| self.options(b).iter().any(|o| !o.image.is_empty()))
     }
 
     fn image(&self, b: usize, i: usize) -> Option<&str> {
-        match self.a.blocks.get(b)? {
-            Block::Choice { options, .. } => options.get(i).map(|o| o.image.as_str()).filter(|p| !p.is_empty()),
-            _ => None,
-        }
+        self.options(b).get(i).map(|o| o.image.as_str()).filter(|p| !p.is_empty())
     }
 
     /// The text field the keyboard is in.
@@ -276,8 +298,18 @@ impl View {
                 self.keep();
                 cx.quit();
             }
-            Stop::Choice(_) | Stop::Text(_) | Stop::Note => {}
+            Stop::Open(b, i) => self.browse(cx, b, i),
+            Stop::Choice(_) | Stop::Text(_) | Stop::Look(_) | Stop::Note => {}
         }
+    }
+
+    /// The page behind an option or a picture, in the browser.
+    fn browse(&mut self, cx: &mut C, b: usize, i: usize) {
+        let id = self.id;
+        cx.spawn(move || ask("app.view", json!({ "app": "agents", "do": "open", "view": id, "block": b, "item": i }), WAIT), |v: &mut View, cx, r| {
+            v.error = r.err();
+            cx.redraw();
+        });
     }
 
     fn session(&mut self, cx: &mut C) {
@@ -310,15 +342,22 @@ impl View {
             let (question, side) = match (block, &self.fill[b]) {
                 (Block::Choice { question, .. }, _) => (question, "pick one".to_string()),
                 (Block::List { question, items }, Fill::List(l)) => (question, format!("{} of {}", l.iter().filter(|x| **x).count(), items.len())),
-                (Block::List { question, .. } | Block::Text { question, .. }, _) => (question, String::new()),
+                (Block::List { question, .. } | Block::Text { question, .. } | Block::Picture { question, .. }, _) => (question, String::new()),
             };
             // All and None stand right of the count.
-            let links = if matches!(block, Block::List { .. }) { 84.0 } else { 0.0 };
+            // So does the page of a picture on its own.
+            let page = matches!(block, Block::Picture { pictures, .. } if pictures.len() == 1 && !pictures[0].open.is_empty());
+            let links = if matches!(block, Block::List { .. }) { 84.0 } else if page { self.open_width(c, t, BROWSER) } else { 0.0 };
+            // The button is taller than the line.
+            let extra = if page { 5.0 } else { 0.0 };
+            y += extra;
             let sw = c.measure(&side, sf);
             let lines = wrap(question, inner - sw - links - 20.0, |s| c.measure(s, qf));
             if draw {
                 c.text(PAD + inner - links - sw, y + lh / 2.0, &side, sf, t.muted);
-                if links > 0.0 {
+                if page {
+                    self.open_button(c, t, PAD + inner, y + lh / 2.0, BROWSER, b, 0);
+                } else if links > 0.0 {
                     let mut x = PAD + inner - links + 14.0;
                     for (label, all) in [("All", true), ("None", false)] {
                         let on = self.hover == Some(Hit::All(b, all));
@@ -334,12 +373,17 @@ impl View {
                 }
                 y += lh;
             }
-            y += 9.0;
+            y += 9.0 + extra;
             match block {
                 Block::Choice { options, .. } => {
                     let from = y;
                     y = self.cards(c, t, b, options, y, inner, draw);
                     self.places.push((Stop::Choice(b), from - top, y - top));
+                }
+                Block::Picture { pictures, .. } => {
+                    let from = y;
+                    y = self.look(c, t, b, pictures, y, inner, draw);
+                    self.places.push((Stop::Look(b), from - top, y - top));
                 }
                 Block::List { items, .. } => {
                     let from = y;
@@ -369,8 +413,72 @@ impl View {
                 }
             }
         }
+        for (b, i) in blocks.iter().enumerate().flat_map(|(b, x)| match x {
+            Block::Choice { options: l, .. } | Block::Picture { pictures: l, .. } => (0..l.len()).map(|i| (b, i)).collect(),
+            _ => Vec::new(),
+        }) {
+            // The buttons scroll into view with their block.
+            if let Some((_, a, z)) = self.places.iter().find(|p| matches!(p.0, Stop::Choice(x) | Stop::Look(x) if x == b)).copied() {
+                self.places.push((Stop::Open(b, i), a, z));
+            }
+        }
         self.a.blocks = blocks;
         y
+    }
+
+    fn open_width(&self, c: &mut Canvas, t: &Theme, label: &str) -> f32 {
+        c.measure(label, ui(t, t.fs_small, false)) + 24.0
+    }
+
+    /// "Open in browser", ending at `right`; returns its width.
+    #[allow(clippy::too_many_arguments)]
+    fn open_button(&mut self, c: &mut Canvas, t: &Theme, right: f32, mid: f32, label: &str, b: usize, i: usize) -> f32 {
+        let w = self.open_width(c, t, label);
+        self.button(c, t, [right - w, mid - 13.0, w, 26.0], label, false, true, Hit::On(Stop::Open(b, i)));
+        w
+    }
+
+    /// Pictures to look at: as large as the width allows, two side by side at one height.
+    #[allow(clippy::too_many_arguments)]
+    fn look(&mut self, c: &mut Canvas, t: &Theme, b: usize, l: &[Choice], y: f32, inner: f32, draw: bool) -> f32 {
+        let (bf, sf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false));
+        let round = t.radius.min(10.0);
+        let w = (inner - CARD_GAP * (l.len() - 1) as f32) / l.len() as f32;
+        // Without a size (SVG) like a screen; never larger than it is, and the question below stays in sight.
+        let tall = |p: &Choice| self.sizes.get(&p.image).map_or(w * 0.625, |(pw, ph)| (w * *ph as f32 / *pw as f32).min(*ph as f32));
+        let h = l.iter().map(tall).fold(0.0, f32::max).min(w * 0.9).min((self.room.1 as f32 * 0.5).max(180.0)).max(80.0).round();
+        let two = l.len() > 1;
+        let words = l.iter().any(|p| !p.label.is_empty() || !p.detail.is_empty() || two && !p.open.is_empty());
+        let end = y + h + if words { 34.0 } else { 0.0 };
+        for (i, p) in l.iter().enumerate().filter(|_| draw) {
+            let (x, hit) = (PAD + i as f32 * (w + CARD_GAP), Hit::Zoom(b, i));
+            c.rrect(x, y, w, h, round, t.surface_2);
+            match self.picture(&p.image) {
+                Some(k) => {
+                    c.image(x, y, w, h, round, k);
+                }
+                None => centred(c, x + w / 2.0, y + h / 2.0, "this picture can't be shown", sf, t.faint),
+            }
+            c.border(x, y, w, h, round, 1.0, if self.hover == Some(hit) { t.line_strong } else { t.line });
+            self.hits.push([x, y, w, h], hit);
+            let (mid, mut room) = (y + h + 21.0, w);
+            if two && !p.open.is_empty() {
+                room -= self.open_button(c, t, x + w, mid, browser(w), b, i) + 10.0;
+            }
+            let mut at = x + 2.0;
+            if !p.label.is_empty() {
+                let s = fit(c, &p.label, bf, room);
+                at += c.text(at, mid, &s, bf, t.text) + 10.0;
+            }
+            if !p.detail.is_empty() && x + room - at > 30.0 {
+                let s = fit(c, &p.detail, sf, x + room - at);
+                c.text(at, mid, &s, sf, t.muted);
+            }
+        }
+        if draw {
+            self.ring(c, t, Stop::Look(b), [PAD, y, inner, h], round);
+        }
+        end
     }
 
     /// The options of a choice, side by side; without pictures one below the other.
@@ -423,7 +531,10 @@ impl View {
             c.rrect(kx, ty - 10.0, 20.0, 20.0, 6.0_f32.min(t.radius), if on { t.accent } else { t.surface });
             c.border(kx, ty - 10.0, 20.0, 20.0, 6.0_f32.min(t.radius), 1.0, if on { t.accent } else { t.line_strong });
             centred(c, kx + 10.0, ty, &(i + 1).to_string(), sf, if on { t.on_accent } else { t.muted });
-            let (x, room) = (kx + 30.0, cw - 54.0);
+            let (x, mut room) = (kx + 30.0, cw - 54.0);
+            if !o.open.is_empty() {
+                room -= self.open_button(c, t, cx + cw - 10.0, ty, browser(cw), b, i) + 6.0;
+            }
             let label = fit(c, &o.label, bf, room);
             if o.detail.is_empty() {
                 c.text(x, ty, &label, bf, t.text);
@@ -449,8 +560,8 @@ impl View {
     /// Makes the pictures known to the window's images.
     fn know(&mut self, cx: &C) {
         for b in &self.a.blocks {
-            let Block::Choice { options, .. } = b else { continue };
-            for p in options.iter().map(|o| &o.image).filter(|p| Path::new(p).is_file()) {
+            let (Block::Choice { options: l, .. } | Block::Picture { pictures: l, .. }) = b else { continue };
+            for p in l.iter().map(|o| &o.image).filter(|p| Path::new(p).is_file()) {
                 self.keys_of.insert(p.clone(), cx.images.file_fit(Path::new(p), Fit::Contain));
             }
         }
@@ -557,6 +668,11 @@ fn attention(deaf: Option<Instant>, on: bool, now: Instant) -> Option<Instant> {
     deaf.filter(|t| on && now < *t).map(|_| now + PAUSE)
 }
 
+/// The button's words in a card `w` wide.
+fn browser(w: f32) -> &'static str {
+    if w < 340.0 { "Open" } else { BROWSER }
+}
+
 fn field(text: Option<&str>, max: usize) -> Input {
     let mut i = Input::new(1);
     i.max = max;
@@ -589,14 +705,13 @@ impl luneo_kit::App for View {
         if let Some((b, i)) = self.zoom
             && let Some(p) = self.image(b, i).map(String::from)
         {
-            let label = match &self.a.blocks[b] {
-                Block::Choice { options, .. } => options[i].label.clone(),
-                _ => String::new(),
-            };
+            let label = self.options(b).get(i).map(|o| o.label.clone()).unwrap_or_default();
             if let Some(k) = self.picture(&p) {
                 c.image(12.0, 12.0, w - 24.0, h - 52.0, 0.0, k);
             }
-            let s = format!("{label}  ·  ←→ the others  ·  Enter picks it  ·  Esc back");
+            let pick = matches!(self.a.blocks[b], Block::Choice { .. });
+            let parts = [label.as_str(), if self.options(b).len() > 1 { "←→ the others" } else { "" }, if pick { "Enter picks it" } else { "" }, "Esc back"];
+            let s = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join("  ·  ");
             let s = fit(c, &s, ui(&t, t.fs_small, false), w - 2.0 * PAD);
             centred(c, w / 2.0, h - 20.0, &s, ui(&t, t.fs_small, false), t.muted);
             return;
@@ -632,10 +747,7 @@ impl luneo_kit::App for View {
         cx.redraw();
         let enter = matches!(e.keysym, Keysym::Return | Keysym::KP_Enter);
         if let Some((b, i)) = self.zoom {
-            let n = match &self.a.blocks[b] {
-                Block::Choice { options, .. } => options.len(),
-                _ => 1,
-            };
+            let n = self.options(b).len();
             let to = |by: usize| (1..n).map(|k| (i + k * by) % n).find(|k| self.image(b, *k).is_some()).unwrap_or(i);
             match e.keysym {
                 Keysym::Left => self.zoom = Some((b, to(n - 1))),
@@ -694,7 +806,8 @@ impl luneo_kit::App for View {
                 let Fill::Choice(p) = self.fill[b] else { return };
                 self.zoom = Some((b, p.unwrap_or(0))).filter(|(b, i)| self.image(*b, *i).is_some());
             }
-            (Stop::Choice(_), _) if enter => self.walk(1),
+            (Stop::Look(b), Keysym::space) => self.zoom = Some((b, 0)),
+            (Stop::Choice(_) | Stop::Look(_), _) if enter => self.walk(1),
             (s, k) if (enter || k == Keysym::space) && !repeat => self.press(cx, s),
             _ => {}
         }
@@ -847,6 +960,22 @@ mod tests {
         let mut v = view(Value::Null);
         v.note.insert("none of these");
         assert!(v.complete());
+    }
+
+    #[test]
+    fn pictures_are_only_looked_at() {
+        let a = json!({ "title": "T", "blocks": [
+            { "type": "picture", "question": "Q", "pictures": [{ "image": "/a.png", "open": "https://example.org" }, { "image": "/b.png" }] },
+            { "type": "choice", "question": "Q", "options": [{ "label": "a" }, { "label": "b", "open": "https://example.org" }] },
+        ] });
+        let mut v = View::new(1, (1600, 900), serde_json::from_value(a).unwrap());
+        assert_eq!(v.stops()[..4], [Stop::Look(0), Stop::Open(0, 0), Stop::Choice(1), Stop::Open(1, 1)]);
+        assert!(v.pictures() && !v.complete());
+        // Picking inside a picture block does nothing.
+        v.pick(0, 1);
+        v.pick(1, 0);
+        assert!(v.complete());
+        assert_eq!(v.draft()["values"], json!([null, 0]));
     }
 
     #[test]

@@ -170,12 +170,15 @@ A coding agent can show the user a small window instead of a wall of text: which
 name. It describes blocks, luneo draws them in the user's theme and keeps the answer until the agent fetches it.
 
 - `view:ask {title, blocks}` returns the view's number at once. 1–4 blocks, answered together with one Send:
-  `{"type": "choice", "question", "options": [{"label", "detail", "image"}]}` (one of 2–6; `image`: absolute path of a png, jpg,
-  webp or svg, shown side by side and large on demand), `{"type": "list", "question", "items": [{"label", "detail", "tag",
-  "ticked"}]}` (any of up to 50), `{"type": "text", "question", "hint"}`. Below them there is always a line for a note; a note
+  `{"type": "choice", "question", "options": [{"label", "detail", "image", "open"}]}` (one of 2–6; `image`: absolute path of a png,
+  jpg or svg, shown side by side and large on demand; `open`: an http(s) address or the absolute path of an HTML file, a button
+  opens it in the browser, for a mockup to try), `{"type": "list", "question", "items": [{"label", "detail", "tag",
+  "ticked"}]}` (any of up to 50), `{"type": "text", "question", "hint"}`,
+  `{"type": "picture", "question", "pictures": [{"image", "label", "detail", "open"}]}` (one large, or two side by side as before and
+  after; only to look at, a choice or text below asks about it). No HTML inside the window: an agent renders a mockup to a picture. Below them there is always a line for a note; a note
   alone is an answer too ("none of these, rather …").
 - `view:answer {view, timeout}` waits (default 45 s, at most 1800; some clients end a tool call after a minute) and returns
-  `state`: `answered` with `answers` in the order of the blocks (`picked` + `number`, `ticked` + `not_ticked`, `text`) and
+  `state`: `answered` with `answers` in the order of the blocks (`picked` + `number`, `ticked` + `not_ticked`, `text`, `shown`) and
   `note`; `dismissed`; or `open`: not answered yet, call again or do something else first.
 - `view:withdraw {view}` takes it back. One open view per session; it ends with the session. A restart of luneod keeps it.
 - Without MCP: `luneo view FILE|-` asks and waits for the answer (exit 0 answered, 4 dismissed, 5 still open), `--no-wait`,

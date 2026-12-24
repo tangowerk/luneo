@@ -41,7 +41,7 @@ pixels of the newest screenshot unless stated otherwise; pass screenshot: true t
 drives app content through accessibility, app:exec starts programs and window:wait returns their windows. \
 event:wait waits for a notification, a window, a process ending or a state instead of polling; `luneo events` \
 follows them in the background (one JSON line each). \
-view:ask shows the user a small window with a choice (also between pictures), a list to tick or a question and view:answer fetches what they \
+view:ask shows the user a small window with a choice (also between pictures), a list to tick, a question or a picture (before and after, a mockup to open in the browser) and view:answer fetches what they \
 said: free, for a coding agent that needs a decision better made by looking than by reading. \
 test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \
