@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use crate::items::unix_now;
 
 /// Entries kept; the lowest scores are dropped beyond this.
-const MAX: usize = 400;
+const MAX: usize = 800;
+
+/// Keys of what was chosen for a query: `pick:QUERY` + tab + the entry's key.
+const PICK: &str = "pick:";
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug)]
 struct Use {
@@ -62,6 +65,25 @@ impl Frecency {
         self.map.iter().filter_map(|(k, u)| Some((k.strip_prefix(prefix)?.to_string(), u.n, u.last))).collect()
     }
 
+    /// Remembers that `key` was chosen for `query`.
+    pub fn picked(&mut self, query: &str, key: &str) {
+        self.bump(&format!("{PICK}{query}\t{key}"));
+    }
+
+    /// What was chosen for `query` or a longer one that starts with it: (query, key, weight). The weight is 0 until
+    /// the second choice: one may have been a slip.
+    pub fn picks(&self, query: &str) -> Vec<(String, String, f32)> {
+        let now = unix_now();
+        self.map
+            .iter()
+            .filter_map(|(k, u)| {
+                let (q, key) = k.strip_prefix(PICK)?.split_once('\t')?;
+                let w = if u.n > 1 { u.n.min(50) as f32 * recency(now.saturating_sub(u.last)) } else { 0.0 };
+                q.starts_with(query).then(|| (q.to_string(), key.to_string(), w))
+            })
+            .collect()
+    }
+
     /// Forgets every use (Setup → Privacy). Returns how many keys were known.
     pub fn clear(&mut self) -> usize {
         let n = self.map.len();
@@ -112,5 +134,15 @@ mod tests {
         assert!(f.score("a") > f.score("b"));
         assert_eq!(f.score("c"), 0.0);
         assert!(recency(10) > recency(100_000));
+    }
+
+    #[test]
+    fn choices_count_from_the_second_on() {
+        let mut f = Frecency::default();
+        f.picked("pod", "app:podcasts");
+        assert_eq!(f.picks("pod"), [("pod".to_string(), "app:podcasts".to_string(), 0.0)]);
+        f.picked("pod", "app:podcasts");
+        assert!(f.picks("po")[0].2 >= 1.0, "typed less than back then");
+        assert!(f.picks("podc").is_empty());
     }
 }

@@ -18,6 +18,7 @@ follows in M5b.
   (with the dry-run effect of the newest journal entry).
 - **Query**: nucleo fuzzy score over title + keywords (a title match counts 1.5×) plus a
   small kind bias and frecency (`$XDG_STATE_HOME/luneo/frecency.json`, uses weighted by age).
+  Since 2026-12-24 the full search ranks by fit first, see "Order of the full search".
   Empty query: recently used entries, then windows by focus history. Commands with arguments
   are built from the query and validated by a dry run (errors in the detail): CLI shortcuts
   (`volume 30`, `mic mute`, `brightness 50`, `ws 2`), `action.name k=v`, and
@@ -52,3 +53,17 @@ not help, so double buffering stays.
 
 ## Not in M5a
 Cursor movement inside the query, paste, app icons, match highlighting, AI input (M5b).
+
+## Order of the full search (2026-12-24, `palette/rank.rs`)
+
+- First how well the name fits: chosen for this query before (twice or more) · whole title · title starts with it · starts a word of
+  the title · starts a keyword · somewhere inside. Actions, bookmarks and history count one step less where only a word fits.
+- Only inside one step: the kind (apps, windows, system …), how often and how lately it was used (grows ever slower, at most 40
+  points), what was chosen for this query or a longer one, short titles.
+- Scattered letters ("chrme" → Google Chrome) only when nothing else fits, and only in titles.
+- The best four stand on top without a heading, their kind on the right; the rest under group headings.
+- Files come last; a query with a dot or a slash (`podcasts.md`, `docs/pod`) has them right after titles that start with it. They
+  arrive later than the rest: the selected row stays selected, so Enter never runs something that just appeared.
+- The file search skips git worktrees of a repository it searches anyway, `src` and `pkg` of an AUR package's folder (PKGBUILD
+  and .SRCINFO) and Go's `pkg/mod`.
+- Choices are kept as `pick:QUERY<tab>KEY` in `frecency.json` (only this computer; Setup → Privacy deletes them too).

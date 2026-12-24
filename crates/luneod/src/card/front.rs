@@ -120,13 +120,17 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     }
     // The footer: keys, or what just happened.
     c.rect(g.x, fy, g.w, t.border.max(1.0), t.line);
-    let (hint, note, _) = palette::footer(p, p.area);
+    let (hint, note, count) = palette::footer(p, p.area);
     let ff = panel::ui(t, t.fs_small, false);
     let (s, col) = match note {
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
         None => (hint, t.faint),
     };
-    let s = panel::fit(c, &s, ff, w);
+    // More rows than fit: which ones show.
+    let count = if palette::dashboard(p) { String::new() } else { count };
+    let cw = c.measure(&count, ff);
+    c.text(x + w - cw, fy + FOOT_H / 2.0, &count, ff, t.muted);
+    let s = panel::fit(c, &s, ff, w - cw - 16.0);
     c.text(x, fy + FOOT_H / 2.0, &s, ff, col);
     hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);

@@ -34,6 +34,7 @@ pub use dirs::{DirFor, open_folders};
 mod entries;
 mod live;
 mod find;
+mod rank;
 mod edit;
 mod basics;
 mod paint;
@@ -274,6 +275,8 @@ pub struct Entry {
     pub title: String,
     pub detail: String,
     hay: String,
+    /// Title and hay as the search compares them (rank::fold), made once: every key looks at all entries.
+    folded: std::cell::OnceCell<(String, String)>,
     pub run: Run,
     /// Ctrl+Enter alternative (shell: in a terminal).
     pub alt: Option<Run>,
@@ -303,7 +306,16 @@ pub struct Entry {
 impl Entry {
     /// Its heading in the search results: the kind's, for a feature's rows the app's name.
     fn heading(&self) -> &str {
-        if self.kind == Kind::Optional { &self.group } else { self.kind.group() }
+        match self.kind {
+            Kind::Optional => &self.group,
+            _ if self.is_app() => Kind::App.group(),
+            k => k.group(),
+        }
+    }
+
+    /// A program: an installed one or an app of luneo's (a feature with a window).
+    fn is_app(&self) -> bool {
+        self.kind == Kind::App || (self.kind == Kind::System && self.tag == Some("app"))
     }
 }
 
@@ -318,7 +330,7 @@ struct EmojiExtra {
 impl Entry {
     fn new(kind: Kind, key: impl Into<String>, title: impl Into<String>, detail: impl Into<String>, run: Run) -> Entry {
         let (title, detail) = (title.into(), detail.into());
-        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new(), level: None, on: false, emoji: None }
+        Entry { kind, key: key.into(), hay: format!("{title} {detail}"), folded: Default::default(), title, detail, run, alt: None, warn: false, order: i64::MAX, icon: None, preview: None, hl: Vec::new(), glyph: None, tag: None, group: String::new(), level: None, on: false, emoji: None }
     }
 
     fn hay(mut self, h: impl Into<String>) -> Entry {
@@ -514,6 +526,8 @@ pub struct State {
     dir_for: Option<DirFor>,
     /// The files used last, as read for the last opening.
     recent: Vec<idle::Used>,
+    /// The query whose hit is being run, as its choice is remembered (rank.rs).
+    asked: Option<String>,
 }
 
 impl ui::Ui {
@@ -814,6 +828,9 @@ fn bump(app: &mut App, key: &str) {
         && let Some(f) = app.ui.pal.frecency.as_mut()
     {
         f.bump(key);
+        if let Some(q) = app.ui.pal.asked.take() {
+            f.picked(&q, key);
+        }
     }
 }
 
@@ -898,6 +915,7 @@ pub fn open_sub(app: &mut App, title: &str, items: Vec<(String, Call)>) {
 
 /// Runs an entry. Returns whether the palette should close.
 fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
+    app.ui.pal.asked = app.ui.pal.open.as_ref().and_then(|p| rank::learnable(p, &e.key));
     let run = if alt && e.kind == Kind::Shell { e.alt.clone().unwrap_or(e.run.clone()) } else { e.run.clone() };
     let result: Result<bool, String> = match run {
         Run::None => {
@@ -1404,7 +1422,7 @@ pub fn state(app: &App) -> Json {
             "area": format!("{:?}", p.area).to_lowercase(),
             "mode": format!("{:?}", p.mode).to_lowercase(),
             "selected_all": p.all,
-            "results": p.results.iter().take(12).map(|e| json!({ "kind": e.kind.tag(), "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
+            "results": p.results.iter().take(12).map(|e| json!({ "kind": if e.is_app() { Kind::App.tag() } else { e.kind.tag() }, "title": e.title, "detail": e.detail })).collect::<Vec<_>>(),
             "count": p.results.len(),
             "selected": p.sel,
             "selected_title": p.results.get(p.sel).map(|e| &e.title),
@@ -1506,14 +1524,6 @@ mod tests {
         assert_eq!(super::action_title("What the person waited for (B-197): counters"), "What the person waited for");
         assert_eq!(super::action_title("Zoom the screen around the pointer: step in, out"), "Zoom the screen around the pointer");
         assert!(super::action_title(&"word ".repeat(40)).chars().count() <= 72);
-    }
-
-    #[test]
-    fn long_sources_need_every_word() {
-        // Take 9 #66: a shopping page must not match "music moebius fm" by scattered letters.
-        assert!(!super::has_words("Amazon.de: Meine Bestellungen amazon.de/gp/your-account", "music moebius fm"));
-        assert!(super::has_words("Moebius FM – Synthwave youtube.com/@MoebiusFM", "moebius fm"));
-        assert!(super::words_only(super::Kind::History) && !super::words_only(super::Kind::App));
     }
 
     #[test]

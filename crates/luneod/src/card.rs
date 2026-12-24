@@ -690,13 +690,15 @@ fn paint_page_list(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, app: &App, s
     let fy = g.y + g.h - FOOT_H;
     palette::paint_main(c, t, p, g.x + gap, by + gap, g.w - 2.0 * gap, fy - by - 2.0 * gap, &mut hits);
     c.rect(g.x, fy, g.w, t.border, t.line);
-    let (hint, note, _) = palette::footer(p, p.area);
+    let (hint, note, count) = palette::footer(p, p.area);
     let ff = panel::ui(t, t.fs_small, false);
     let (s, col) = match note {
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
         None => (hint, t.faint),
     };
-    let s = panel::fit(c, &s, ff, g.w - 4.0 * gap);
+    let cw = c.measure(&count, ff);
+    c.text(g.x + g.w - gap - 8.0 - cw, fy + FOOT_H / 2.0, &count, ff, t.muted);
+    let s = panel::fit(c, &s, ff, g.w - 4.0 * gap - cw);
     c.text(g.x + gap + 8.0, fy + FOOT_H / 2.0, &s, ff, col);
     hover_overlay(c, t, app, &hits);
     card_box(c, t, g, start, &mut hits);

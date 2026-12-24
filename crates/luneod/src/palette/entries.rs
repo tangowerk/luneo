@@ -301,12 +301,6 @@ pub(super) fn words_only(kind: Kind) -> bool {
     matches!(kind, Kind::Action | Kind::Bookmark | Kind::History)
 }
 
-/// Every word of `ql` (lowercase query) occurs in `hay` (any case).
-pub(super) fn has_words(hay: &str, ql: &str) -> bool {
-    let h = hay.to_lowercase();
-    ql.split_whitespace().all(|w| h.contains(w))
-}
-
 /// Scalar config keys with their current values (theme.name handled as theme entries).
 pub(super) fn config_keys(app: &App) -> Vec<(String, Json)> {
     let mut out = Vec::new();
@@ -483,6 +477,9 @@ pub(super) fn optional_entries() -> Vec<Entry> {
     let apps = apps.map(|(m, open)| {
         let mut e = Entry::new(Kind::System, format!("app:{}", m.id), m.name.clone(), m.about.clone(), open).hay(format!("{} {}", m.name, m.words));
         e.glyph = Some(&m.glyph);
+        if m.window.is_some() {
+            e.tag = Some("app");
+        }
         e
     });
     let rows = crate::optional::entries().into_iter().map(|(m, p)| {

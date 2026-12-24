@@ -182,6 +182,7 @@ pub(super) fn search(app: &mut App) {
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
+    let mut fits: Vec<rank::Fit> = Vec::new();
     if prefixed {
         // Only the prefix entry.
     } else if picker && q.trim().is_empty() {
@@ -200,14 +201,17 @@ pub(super) fn search(app: &mut App) {
                 scored.push((400.0, i));
             }
         }
+    } else if !picker {
+        let picks = fr.map(|f| f.picks(&rank::fold(q.trim()))).unwrap_or_default();
+        let r = rank::ranked(&p.base, &mut p.matcher, &q, |k| fr.map_or(0.0, |f| f.score(k)), &picks);
+        fits = r.iter().map(|(f, _)| *f).collect();
+        // Already in order: the position is the score.
+        scored = r.into_iter().enumerate().map(|(n, (_, i))| (-(n as f32), i)).collect();
     } else {
         let pat = Pattern::parse(q.trim(), CaseMatching::Ignore, Normalization::Smart);
         let ql = q.trim().to_lowercase();
         let mut buf = Vec::new();
         for (i, e) in p.base.iter().enumerate() {
-            if words_only(e.kind) && !has_words(&e.hay, &ql) {
-                continue;
-            }
             if let Some(s) = pat.score(Utf32Str::new(&e.hay, &mut buf), &mut p.matcher) {
                 // A match in the title counts more than one spread over the other words.
                 let st = pat.score(Utf32Str::new(&e.title, &mut buf), &mut p.matcher).unwrap_or(0);
@@ -254,7 +258,9 @@ pub(super) fn search(app: &mut App) {
         }
         _ => true,
     });
-    for (_, i) in capped.take(MAX_RESULTS) {
+    let loose = fits.first() == Some(&rank::Fit::Loose);
+    let mut found: Vec<(rank::Fit, Entry)> = Vec::new();
+    for (n, i) in capped.take(MAX_RESULTS) {
         let mut e = p.base[i].clone();
         // A German search shows the German name (B-011).
         if let Some(x) = &e.emoji
@@ -265,6 +271,14 @@ pub(super) fn search(app: &mut App) {
                 *name = x.name_de.clone();
             }
         }
+        if fuzzy && !picker && !loose {
+            let mut idx: Vec<u32> = q.split_whitespace().flat_map(|w| word_hl(&e.title, w)).collect();
+            idx.sort_unstable();
+            idx.dedup();
+            e.hl = idx;
+            found.push((fits.get(-n as usize).copied().unwrap_or(rank::Fit::Inside), e));
+            continue;
+        }
         if fuzzy {
             let mut idx = Vec::new();
             pat.indices(Utf32Str::new(&e.title, &mut buf), &mut p.matcher, &mut idx);
@@ -272,24 +286,29 @@ pub(super) fn search(app: &mut App) {
             idx.dedup();
             e.hl = idx;
         }
-        results.push(e);
+        if loose { found.push((rank::Fit::Loose, e)) } else { results.push(e) }
     }
-    // Files found for this query (B-126), after everything else.
-    if fuzzy && !picker && !app.ui.files.hits.is_empty() {
-        for h in app.ui.files.hits.iter().take(FILE_ROWS) {
+    found.retain(|(_, e)| offered(e));
+    let fits: Vec<rank::Fit> = found.iter().map(|(f, _)| *f).collect();
+    let lead = results.len();
+    results.extend(rank::rows(found));
+    // Files found for this query (B-126), after everything else (rank::files_at).
+    if fuzzy && !picker {
+        let last = crate::files::words_of(&q).pop().unwrap_or_default();
+        let at = lead + rank::files_at(&fits, &q, results.len() - lead);
+        let mut files = Vec::new();
+        // Until the walk for this query is done the hits are the last one's: only what still fits.
+        for h in app.ui.files.hits.iter().filter(|h| h.name.to_lowercase().contains(&last)).take(FILE_ROWS) {
             let path = h.path.to_string_lossy().into_owned();
             let mut e = Entry::new(Kind::File, format!("file:{path}"), h.name.clone(), h.dir.clone(), call("file.open", json!({ "path": path })));
             e.alt = Some(call("file.open", json!({ "path": path, "folder": true })));
             if h.is_dir {
                 e.glyph = Some("\u{f024b}");
             }
-            e.hl = word_hl(&h.name, q.split_whitespace().last().unwrap_or_default());
-            results.push(e);
+            e.hl = word_hl(&h.name, &last);
+            files.push(e);
         }
-    }
-    if fuzzy && !picker {
-        results = grouped(results);
-        files_up(&mut results, &q, app.ui.files.hits.first().map_or(0, |h| h.score));
+        results.splice(at..at, grouped(files));
     }
     results.retain(offered);
     let sel = 0;
@@ -330,41 +349,6 @@ pub(super) fn page_entries(app: &App) -> Vec<Entry> {
     v
 }
 
-/// Files come last unless they fit well: a query that looks like a file name (a dot or a slash)
-/// puts them before every group, a whole or leading name match before the first group whose best
-/// hit doesn't hold all the query's words, so they are not buried under weak hits spread over long
-/// action summaries.
-pub(super) fn files_up(results: &mut Vec<Entry>, q: &str, best: i32) {
-    let looks_like_path = q.contains('.') || q.contains('/');
-    if !looks_like_path && best < 60 {
-        return;
-    }
-    let files: Vec<Entry> = results.iter().filter(|e| e.kind == Kind::File).cloned().collect();
-    if files.is_empty() {
-        return;
-    }
-    results.retain(|e| e.kind != Kind::File);
-    let words: Vec<String> = q.to_lowercase().split_whitespace().map(str::to_string).collect();
-    let strong = |e: &Entry| {
-        let hay = e.hay.to_lowercase();
-        words.iter().all(|w| hay.contains(w.as_str()))
-    };
-    // Before the first group that leads with a weak (spread out) hit; a path-like query before all.
-    let mut at = results.len();
-    let mut last = None;
-    for (i, e) in results.iter().enumerate() {
-        if e.group.is_empty() || last.as_ref() == Some(&e.group) {
-            continue;
-        }
-        last = Some(e.group.clone());
-        if looks_like_path || !strong(e) {
-            at = i;
-            break;
-        }
-    }
-    results.splice(at..at, files);
-}
-
 /// Char indices of `word` in `title` (case ignored), for highlighting.
 pub(super) fn word_hl(title: &str, word: &str) -> Vec<u32> {
     let t: Vec<char> = title.chars().flat_map(char::to_lowercase).collect();
@@ -375,13 +359,13 @@ pub(super) fn word_hl(title: &str, word: &str) -> Vec<u32> {
     t.windows(w.len()).position(|x| x == w.as_slice()).map(|at| (at as u32..(at + w.len()) as u32).collect()).unwrap_or_default()
 }
 
-/// Files found for the current query arrived: show them, keeping the selected row.
+/// Files found for the current query arrived: show them, keeping the selected row, the first one too:
+/// what Enter runs doesn't change under the user's hand.
 pub fn files_ready(app: &mut App) {
     let Some(p) = app.ui.pal.open.as_ref().filter(|p| p.mode == Mode::All) else { return };
-    let (key, sel) = (p.results.get(p.sel).map(|e| e.key.clone()), p.sel);
+    let key = p.results.get(p.sel).map(|e| e.key.clone());
     search(app);
     if let Some(p) = app.ui.pal.open.as_mut()
-        && sel > 0
         && let Some(i) = key.and_then(|k| p.results.iter().position(|e| e.key == k))
     {
         p.sel = i;
