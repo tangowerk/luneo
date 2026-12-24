@@ -1,8 +1,8 @@
 #!/bin/sh
-# Several features at once: each has its own checkout next to the main one, its own branch, target/, test
+# Several features at once: each has its own checkout in worktrees/ of the main one, its own branch, target/, test
 # desktop and Claude Code session. Finished work lands in main by one command.
 #
-#   scripts/work.sh new NAME [BRIEF]   checkout ../luneo-NAME on branch work/NAME (from main; an existing one is
+#   scripts/work.sh new NAME [BRIEF]   checkout worktrees/NAME on branch work/NAME (from main; an existing one is
 #                                      repaired) and a terminal with a Claude Code session in it; BRIEF is a file the
 #                                      session reads first. NO_SESSION=1: only the checkout.
 #                                      WORKER_MODEL=… picks its model
@@ -33,7 +33,7 @@ pick() {
     case "$name" in
     '' | *[!a-z0-9]*) echo "work.sh: a name of a-z and 0-9, please" >&2; exit 2 ;;
     esac
-    dir=$(dirname "$MAIN")/luneo-$name
+    dir=$MAIN/worktrees/$name
     branch=work/$name
 }
 
@@ -41,7 +41,7 @@ ours() { git -C "$MAIN" worktree list --porcelain | grep -qxF "worktree $dir"; }
 
 # Paths git must ignore in every checkout (info/exclude is shared by all of them).
 exclude() {
-    for p in .luneo-guest-name notes CLAUDE.md SPEC.md PROGRESS.md .mcp.json .claude/settings.local.json; do
+    for p in /worktrees/ .luneo-guest-name notes CLAUDE.md SPEC.md PROGRESS.md .mcp.json .claude/settings.local.json; do
         grep -qxF "$p" "$GITDIR/info/exclude" || echo "$p" >> "$GITDIR/info/exclude"
     done
 }
