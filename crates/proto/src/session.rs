@@ -47,10 +47,10 @@ mod tests {
     #[test]
     #[ignore]
     fn the_lid_hold_is_there_on_return() {
-        let stop = || Command::new("systemctl").args(["--user", "stop", "luneo-restart-lid.service"]).output();
+        let stop = || Command::new("systemctl").args(["--user", "stop", "luneo-restart-lid.service"]).output(); // raw: a test
         for _ in 0..10 {
-            super::hold_lid_switch(|p| Command::new(p));
-            let out = Command::new("systemd-inhibit").args(["--list", "--no-pager"]).output();
+            super::hold_lid_switch(|p| Command::new(p)); // raw: a test
+            let out = Command::new("systemd-inhibit").args(["--list", "--no-pager"]).output(); // raw: a test
             let _ = stop();
             let out = String::from_utf8_lossy(&out.unwrap().stdout).to_string();
             assert!(out.contains("luneo-wm restarts"), "{out}");

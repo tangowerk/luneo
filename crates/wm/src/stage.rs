@@ -748,6 +748,18 @@ impl Stage {
         }
     }
 
+    /// A new app that floats at `at` (world) in view `vid`: above the apps shown, none of them gives way (a dual view
+    /// stays one). An empty view and the start page go the usual way.
+    pub fn show_floating(&mut self, win: u32, vid: u32, at: (f64, f64)) {
+        let Some(v) = self.view(vid) else { return };
+        let (o, above) = (v.origin, v.start.is_none() && !v.tiles.is_empty());
+        if above && let Some(a) = self.app_mut(win).filter(|a| a.view.is_none()) {
+            a.float = Some((at.0 - o.0, at.1 - o.1));
+        }
+        self.show(win, vid, false);
+        self.float(win, at);
+    }
+
     /// A floating app goes back into its view's tiles (in place of the focused half).
     pub fn unfloat(&mut self, win: u32) {
         let Some(a) = self.app_mut(win) else { return };
@@ -1140,6 +1152,32 @@ mod tests {
         assert!(s.shown(2) && s.floating(2));
         s.unfloat(2);
         assert_eq!(s.view(a).unwrap().tiles, vec![2]);
+    }
+
+    #[test]
+    fn a_new_floating_app_leaves_the_tiles_alone() {
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        for w in 1..=4 {
+            s.add(w, "", "A");
+        }
+        s.show(1, a, false);
+        s.show(2, a, true);
+        s.show_floating(3, a, (10.0, 20.0));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1, 2]);
+        assert_eq!((s.float_at(3), s.view(a).unwrap().last), (Some((10.0, 20.0)), Some(3)));
+        assert!(s.shown(1) && s.shown(2) && s.floating(3));
+        // It becomes a dialog of an app shown: still both.
+        s.show(1, a, false);
+        s.remove(3);
+        assert_eq!(s.view(a).unwrap().tiles, vec![1, 2]);
+        // Alone in the view as before: the hidden app comes back below it.
+        let mut s = stage(&[("A", 1000, 600)]);
+        let a = vid(&s, "A");
+        s.add(1, "", "A");
+        s.add(2, "", "A");
+        s.show_floating(2, a, (0.0, 0.0));
+        assert_eq!(s.view(a).unwrap().tiles, vec![1]);
     }
 
     #[test]

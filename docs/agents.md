@@ -183,7 +183,8 @@ name. It describes blocks, luneo draws them in the user's theme and keeps the an
 
 No grant is asked: a view reads and changes nothing. So it is only for coding agents luneo knows by their process (Claude
 Code, opencode, agy, Codex, Pi), run by the user, and luneo writes above every view whose it is. The user sees a
-toast and the session's waiting dot; the window opens when they want it, Esc puts it off and keeps what was filled in. If the agent's
+toast and the session's waiting dot; the window opens when they want it, over the terminal the agent runs in (which comes to
+the front; without one it is a window of its own), Esc puts it off and keeps what was filled in. If the agent's
 turn is over before it has fetched the answer, luneo says so and leads to the session: it never types there itself. Never
 ask for passwords or permissions in a view. The user switches views off in Setup → Apps → Agent sessions.
 

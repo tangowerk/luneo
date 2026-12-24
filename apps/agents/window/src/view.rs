@@ -74,6 +74,8 @@ struct Asked {
     agent: String,
     label: String,
     pid: i64,
+    /// The radius luneo-wm rounds windows with.
+    corner: f32,
 }
 
 /// What is filled in, one per block.
@@ -600,6 +602,8 @@ impl luneo_kit::App for View {
         }
         self.head(c, &t, w);
         self.foot(c, &t, bottom, w, cx.focused);
+        // It lies over a terminal, often as dark: a rim of its own.
+        c.border(0.0, 0.0, w, h, self.a.corner, 1.0, t.line_strong);
     }
 
     fn key(&mut self, cx: &mut C, e: &KeyEvent, repeat: bool) {

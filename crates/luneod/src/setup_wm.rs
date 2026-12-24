@@ -122,7 +122,7 @@ pub fn select(app: &mut App, nav: &str, i: usize) {
     app.ui.setup.wm.sel = i.min(ROWS - 1);
 }
 
-fn look(app: &App) -> &Look {
+pub(crate) fn look(app: &App) -> &Look {
     &app.core.config.look
 }
 

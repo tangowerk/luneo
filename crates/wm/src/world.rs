@@ -1453,12 +1453,13 @@ impl Wm {
             let home = self.active_key.clone();
             self.stage.add(id, "", &home);
             if let Some(v) = self.active_ws() {
-                self.stage.show(id, v, false);
                 if floating {
                     // Above its view in the middle, at its own (or the rule's) size.
                     let size = size();
                     let o = self.stage.view(v).map_or((0.0, 0.0), |v| v.origin);
-                    self.stage.float(id, (o.0 - size.w as f64 / 2.0, o.1 - size.h as f64 / 2.0));
+                    self.stage.show_floating(id, v, (o.0 - size.w as f64 / 2.0, o.1 - size.h as f64 / 2.0));
+                } else {
+                    self.stage.show(id, v, false);
                 }
             }
             self.ws_dirty = true;

@@ -845,6 +845,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
                 crate::corners::wm_changed(app);
                 crate::browser::wm_changed(app);
+                crate::agents::views::wm_changed(app);
                 crate::frame::wm_changed(app);
                 crate::pip::sync(app);
                 crate::dualview::wm_changed(app);

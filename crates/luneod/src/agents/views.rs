@@ -4,7 +4,7 @@
 //!
 //! No grant is asked: nothing is read or changed, the agent only asks something. So it must be a coding agent luneo
 //! knows by its process, it has one open view at a time, and luneo says whose view it is. It appears quietly (a toast, the
-//! session's dot); the window opens when the user wants it. A view ends with its session. luneo never types into a session:
+//! session's dot); the window opens when the user wants it, over the session's terminal. A view ends with its session. luneo never types into a session:
 //! when the agent's turn is over before it has the answer, a toast says so and leads there.
 
 use std::path::Path;
@@ -37,6 +37,8 @@ const BLOCKS: usize = 4;
 const OPTIONS: std::ops::RangeInclusive<usize> = 2..=6;
 const ITEMS: std::ops::RangeInclusive<usize> = 1..=50;
 const MAX_PICTURE: u64 = 32 << 20;
+/// What the window leaves free of `--room` (apps/agents/window/src/view.rs `fixed`).
+const RIM: f32 = 120.0;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
@@ -156,6 +158,8 @@ pub struct Views {
     last: u64,
     waits: Vec<Wait>,
     loaded: bool,
+    /// The views' windows that lie over their session's terminal.
+    over: Vec<u32>,
 }
 
 pub fn tools() -> Vec<Json> {
@@ -561,7 +565,7 @@ pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
     if dry {
         return Ok(format!("would open {effect}"));
     }
-    let title = title(v);
+    let (title, pid) = (title(v), v.pid);
     if crate::card::is_open(app) {
         crate::card::close(app);
     }
@@ -570,10 +574,47 @@ pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
         return Ok(format!("showed {effect}"));
     }
     let bin = luneo_proto::apps::program("luneo-agents").to_string_lossy().replace('\'', "'\\''");
-    let out = crate::wmc::active_output(app);
+    // The session's terminal comes to the front, the window lies over it (`wm_changed`).
+    let term = terminal(app, pid);
+    let st = &app.core.wm;
+    let ws = term.and_then(|t| crate::wmc::window(st, t)).filter(|w| !w.hidden).map(|w| w.workspace);
+    let out = ws.and_then(|id| st.workspaces.iter().find(|s| s.id == id)).map(|s| s.output.clone()).or_else(|| crate::wmc::active_output(app));
+    // Narrower than the app (in a dual view: a half) it lies over: centred there it would leave the screen.
+    let tiles = out.as_deref().map(|o| crate::wmc::tiles(st, o)).unwrap_or_default();
+    let tile = tiles.iter().filter_map(|t| crate::wmc::window(st, *t)).map(|w| w.place.2).filter(|w| *w > 0).min();
+    if let Some(t) = term {
+        crate::wmc::focus_window(app, t);
+    }
     let (w, h) = app.output_size(out.as_deref()).unwrap_or((1280.0, 800.0));
+    // The window keeps RIM of its room free; a bit of the terminal stays visible on both sides.
+    let w = tile.filter(|_| term.is_some()).map_or(w, |tile| w.min(tile as f32 + RIM - 48.0));
     crate::ui::exec_app(app, &format!("exec '{bin}' --view {id} --room {}x{}", w as u32, h as u32), Some(WINDOW))?;
     Ok(format!("opened {effect}"))
+}
+
+/// The window of the terminal the agent `pid` runs in.
+fn terminal(app: &App, pid: i32) -> Option<u32> {
+    let windows = app.core.wm.windows.iter().filter(|w| w.pid > 0).map(|w| (w.pid as i64, crate::wmc::addr(w.id))).collect();
+    let addr = super::window_of(pid as i64, &windows)?;
+    app.core.wm.windows.iter().find(|w| crate::wmc::addr(w.id) == addr).map(|w| w.id)
+}
+
+/// The window model changed: a view's new window becomes a dialog of its session's terminal. Without one (the agent runs
+/// elsewhere) it stays a window of its own.
+pub fn wm_changed(app: &mut App) {
+    let (st, vs) = (&app.core.wm, &app.core.agents.views);
+    let new: Vec<(u32, Option<i32>)> = st.windows.iter().filter(|w| w.app_id == WINDOW && !vs.over.contains(&w.id))
+        .map(|w| (w.id, vs.list.iter().find(|v| title(v) == w.title).map(|v| v.pid))).collect();
+    let alive: Vec<u32> = st.windows.iter().map(|w| w.id).collect();
+    app.core.agents.views.over.retain(|id| alive.contains(id));
+    for (w, pid) in new {
+        // Its title may still be to come.
+        let Some(pid) = pid else { continue };
+        app.core.agents.views.over.push(w);
+        if let Some(t) = terminal(app, pid) {
+            crate::wmc::set_parent(app, w, t, (0, 0));
+        }
+    }
 }
 
 /// The window's title names the view.
@@ -584,11 +625,12 @@ fn title(v: &View) -> String {
 /// `app.view` from the window: `{do: get | draft | answer | dismiss, view, …}`.
 pub fn ipc(app: &mut App, client: u64, p: &Json) -> Result<Json, String> {
     let id = p["view"].as_u64().ok_or("which view?")?;
-    let v = app.core.agents.views.list.iter_mut().find(|v| v.id == id && v.state == State::Open).ok_or("this view is over")?;
+    let v = app.core.agents.views.list.iter().find(|v| v.id == id && v.state == State::Open).ok_or("this view is over")?;
     if p["do"] == "get" {
+        let corner = crate::setup_wm::look(app).rounding;
         return Ok(json!({
             "title": v.title, "window": title(v), "blocks": v.blocks, "asked": v.asked, "draft": v.draft, "project": v.project(), "agent": v.agent, "label": v.label(),
-            "pid": v.pid,
+            "pid": v.pid, "corner": corner,
         }));
     }
     // The answer is the user's: an agent doesn't give it itself.
