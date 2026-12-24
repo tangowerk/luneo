@@ -98,12 +98,26 @@ fn mon_label(name: &str, desc: &str) -> String {
     }
 }
 
+/// luneo-wm's layout begins at 0,0; luneo.toml's positions needn't. What to add to get back to those, which the list and the
+/// arrangement are in (screens that are off or away have only them).
+fn moved(outputs: &[crate::wmout::Out], entries: &[luneo_wmconf::Output]) -> (i64, i64) {
+    // The TV set may stand beside its configured place (`dock` in luneo-wm's screens.rs).
+    let placed = outputs.iter().filter(|o| o.enabled && !o.name.starts_with("NET-")).chain(outputs.iter().filter(|o| o.enabled));
+    let mut by = placed.filter_map(|o| {
+        let p = crate::wmout::entry_for(entries, &o.name, &o.desc, o.full_desc)?.position?;
+        Some((p.x as i64 - o.x, p.y as i64 - o.y))
+    });
+    by.next().unwrap_or_default()
+}
+
 fn list_wm(app: &App) -> Vec<Mon> {
     let entries = &app.core.config.output;
     let active = crate::wmc::active_output(app);
     let mut used = HashSet::new();
     let mut out = Vec::new();
-    for o in crate::wmout::outputs(app) {
+    let outputs = crate::wmout::outputs(app);
+    let (dx, dy) = moved(&outputs, entries);
+    for o in outputs {
         let e = crate::wmout::entry_for(entries, &o.name, &o.desc, o.full_desc);
         if let Some(e) = e {
             used.insert(e.name.clone());
@@ -118,8 +132,8 @@ fn list_wm(app: &App) -> Vec<Mon> {
             w: o.w,
             h: o.h,
             hz: o.hz,
-            x: o.x,
-            y: o.y,
+            x: o.x + dx,
+            y: o.y + dy,
             scale: o.scale,
             transform: o.transform,
             vrr: vrr != luneo_wmconf::Vrr::Off,
@@ -598,6 +612,16 @@ pub fn changed(app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positions_stay_the_configs() {
+        let e = luneo_wmconf::parse("[[output]]\nname = \"DP-2\"\nposition = \"256x0\"\n[[output]]\nname = \"NET-tv\"\nposition = \"-464x520\"\n").unwrap().outputs;
+        let out = |name: &str, x, y| crate::wmout::Out { name: name.into(), x, y, enabled: true, ..Default::default() };
+        // Alone, luneo-wm puts it at 0,0; with the TV set at the left it begins right of that.
+        assert_eq!(moved(&[out("DP-2", 0, 0)], &e), (256, 0));
+        assert_eq!(moved(&[out("NET-tv", 80, 520), out("DP-2", 720, 0)], &e), (-464, 0), "the monitor counts, not the docked TV set");
+        assert_eq!(moved(&[out("HDMI-A-1", 0, 0)], &e), (0, 0));
+    }
 
     #[test]
     fn transform_field() {

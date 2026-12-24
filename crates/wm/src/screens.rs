@@ -122,7 +122,8 @@ pub fn output_named(output: &Output, sel: &str) -> bool {
 }
 
 /// Each output's rectangle in the screen layout (logical px, screen order) and the rectangle
-/// around all of them (W8: `[[output]]` position; outputs without one follow left to right).
+/// around all of them (W8: `[[output]]` position; outputs without one follow left to right). It begins at 0,0 wherever the
+/// configured positions do (one may belong to a screen that is off): `at_origin`.
 pub fn layout(wm: &Wm) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>) {
     let items: Vec<((i32, i32), Option<(i32, i32)>)> = wm
         .screens
@@ -135,7 +136,16 @@ pub fn layout(wm: &Wm) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>
         docked |= dock(&mut rects, i, &crate::beam::widths(wm, &s.output));
     }
     let bbox = if docked { rects.iter().copied().reduce(|a, b| a.merge(b)).unwrap_or_default() } else { bbox };
-    (rects, bbox)
+    at_origin(rects, bbox)
+}
+
+/// Moves the whole layout to 0,0. Wine takes X's 0,0 for its leftmost and topmost screen: with the only monitor at 256,0 a
+/// full screen window seemed to lie beside it, and Wine left full screen at once (Super+F in a game, 2026-12-24).
+fn at_origin(mut rects: Vec<Rectangle<i32, Logical>>, bbox: Rectangle<i32, Logical>) -> (Vec<Rectangle<i32, Logical>>, Rectangle<i32, Logical>) {
+    for r in &mut rects {
+        r.loc -= bbox.loc;
+    }
+    (rects, Rectangle::from_size(bbox.size))
 }
 
 /// A TV set changes its width with the mode. Left of a monitor it goes on touching that: when its right edge did so with
@@ -784,5 +794,18 @@ mod tests {
         assert_eq!(rects[0].loc, (0, 0).into());
         let (rects, _) = layout_in(&[((800, 600), Some((0, 0))), ((1000, 500), None), ((640, 480), None)]);
         assert_eq!((rects[1].loc, rects[2].loc), ((800, 0).into(), (1800, 0).into()));
+    }
+
+    #[test]
+    fn layout_begins_at_the_origin() {
+        // The laptop below at 256x1280 is off.
+        let (rects, bbox) = layout_in(&[((1920, 1280), Some((256, 0)))]);
+        let (rects, bbox) = at_origin(rects, bbox);
+        assert_eq!((rects[0], bbox), (Rectangle::from_size((1920, 1280).into()), Rectangle::from_size((1920, 1280).into())));
+        // A TV set at the left, below zero: the places among each other stay.
+        let (rects, bbox) = layout_in(&[((1920, 1280), Some((256, 0))), ((720, 240), Some((-464, 520)))]);
+        let (rects, bbox) = at_origin(rects, bbox);
+        assert_eq!((rects[0].loc, rects[1].loc), ((720, 0).into(), (0, 520).into()));
+        assert_eq!(bbox, Rectangle::from_size((2640, 1280).into()));
     }
 }
