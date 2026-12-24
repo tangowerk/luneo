@@ -519,6 +519,8 @@ pub struct PanelCfg {
     pub recent_files: bool,
     /// Programs that run without a window but with a tray icon show under the app list.
     pub background_apps: bool,
+    /// The frame's gauges: CPU, RAM, GPU and Claude Code's subscription limits.
+    pub gauges: bool,
 }
 
 impl Default for PanelCfg {
@@ -531,6 +533,7 @@ impl Default for PanelCfg {
             vpn_devices: Vec::new(),
             recent_files: true,
             background_apps: true,
+            gauges: true,
             toast_ms: 4000,
             toast_max: 3,
         }

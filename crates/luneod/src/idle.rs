@@ -225,6 +225,8 @@ fn screens_on(app: &mut App) {
             eprintln!("luneod: displays on: {e}");
         }
         crate::lid::screens(app, false);
+        // The frame's gauges go on.
+        crate::frame::touch(app);
     }
 }
 
@@ -255,6 +257,8 @@ fn cancel_recheck(app: &mut App) {
 pub fn lock_changed(app: &mut App) {
     if app.core.lock.state != crate::lock::State::Unlocked {
         crate::saver::hide(app);
+    } else {
+        crate::frame::touch(app);
     }
 }
 

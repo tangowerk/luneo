@@ -47,6 +47,8 @@ enum Row {
     /// `[panel] recent_files`.
     PanelRecent,
     PanelTray,
+    /// `[panel] gauges`.
+    PanelGauges,
     /// `[notify]` in the panel: 0 click, 1 right_click, 2 keep_expired.
     Notif(usize),
 }
@@ -227,6 +229,7 @@ fn rows_of(page: &str) -> Vec<Row> {
             Row::CornerFull,
             Row::PanelRecent,
             Row::PanelTray,
+            Row::PanelGauges,
             Row::ClaudeLimits,
             Row::Notif(0),
             Row::Notif(1),
@@ -260,6 +263,7 @@ fn changed(app: &App, r: Row) -> bool {
         Row::Crash => app.core.config.crash.toasts != crate::config::CrashCfg::default().toasts,
         Row::PanelRecent => app.core.config.panel.recent_files != crate::config::PanelCfg::default().recent_files,
         Row::PanelTray => !app.core.config.panel.background_apps,
+        Row::PanelGauges => !app.core.config.panel.gauges,
         Row::Notif(2) => app.core.config.notify.keep_expired != crate::config::NotifyCfg::default().keep_expired,
         Row::Notif(i) => notif_choice(&app.core.config.notify, i) != notif_choice(&Default::default(), i),
         Row::Automount => app.core.config.drives.automount != crate::config::DrivesCfg::default().automount,
@@ -285,7 +289,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Pip(0) => s("Picture-in-picture corner", "where a new one starts (Super+P)"),
         Row::Pip(_) => s("Picture-in-picture width", "how wide a new one starts"),
-        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the panel's status line"),
+        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the frame"),
         Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
@@ -304,6 +308,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::AppScopes => s("Each app in its own scope", "memory per app is visible; when memory runs out, only that app is stopped"),
         Row::PanelRecent => s("Recent files in the panel", "the files and folders used last, before you type; privacy, zuletzt benutzte Dateien"),
         Row::PanelTray => s("Background apps under the app list", "programs that run without a window but with a tray icon (Steam, messengers); Infobereich, Tray, Hintergrund"),
+        Row::PanelGauges => s("Load gauges in the frame", "CPU, RAM and GPU under the clock; Auslastung, Tachos"),
         Row::Notif(0) => s("Click on a notification", "in the panel: opens its app"),
         Row::Notif(1) => s("Right click on a notification", "in the panel"),
         Row::Notif(_) => s("Keep notifications when their time runs out", "only the toast goes; ×, right click or Clear all remove them"),
@@ -401,6 +406,11 @@ fn change(app: &mut App, r: Row, d: i64) {
         Row::PanelTray => {
             let v = !app.core.config.panel.background_apps;
             set(app, "panel.background_apps", (!v).then_some(json!(v)));
+        }
+        Row::PanelGauges => {
+            let v = !app.core.config.panel.gauges;
+            set(app, "panel.gauges", (!v).then_some(json!(v)));
+            crate::frame::touch(app);
         }
         Row::PanelRecent => {
             let v = !app.core.config.panel.recent_files;
@@ -513,6 +523,12 @@ fn reset(app: &mut App, r: Row) {
             note(app, "back to luneo's default", false);
             return;
         }
+        Row::PanelGauges => {
+            set(app, "panel.gauges", None);
+            crate::frame::touch(app);
+            note(app, "back to luneo's default", false);
+            return;
+        }
         Row::PanelRecent => {
             set(app, "panel.recent_files", None);
             note(app, "back to luneo's default", false);
@@ -596,7 +612,7 @@ pub fn left(app: &mut App) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
-        Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) => false,
+        Row::Crash | Row::PanelRecent | Row::PanelTray | Row::PanelGauges | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5) => false,
         _ => {
             change(app, r, -1);
             true
@@ -622,7 +638,7 @@ pub fn scroll(app: &mut App, delta: i64) {
 
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
-        Some(Row::Crash | Row::PanelRecent | Row::PanelTray | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
+        Some(Row::Crash | Row::PanelRecent | Row::PanelTray | Row::PanelGauges | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
         _ => "←→ change · del default · tab sections · esc back",
     }
 }
@@ -668,7 +684,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Pip(0) => Some("Picture-in-picture · Super+P"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
-        Row::PanelRecent | Row::PanelTray => Some("Panel"),
+        Row::PanelRecent | Row::PanelTray | Row::PanelGauges => Some("Panel"),
         Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
@@ -766,7 +782,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
-                what_wide(c, "5-hour and weekly gauges in the panel's status line, from Claude Code's status line");
+                what_wide(c, "5-hour and weekly gauges in the frame, from Claude Code's status line");
                 toggle(c, t, vx, ly, crate::agents::claude::statusline_on());
             }
             Row::Corner(i) => {
@@ -904,6 +920,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what_wide(c, "programs without a window but with a tray icon show under the app list");
                 toggle(c, t, vx, ly, app.core.config.panel.background_apps);
             }
+            Row::PanelGauges => {
+                c.text(lx + 36.0, ly, "Load gauges in the frame", label_f, t.text);
+                what_wide(c, "CPU, RAM and GPU under the clock, with the Claude limits when those are on");
+                toggle(c, t, vx, ly, app.core.config.panel.gauges);
+            }
             Row::PanelRecent => {
                 c.text(lx + 36.0, ly, "Recent files", label_f, t.text);
                 what_wide(c, "the panel shows the files and folders used last before you type");
@@ -980,6 +1001,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
 
         Some(Row::PanelTray) => (
             "On: programs that go on running after their window is closed (Steam, messengers, sync tools) show under the app list. A click opens them, a right-click shows their own menu, where they can be quit.",
+            "space on/off · del: luneo's default (on)",
+        ),
+        Some(Row::PanelGauges) => (
+            "On: half circles for CPU, RAM and GPU in the frame, read every few seconds while a display is on; red from 85 %.",
             "space on/off · del: luneo's default (on)",
         ),
         Some(Row::PanelRecent) => (

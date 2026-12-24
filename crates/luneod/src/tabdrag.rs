@@ -141,18 +141,15 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
                 let i = apps.iter().position(|(w, _)| *w == a)?;
                 apps.get(i + 1).map(|(w, _)| *w)
             };
-            // A website app's rows hang below its entry: its lower edge is not the entry's end.
-            let i = apps.iter().position(|(w, _)| *w == a)?;
-            let ends = apps.get(i + 1).is_none_or(|(_, n)| n[1] - (r[1] + r[3]) < 10.0);
-            let low = if ends { r[1] + r[3] - edge } else { f32::INFINITY };
+            let low = r[1] + r[3] - edge;
             match (merge, upper) {
                 (true, _) if y >= r[1] + edge && y < low => Some(Target::Join(a)),
                 (_, true) => Some(Target::Own(Some(a))),
                 (_, false) => Some(Target::Own(after())),
             }
         }
-        // The rest of the browser block: nothing.
-        Some((_, Hit::Frame(FHit::WebBack(_) | FHit::WebForward(_) | FHit::WebReload(_) | FHit::WebAddress(_) | FHit::WebStar(_)))) => None,
+        // The browser controls and the rest of the fold: nothing.
+        Some((_, Hit::Frame(FHit::Fold | FHit::Unfold(_) | FHit::Note(..) | FHit::WebBack(_) | FHit::WebForward(_) | FHit::WebReload(_) | FHit::WebAddress(_) | FHit::WebStar(_)))) => None,
         // The list below the apps: an app of its own at the end.
         _ => {
             let (top, bottom) = crate::frame::list_range(app, out)?;

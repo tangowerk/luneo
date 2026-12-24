@@ -154,8 +154,8 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
     Some(v)
 }
 
-/// A recording or a screen share runs: the card shows no content.
-fn private(app: &App) -> bool {
+/// A recording or a screen share runs: the card and the frame's notifications show no content.
+pub(crate) fn private(app: &App) -> bool {
     crate::capture::video::running(app) || crate::capture::portalcast::count(app) > 0
 }
 

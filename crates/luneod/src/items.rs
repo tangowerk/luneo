@@ -190,7 +190,8 @@ impl Items {
     /// Folds out an item's details ([`Target::Expand`]). Returns whether it had any.
     pub fn expand(&mut self, id: &str) -> bool {
         let Some(i) = self.list.iter_mut().find(|i| i.id == id) else { return false };
-        let Some(Target::Expand { details, label, then }) = i.target.take() else { return false };
+        // Any other target stays: the click runs it.
+        let Some(Target::Expand { details, label, then }) = i.target.take_if(|t| matches!(t, Target::Expand { .. })) else { return false };
         i.body = if i.body.is_empty() { details } else { format!("{}\n{details}", i.body) };
         i.action = Some(label);
         i.target = Some(*then);
@@ -312,6 +313,8 @@ mod tests {
         assert_eq!((a.body.as_str(), a.action.as_deref()), ("plain\ntech", Some("Full report")));
         assert!(matches!(&a.target, Some(Target::Command(c)) if c == "x"));
         assert!(!it.expand("a"));
+        // A click that finds nothing to fold out leaves the target for its action.
+        assert!(matches!(&it.get("a").unwrap().target, Some(Target::Command(c)) if c == "x"));
         assert!(!it.expand("missing"));
     }
 

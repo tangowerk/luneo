@@ -78,6 +78,11 @@ impl Load {
             .map(|v| Meter { value: (v / 100.0).clamp(0.0, 1.0) });
     }
 
+    /// The next sample gives a CPU value (it needs an earlier one to compare with).
+    pub fn has_baseline(&self) -> bool {
+        self.prev_cpu.is_some()
+    }
+
     /// Forget the CPU baseline (the next sample after a pause would average over the pause).
     pub fn reset(&mut self) {
         self.prev_cpu = None;

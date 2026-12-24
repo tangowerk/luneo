@@ -45,7 +45,7 @@ pub(crate) fn battery_icon(p: u8, charging: bool) -> String {
     char::from_u32(if step == 10 { 0xf0079 } else { 0xf007a + step - 1 }).map_or_else(String::new, String::from)
 }
 
-fn item_icon(it: &Item) -> &'static str {
+pub fn item_icon(it: &Item) -> &'static str {
     match it.source.as_str() {
         "battery" => I_BAT_ALERT,
         "network" => I_OFFLINE,
@@ -312,22 +312,6 @@ pub struct WsView {
     pub focused: bool,
 }
 
-pub struct Gauge {
-    pub name: &'static str,
-    /// 0..1
-    pub value: f32,
-    pub sub: Option<String>,
-    /// Greyed out: the value is old.
-    pub dim: bool,
-}
-
-/// Older than this, the subscription gauges are shown greyed with their time.
-const CLAUDE_STALE: i64 = 30 * 60;
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-}
-
 /// Local "Mon 09:00" (with_day) or "09:00" for a Unix time.
 pub fn local_hm(ts: i64, with_day: bool) -> String {
     // SAFETY: localtime_r with valid pointers; tm is plain data.
@@ -344,7 +328,7 @@ pub fn local_hm(ts: i64, with_day: bool) -> String {
 
 /// Unix milliseconds of today's local midnight.
 pub fn day_start_ms() -> u64 {
-    let now = unix_now();
+    let now = items::unix_now();
     // SAFETY: localtime_r with valid pointers; tm is plain data.
     let tm = unsafe {
         let t = now as libc::time_t;
@@ -353,20 +337,7 @@ pub fn day_start_ms() -> u64 {
         tm
     };
     let since = tm.tm_hour as i64 * 3600 + tm.tm_min as i64 * 60 + tm.tm_sec as i64;
-    ((now - since).max(0) as u64) * 1000
-}
-
-/// The 5-hour and weekly gauges; a window past its reset is left out, old values are greyed.
-pub fn claude_gauges(l: &luneo_proto::claude::Limits) -> Vec<Gauge> {
-    let now = unix_now();
-    let stale = now - l.updated > CLAUDE_STALE;
-    let mut v = Vec::new();
-    for (name, w, day) in [("5H", l.five_hour, false), ("WEEK", l.seven_day, true)] {
-        let Some(w) = w.filter(|w| w.resets_at > now) else { continue };
-        let sub = if stale { format!("as of {}", local_hm(l.updated, false)) } else { format!("until {}", local_hm(w.resets_at, day)) };
-        v.push(Gauge { name, value: (w.used / 100.0).clamp(0.0, 1.0), sub: Some(sub), dim: stale });
-    }
-    v
+    now.saturating_sub(since as u64) * 1000
 }
 
 /// The network chip of the card's status line: the real connection (Ethernet, the Wi-Fi network

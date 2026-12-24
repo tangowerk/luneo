@@ -8,20 +8,29 @@ frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 Since 2026-12-20 the frame is one column on the left (the status line on top was dropped: apps get
 the full height; mockup `mockups/frame-no-top`). Top to bottom:
 - **Clock and date** (click: panel), then a line of **agent session dots** with a count
-  (waiting ones first; click: Agents app), then the **search** field (opens the panel's search).
-- **Browser block**, only while a browser app is in front on that monitor: back, forward, reload
-  (accent while loading) and the bookmark star in a row, the address field below (click: edit).
+  (waiting ones first; click: Agents app).
+- **Gauges** (`frame/gauges.rs`, since 2026-12-24): CPU, RAM, GPU and, when Setup shows them, Claude Code's
+  5-hour and weekly limits; red from 85 %. With the pointer on them the limits show when they reset.
+- **Slim row** (`frame/slim.rs`): one row for the app in front, always there and always 32 px high, so the
+  app list never moves. A browser app: back, forward, reload, address (click: edit), number of tabs. Any
+  other: its name and its notes. The button folds tabs, bookmark star, notes and checklist out over the
+  list; a tab dragged out of it lands in the list. The narrow column shows only "back" in the row.
 - **App list** (244 px, 170 px on narrow monitors): every open app in its place (luneo-wm's order).
   The name is the app's identity: a terminal goes by the project folder it works in, other apps by
   their desktop entry name; the window title is the small line below (the narrow list shows it only
   when two apps share a name, or when an agent asks something: "needs you"). Windows shown on this
   monitor are highlighted, the focused one with an accent bar. A click shows the app on this
-  monitor (step 1b); the wheel scrolls the list.
+  monitor (step 1b); the wheel scrolls the list. Every entry has the same height; notes and tabs are a
+  number on it.
+- **Notifications** (`frame/nots.rs`): what the panel's feed has and the waiting agents, in the room
+  between the apps and the bottom block (with many apps at least about two), scrolled by themselves. A click
+  opens one, × or a right-click (`[notify] right_click`) removes it, the arrow unfolds a long text;
+  quiet ones are one line. While a recording or a screen share runs only their number shows.
 - **Bottom block**: the agent control pill and the recording pill when they are on (their own
   surfaces, placed in the column; kept off a recorded monitor as before), the playing music with
-  play/pause, then the status chips (volume, network, Bluetooth, battery, downloads, notification
-  count; click: that view). The narrow column shows the chips in two fixed rows with values
-  (volume, battery / network, Bluetooth, notifications) and the music on one line.
+  play/pause, then the status chips (volume, network, Bluetooth, battery, downloads;
+  click: that view). The narrow column shows the chips in two fixed rows with values
+  (volume, battery / network, Bluetooth) and the music on one line.
 - **App tiles**: every icon is reduced to a one-colour glyph in the icon's own accent colour on a
   dark tile of that colour (`images::Fit::Glyph`); without an icon a monogram in the same style.
 
@@ -30,7 +39,9 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   keep out of it. Toasts lie at the top right over the app.
 - A real fullscreen window takes the frame away from its monitor (the app gets the whole monitor,
   B-199 Q7); it comes back when fullscreen ends. Agent test monitors get no frame.
-- Drawn only when what it shows changes; the clock ticks once a minute (idle: ~8 wakeups per 30 s).
+- Drawn only when what it shows changes; the clock ticks once a minute. The gauges are read every 5 s (30 s
+  while a game runs, not at all while the displays are off or the session is locked), and a value shows
+  only when it moved by 3 points. `[panel] gauges = false` switches them off (Setup → Desktop).
 - Always on since B-199 2b (`[desktop] frame` is retired; doctor names it as an old key).
 
 ## Testing

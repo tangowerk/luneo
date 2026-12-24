@@ -7,9 +7,11 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | Term | Meaning |
 |---|---|
 | **monitor** | An output: a screen, a network display, a TV set through Beam |
-| **frame** | luneo's column at the left edge of every monitor, always there except in fullscreen: clock, agent dots, app list, controls of the browser app in front, clipboard, music, status chips |
+| **frame** | luneo's column at the left edge of every monitor, always there except in fullscreen: clock, agent dots, gauges, slim row, app list, notifications, clipboard, music, status chips |
 | **app list** | The part of the frame that lists every app, the same on all monitors |
-| **status chips** | Audio, network, Bluetooth, battery and notifications at the bottom of the frame |
+| **slim row** | The row over the app list for the app in front: a browser app's controls and address, or the app's notes. Its button folds tabs and notes out |
+| **gauges** | Half circles under the clock: CPU, RAM, GPU and Claude Code's subscription limits |
+| **status chips** | Audio, network, Bluetooth and battery at the bottom of the frame |
 | **app area** | The rest of the monitor, beside the frame: here apps show |
 | **panel** | The large popup from the top of the app area: search, often used apps, recent files, waiting agents, notifications (Super, Super+Space) |
 | **popup** | A small element for a moment, over an app: emoji, clipboard history, an address, an approval |
