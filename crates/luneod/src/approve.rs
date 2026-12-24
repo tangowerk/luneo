@@ -475,7 +475,7 @@ fn view(app: &App, it: &Item) -> View {
                 no: "Deny".into(),
                 later: true,
                 foot: match remember {
-                    Some(true) => "remembered for this program in this folder (Setup → Apps → Desktop access revokes it)".into(),
+                    Some(true) => "remembered for this program in this folder (Setup → Features → Desktop access revokes it)".into(),
                     _ => "ends with the connection or after 30 min unused".into(),
                 },
                 scopes,

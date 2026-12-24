@@ -89,7 +89,7 @@ pub enum Kind {
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
     /// overlay keys) only inform.
     Key,
-    /// What an optional app publishes (optional.rs): a podcast, an episode to go on with.
+    /// What a feature publishes (optional.rs): a podcast, an episode to go on with.
     Optional,
     /// A file or folder (B-126): Enter opens it, Ctrl+Enter its folder.
     File,
@@ -301,7 +301,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// Its heading in the search results: the kind's, for an optional app's rows the app's name.
+    /// Its heading in the search results: the kind's, for a feature's rows the app's name.
     fn heading(&self) -> &str {
         if self.kind == Kind::Optional { &self.group } else { self.kind.group() }
     }

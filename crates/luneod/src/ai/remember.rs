@@ -1,7 +1,7 @@
 //! Remembered agent grants (B-187 step 2, SPEC 2026-12-18): the grant dialog's "remember" switch
 //! keeps a read / testmonitor / app / window grant (never desktop) for the program behind the
 //! connection, as the kernel names it, in its working directory. A new connection of that program
-//! there gets it without asking. Setup → Apps lists them with their last use and revokes them;
+//! there gets it without asking. Setup → Features lists them with their last use and revokes them;
 //! one unused for 30 days is forgotten. Stored in `$XDG_STATE_HOME/luneo/agent-grants.json`.
 
 use serde::{Deserialize, Serialize};
@@ -145,7 +145,7 @@ pub fn remember(app: &mut App, client: u64, scope: &Scope) {
     publish(app);
 }
 
-/// The remembered grants as rows of Setup → Apps → Desktop access; Enter twice revokes one.
+/// The remembered grants as rows of Setup → Features → Desktop access; Enter twice revokes one.
 pub fn publish(app: &mut App) {
     let day = |t: u64| {
         let (t, mut buf) = (t as libc::time_t, [0u8; 32]);

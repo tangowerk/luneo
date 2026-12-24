@@ -1,6 +1,6 @@
 # Podcasts (2026-12-22)
 
-An optional app: `docs/apps.md` has the interface with luneod, `apps/podcasts/app.toml` what it offers there.
+A feature: `docs/apps.md` has the interface with luneod, `apps/podcasts/app.toml` what it offers there.
 
 Two programs, like Chats: `luneo-podcasts` (`apps/podcasts/window`, on `crates/kit`) is the window, `luneo-pod`
 (`apps/podcasts/service`) the service that holds the data and plays. Nothing runs while no podcast plays and no window is open.

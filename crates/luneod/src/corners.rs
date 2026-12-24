@@ -89,7 +89,7 @@ pub fn wm_changed(app: &mut App) {
     }
 }
 
-/// The optional app a corner opens, while it is on.
+/// The feature a corner opens, while it is on.
 fn own(action: &str) -> Option<&'static crate::optional::Manifest> {
     crate::optional::by_mode(action).filter(|m| crate::optional::is_on(&m.id))
 }

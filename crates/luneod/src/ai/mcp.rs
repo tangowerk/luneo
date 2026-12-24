@@ -164,7 +164,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // anyone else counts for nothing.
     let panel = panel_connection(app, client);
     if panel.is_none() && !crate::optional::part("access") {
-        return text("The user has switched Desktop access off (luneo: Setup → Apps): no access to the desktop.", true);
+        return text("The user has switched Desktop access off (luneo: Setup → Features): no access to the desktop.", true);
     }
     // The palette's own AI always gets the core profile, whatever its proxy says.
     let profile = match panel {

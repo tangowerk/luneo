@@ -1,4 +1,4 @@
-//! What luneo's optional apps (`apps/NAME`) share with luneod: where their data lives and how their service is
+//! What luneo's features (`apps/NAME`) share with luneod: where their data lives and how their service is
 //! reached and started. `docs/apps.md` describes the whole interface.
 
 use std::ffi::OsString;

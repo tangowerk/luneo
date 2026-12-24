@@ -27,7 +27,7 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **floating** | An app or dialog that lies over the view instead of filling it |
 | **background app** | A program without a window but with a tray icon, listed under the app list |
 | **luneo app** | An app that is part of luneo: Setup, Audio, Themes, Chats … |
-| **optional app** | A part of luneo that Setup → Apps turns on and off. Most have a window and are then a luneo app too; some have none (Beam) |
+| **feature** | A part of luneo that Setup → Features turns on and off. Most bring a luneo app (Chats, Music); some have no window and are no app (Dictation, Beam). In the code its folder is `apps/NAME/` and its settings are `[app.NAME]` |
 
 ## Agents and AI
 | Term | Meaning |
@@ -50,7 +50,7 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **luneo-wm** | The compositor: windows, monitors, input |
 | **luneod** | The daemon: frame, panel, notifications, settings, everything around the apps |
 | **`luneo`** | The command line, also the MCP server (`luneo mcp`) |
-| **service** | A program behind an optional app that works without a window |
+| **service** | A program behind a feature that works without a window |
 | **guest** | A luneo inside a window nobody sees, for tests |
 
 ## No longer used
@@ -59,6 +59,7 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | start page | Gone since 2026-12-22: **panel** |
 | status line (luneo's) | Gone since 2026-12-20: **frame**, **status chips**. Claude Code has a status line of its own |
 | luneo frame | **frame** |
+| optional app | **feature** |
 | card, card area | **app area** |
 | workspace, island, map | **stage**, **view**, **place** |
 | lane, agent lane | **session** |

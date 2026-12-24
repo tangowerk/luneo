@@ -266,7 +266,7 @@ pub fn find(text: &str, name: Option<&str>) -> Result<(String, Setting), String>
     };
     let doc = parse(text)?;
     if luneo_wmconf::beam_off(text) {
-        return Err("Beam is switched off (Setup → Apps): no TV set.".into());
+        return Err("Beam is switched off (Setup → Features): no TV set.".into());
     }
     let beams = doc.get("beam").and_then(|b| b.as_array_of_tables());
     beams

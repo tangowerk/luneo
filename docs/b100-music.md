@@ -1,6 +1,6 @@
 # B-100 – Music
 
-Since 2026-12-23 Music is an optional app with programs of its own (`apps/music`, `docs/apps.md`); luneod keeps only
+Since 2026-12-23 Music is a feature with programs of its own (`apps/music`, `docs/apps.md`); luneod keeps only
 what concerns every player (MPRIS, the player in the frame, media keys).
 
 - `luneo-tunes` (`service`): search and streams with yt-dlp, the queue, one mpv per play, followed over its JSON

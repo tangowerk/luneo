@@ -101,7 +101,7 @@ const NAV: [Nav; 23] = [
     nav("power", "Power & lid", ""),
     nav("battery", "Battery", ""),
     nav("ai", "AI", "Assistants"),
-    nav("optional", "Apps", "Apps"),
+    nav("optional", "Features", "Features"),
     nav("apps", "Default apps", "System"),
     nav("time", "Date & time", ""),
     nav("session", "Programs & drives", ""),
@@ -594,7 +594,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
     }
 }
 
-/// The page setup opens on next (the first start opens Apps).
+/// The page setup opens on next (the first start opens Features).
 /// Whether `nav` names a setup page.
 pub fn has_page(nav: &str) -> bool {
     !nav.is_empty() && NAV.iter().any(|n| n.id == nav)
@@ -652,7 +652,7 @@ fn query(app: &App) -> String {
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
 /// opens it.
 const PAGE_WORDS: [(&str, &str); 13] = [
-    ("optional", "apps optional switch on off install podcasts anwendungen"),
+    ("optional", "features feature apps optional switch on off install podcasts funktionen anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
     ("desktop", "desktop workspaces lid hot corners copy paste universal split"),

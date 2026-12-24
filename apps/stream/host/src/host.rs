@@ -256,7 +256,7 @@ impl Host {
         self.publish();
     }
 
-    /// Setup → Apps: how it is, the address, the paired devices.
+    /// Setup → Features: how it is, the address, the paired devices.
     pub fn publish(&self) {
         let trouble = self.trouble.lock().unwrap().clone();
         let shows = self.shows.lock().unwrap().clone();

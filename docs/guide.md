@@ -6,7 +6,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 
 - [Daily use](#daily-use)
 - [Command line](#command-line)
-- [Optional apps](#optional-apps)
+- [Features](#features)
 - [AI](#ai)
 - [luneo-wm: monitors, input, look, window rules](#luneo-wm-monitors-input-look-window-rules)
 - [Key binds](#key-binds)
@@ -101,8 +101,8 @@ through the virtual keyboard). Minimized windows are found as windows and restor
 
 Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set` keep comments).
 
-## Optional apps
-Setup → Apps lists the parts of luneo not everybody needs; Enter turns one on or off at once. What is off has no window,
+## Features
+Setup → Features lists the parts of luneo not everybody needs; Enter turns one on or off at once. What is off has no window,
 action, key bind or process. A fresh install starts with that page.
 
 | App | |
@@ -125,7 +125,7 @@ What it changes shows as a list with one **Undo**; luneo's own actions that can'
 (Claude Code's shell and file tools don't, see below). The chips over
 the field send something along: a picture of the last app (on after Super+I over an app), the clipboard, the marked text
 (Alt+1/2/3). Ctrl+N starts a new conversation, Ctrl+H lists the earlier ones, Ctrl+M picks the model, Ctrl+F finds,
-Ctrl+C copies the answer or the marked lines, Esc stops an answer. Setup → AI has the providers; Setup → Apps turns the
+Ctrl+C copies the answer or the marked lines, Esc stops an answer. Setup → AI has the providers; Setup → Features turns the
 AI off altogether.
 
 ### Providers
@@ -401,7 +401,7 @@ into chat apps). Needs `ffmpeg` (and `ffprobe`). A window recording follows the 
 An iPad, a TV, a phone or another PC becomes a monitor of this desktop: luneo is a host for the
 [Moonlight](https://moonlight-stream.org) app (`luneo-stream`, the GameStream protocol).
 
-- Turn on Network displays in Setup → Apps (off by default, it opens ports). Moonlight finds this computer by
+- Turn on Network displays in Setup → Features (off by default, it opens ports). Moonlight finds this computer by
   itself when `avahi` runs, otherwise add the address shown there. Pairing asks for the device's PIN in the
   panel; paired devices are listed below the app (Enter twice forgets one).
 - Moonlight lists **Extend** (a new monitor in the device's resolution and refresh rate, with its

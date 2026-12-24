@@ -776,7 +776,7 @@ mod tests {
         assert!(missing.is_empty(), "internal tools in no group and not in NOT_OFFERED: {missing:?}");
         let internal: Vec<String> =
             crate::ai::mcp::internal_tools().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
-        // Those of the optional apps are only listed while the app is on.
+        // Those of the features are only listed while the app is on.
         let of_apps: Vec<String> = crate::optional::defs().iter().map(|d| crate::ai::tool_name(d.0.name)).collect();
         for t in &grouped {
             assert!(internal.iter().chain(&of_apps).any(|n| n == t), "group op points to unknown tool {t}");

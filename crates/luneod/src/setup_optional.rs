@@ -1,4 +1,4 @@
-//! Setup → Apps: luneo's optional apps (optional.rs), each with its switch and, while it is on, its settings. The
+//! Setup → Features: luneo's features (optional.rs), each with its switch and, while it is on, its settings. The
 //! rows come from the apps' app.toml. Every change is a journaled `config.set` on `[app.ID]`.
 
 use serde_json::{Value as Json, json};
@@ -213,7 +213,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let shown = ((bottom - y - 6.0 - SUB_H) / row_h).floor().max(1.0) as usize;
     let first = (sel + 1).saturating_sub(shown);
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Apps · off: nothing of it runs or shows, its data stays"), ui(t, t.fs_label, false), t.faint);
+    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Features · off: nothing of it runs or shows, its data stays"), ui(t, t.fs_label, false), t.faint);
     ry += SUB_H;
     for (i, r) in list.iter().enumerate().skip(first).take(shown) {
         let is_sel = i == sel;

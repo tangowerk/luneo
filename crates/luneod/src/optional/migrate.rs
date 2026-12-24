@@ -1,4 +1,4 @@
-//! A section of luneo.toml whose feature became an optional app moves to `[app.ID]`, once per file: it is only
+//! A section of luneo.toml whose part of luneo became a feature moves to `[app.ID]`, once per file: it is only
 //! touched while `[app.ID]` isn't there. And what was always there stays on for those who had it. A copy of the file before stays beside it
 //! (`luneo.toml.pre-apps`).
 
@@ -166,7 +166,7 @@ fn replace(path: &Path, text: &str) -> Result<(), String> {
         std::fs::copy(path, &bak).map_err(|e| format!("{}: {e}", Path::new(&bak).display()))?;
     }
     crate::config::write(path, text)?;
-    eprintln!("luneod: {}: what became an app is in [app.…] now", path.display());
+    eprintln!("luneod: {}: what became a feature is in [app.…] now", path.display());
     Ok(())
 }
 

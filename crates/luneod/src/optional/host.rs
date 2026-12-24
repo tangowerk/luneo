@@ -134,7 +134,7 @@ pub fn replied(app: &mut App, nid: u32, text: &str) -> bool {
 /// The `app.…` methods. None: answered later.
 pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option<Result<Json, Error>> {
     let failed = |e: String| Error::new(code::FAILED, e);
-    // The theme is anybody's: luneo's own windows that are no optional app ask for it too.
+    // The theme is anybody's: luneo's own windows that are no feature ask for it too.
     let who = p["app"].as_str().unwrap_or("");
     let m = on().find(|m| m.id == who);
     if method == "app.hello" {
@@ -210,7 +210,7 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
             super::open(app, m, p["params"].as_object().unwrap_or(&Default::default()));
             Ok(())
         }
-        // Setup → Apps
+        // Setup → Features
         "app.setup" => {
             let call = luneo_proto::Call { name: "panel.show".into(), params: json!({ "mode": "setup", "page": "optional" }) };
             crate::actions::run(app, call, false, false, true).map(drop).map_err(|e| e.message)

@@ -538,13 +538,13 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         push("keyring-pam", "Secrets", "Keyring unlocked at login", "the keyring opens with your login password", opt(pam), if pam { "pam_gnome_keyring in /etc/pam.d/greetd".into() } else { "sudo scripts/install-keyring-pam.sh (the keyring password must equal the login password)".into() }, None);
     }
 
-    // The optional apps that are on, in their own words.
+    // The features that are on, in their own words.
     for (id, a) in daemon.and_then(|d| d.get("apps")?.as_object()).into_iter().flatten() {
         let status = a["status"].as_str().unwrap_or("");
         if !status.is_empty() {
             let level = if a["warn"] == true { Level::Warn } else { Level::Ok };
             let name = a["name"].as_str().unwrap_or(id);
-            push("app", "Services", "App", "one of Setup → Apps", level, format!("{name}: {status}"), None);
+            push("app", "Services", "Feature", "one of Setup → Features", level, format!("{name}: {status}"), None);
         }
     }
 

@@ -1230,7 +1230,7 @@ async fn command(sh: &Arc<Shared>, link: &mut Option<Link>, v: Value) -> bool {
                 sh.emit(json!({ "ev": "draft", "chat": chat, "text": text, "ai": ai, "from": from }));
             }
         }
-        // What the user set in Setup → Apps; kept for starts without luneod.
+        // What the user set in Setup → Features; kept for starts without luneod.
         "options" => {
             let f = sh.dir.join(NO_RECEIPTS);
             let r = match v["receipts"].as_bool() {

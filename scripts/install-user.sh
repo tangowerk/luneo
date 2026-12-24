@@ -149,7 +149,7 @@ if [ -n "$build" ]; then
   fi
 fi
 
-# The optional apps' programs, as their app.toml names them (docs/apps.md).
+# The features' programs, as their app.toml names them (docs/apps.md).
 apps=$(sed -nE 's/^(window|service) = "([a-z0-9_-]+)"$/\2/p' "$repo"/apps/*/app.toml)
 
 # Every binary before anything is installed: a missing one must not leave half an install behind.
@@ -162,7 +162,7 @@ done
 
 if [ -n "$core" ]; then
   for b in luneod luneo luneo-lock luneo-rec luneo-cast $apps; do put 755 "$rel/$b" "$bin/$b"; done
-  # Games is an optional app now: luneod's own entry, not one that stays while it is off.
+  # Games is a feature now: luneod's own entry, not one that stays while it is off.
   gone "${XDG_DATA_HOME:-$HOME/.local/share}/applications/luneo-games.desktop"
   gone "$share/binds.sh"
   for f in "$repo"/apps/*/app.toml; do put 644 "$f" "$share/apps/$(basename "$(dirname "$f")").toml"; done

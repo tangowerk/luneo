@@ -1,5 +1,5 @@
 //! The account over the window: what linking means, the code to scan, how the link and the stored chats are, and
-//! unlinking. Opened from Setup → Apps, with Ctrl+, or from a window without an account.
+//! unlinking. Opened from Setup → Features, with Ctrl+, or from a window without an account.
 
 use std::time::{Duration, Instant};
 

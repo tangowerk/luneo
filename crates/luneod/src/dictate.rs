@@ -214,7 +214,7 @@ fn refresh_card(app: &mut App) {
 /// tapped dictation runs stops it.
 pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, String> {
     if !on() {
-        return Err("dictation is off (Setup → Apps)".into());
+        return Err("dictation is off (Setup → Features)".into());
     }
     if let Some(r) = &app.core.dictate.rec {
         if r.mode == Mode::UntilSilence {
@@ -413,7 +413,7 @@ fn lost(app: &mut App) {
 /// Transcribes an audio file (a voice message in Chats), in the same queue as dictation.
 pub fn transcribe_file(app: &mut App, path: std::path::PathBuf, done: impl FnOnce(&mut App, Result<String, String>) + 'static) -> Result<(), String> {
     if !on() {
-        return Err("dictation is off (Setup → Apps)".into());
+        return Err("dictation is off (Setup → Features)".into());
     }
     link::ask(app, json!({ "cmd": "transcribe", "path": path }), done);
     Ok(())

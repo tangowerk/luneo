@@ -286,7 +286,7 @@ struct Who {
 /// The coding agent behind a connection: the followed session above the connected process, else an agent there.
 fn caller(app: &App, client: u64) -> Result<Who, String> {
     if !crate::optional::flag(app, ID, "views") {
-        return Err("the user has switched views off (luneo: Setup → Apps → Agent sessions)".into());
+        return Err("the user has switched views off (luneo: Setup → Features → Agent sessions)".into());
     }
     let mut pid = crate::ipc::peer_pid(app, client).ok_or("who are you?")? as i64;
     let mut found: Option<Who> = None;

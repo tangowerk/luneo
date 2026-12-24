@@ -477,7 +477,7 @@ impl Ear {
         self.open.retain(|_, o| o.client != client);
     }
 
-    /// The line Setup → Apps and `luneo doctor` show.
+    /// The line Setup → Features and `luneo doctor` show.
     fn publish(&mut self) {
         let Some(s) = &self.set else { return };
         // Until something was recognised: whether anything is there to do it (asked again now and then, it may start later).

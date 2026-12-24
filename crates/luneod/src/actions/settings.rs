@@ -282,7 +282,7 @@ pub(super) fn autostart_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome
 pub(super) fn wm_beam(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: WmBeamParams = params(p)?;
     if !crate::optional::is_on("beam") {
-        return Err(Error::new(code::UNAVAILABLE, "Beam is switched off (Setup → Apps)"));
+        return Err(Error::new(code::UNAVAILABLE, "Beam is switched off (Setup → Features)"));
     }
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
     let text = config::read(&path).map_err(failed)?;

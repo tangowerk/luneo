@@ -1,4 +1,4 @@
-//! The sections of luneo.toml with their defaults. An optional app's settings are not here (optional.rs).
+//! The sections of luneo.toml with their defaults. A feature's settings are not here (optional.rs).
 
 use super::*;
 

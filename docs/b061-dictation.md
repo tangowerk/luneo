@@ -1,6 +1,6 @@
 # Dictation (B-061, M16)
 
-Speech to text into whatever you are working in. An optional app since 2026-12-23 (`apps/dictation`, docs/apps.md):
+Speech to text into whatever you are working in. A feature since 2026-12-23 (`apps/dictation`, docs/apps.md):
 its service `luneo-ear` records, finds the pauses and has a transcription server recognise the parts; luneod
 (`dictate.rs`) owns the keys, the display and the typing.
 
@@ -40,7 +40,7 @@ the OSD and in `luneo --json introspect | jq .dictation` (`error`, `timing`).
 
 ## Settings
 
-Setup → Apps, below Dictation (rows of `apps/dictation/app.toml`): language, live words, the pause that sends a part,
+Setup → Features, below Dictation (rows of `apps/dictation/app.toml`): language, live words, the pause that sends a part,
 sending in the panel, tapping the key, pauses, sensitivity, longest recording, replacements (typed in place, separated by
 commas), warm-up, the recognizer's address and model. The line under Dictation says how the last recognition went.
 Every change is a journalled `config.set` (`luneo undo`). A `[dictation]` section of before moves to `[app.dictation]` by itself.

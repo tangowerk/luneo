@@ -1,4 +1,4 @@
-//! luneo's optional apps (docs/apps.md). An app is programs of its own plus an `app.toml`; luneod reads that at its
+//! luneo's features (docs/apps.md), called apps in the code. One is programs of its own plus an `app.toml`; luneod reads that at its
 //! start and offers the app's entries, actions, settings and timers without knowing any app. While an app is off
 //! nothing of it runs or shows. What changes while it lives comes from `publish.json` in the app's state folder.
 
@@ -537,11 +537,11 @@ pub struct Published {
     pub status: String,
     /// The status needs the user.
     pub warn: bool,
-    /// Rows below it in Setup → Apps.
+    /// Rows below it in Setup → Features.
     pub rows: Vec<Line>,
 }
 
-/// A row in Setup → Apps: something the app found or holds (a paired device).
+/// A row in Setup → Features: something the app found or holds (a paired device).
 #[derive(Deserialize, Default, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Line {
@@ -591,7 +591,7 @@ fn push(app: &mut App, m: &'static Manifest, v: Published) {
     if crate::card::is_open(app) {
         crate::card::refresh_soon(app);
     }
-    // Setup → Apps shows the status.
+    // Setup → Features shows the status.
     crate::pages::refresh_all(app);
 }
 
@@ -709,7 +709,7 @@ type Params = serde_json::Map<String, Json>;
 /// Runs an app's action; the text says what it does.
 pub fn run(app: &mut App, m: &'static Manifest, a: &'static Action, params: Json, dry: bool) -> Result<String, Error> {
     if !is_on(&m.id) {
-        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
+        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Features)", m.name)));
     }
     let bad = |e: String| Error::new(code::INVALID_PARAMS, e);
     let mut params: Params = match params {
@@ -765,7 +765,7 @@ fn command(cmd: &str, params: &Params) -> Json {
 /// Says whether it is open then.
 pub fn show(app: &mut App, m: &'static Manifest, toggle: bool, dry: bool) -> Result<bool, Error> {
     if !is_on(&m.id) {
-        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
+        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Features)", m.name)));
     }
     let Some(window) = m.window.as_deref() else { return Err(Error::new(code::UNAVAILABLE, format!("{} has no window", m.name))) };
     let st = &app.core.wm;

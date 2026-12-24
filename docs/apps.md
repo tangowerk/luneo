@@ -1,17 +1,20 @@
-# The optional apps (2026-12-23)
+# The features (2026-12-23)
 
-An optional app lives in `apps/NAME/`: its programs (crates of the workspace) and an `app.toml`. It ships in luneo's
-package; the user turns it on and off in Setup → Apps (`[app.ID] on`). luneod holds no code of an app: it reads the
+A feature lives in `apps/NAME/`: its programs (crates of the workspace) and an `app.toml`. It ships in luneo's
+package; the user turns it on and off in Setup → Features (`[app.ID] on`). luneod holds no code of an app: it reads the
 `app.toml` files at its start (`crates/luneod/src/optional.rs`) and shows entries, actions, settings and toasts from them.
+
+A feature need not be an app: Dictation is a key and a service, without a window. The code, the folders and this page still say "app"
+for any feature (`apps/`, `app.toml`, `[app.ID]`); what users read says "feature" ([glossary.md](glossary.md)).
 
 - **Off:** the window closes, the service ends, and there are no entries, actions, timers or settings. The data stays.
 - **Without `on`** an app is on where its state folder exists (it was in use), else off.
 - **`core = true`**: it was a part of luneo before. The first luneod that sees it writes `[app.ID] on = true` for a user
   who has luneo already (a config or a journal); `~/.local/state/luneo/apps.json` lists the apps seen. New users: off.
-- The first start of a new user opens Setup → Apps.
+- The first start of a new user opens Setup → Features.
 - The interface has a version (`api = 1`, `luneo_proto::apps::API`). It is not a promise to others yet.
 
-## Adding an app
+## Adding a feature
 1. `apps/NAME/` with the crates (listed in the root `Cargo.toml`) and an `app.toml`; `apps/podcasts` is the pattern.
 2. Nothing else: `install-user.sh` and the PKGBUILDs take programs and `app.toml` from there.
 3. `cargo test --release -p luneod optional` refuses an `app.toml` with a mistake.
@@ -73,7 +76,7 @@ agent's access and refuses new ones; luneo's own AI keeps its tools.
 `timer: false`: a timer has nothing to do. `playing` names the media player's process: its row shows these texts, and it
 and music never play at once. `idle`: the entry is hidden while the app plays.
 
-`status` is a line for Setup → Apps and `luneo doctor`, `warn: true`: it needs the user. `rows` are lines below the app there:
+`status` is a line for Setup → Features and `luneo doctor`, `warn: true`: it needs the user. `rows` are lines below the app there:
 `{ "label", "about", "value", "action", "params", "confirm" }`; Enter runs `action` (one of the app's, or one of luneod's that its `[inside]` names), with `confirm` (a question) only the second one. What must not be on the disk in
 the clear goes to luneod's memory instead, with `app.publish` (Chats: its stores are encrypted, so are the names).
 
@@ -116,7 +119,7 @@ Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with 
 | `app.transcribe` `{path}` | `text`: speech in an audio file |
 | `app.screenshot` | `path`: the focused monitor; not while the screen is locked |
 | `app.picture` `{monitor, w, h}` | `path`, `w`, `h`: an agent's test monitor as raw RGBA, at most that large; whoever asked deletes the file. No other monitor, and not while the screen is locked |
-| `app.open` `{params}`, `app.setup` | The app's window; Setup → Apps |
+| `app.open` `{params}`, `app.setup` | The app's window; Setup → Features |
 
 Actions of luneod itself run with `action.run`, as for the CLI.
 

@@ -514,7 +514,7 @@ impl Desk {
     /// A reply for `chat`: from the user's own start (`draft`), or another one than `previous`.
     fn suggest(&mut self, chat: &str, draft: &str, previous: &str, done: impl FnOnce(&mut Desk, Result<String, String>) + Send + 'static) {
         if !self.set.suggest {
-            return done(self, Err("off in Setup → Apps".into()));
+            return done(self, Err("off in Setup → Features".into()));
         }
         let msgs = self.sh.store.lock().unwrap().messages(chat, 40, 0, None);
         let Some(c) = self.chat(chat).filter(|_| !msgs.is_empty()) else { return done(self, Err("no messages to answer yet".into())) };

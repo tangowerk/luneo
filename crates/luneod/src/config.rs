@@ -55,7 +55,7 @@ pub struct Config {
     pub corners: CornersCfg,
     /// Focus effects (B-099).
     pub focus: FocusCfg,
-    /// The optional apps (`[app.ID]`, optional.rs): `on`, and the settings their app.toml names.
+    /// The features (`[app.ID]`, optional.rs): `on`, and the settings their app.toml names.
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub app: BTreeMap<String, toml::Table>,
     /// System updates (B-124): checks for pacman updates and the hint in the panel.
@@ -641,7 +641,7 @@ mod tests {
         ("corners", "panel modes only (CornersCfg)"),
         ("focus", "look"),
         ("render", "luneo-wm's renderer name"),
-        ("app", "the optional apps: on/off, numbers and texts (Manifest::check_table); where a text is an address the app is private, closed to agents"),
+        ("app", "the features: on/off, numbers and texts (Manifest::check_table); where a text is an address the app is private, closed to agents"),
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
         ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
@@ -718,7 +718,7 @@ mod tests {
     /// luneo-wm's sections included), reviewed by full path: `true` = it can start a program or
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
-        ("app.*", false, "the optional apps' settings: only on/off and numbers pass Manifest::check_table; tables of apps not installed are never read"),
+        ("app.*", false, "the features' settings: only on/off and numbers pass Manifest::check_table; tables of apps not installed are never read"),
         ("look.layout", false, "a layout name (wmconf checks it)"),
         ("look.fullscreen", false, "pseudo or real (wmconf checks it)"),
         ("look.single", false, "an aspect ratio or off (wmconf checks it)"),

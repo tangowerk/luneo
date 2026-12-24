@@ -467,7 +467,7 @@ pub(super) fn key_entries(app: &App, all: bool) -> Vec<Entry> {
 }
 
 /// Search results arrived or the player started / stopped: refresh an open music mode.
-/// The optional apps that are on, and what they publish for the search.
+/// The features that are on, and what they publish for the search.
 pub(super) fn optional_entries() -> Vec<Entry> {
     let apps = crate::optional::on().filter_map(|m| {
         let open = match (m.actions.iter().find(|a| a.opens()), &m.window, m.has_service()) {

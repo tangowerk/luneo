@@ -25,7 +25,7 @@ own chat only, SIGTERM stops.
   (set before the first connect) and only send `available` while the user reads a chat.
 - Don't retry a failed link in quick succession: WhatsApp rate-limits linking.
 
-# Since 2026-12-23: an optional app (docs/apps.md)
+# Since 2026-12-23: a feature (docs/apps.md)
 
 This replaces what the sections below say about the panel mode `chats`, voicenote.rs, luneod's `whatsapp.rs`, `chats.rs`,
 `chatctl.rs` and `setup_whatsapp.rs`, luneod running luneo-wa as its child and media in the panel; the WhatsApp facts
@@ -42,7 +42,7 @@ below stay valid.
   are encrypted) and the phone's commands (`control.rs`). It uses luneod's socket; without luneod all that is off and
   the rest works.
 - `apps/chats/window` → `luneo-chats`: the window; it ends when closed. Linking, the code, the state of the stored chats
-  and unlinking are its account view (`account.rs`: Ctrl+, or Setup → Apps → Chats → Account).
+  and unlinking are its account view (`account.rs`: Ctrl+, or Setup → Features → Chats → Account).
 
 # M17a – chats in the panel (2026-12-11)
 

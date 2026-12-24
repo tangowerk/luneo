@@ -60,7 +60,7 @@ pub struct Def {
 }
 
 impl Def {
-    /// An action of an optional app: crate::optional knows its parameters and runs it.
+    /// An action of a feature: crate::optional knows its parameters and runs it.
     pub(crate) fn of_app(name: &'static str, class: Class, summary: &'static str) -> Def {
         let run: RunFn = |_, _, _| Err(failed("runs through crate::optional"));
         Def { name, class, summary, schema: || Json::Null, run, guest: false }
@@ -123,7 +123,7 @@ pub fn find(name: &str) -> Option<&'static Def> {
     all().find(|d| d.name == name).or_else(|| crate::optional::action(name).map(|a| &a.0))
 }
 
-/// Every action, those of the optional apps only while the app is on.
+/// Every action, those of the features only while the app is on.
 pub fn list() -> Vec<ActionInfo> {
     let apps = crate::optional::defs().iter().filter(|(_, m, _)| crate::optional::is_on(&m.id));
     let apps = apps.map(|(d, _, a)| ActionInfo { name: d.name.into(), class: d.class, summary: d.summary.into(), params: crate::optional::schema(a) });
@@ -165,7 +165,7 @@ fn guest_refusal(name: &str) -> Error {
 pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) -> Result<RunResult, Error> {
     let def = find(&c.name).ok_or_else(|| Error::new(code::UNKNOWN_ACTION, format!("unknown action {:?}", c.name)))?;
     if let Some(m) = crate::optional::gone_call(def.name, &c.params) {
-        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Apps)", m.name)));
+        return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Features)", m.name)));
     }
     if guest_refuses(def.name) {
         eprintln!("luneod: guest: refused {}", def.name);
@@ -383,7 +383,7 @@ fn wm_id(app: &App, address: &str) -> Result<u32, Error> {
     Ok(id)
 }
 
-/// An optional app is a window of its own; `mode` with its id opens it (`toggle`: or closes it).
+/// A feature's app is a window of its own; `mode` with its id opens it (`toggle`: or closes it).
 fn panel_app(app: &mut App, p: &PanelParams, toggle: bool, dry: bool) -> Option<Result<Outcome, Error>> {
     let m = crate::optional::by_mode(p.mode.as_deref()?)?;
     Some(crate::optional::show(app, m, toggle, dry).map(|open| {
@@ -395,7 +395,7 @@ fn panel_app(app: &mut App, p: &PanelParams, toggle: bool, dry: bool) -> Option<
 fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
     match p.mode.as_deref() {
         None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, agents, folder or an app of Setup → Apps, got {m:?}"))),
+        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, agents, folder or an app of Setup → Features, got {m:?}"))),
     }
 }
 

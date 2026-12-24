@@ -4,7 +4,7 @@
 //! clipboard belongs to luneod, so a copy stays available after the editor window is gone.
 //! Entry points: screenshot toast action "Edit", overlay mode E, `capture.edit` (CLI `luneo
 //! edit`, palette, clipboard history), and `image.annotate` for agents (headless `--apply`).
-//! The editor is an optional app (`apps/edit`): while it is off none of these is offered ([`on`]).
+//! The editor is a feature (`apps/edit`): while it is off none of these is offered ([`on`]).
 
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
@@ -29,13 +29,13 @@ pub struct Edits {
     list: Vec<Editor>,
 }
 
-/// Whether the editor is switched on (Setup → Apps).
+/// Whether the editor is switched on (Setup → Features).
 pub fn on() -> bool {
     crate::optional::is_on("edit")
 }
 
 pub fn check() -> Result<(), String> {
-    if on() { Ok(()) } else { Err("Edit is switched off (Setup → Apps)".into()) }
+    if on() { Ok(()) } else { Err("Edit is switched off (Setup → Features)".into()) }
 }
 
 fn binary() -> PathBuf {

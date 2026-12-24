@@ -63,7 +63,7 @@ current access, which also heads `desktop_state`. A refused call says why and po
 Ctrl+R in the dialog remembers a `read`, `testmonitor`, `app` or `window` grant (never `desktop`)
 for the program behind the connection, as the kernel names its executable (a version directory
 such as `…/versions/2.1.3` counts as `…/versions/*`, so updates keep it), in that program's working
-directory: its next connections there get it without asking, unless they ask for more. Setup → Apps →
+directory: its next connections there get it without asking, unless they ask for more. Setup → Features →
 Desktop access lists them with their last use; Enter twice revokes one (running connections keep it until they end;
 the kill switch ends them). One unused for 30 days is forgotten. Stored in
 `$XDG_STATE_HOME/luneo/agent-grants.json`.
@@ -95,7 +95,7 @@ Protocol details (MCP 2025-11-25, older versions negotiated):
 Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also on
 hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at full resolution)
 and `screen:ocr`. Images go out as JPEG with the long edge `[app.access] image_px` (default 1568,
-Setup → Apps → Desktop access; `max_px` per capture), the check picture of input calls with
+Setup → Features → Desktop access; `max_px` per capture), the check picture of input calls with
 `screenshot: true` with `action_image_px` (default 1024: ~870 instead of ~2050 tokens at 16:10);
 `screen:zoom` always uses `image_px`. The full-resolution copy
 stays in `$XDG_RUNTIME_DIR/luneo-agent/` (last 8). Over time: `screen:wait` (returns when a
@@ -195,10 +195,10 @@ while it appears are not taken as an answer. While no monitor shows the terminal
 say so, and the window opens when the terminal is back on screen; a click on the toast brings both to the front. Esc puts it off
 and keeps what was filled in, the session's entry opens it again. If the agent's
 turn is over before it has fetched the answer, luneo says so and leads to the session: it never types there itself. Never
-ask for passwords or permissions in a view. The user switches views off in Setup → Apps → Agent sessions.
+ask for passwords or permissions in a view. The user switches views off in Setup → Features → Agent sessions.
 
 ## Coding-agent sessions (B-189)
-Two switches in Setup → Apps: **Agent sessions** (this section) and **Desktop access** (everything above: MCP). What the
+Two switches in Setup → Features: **Agent sessions** (this section) and **Desktop access** (everything above: MCP). What the
 sessions do is read by a service of its own, `luneo-lookout`; luneod gets the finished list and adds the terminal's window,
 the dots, the toasts and the way in.
 

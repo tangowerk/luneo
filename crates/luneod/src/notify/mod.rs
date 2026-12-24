@@ -795,7 +795,7 @@ pub fn invoke(app: &mut App, id: &str, key: &str) -> Result<(), String> {
     if !known {
         return Err(format!("notification {id} has no action {key:?}"));
     }
-    // luneo's own toasts (screenshots, the optional apps).
+    // luneo's own toasts (screenshots, the features).
     if crate::capture::out::action(app, n.nid, key) || crate::optional::clicked(app, n.nid, key) || crate::sleepask::action(app, n.nid, key) || crate::quit::action(app, n.nid, key) {
         done(app, id, &n, keep);
         return Ok(());

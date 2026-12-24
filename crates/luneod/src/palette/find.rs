@@ -298,7 +298,7 @@ pub(super) fn search(app: &mut App) {
     p.scroll = 0;
 }
 
-/// Whether what a row does isn't a part of luneo that is switched off (Setup → Apps).
+/// Whether what a row does isn't a part of luneo that is switched off (Setup → Features).
 fn offered(e: &Entry) -> bool {
     match &e.run {
         Run::Call(c) => crate::optional::gone_call(&c.name, &c.params).is_none(),

@@ -25,7 +25,7 @@ and with a kill switch.
 - **Everything else a desktop needs**: lock screen with fingerprint, polkit agent, idle chain,
   notification server, its own file dialog for every app, themes that reach GTK, terminals and
   Neovim, system updates.
-- **Optional apps**, each switched on and off in Setup → Apps: Games (RetroArch), Music, Podcasts, Chats (WhatsApp),
+- **Optional features**, each switched on and off in Setup → Features: Games (RetroArch), Music, Podcasts, Chats (WhatsApp),
   Printers, an AI you can ask and command, dictation, a TV set as a screen.
 - **Light and undoable.** The whole layer stays well below 50 MB of memory and does no work
   while idle. Every change luneo makes can be undone with Super+Ctrl+Z.
@@ -98,7 +98,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `crates/rec` | `luneo-rec` | Screen recorder and video encoder (Vulkan Video, Opus, MP4) |
 | `apps/stream/host` | `luneo-stream` | Moonlight host for network displays |
 | `apps/chats/window` | `luneo-chats` | The Chats window (WhatsApp) |
-| `apps/*` | | Optional apps, switched on and off in Setup → Apps ([docs/apps.md](docs/apps.md)) |
+| `apps/*` | | Features, switched on and off in Setup → Features ([docs/apps.md](docs/apps.md)) |
 | `apps/beam` | `beam-update` | A TV set as a screen over the network: protocol, updates and the bare metal receiver for a Raspberry Pi 4 ([README](apps/beam/README.md)) |
 | `apps/edit` | `luneo-edit` | Screenshot annotation editor |
 | `apps/games` | `luneo-games` | The Games window: retro games on the TV set (RetroArch), each in the mode of its console |

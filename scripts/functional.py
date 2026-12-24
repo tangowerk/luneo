@@ -757,7 +757,7 @@ def main():
     if not os.path.exists(SOCK):
         sys.exit(f"no guest {NAME!r}: scripts/wm-guest.sh start")
     os.makedirs(TMP, exist_ok=True)
-    # Every optional app on, or its actions and tools only say that it is off.
+    # Every feature on, or its actions and tools only say that it is off.
     for a in sorted(n for n in os.listdir(os.path.join(REPO, "apps")) if os.path.exists(os.path.join(REPO, "apps", n, "app.toml"))):
         if a not in ("wa", "chats"):
             run("config.set", key=f"app.{a}.on", value=True)
