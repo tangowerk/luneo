@@ -524,8 +524,10 @@ pub fn set_volume(app: &mut App, v: f64) -> Result<String, String> {
 }
 
 /// The player media keys go to: the one that started playing last (playing ones first).
+/// A stopped player without a title has nothing to show (Chrome leaves one behind when a page is done).
 fn active(m: &Media) -> Option<&Player> {
-    m.players.iter().max_by_key(|p| (p.playing(), p.stamp, !p.title.is_empty()))
+    let shows = |p: &&Player| p.playing() || !p.title.is_empty() || crate::optional::plays(p.pid).is_some();
+    m.players.iter().filter(shows).max_by_key(|p| (p.playing(), p.stamp, !p.title.is_empty()))
 }
 
 fn view_of(m: &Media) -> Option<(String, String, String, bool)> {

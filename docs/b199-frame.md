@@ -31,7 +31,8 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
 - **Bottom block**: the agent control pill and the recording pill when they are on (their own
   surfaces, placed in the column; kept off a recorded monitor as before), the playing music with
   play/pause, then the status chips (volume, network, Bluetooth, battery, downloads;
-  click: that view). The narrow column shows the chips in two fixed rows with values
+  click: that view) in three columns of the same width, a download in a row of its own.
+  The narrow column shows the chips in two fixed rows with values
   (volume, battery / network, Bluetooth) and the music on one line.
 - **App tiles**: every icon is reduced to a one-colour glyph in the icon's own accent colour on a
   dark tile of that colour (`images::Fit::Glyph`); without an icon a monogram in the same style.

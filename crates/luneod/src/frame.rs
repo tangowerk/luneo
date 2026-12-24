@@ -565,8 +565,7 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     let sec_y = y + 8.0;
     let list_top = sec_y + 12.0;
     // Bottom up: chips in rows, music, the separator.
-    let mut rows: Vec<Vec<(usize, f32)>> = vec![Vec::new()];
-    let mut used = 0.0;
+    let mut rows: Vec<Vec<(usize, f32)>> = Vec::new();
     if v.small {
         // Two fixed rows on a narrow column (the author): levels (audio, battery, a download) on top,
         // connections and notifications below; each row split evenly.
@@ -581,16 +580,12 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
             })
             .collect();
     }
-    for (i, ch) in v.chips.iter().enumerate().filter(|_| !v.small) {
-        let cw = chip_w(c, t, ch, inner);
-        let row = rows.last_mut().expect("one");
-        if !row.is_empty() && used + CHIP_GAP + cw > inner {
-            rows.push(vec![(i, cw)]);
-            used = cw;
-        } else {
-            used += if row.is_empty() { cw } else { CHIP_GAP + cw };
-            row.push((i, cw));
-        }
+    if !v.small {
+        // Three columns of the same width; a download has a name to show: a row of its own above them.
+        let cw = (inner - CHIP_GAP * 2.0) / 3.0;
+        let (wide, cells): (Vec<usize>, Vec<usize>) = (0..v.chips.len()).partition(|&i| v.chips[i].key == "download");
+        rows = wide.into_iter().map(|i| vec![(i, inner)]).collect();
+        rows.extend(cells.chunks(3).map(|r| r.iter().map(|&i| (i, cw)).collect()));
     }
     rows.retain(|r| !r.is_empty());
     let n = rows.len() as f32;
@@ -599,13 +594,9 @@ fn layout(c: &mut Canvas, t: &Theme, v: &TopView, w: f32, h: f32, pills: f32) ->
     let mut chips = Vec::new();
     for (ri, row) in rows.iter().enumerate() {
         let ry = b + ri as f32 * (CHIP_H + CHIP_GAP);
-        // A row's chips share its width (a full row looks even); a single short chip keeps its size.
-        let sum: f32 = row.iter().map(|(_, w)| *w).sum::<f32>() + CHIP_GAP * (row.len() as f32 - 1.0);
-        let stretch = if row.len() > 1 || rows.len() > 1 { (inner - sum) / row.len() as f32 } else { 0.0 };
         let mut x = PAD;
         for (i, cw) in row {
-            let cw = cw + stretch.max(0.0);
-            chips.push((*i, x, ry, cw));
+            chips.push((*i, x, ry, *cw));
             x += cw + CHIP_GAP;
         }
     }
@@ -1348,14 +1339,6 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
 /// Room for a chip's glyph: the icon font draws wider than it says.
 const GLYPH_W: f32 = 14.0;
 
-/// Width of a status chip, at most `max`.
-fn chip_w(c: &mut Canvas, t: &Theme, ch: &ChipView, max: f32) -> f32 {
-    let tf = panel::ui(t, t.fs_small, false);
-    let gw = c.measure(&ch.glyph, panel::icon(14.0)).max(GLYPH_W);
-    let text = panel::fit(c, &ch.text, tf, (max - 25.0 - gw).max(10.0));
-    (9.0 + gw + 6.0 + c.measure(&text, tf) + 10.0).min(max)
-}
-
 fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32) {
     let y = cy - CHIP_H / 2.0;
     let r = 7.0;
@@ -1367,14 +1350,14 @@ fn paint_chip(c: &mut Canvas, t: &Theme, ch: &ChipView, x: f32, cy: f32, w: f32)
     let tf = panel::ui(t, t.fs_small, false);
     let gw = c.measure(&ch.glyph, panel::icon(14.0)).max(GLYPH_W);
     // No room for the text (the small frame's three in a row): the glyph alone, not "…".
-    let room = w - 8.0 - (9.0 + gw + 6.0);
+    let room = w - 5.0 - (8.0 + gw + 5.0);
     if c.measure(&ch.text, tf) > room && room < 24.0 {
         c.text(x + (w - gw) / 2.0, cy, &ch.glyph, panel::icon(14.0), gcol);
         return;
     }
-    let gx = x + 9.0;
+    let gx = x + 8.0;
     c.text(gx, cy, &ch.glyph, panel::icon(14.0), gcol);
-    fitted(c, gx + gw + 6.0, cy, &ch.text, tf, (x + w - 8.0 - (gx + gw + 6.0)).max(0.0), tcol);
+    fitted(c, gx + gw + 5.0, cy, &ch.text, tf, room.max(0.0), tcol);
 }
 
 /// The app's tab rows in the slim row's fold (B-217): tile and title, the shown one marked with its ×;
