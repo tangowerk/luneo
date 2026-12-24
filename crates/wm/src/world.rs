@@ -35,7 +35,7 @@ pub struct Win {
     pub want_fullscreen: bool,
     /// Pseudo fullscreen (P1, pseudofs.rs): the app hears fullscreen, the window keeps its place.
     pub pseudo_fs: bool,
-    /// An X window of a fixed size with a place (Wine games): it keeps that size in the middle of it (`own_rect`).
+    /// An X window of a fixed size with a place (Wine games): it keeps that shape, as large as fits (`own_rect`).
     pub own: Option<(i32, i32)>,
     /// The black around it (render element).
     pub band: smithay::backend::renderer::element::Id,
@@ -1585,9 +1585,9 @@ impl Wm {
     }
 }
 
-/// A window of size `own` in the middle of its place: as it is, smaller with the same shape when it doesn't fit.
+/// A window of size `own` in the middle of its place: as large as fits, with the same shape.
 fn own_rect(place: Rectangle<i32, Logical>, own: (i32, i32)) -> Rectangle<i32, Logical> {
-    let k = (place.size.w as f64 / own.0.max(1) as f64).min(place.size.h as f64 / own.1.max(1) as f64).min(1.0);
+    let k = (place.size.w as f64 / own.0.max(1) as f64).min(place.size.h as f64 / own.1.max(1) as f64);
     let size = Size::<i32, Logical>::from(((own.0 as f64 * k).round().max(1.0) as i32, (own.1 as f64 * k).round().max(1.0) as i32));
     Rectangle::new((place.loc.x + (place.size.w - size.w) / 2, place.loc.y + (place.size.h - size.h) / 2).into(), size)
 }
@@ -1632,7 +1632,8 @@ mod own_tests {
     #[test]
     fn a_fixed_window_keeps_its_shape() {
         let place = |w, h| Rectangle::<i32, Logical>::new((-100, 50).into(), (w, h).into());
-        assert_eq!(own_rect(place(2560, 1440), (1280, 720)), Rectangle::new((540, 410).into(), (1280, 720).into()));
+        // Larger: black only above and below.
+        assert_eq!(own_rect(place(1920, 1280), (640, 360)), Rectangle::new((-100, 150).into(), (1920, 1080).into()));
         // Half a monitor: smaller, not squeezed.
         assert_eq!(own_rect(place(960, 1080), (1280, 720)), Rectangle::new((-100, 320).into(), (960, 540).into()));
     }

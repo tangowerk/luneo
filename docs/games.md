@@ -60,7 +60,7 @@
   if the inside formats change. Path of such a game: `steam:APPID`. `LUNEO_STEAM_ROOT` for checks.
 - `luneo-games steam APPID`: starts Steam without its window if needed (unit `luneo-steam-TIME`, goes on afterwards), then `steam://rungameid`; follows Steam's
   `reaper SteamLaunch AppId=…`, brings the game's windows to the chosen screen (`tv` in `played.json`, the TV set keeps its desktop's mode), takes them out of full screen in their first 10 s
-  (unless `full`; then a window of at least 960x540 that isn't full screen after 2 s is made so: Dead or Alive 5 only opens a window), leaves small windows (messages) their size, closes the window
+  (unless `full`; then a window of at least 960x540 that isn't full screen after 2 s is made so: Dead or Alive 5 only opens a window), leaves small windows (messages) their size (counted in the game's own pixels, whatever the monitor's scale), closes the window
   Steam opens for a start. SIGTERM closes the game's windows; after 10 s the menu offers "Force quit".
 - Installing: through Steam's debug port (`-cef-enable-debugging`, 127.0.0.1:8080, JavaScript in the page `SharedJSContext`): `OpenInstallWizard`, `ContinueInstall`,
   while `window.open` does nothing, or Steam's dialog would show for a moment. Steam's defaults, no icon on the desktop. Licences, keys and errors go to Steam's own
@@ -77,7 +77,7 @@
 ## Settings of a game
 - Screen: TV set or monitor (`monitor` in `played.json`). On the monitor the picture is 4:3 and as large as fits, the sound goes to the default output,
   the TV's mode stays. There every game is a window unless "Size" says full screen (`full`). A Steam game's window of a fixed size would float: it gets a
-  place like other apps (`give_place`, from 960x540 up), where luneo-wm keeps its size in the middle, black around it, and makes it smaller in the same shape when it doesn't fit (`Win.own`). RetroArch still opens full screen and is made a window after its
+  place like other apps (`give_place`, from 960x540 up), where luneo-wm makes it as large as fits in the same shape, black around it (`Win.own`). RetroArch still opens full screen and is made a window after its
   first picture: opened as one it keeps a size of its own, and sizes sent earlier are lost. A window rule may send RetroArch to the TV set, so the launcher
   moves the window itself. For full screen it goes off and on again
   after that: luneo-wm leaves a full screen window its old size when it changes the screen.
