@@ -46,7 +46,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "session.new",
         class: Class::ReadOnly,
-        summary: "Open a new coding-agent session (agent: claude, opencode, agy or codex) in the user's terminal in folder dir; luneo then only watches it",
+        summary: "Open a new coding-agent session (agent: claude, opencode, agy, codex or pi) in the user's terminal in folder dir; luneo then only watches it",
         schema: schema::<SessionNewParams>,
         run: session_new,
         guest: false, // a real agent with the user's account (LUNEO_GUEST_ALLOW=session.new with fake agents on PATH)
@@ -121,7 +121,7 @@ pub(super) struct AgentPidParams {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SessionNewParams {
-    /// claude, opencode, agy or codex.
+    /// claude, opencode, agy, codex or pi.
     agent: String,
     /// The folder (`~/` allowed).
     dir: String,

@@ -55,7 +55,7 @@ pub fn start(service: &str, keep: bool) -> Result<(), String> {
         c.args(["-p", "Restart=on-failure", "-p", "RestartSec=2"]);
     }
     // The user manager's environment isn't the guest's.
-    const PASSED: [&str; 8] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SINK", "LANG"];
+    const PASSED: [&str; 10] = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CODING_AGENT_SESSION_DIR", "WAYLAND_DISPLAY", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "PULSE_SINK", "LANG"];
     for (k, v) in std::env::vars_os() {
         if k.to_str().is_some_and(|k| PASSED.contains(&k) || k.starts_with("LUNEO_")) {
             let mut a = OsString::from("--setenv=");

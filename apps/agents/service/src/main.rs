@@ -1,4 +1,4 @@
-//! luneo-lookout: what coding agents are doing, without a window. It reads what Claude Code, opencode, agy and Codex write
+//! luneo-lookout: what coding agents are doing, without a window. It reads what Claude Code, opencode, agy, Codex and Pi write
 //! about themselves (one file per agent here) and tells luneod the finished list: who works, who waits for the user, on
 //! what. luneod knows the windows and shows it. A new agent needs a reader here and an entry in app.toml, nothing in luneod.
 //!
@@ -12,6 +12,7 @@ mod agy;
 mod claude;
 mod codex;
 mod opencode;
+mod pi;
 mod watch;
 
 use std::collections::HashMap;
@@ -28,7 +29,7 @@ use serde_json::{Value, json};
 const NAME: &str = "luneo-lookout";
 /// Agents write their state in bursts while they work: one look this long after the first.
 const SOON: Duration = Duration::from_millis(400);
-/// agy, opencode and Codex can end without writing anything: while one is listed it is looked after this often.
+/// agy, opencode, Codex and Pi can end without writing anything: while one is listed it is looked after this often.
 const ALIVE: Duration = Duration::from_secs(5);
 /// A working Codex: its file lies in a dated folder that nobody watches.
 const CODEX: Duration = Duration::from_secs(1);
@@ -199,6 +200,7 @@ struct Lookout {
     ended: Vec<Ended>,
     opencode: opencode::State,
     codex: codex::Cache,
+    pi: pi::Cache,
     /// Somebody watches.
     look: bool,
     /// When the next scan and the next look at the details are due.
@@ -213,6 +215,11 @@ impl Lookout {
         list.extend(agy::sessions(&self.list));
         list.extend(opencode::sessions(&self.list, &self.opencode));
         list.extend(codex::sessions(&self.list, &mut self.codex));
+        list.extend(pi::sessions(&self.list, &mut self.pi));
+        if list.iter().any(|s| s.agent == "pi") {
+            // The folder of a project Pi is used in for the first time.
+            watch::add(&self.tx);
+        }
         // Needs you first, then working, then done; newest change first within each.
         let rank = |p: Phase| match p {
             Phase::NeedsYou => 0,
@@ -344,7 +351,7 @@ fn serve() -> Result<(), String> {
     });
     watch::add(&tx);
     let mut o = Lookout {
-        tx, clients: HashMap::new(), next: 0, list: Vec::new(), ended: Vec::new(), opencode: Default::default(), codex: Default::default(),
+        tx, clients: HashMap::new(), next: 0, list: Vec::new(), ended: Vec::new(), opencode: Default::default(), codex: Default::default(), pi: Default::default(),
         look: false, scan_at: None, look_at: None, said: String::new(),
     };
     opencode::connect(&mut o.opencode, &o.tx);

@@ -19,6 +19,7 @@ pub fn agent(c: &mut Canvas, t: &Theme, at: [f32; 4], command: &str, label: &str
         "opencode" => Rgba(150, 172, 196, 255),
         "agy" => Rgba(104, 150, 240, 255),
         "codex" => Rgba(92, 190, 150, 255),
+        "pi" => Rgba(176, 140, 220, 255),
         _ => other,
     };
     // The hue softened towards the theme's text, the tile towards its surface: right on dark and light themes.
@@ -61,6 +62,14 @@ pub fn agent(c: &mut Canvas, t: &Theme, at: [f32; 4], command: &str, label: &str
             c.line(lx, cy - s * 0.17, lx + s * 0.17, cy, w, fg);
             c.line(lx + s * 0.17, cy, lx, cy + s * 0.17, w, fg);
             c.line(cx + s * 0.02, cy + s * 0.2, cx + s * 0.24, cy + s * 0.2, w, fg);
+        }
+        // The letter: a roof over two legs, the right one turned out.
+        "pi" => {
+            let (top, foot) = (cy - s * 0.18, cy + s * 0.22);
+            c.line(cx - s * 0.27, top, cx + s * 0.27, top, w, fg);
+            c.line(cx - s * 0.12, top, cx - s * 0.12, foot, w, fg);
+            c.line(cx + s * 0.12, top, cx + s * 0.12, foot - s * 0.06, w, fg);
+            c.line(cx + s * 0.12, foot - s * 0.06, cx + s * 0.18, foot, w, fg);
         }
         // One luneo has no mark for: its initial.
         _ => {

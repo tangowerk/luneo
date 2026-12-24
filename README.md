@@ -105,7 +105,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/ai/window` | `luneo-ai` | The AI window: the conversation, earlier ones, the model that answers |
 | `apps/ai/service` | `luneo-mind` | Talks to the AI providers (OpenAI-type APIs, Anthropic, Claude Code), keeps the conversations |
 | `apps/agents/window` | `luneo-agents` | The Agents window: the coding agents' sessions, a jump to each, new ones; what an agent shows the user (`--view`) |
-| `apps/agents/service` | `luneo-lookout` | Reads what the coding agents' sessions do (Claude Code, opencode, agy, Codex) |
+| `apps/agents/service` | `luneo-lookout` | Reads what the coding agents' sessions do (Claude Code, opencode, agy, Codex, Pi) |
 | `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
 | `apps/music/service` | `luneo-tunes` | Music service: YouTube search and playback with yt-dlp and mpv; runs only while needed |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |

@@ -4,7 +4,7 @@ api = 1
 id = "agents"
 name = "Agent sessions"
 about = "Follows coding agents in your terminals: who works, who waits for you, a jump to them"
-words = "claude code codex opencode agy agents agent agenten sessions session sitzungen"
+words = "claude code codex opencode agy pi agents agent agenten sessions session sitzungen"
 glyph = "\U000F06A9"
 window = "luneo-agents"
 service = "luneo-lookout"
@@ -36,7 +36,6 @@ command = "codex"
 label = "Codex"
 icons = ["codex", "openai-codex"]
 
-# Known, not followed: nothing reads its sessions yet.
 [[agent]]
 command = "pi"
 label = "Pi"

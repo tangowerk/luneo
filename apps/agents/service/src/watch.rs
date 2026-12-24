@@ -7,7 +7,7 @@ use std::sync::{Mutex, OnceLock};
 
 use inotify::{Inotify, WatchDescriptor, WatchMask, Watches};
 
-use crate::{Ev, agy, claude, codex, opencode};
+use crate::{Ev, agy, claude, codex, opencode, pi};
 
 #[derive(Clone, Copy, PartialEq)]
 enum What {
@@ -28,7 +28,7 @@ pub fn add(tx: &Sender<Ev>) {
     let Some(w) = NOW.get_or_init(|| start(tx.clone())) else { return };
     let mut w = w.lock().unwrap();
     let mut want: Vec<(What, PathBuf)> = claude::dir().into_iter().map(|d| (What::Claude, d)).collect();
-    want.extend(agy::watched().into_iter().chain(codex::watched()).map(|d| (What::Other, d)));
+    want.extend(agy::watched().into_iter().chain(codex::watched()).chain(pi::watched()).map(|d| (What::Other, d)));
     want.extend(opencode::dir().map(|d| (What::Service, d)));
     want.retain(|(_, d)| d.is_dir() && !w.on.values().any(|(_, o)| o == d));
     for (what, d) in want {

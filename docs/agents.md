@@ -161,7 +161,7 @@ already ended answers at once) and `state` (`cond` as in `luneo wait`: `PATH OP 
 checked four times a second; one that holds already answers at once).
 `luneo events [kind …]` follows them as one JSON line each, for example under Claude Code's Monitor tool. Texts,
 titles and state values need read access (`read` or `desktop`); without it an agent gets the structure (kind, app,
-address, pid). `luneo events` run under a coding agent (any ancestor process: claude, opencode, agy, codex) asks
+address, pid). `luneo events` run under a coding agent (any ancestor process: claude, opencode, agy, codex, pi) asks
 the user once for read access and sends the structure until then. Run by the user, outside an agent, it sends
 everything. luneo watches nothing while nobody waits or follows.
 
@@ -210,7 +210,7 @@ the session's own terminal; luneo has no answer buttons (except for the views ab
 from `~/.gemini/antigravity-cli` – working, waiting for an approval, done – and the current tool
 call from its transcript) and opencode (luneo listens to the events of opencode's background
 service, whose address is in `$XDG_STATE_HOME/opencode/service.json`: working, waiting for a
-permission or a question, done); Codex follows. A terminal running an agent wears the icon
+permission or a question, done), Codex and Pi (a tool that asks: menu, question …; Pi has no permissions). A terminal running an agent wears the icon
 the agent installed (e.g. `antigravity`), else luneo's own mark.
 
 - Panel: the waiting sessions stand under "Needs you", above the notifications (Enter or a click
