@@ -60,6 +60,8 @@ use crate::gfx::Gfx;
 use crate::state::Wm;
 
 const CLEAR: [f32; 4] = [0.02, 0.02, 0.03, 1.0];
+/// Behind a full screen window.
+const BLACK: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
@@ -1401,15 +1403,16 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     }
     let locked = wm.lock.locked;
     let started = Instant::now();
-    let elements = if locked {
+    let mut elements = if locked {
         // Only the lock surface (or black) and the pointer.
         let scale = output.current_scale().fractional_scale();
         let mut v = if is_active { cursor_elements(wm, renderer, scale, 1.0) } else { Vec::new() };
         v.extend(crate::lock::elements(wm, renderer, output).into_iter().map(DrmElement::from));
         v
     } else {
-        elements(wm, renderer, output, is_active, fs_bg, true)
+        elements(wm, renderer, output, is_active, fs_bg.clone(), true)
     };
+    let clear = backdrop_as_clear(&mut elements, &fs_bg);
     let fullscreen = is_active && wm.fullscreen_shown().is_some();
     // The shown fullscreen window's surface: why it was composed goes into the stats.
     let fs_id = fullscreen
@@ -1445,7 +1448,7 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     let mut scanout = false;
     let mut primary: Option<Id> = None;
     let mut why: Option<Option<RenderingReason>> = None;
-    let res = h.drm.render_frame(renderer, &elements, CLEAR, flags).map(|r| {
+    let res = h.drm.render_frame(renderer, &elements, clear, flags).map(|r| {
         if let PrimaryPlaneElement::Element(e) = &r.primary_element {
             use smithay::backend::renderer::element::Element as _;
             scanout = true;
@@ -1594,6 +1597,17 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         }
         TimeoutAction::Drop
     });
+}
+
+/// The black behind a full screen window becomes the clear colour instead of an element: then the window is the last
+/// one, and the primary plane may show its buffer itself (scaled by the display engine), also when it leaves bars
+/// (squeeze.rs). Where the hardware can't, the frame is composed as before.
+fn backdrop_as_clear<E: smithay::backend::renderer::element::Element>(elements: &mut Vec<E>, backdrop: &Id) -> [f32; 4] {
+    if elements.last().is_some_and(|e| e.id() == backdrop) {
+        elements.pop();
+        return BLACK;
+    }
+    CLEAR
 }
 
 /// Planes a frame may use: primary (fullscreen games) and cursor always, overlay planes only with
@@ -1943,6 +1957,24 @@ pub fn cursor_elements<R: crate::gfx::Gfx>(wm: &mut Wm, renderer: &mut R, scale:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_behind_full_screen_is_the_clear_colour() {
+        use smithay::backend::renderer::element::Kind;
+        use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+        use smithay::backend::renderer::utils::CommitCounter;
+        let solid = |id: &Id| {
+            let r = smithay::utils::Rectangle::from_size((8, 8).into());
+            SolidColorRenderElement::new(id.clone(), r, CommitCounter::default(), BLACK, Kind::Unspecified)
+        };
+        let (game, bg) = (Id::new(), Id::new());
+        let mut v = vec![solid(&game), solid(&bg)];
+        assert_eq!(backdrop_as_clear(&mut v, &bg), BLACK);
+        assert_eq!(v.len(), 1);
+        // The desktop has none.
+        assert_eq!(backdrop_as_clear(&mut v, &bg), CLEAR);
+        assert_eq!(v.len(), 1);
+    }
 
     #[test]
     fn one_output_stays_on() {
