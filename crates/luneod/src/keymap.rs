@@ -7,6 +7,18 @@ use std::collections::HashMap;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use xkbcommon::xkb;
 
+/// Whether libxkbcommon can build a keymap from `[input]`'s names. luneo-wm keeps its keymap when it can't, but falls
+/// back to the default one (US) at its next start.
+pub fn known(i: &luneo_wmconf::Input) -> bool {
+    // xkbcommon's binding panics on a NUL.
+    if [&i.kb_layout, &i.kb_variant, &i.kb_options, &i.kb_model].iter().any(|s| s.contains('\0')) {
+        return false;
+    }
+    let options = (!i.kb_options.is_empty()).then(|| i.kb_options.clone());
+    let ctx = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    xkb::Keymap::new_from_names(&ctx, "", &i.kb_model, &i.kb_layout, &i.kb_variant, options, xkb::KEYMAP_COMPILE_NO_FLAGS).is_some()
+}
+
 pub struct Layout {
     /// xkb key code → level-1 keysym of the first layout.
     syms: HashMap<u32, Keysym>,
@@ -129,6 +141,13 @@ pub fn key_id(layout: Option<&Layout>, key: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn unknown_keymaps_are_refused() {
+        let layout = |l: &str| luneo_wmconf::Input { kb_layout: l.into(), ..Default::default() };
+        assert!(known(&layout("de")) && known(&layout("us,de")));
+        assert!(!known(&layout("xx-nope")) && !known(&layout("\0de")));
+    }
 
     #[test]
     fn names() {

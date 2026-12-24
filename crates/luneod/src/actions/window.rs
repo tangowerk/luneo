@@ -274,6 +274,9 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
         return Err(Error::new(code::INVALID_PARAMS, "position and size don't apply to a fullscreen or maximized window"));
     }
     let float_change = p.floating.is_some_and(|f| f != w.floating);
+    if (float_change || geometry) && w.hidden {
+        return Err(failed("the app is hidden: show it first (app.show)"));
+    }
     // Fullscreen or maximized is left only for a real change: floating toggled, a geometry, or
     // another fullscreen mode (floating: true on a floating fullscreen window changes nothing).
     let leave_fs = leaves_fullscreen(old_fs, want_fs, geometry, float_change);
@@ -393,7 +396,8 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
         effect: format!("window {} \"{}\": {what}", w.app_id, w.title.chars().take(60).collect::<String>()),
         inverse: changed.then(|| call("window.set", back)),
         key: Some(format!("window.set:{addr}")),
-        state: Json::Null,
+        // What luneo-wm has to show before the answer goes out ([`crate::settle`]).
+        state: if changed { json!({ "address": addr, "floating": p.floating, "fullscreen": want_fs }) } else { Json::Null },
     })
 }
 

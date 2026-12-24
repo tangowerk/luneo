@@ -354,6 +354,7 @@ fn config_change(app: &mut App, key: &str, value: Option<&Json>, slot: Option<&J
     let config::Edited { text: new_text, old, slot: old_slot } =
         config::edit_slot(&text, key, value, slot).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    settings::known_keymap(app, &cfg)?;
     let changed = new_text != text;
     if !dry && changed {
         config::write(&path, &new_text).map_err(failed)?;

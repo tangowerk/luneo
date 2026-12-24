@@ -380,11 +380,26 @@ impl Wm {
         crate::proto::changed(self);
     }
 
+    /// Two apps come side by side: one that is maximized from before (kitty asks for it at its start; alone it makes no
+    /// difference) would cover the other. The newer wish counts; maximizing one of them later still works.
+    fn new_pairs(&mut self) {
+        let pair = |t: &[u32]| if let [a, b] = *t { Some([a.min(b), a.max(b)]) } else { None };
+        let now: Vec<[u32; 2]> = self.stage.views.iter().filter_map(|v| pair(&v.tiles)).collect();
+        for id in now.iter().filter(|p| !self.pairs.contains(p)).flatten() {
+            if let Some(w) = self.wins.iter_mut().find(|w| w.id == *id && w.maximized) {
+                w.maximized = false;
+                self.windows_dirty.insert(*id);
+            }
+        }
+        self.pairs = now;
+    }
+
     /// Recomputes where every window lies, tells windows their size and moves them there.
     pub fn relayout(&mut self) {
         if self.output.is_none() {
             return;
         }
+        self.new_pairs();
         let strips = self.strips();
         if self.active_key.is_empty() || !strips.iter().any(|s| s.key == self.active_key) {
             self.active_key = self.output.as_ref().map(crate::screens::key_of).unwrap_or_default();

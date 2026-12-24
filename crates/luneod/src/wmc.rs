@@ -835,7 +835,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
                 crate::card::stage_changed(app);
                 if crate::card::is_open(app) {
-                    crate::card::refresh(app);
+                    crate::card::refresh_soon(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));
                 crate::events::wm_changed(app);

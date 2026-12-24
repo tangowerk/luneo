@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -85,7 +86,7 @@ def sample(pid):
 
 def kitty(cls, cmd="sleep 900"):
     unit = f"stress-{NAME}-{cls}"
-    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "-u", unit, "-E", f"WAYLAND_DISPLAY=wayland-luneo-wm-{NAME}",
+    subprocess.run(["systemd-run", "--user", "--quiet", "--collect", "-u", unit, "-E", f"KITTY_CACHE_DIRECTORY={G}/kitty", "-E", f"WAYLAND_DISPLAY=wayland-luneo-wm-{NAME}",
                     "kitty", "-o", "confirm_os_window_close=0", "--class", cls, "sh", "-c", cmd])
     for _ in range(60):
         if any(w.get("app_id") == cls for w in wm_state().get("windows", [])):
@@ -284,6 +285,12 @@ PHASES = [ph_idle, ph_open_apps, ph_switch_apps, ph_dual_view, ph_window_states,
           ph_test_monitor, ph_churn, ph_idle_end]
 
 
+def awake(stop):
+    """Looks at the guest all the time: the host draws an output nobody watches once a second, and everything waits for it."""
+    while not stop.wait(0.15):
+        subprocess.run([GUEST, "shot", os.path.join(G, "awake.png")], capture_output=True)
+
+
 def sgn(v):
     return '-' if v is None else f"{v:+}"
 
@@ -307,10 +314,15 @@ def main():
         p = pids()
         a = {k: sample(v) for k, v in p.items()}
         t0 = time.monotonic()
+        stop = threading.Event()
+        look = threading.Thread(target=awake, args=(stop,), daemon=True)
+        if not phase_name.startswith("idle"):
+            look.start()
         try:
             f()
         except Exception as e:  # noqa: BLE001
             print(f"  ! {phase_name}: {e}", file=sys.stderr)
+        stop.set()
         time.sleep(1.5)
         wall = time.monotonic() - t0
         p2 = pids()

@@ -133,6 +133,8 @@ pub struct Wm {
     pub apps_sig: Vec<(u32, Option<u32>)>,
     /// The app list changed: luneod hears it (apps event).
     pub apps_dirty: bool,
+    /// The pairs side by side at the last relayout, each in id order.
+    pub pairs: Vec<[u32; 2]>,
     pub camera: crate::camera::Camera,
     /// A timer for the next flight frame is pending.
     pub anim_timer: bool,
@@ -300,6 +302,7 @@ impl Wm {
             ws_sig: Vec::new(),
             apps_sig: Vec::new(),
             apps_dirty: false,
+            pairs: Vec::new(),
             camera: crate::camera::Camera::new(),
             anim_timer: false,
             bind_sent: None,

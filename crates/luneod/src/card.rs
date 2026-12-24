@@ -57,6 +57,8 @@ pub struct State {
     clock_timer: Option<RegistrationToken>,
     /// A coalesced repaint is scheduled (refresh_soon).
     soon: bool,
+    /// … and nothing painted since it was asked for.
+    soon_due: bool,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
     /// The card's content while it fades out (the palette state is gone by then).
@@ -517,6 +519,7 @@ pub fn redraw(app: &mut App) {
 #[track_caller]
 pub fn refresh_soon(app: &mut App) {
     const SOON_GAP: Duration = Duration::from_millis(16);
+    app.ui.card.soon_due = true;
     if app.ui.card.soon {
         return;
     }
@@ -524,8 +527,11 @@ pub fn refresh_soon(app: &mut App) {
     let at = std::panic::Location::caller();
     let _ = app.handle().insert_source(Timer::from_duration(SOON_GAP), move |_, _, app: &mut App| {
         app.ui.card.soon = false;
-        crate::audit::cause(at);
-        refresh(app);
+        // A key or a click painted meanwhile: that showed it already.
+        if app.ui.card.soon_due {
+            crate::audit::cause(at);
+            refresh(app);
+        }
         TimeoutAction::Drop
     });
 }
@@ -538,6 +544,7 @@ pub fn refresh(app: &mut App) -> bool {
     if crate::pages::hosting(app).is_some() {
         return paint_page(app);
     }
+    app.ui.card.soon_due = false;
     let t0 = std::time::Instant::now();
     let drew = matches!(app.ui.card.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0);
     let t1 = std::time::Instant::now();
@@ -1431,7 +1438,14 @@ pub fn items_changed(app: &mut App) {
     if let Some(s) = app.ui.sel {
         app.ui.sel = (n > 0).then(|| s.min(n - 1));
     }
-    refresh(app);
+    if crate::pages::hosting(app).is_some() {
+        refresh(app);
+        return;
+    }
+    if matches!(app.ui.card.phase, Phase::Shown) && is_open(app) {
+        paint_now(app, 1.0);
+    }
+    crate::pages::refresh_later(app);
 }
 
 pub fn theme_changed(app: &mut App) {

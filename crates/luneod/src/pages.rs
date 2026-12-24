@@ -29,6 +29,8 @@ pub struct State {
     pub press: Option<Mode>,
     /// Pages whose content changed while luneo-wm hid them: painted when they show again.
     stale: Vec<Mode>,
+    /// [`refresh_later`] is scheduled.
+    later: bool,
 }
 
 /// Modes that are luneo apps; the rest (search, pickers, system menu) stay on the panel or
@@ -258,6 +260,24 @@ pub fn refresh_all(app: &mut App) {
         } else if !app.ui.pages.stale.contains(&m) {
             app.ui.pages.stale.push(m);
         }
+    }
+}
+
+/// [`refresh_all`] for what a page shows at most on the side (notifications coming and going): five times a second
+/// is enough. A burst of notifications built an open Setup page for each one (~4 ms), always the same picture.
+pub fn refresh_later(app: &mut App) {
+    const GAP: std::time::Duration = std::time::Duration::from_millis(200);
+    if app.ui.pages.later || app.ui.pages.list.is_empty() {
+        return;
+    }
+    app.ui.pages.later = true;
+    let ok = app.handle().insert_source(calloop::timer::Timer::from_duration(GAP), |_, _, app: &mut App| {
+        app.ui.pages.later = false;
+        refresh_all(app);
+        calloop::timer::TimeoutAction::Drop
+    });
+    if ok.is_err() {
+        app.ui.pages.later = false;
     }
 }
 

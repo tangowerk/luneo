@@ -486,6 +486,16 @@ pub(super) struct KeyboardLayoutParams {
 /// check reviews as XKB names only.
 pub(super) const KB_FIELDS: [&str; 3] = ["layout", "variant", "options"];
 
+/// Refuses a keyboard layout, variant or model that doesn't exist (an undo may go back to anything).
+pub(super) fn known_keymap(app: &App, cfg: &config::Config) -> Result<(), Error> {
+    let names = |i: &luneo_wmconf::Input| [&i.kb_layout, &i.kb_variant, &i.kb_options, &i.kb_model].map(String::clone);
+    if undoing() || names(&cfg.input) == names(&app.core.config.input) || crate::keymap::known(&cfg.input) {
+        return Ok(());
+    }
+    let i = &cfg.input;
+    Err(Error::new(code::INVALID_PARAMS, format!("no such keyboard layout: {:?}, variant {:?}, model {:?} (XKB names, e.g. de, us)", i.kb_layout, i.kb_variant, i.kb_model)))
+}
+
 pub(super) fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: KeyboardLayoutParams = params(p)?;
     let path = app.core.config_path.clone().unwrap_or_else(config::path);
@@ -516,6 +526,7 @@ pub(super) fn keyboard_layout(app: &mut App, p: Json, dry: bool) -> Result<Outco
         old.insert(field.to_string(), o.unwrap_or(if field == "layout" { json!("") } else { Json::Null }));
     }
     let cfg = config::Config::parse(&new_text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    known_keymap(app, &cfg)?;
     let changed = new_text != text;
     if !dry && changed {
         config::write(&path, &new_text).map_err(failed)?;

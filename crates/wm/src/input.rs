@@ -18,12 +18,14 @@ use crate::state::Wm;
 /// The keymap of luneo.toml's `[input]` (W8): empty values are left to libxkbcommon, so
 /// XKB_DEFAULT_LAYOUT/VARIANT/OPTIONS/MODEL still apply (options: only when none are set).
 pub fn xkb_config(i: &luneo_wmconf::Input) -> XkbConfig<'_> {
+    // A NUL ends xkbcommon's binding in a panic, and the session with it: such a value counts as empty.
+    let clean = |s| if str::contains(s, '\0') { "" } else { s };
     XkbConfig {
         rules: "",
-        model: &i.kb_model,
-        layout: &i.kb_layout,
-        variant: &i.kb_variant,
-        options: (!i.kb_options.is_empty()).then(|| i.kb_options.clone()),
+        model: clean(&i.kb_model),
+        layout: clean(&i.kb_layout),
+        variant: clean(&i.kb_variant),
+        options: Some(clean(&i.kb_options)).filter(|s| !s.is_empty()).map(String::from),
     }
 }
 

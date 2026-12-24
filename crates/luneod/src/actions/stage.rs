@@ -265,11 +265,26 @@ pub fn stands(app: &App, name: &str, state: &Json) -> bool {
                 })
         }),
         "app.show" => {
-            let id = state["address"].as_str().and_then(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok());
-            id.is_none_or(|id| tiles(st, out).contains(&id))
+            addressed(state).is_none_or(|id| tiles(st, out).contains(&id))
         }
+        "app.place" => addressed(state).is_none_or(|id| st.apps.iter().position(|a| *a == id).map(|i| i as u64 + 1) == state["place"].as_u64()),
+        "window.set" => addressed(state).and_then(|id| st.windows.iter().find(|w| w.id == id)).is_none_or(|w| {
+            state["floating"].as_bool().is_none_or(|f| f == w.floating)
+                && match state["fullscreen"].as_str() {
+                    Some("fullscreen") => w.fullscreen,
+                    Some("maximized") => w.maximized,
+                    Some("pseudo") => w.pseudo,
+                    Some(_) => !w.fullscreen && !w.maximized && !w.pseudo,
+                    None => true,
+                }
+        }),
         _ => true,
     }
+}
+
+/// The window a result's `address` names.
+fn addressed(state: &Json) -> Option<u32> {
+    state["address"].as_str().and_then(|a| u32::from_str_radix(a.trim_start_matches("0x"), 16).ok())
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -376,11 +391,12 @@ pub(super) fn app_place(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
         return Ok(Outcome { effect: format!("would move {effect}"), inverse: None, key: None, state: Json::Null });
     }
     wm.move_place(id, p.place as u32);
+    app.flush_wayland();
     Ok(Outcome {
         effect,
         inverse: Some(call("app.place", json!({ "address": format!("0x{id:x}"), "place": from }))),
         key: Some(format!("app.place:0x{id:x}")),
-        state: Json::Null,
+        state: json!({ "address": format!("0x{id:x}"), "place": p.place }),
     })
 }
 
