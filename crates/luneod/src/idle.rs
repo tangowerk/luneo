@@ -207,19 +207,24 @@ fn dpms(app: &mut App, on: bool) -> Result<(), String> {
 
 fn screens_off(app: &mut App) {
     crate::saver::hide(app);
+    crate::lid::screens(app, true);
     match dpms(app, false) {
         Ok(()) => app.core.idle.screens_off = true,
-        Err(e) => eprintln!("luneod: displays off: {e}"),
+        Err(e) => {
+            eprintln!("luneod: displays off: {e}");
+            crate::lid::screens(app, false);
+        }
     }
 }
 
 fn screens_on(app: &mut App) {
     // luneo-wm wakes the displays on key/pointer input itself (power.rs); this covers
     // other activity (an inhibitor, a wakeup).
-    if std::mem::take(&mut app.core.idle.screens_off)
-        && let Err(e) = dpms(app, true)
-    {
-        eprintln!("luneod: displays on: {e}");
+    if std::mem::take(&mut app.core.idle.screens_off) {
+        if let Err(e) = dpms(app, true) {
+            eprintln!("luneod: displays on: {e}");
+        }
+        crate::lid::screens(app, false);
     }
 }
 
@@ -257,6 +262,7 @@ pub fn lock_changed(app: &mut App) {
 pub fn resumed_from_sleep(app: &mut App) {
     app.core.idle.made_with = [u32::MAX; 4];
     app.core.idle.screens_off = false;
+    crate::lid::screens(app, false);
     sync(app);
     crate::updates::resumed(app);
 }

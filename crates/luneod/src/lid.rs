@@ -7,6 +7,10 @@
 //! - `lid_docked = "lock"`: locks once when the lid closes while docked.
 //! - Closed with no other output: nothing here; logind decides (HandleLidSwitch, suspend by
 //!   default), and the lock before sleep already works.
+//! - Displays switched off for idle: logind counts only outputs that are on as "docked", so with the
+//!   lid closed it would suspend at its next look, past any sleep inhibitor (LidSwitchIgnoreInhibited).
+//!   While an external monitor is connected luneod holds `handle-lid-switch` for that time; unplugged,
+//!   logind decides again.
 //! - While the session is locked nothing is turned off (only what logind does); the state is
 //!   checked again after unlocking. Turning the panel back on is allowed while locked.
 //! - A lid change counts after it held for [`DEBOUNCE`]; output changes are looked at after
@@ -28,6 +32,8 @@ use crate::app::App;
 
 pub const DEBOUNCE: Duration = Duration::from_millis(500);
 pub const SETTLE: Duration = Duration::from_millis(300);
+/// The displays need a frame to be on again before logind may look.
+const LIGHT_UP: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct State {
@@ -47,6 +53,8 @@ pub struct State {
     settle: Option<RegistrationToken>,
     /// Where the lid comes from: "logind" or "test".
     source: &'static str,
+    /// luneod switched the displays off (idle).
+    screens_off: bool,
     /// luneo-wm is older than v6: said once.
     told_old: bool,
     /// Test switch: the output that plays the laptop panel.
@@ -95,6 +103,32 @@ pub fn decide_with(
         "display-off" if !locked => outs.iter().find(|(n, on)| *on && internal(n)).map_or(Act::Nothing, |(n, _)| Act::Off(n.clone())),
         "lock" if edge && !locked => Act::Lock,
         _ => Act::Nothing,
+    }
+}
+
+/// Keep logind's lid handling off: the displays are only switched off and an external one is connected.
+fn hold(screens_off: bool, outs: &[(String, bool)], internal: impl Fn(&str) -> bool) -> bool {
+    screens_off && outs.iter().any(|(n, on)| *on && !internal(n))
+}
+
+/// The displays go off for idle (call before they do) or are on again.
+pub fn screens(app: &mut App, off: bool) {
+    app.core.lid.screens_off = off;
+    if off {
+        sync_hold(app);
+    } else if crate::lock::lid_held(app) {
+        let _ = app.handle().insert_source(Timer::from_duration(LIGHT_UP), |_, _, app: &mut App| {
+            sync_hold(app);
+            TimeoutAction::Drop
+        });
+    }
+}
+
+fn sync_hold(app: &mut App) {
+    let outs: Vec<(String, bool)> = crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.enabled)).collect();
+    let want = hold(app.core.lid.screens_off, &outs, crate::system::is_internal);
+    if want != crate::lock::lid_held(app) {
+        crate::lock::hold_lid(app, want);
     }
 }
 
@@ -177,6 +211,9 @@ fn check_soon(app: &mut App) {
 fn check(app: &mut App) {
     let outs: Vec<(String, bool)> = crate::wmout::outputs(app).into_iter().map(|o| (o.name, o.enabled)).collect();
     confirm_off(app);
+    if app.core.lid.screens_off {
+        sync_hold(app);
+    }
     let l = &app.core.lid;
     let policy = app.core.config.desktop.lid_docked.clone();
     let ti = l.test_internal.clone();
@@ -253,7 +290,7 @@ fn wait_confirm(app: &mut App) {
 
 pub fn state(app: &App) -> Json {
     let l = &app.core.lid;
-    json!({ "known": l.raw.is_some(), "closed": l.closed, "raw": l.raw, "off": l.off, "asked": l.asked, "source": l.source })
+    json!({ "known": l.raw.is_some(), "closed": l.closed, "raw": l.raw, "off": l.off, "asked": l.asked, "source": l.source, "held": crate::lock::lid_held(app) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,6 +355,16 @@ mod tests {
         assert_eq!(decide(true, true, false, "nothing", &both, None), Act::Nothing);
         // Opened: nothing to undo.
         assert_eq!(decide(false, false, false, "display-off", &both, None), Act::Nothing);
+    }
+
+    #[test]
+    fn displays_off_for_idle_are_not_undocked() {
+        let h = |off, v: &[(&str, bool)]| hold(off, &outs(v), crate::system::is_internal);
+        assert!(h(true, &[("eDP-1", false), ("DP-2", true)]));
+        assert!(h(true, &[("eDP-1", true), ("DP-2", true)]));
+        assert!(!h(false, &[("eDP-1", false), ("DP-2", true)]), "displays on: logind sees them itself");
+        assert!(!h(true, &[("eDP-1", true)]), "unplugged: logind decides");
+        assert!(!h(true, &[("eDP-1", true), ("DP-2", false)]), "turned off for good doesn't count");
     }
 
     #[test]

@@ -109,6 +109,8 @@ struct Logind {
     inbox: Rc<RefCell<Vec<Message>>>,
     session: Option<dbus::Path<'static>>,
     inhibitor: Option<OwnedFd>,
+    /// Keeps logind from acting on the closed lid (`hold_lid`).
+    lid: Option<OwnedFd>,
 }
 
 struct Fd(RawFd);
@@ -477,7 +479,7 @@ pub fn start(app: &mut App) {
         }),
     );
     let fd = conn.channel().watch().fd;
-    app.core.lock.logind = Some(Logind { conn, inbox, session, inhibitor: None });
+    app.core.lock.logind = Some(Logind { conn, inbox, session, inhibitor: None, lid: None });
     take_inhibitor(app);
     let res = app.handle().insert_source(Generic::new(Fd(fd), Interest::READ, Mode::Level), |_, _, app: &mut App| {
         let Some(g) = &app.core.lock.logind else { return Ok(PostAction::Remove) };
@@ -620,6 +622,33 @@ fn take_inhibitor(app: &mut App) {
         Err(e) => eprintln!("luneod: logind inhibitor: {e}"),
     }
     let _ = g.conn.process(Duration::ZERO);
+}
+
+/// Holds logind's lid handling off, or gives it back (lid.rs says when). A sleep asked for by luneo or the
+/// user still works.
+pub fn hold_lid(app: &mut App, hold: bool) {
+    let Some(g) = &mut app.core.lock.logind else { return };
+    if !hold {
+        g.lid = None;
+        return;
+    }
+    if g.lid.is_some() {
+        return;
+    }
+    let mgr = g.conn.with_proxy(LOGIND, LOGIND_PATH, CALL);
+    let r: Result<(dbus::arg::OwnedFd,), _> =
+        mgr.method_call(MANAGER, "Inhibit", ("handle-lid-switch", "luneo", "The monitor is only switched off, not unplugged", "block"));
+    match r {
+        // SAFETY: into_fd hands over ownership of the received descriptor.
+        Ok((fd,)) => g.lid = Some(unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd.into_fd()) }),
+        Err(e) => eprintln!("luneod: logind lid inhibitor: {e}"),
+    }
+    let _ = g.conn.process(Duration::ZERO);
+    pump_soon(app);
+}
+
+pub fn lid_held(app: &App) -> bool {
+    app.core.lock.logind.as_ref().is_some_and(|g| g.lid.is_some())
 }
 
 /// Config changed: take or drop the sleep inhibitor.
