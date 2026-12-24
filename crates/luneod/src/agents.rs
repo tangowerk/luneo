@@ -51,7 +51,7 @@ impl Phase {
             Phase::NeedsYou => "needs you",
             Phase::Done => "done",
             Phase::Background => "done, a job runs",
-            Phase::Other => "running",
+            Phase::Other => "ready",
         }
     }
 
@@ -108,6 +108,29 @@ pub struct Detail {
     pub context: u64,
     pub limit: u64,
     pub branch: String,
+    /// The model's name ("Opus 5.6"; empty: unknown).
+    #[serde(default)]
+    pub model: String,
+}
+
+/// Agent and model, as every place names a session's harness: "Claude Code · Opus 5.6".
+pub fn harness(s: &Session) -> String {
+    let (a, m) = (s.agent.label(), s.detail.model.as_str());
+    if m.is_empty() { a.to_string() } else { format!("{a} · {m}") }
+}
+
+/// "124k of 200k", as far as it is known.
+pub fn context(d: &Detail) -> String {
+    match (d.context, d.limit) {
+        (0, _) => String::new(),
+        (n, 0) => format!("{}k tokens", n / 1000),
+        (n, of) => format!("{}k of {}k tokens", n / 1000, of / 1000),
+    }
+}
+
+/// The session in window `addr` that needs the user most, as the list is sorted.
+pub fn in_window<'a>(app: &'a App, addr: &str) -> Option<&'a Session> {
+    app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr))
 }
 
 /// A session that ended.
@@ -321,7 +344,7 @@ fn view(app: &App) -> Json {
             json!({
                 "agent": s.agent.command(), "label": s.agent.label(), "pid": s.pid, "project": project_of(s), "topic": topic(app, s), "dir": s.dir,
                 "phase": phase_of(app, s).word(), "view": views::brief(app, s.pid), "since": s.since, "started": s.started, "terminal": s.window.is_some(), "monitor": monitor(app, s),
-                "activity": d.activity, "last": d.last, "context": d.context, "limit": d.limit, "branch": d.branch,
+                "activity": d.activity, "last": d.last, "context": d.context, "limit": d.limit, "branch": d.branch, "model": d.model,
             })
         })
         .collect();
@@ -521,8 +544,8 @@ pub fn monitor(app: &App, s: &Session) -> Option<String> {
 pub fn topic(app: &App, s: &Session) -> Option<String> {
     let addr = s.window.as_deref()?;
     let w = crate::wmc::any_clients(app).into_iter().find(|c| c.address == addr)?;
-    let t = w.title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
     let proj = project_of(s);
+    let t = subject(&w.title, proj);
     let plain = t.is_empty()
         || t.eq_ignore_ascii_case(s.agent.command())
         || t.eq_ignore_ascii_case(s.agent.label())
@@ -530,6 +553,13 @@ pub fn topic(app: &App, s: &Session) -> Option<String> {
         || t.starts_with('~')
         || t.starts_with('/');
     (!plain).then(|| t.to_string())
+}
+
+/// A terminal title without what agents put around the topic: Claude Code's star, "OC | …" (opencode), "π - … - folder".
+fn subject<'a>(title: &'a str, project: &str) -> &'a str {
+    let t = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let t = t.strip_prefix("OC | ").or_else(|| t.strip_prefix("π - ")).unwrap_or(t);
+    t.strip_suffix(project).and_then(|r| r.strip_suffix(" - ")).unwrap_or(t).trim()
 }
 
 /// Opens the mirror of the session's test monitor: a luneo app of its own (watch, take over).
@@ -556,10 +586,10 @@ fn toast(app: &mut App, s: &Session, what: &str) {
         id: item_id(s.pid),
         kind: Kind::Notice,
         source: "agents".into(),
-        title: format!("{} {what}", s.name),
+        title: format!("{} {what}", project_of(s)),
         body: match (&s.detail.activity, s.phase) {
-            (Some((tool, target)), Phase::NeedsYou) => format!("{} · asks: {tool} {}", s.agent.label(), first_lines(target, 80)),
-            _ => format!("{} · {}", s.agent.label(), s.dir),
+            (Some((tool, target)), Phase::NeedsYou) => format!("{} · asks: {tool} {}", harness(s), first_lines(target, 80)),
+            _ => format!("{} · {}", harness(s), s.dir),
         },
         urgency: Urgency::Normal,
         target: s.window.clone().map(Target::Window),
@@ -653,7 +683,7 @@ pub fn report(app: &App, limit: usize) -> Json {
                 "doing": s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}")),
                 "asks": (s.phase == Phase::NeedsYou).then(|| s.detail.activity.as_ref().map(|(t, x)| format!("{t} {x}"))).flatten(),
                 "test_monitor": monitor(app, s),
-                "last_text": s.detail.last, "branch": s.detail.branch,
+                "model": s.detail.model, "last_text": s.detail.last, "branch": s.detail.branch,
                 "sent_by_luneo": sent,
                 "queued_shown_on_card": queued(app, s),
             })
@@ -703,7 +733,7 @@ pub fn state(app: &App) -> Json {
         "sessions": app.core.agents.list.iter().map(|s| json!({
             "agent": s.agent.command(), "pid": s.pid, "name": s.name, "dir": s.dir, "phase": phase_of(app, s).label(), "since": s.since, "window": s.window,
             "test_monitor": monitor(app, s),
-            "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "branch": s.detail.branch,
+            "activity": s.detail.activity, "last": s.detail.last, "context": s.detail.context, "limit": s.detail.limit, "branch": s.detail.branch, "model": s.detail.model,
         })).collect::<Vec<_>>(),
     })
 }
@@ -721,14 +751,22 @@ mod tests {
     }
 
     #[test]
+    fn topics() {
+        for (title, topic) in [("✳ Moon phases", "Moon phases"), ("OC | Moon phases", "Moon phases"), ("π - Moon phases - moon", "Moon phases"), ("π - moon", "moon"), ("moon", "moon")] {
+            assert_eq!(subject(title, "moon"), topic, "{title}");
+        }
+    }
+
+    #[test]
     fn reads_what_the_service_says() {
         let v = json!({
             "agent": "claude", "pid": 7, "name": "p-1", "dir": "~/p", "phase": "waiting", "since": 5, "started": 1, "transcript": null, "session_id": "x",
-            "activity": ["Bash", "ls"], "last": "", "context": 1000, "limit": 200000, "branch": "main",
+            "activity": ["Bash", "ls"], "last": "", "context": 1000, "limit": 200000, "branch": "main", "model": "Opus 5.6",
         });
         let s = Session::deserialize(&v).unwrap();
-        assert_eq!((s.agent.label(), s.phase, s.detail.context, s.window), ("Claude Code", Phase::NeedsYou, 1000, None));
+        assert_eq!((s.agent.label(), s.phase, s.detail.context, s.window.as_deref()), ("Claude Code", Phase::NeedsYou, 1000, None));
         assert_eq!(s.detail.activity, Some(("Bash".into(), "ls".into())));
+        assert_eq!(harness(&s), "Claude Code · Opus 5.6");
         let odd = |k: &str, x: &str| {
             let mut v = v.clone();
             v[k] = json!(x);

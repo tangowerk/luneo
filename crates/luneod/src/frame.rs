@@ -241,7 +241,21 @@ enum Dot {
     /// Done, a background job still runs: blinks green.
     Bg,
     Done,
+    /// Ready, nothing asked yet.
     Other,
+}
+
+impl Dot {
+    fn of(p: crate::agents::Phase) -> Dot {
+        use crate::agents::Phase;
+        match p {
+            Phase::NeedsYou => Dot::Waits,
+            Phase::Working => Dot::Works,
+            Phase::Done => Dot::Done,
+            Phase::Background => Dot::Bg,
+            Phase::Other => Dot::Other,
+        }
+    }
 }
 
 /// The browser app a monitor shows in front: its controls, address and tabs (frame/slim.rs).
@@ -679,19 +693,12 @@ fn top_view(app: &App, output: &str) -> TopView {
     chips.push(chip("menu", "\u{f011}", "Power".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover, prog });
-    use crate::agents::Phase;
     let mut agents: Vec<Dot> = app
         .core
         .agents
         .list
         .iter()
-        .map(|s| match crate::agents::phase_of(app, s) {
-            Phase::NeedsYou => Dot::Waits,
-            Phase::Working => Dot::Works,
-            Phase::Done => Dot::Done,
-            Phase::Background => Dot::Bg,
-            Phase::Other => Dot::Other,
-        })
+        .map(|s| Dot::of(crate::agents::phase_of(app, s)))
         .collect();
     agents.sort_by_key(|d| *d as u8);
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
@@ -807,12 +814,14 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
         }
     });
     let icon = agent.map(|a| format!("agent:{}", a.command())).or(icon);
+    // A coding agent's: which one and its model, in the same place for all (their titles differ and move).
+    let title = crate::agents::in_window(app, &addr).map(crate::agents::harness).or_else(|| agent.map(|a| a.label().to_string())).unwrap_or_else(|| w.title.clone());
     let terminal = TERMINALS.contains(&w.app_id.to_lowercase().as_str());
     if terminal && let (Some(dir), _) = crate::appinfo::folder::of(app, w) {
         let name = dir.trim_end_matches('/').rsplit('/').next().unwrap_or(&dir).to_string();
-        return (name, w.title.clone(), icon);
+        return (name, title, icon);
     }
-    let sub = if w.title == program { String::new() } else { w.title.clone() };
+    let sub = if title == program { String::new() } else { title };
     (program, sub, icon)
 }
 
@@ -937,12 +946,7 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
             .list
             .iter()
             .filter(|s| s.window.as_deref() == Some(addr.as_str()))
-            .map(|s| match crate::agents::phase_of(app, s) {
-                crate::agents::Phase::NeedsYou => Dot::Waits,
-                crate::agents::Phase::Working => Dot::Works,
-                crate::agents::Phase::Background => Dot::Bg,
-                _ => Dot::Done,
-            })
+            .map(|s| Dot::of(crate::agents::phase_of(app, s)))
             .min_by_key(|d| *d as u8);
         let (name, mut sub, icon) = identity(app, w);
         let key = crate::appinfo::notes::app_key(app, w.id);
@@ -1076,14 +1080,7 @@ fn dot_colour(t: &Theme, d: Dot, dim: bool) -> Rgba {
 
 /// An agent session's dot colour now (the PiP of its test monitor shows it too), blink included.
 pub fn phase_colour(app: &App, phase: crate::agents::Phase) -> Rgba {
-    use crate::agents::Phase;
-    let d = match phase {
-        Phase::NeedsYou => Dot::Waits,
-        Phase::Working => Dot::Works,
-        Phase::Done => Dot::Done,
-        Phase::Background => Dot::Bg,
-        Phase::Other => Dot::Other,
-    };
+    let d = Dot::of(phase);
     dot_colour(&app.theme, d, d.blinks() && app.ui.frame.blink_off)
 }
 

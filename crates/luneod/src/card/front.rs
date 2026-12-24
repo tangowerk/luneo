@@ -264,7 +264,7 @@ fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32,
             let since = ago(s.since);
             let sw = c.measure(&since, f);
             c.text(x + w - sw, cy + 16.0, &since, f, t.faint);
-            let who = panel::fit(c, &format!("{} in {}", s.agent.label(), crate::agents::project_of(s)), bf, w - 36.0 - sw);
+            let who = panel::fit(c, &format!("{} · {}", crate::agents::project_of(s), crate::agents::harness(s)), bf, w - 36.0 - sw);
             c.text(x + 20.0, cy + 16.0, &who, bf, t.text);
             let what = panel::fit(c, &wish(app, s), f, w - 20.0);
             c.text(x + 20.0, cy + 36.0, &what, f, t.muted);

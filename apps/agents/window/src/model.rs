@@ -28,6 +28,7 @@ pub struct Session {
     pub context: u64,
     pub limit: u64,
     pub branch: String,
+    pub model: String,
     /// What it shows the user.
     pub view: Option<Shown>,
 }
@@ -128,7 +129,7 @@ impl State {
         let mut v: Vec<Row> = Vec::new();
         v.extend((0..self.sessions.len()).filter(|i| {
             let s = &self.sessions[*i];
-            fits(format!("{} {} {} {} {}", s.project, s.dir, s.label, s.agent, topic(s)))
+            fits(format!("{} {} {} {} {} {}", s.project, s.dir, s.label, s.agent, s.model, topic(s)))
         }).map(Row::Session));
         v.extend((0..self.ended.len()).filter(|i| fits(format!("{} {} {}", self.ended[*i].project, self.ended[*i].dir, self.ended[*i].label))).map(Row::Ended));
         // Without a filter one per agent, in the likeliest folder.
@@ -160,10 +161,8 @@ impl State {
 
 impl Session {
     pub fn title(&self) -> String {
-        match &self.topic {
-            Some(t) => format!("{}  ·  {}  ·  {t}", self.project, self.label),
-            None => format!("{}  ·  {}", self.project, self.label),
-        }
+        let parts = [Some(&self.project), Some(&self.label), Some(&self.model), self.topic.as_ref()];
+        parts.into_iter().flatten().filter(|p| !p.is_empty()).map(String::as_str).collect::<Vec<_>>().join("  ·  ")
     }
 
     pub fn state(&self, now: u64) -> String {
@@ -176,7 +175,7 @@ impl Session {
             "working" => format!("working for {t}"),
             "done" => format!("done for {t}"),
             "background" => format!("done for {t}, a background job still runs"),
-            _ => "running".into(),
+            _ => "ready for the first prompt".into(),
         }
     }
 
@@ -206,7 +205,11 @@ impl Session {
     }
 
     pub fn facts(&self, now: u64) -> Vec<(String, String)> {
-        let mut v = vec![("State", self.state(now)), ("Folder", self.dir.clone())];
+        let mut v = vec![("State", self.state(now)), ("Agent", self.label.clone())];
+        if !self.model.is_empty() {
+            v.push(("Model", self.model.clone()));
+        }
+        v.push(("Folder", self.dir.clone()));
         if !self.branch.is_empty() {
             v.push(("Branch", self.branch.clone()));
         }
@@ -289,7 +292,7 @@ mod tests {
         serde_json::from_value(json!({
             "sessions": [
                 { "agent": "claude", "label": "Claude Code", "pid": 7, "project": "luneo", "dir": "~/projects/luneo", "phase": "waiting", "since": 0, "activity": ["Bash", "cargo test"], "last": "Hm.", "monitor": "LUNEO-TEST-1" },
-                { "agent": "agy", "label": "agy", "pid": 8, "project": "moon", "topic": "Mondphasen", "dir": "~/moon", "phase": "done", "last": "Fertig.\nmore", "new": 1 },
+                { "agent": "agy", "label": "agy", "pid": 8, "project": "moon", "topic": "Mondphasen", "dir": "~/moon", "model": "gemini-4-neon-high", "phase": "done", "last": "Fertig.\nmore", "new": 1 },
             ],
             "ended": [{ "label": "Codex", "project": "old", "dir": "~/old", "started": 0, "at": 5 }],
             "agents": [{ "agent": "claude", "label": "Claude Code" }, { "agent": "agy", "label": "agy" }],
@@ -315,6 +318,7 @@ mod tests {
     fn words() {
         let s = state();
         assert_eq!(s.sessions[0].line(60_000), "waiting for you for 1 min  ·  asks: Bash cargo test");
+        assert_eq!(s.sessions[1].title(), "moon  ·  agy  ·  gemini-4-neon-high  ·  Mondphasen");
         assert_eq!(s.sessions[1].line(0), "done for under a minute  ·  Fertig.");
         assert_eq!(s.sessions[0].acts(&s.agents).len(), 5);
         assert_eq!(s.sessions[1].acts(&s.agents).len(), 4);

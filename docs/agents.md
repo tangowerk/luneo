@@ -208,7 +208,10 @@ the dots, the toasts and the way in.
 
 luneo accompanies coding agents, it doesn't run them: the sessions run in the user's terminals,
 luneo shows what they do and brings the one that waits to the front. Questions are answered in
-the session's own terminal; luneo has no answer buttons (except for the views above, which the agent asked for). Detected today: Claude Code (its
+the session's own terminal; luneo has no answer buttons (except for the views above, which the agent asked for). Every
+agent is shown the same way, whatever it writes itself: project, agent and model ("Claude Code · Opus 5.6"), state, the step
+under one name for each kind of tool (Shell, Read, Edit …), the last text, context, branch. Before the first prompt a
+session is "ready" and shows the model it starts with, where the agent tells it. Detected today: Claude Code (its
 `~/.claude/sessions/<pid>.json`, the transcript for the current step) and agy, the Antigravity CLI
 (no hooks needed: the `agy` process holds its conversation open, luneo reads its state read-only
 from `~/.gemini/antigravity-cli` – working, waiting for an approval, done – and the current tool

@@ -8,7 +8,7 @@
 //! - Rollout: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl` (CODEX_HOME defaults to
 //!   `~/.codex`), JSON lines `{"timestamp", "type", "payload"}`. `type` event_msg with payload
 //!   `type` task_started (alias turn_started), task_complete (turn_complete), turn_aborted,
-//!   token_count (`info.last_token_usage.input_tokens`, `info.model_context_window`); response_item
+//!   turn_context (`model`) at each turn; token_count (`info.last_token_usage.input_tokens`, `info.model_context_window`); response_item
 //!   with payload `type` message (role, content [{type: output_text, text}]), function_call (name,
 //!   arguments as a JSON string, call_id), custom_tool_call (name, input, call_id),
 //!   local_shell_call (action.command), and *_output with the call_id.
@@ -63,21 +63,25 @@ pub fn sessions(old_list: &[Session], cache: &mut Cache) -> Vec<Session> {
     let mut seen = Vec::new();
     for pid in processes() {
         let file = rollout_of(pid, &sessions_dir);
-        let (phase, detail) = match &file {
+        let started = crate::started(pid);
+        let (phase, mut detail) = match &file {
             Some(f) => read_cached(cache, f),
             None => (Phase::Other, Detail::default()),
         };
         if let Some(f) = &file {
             seen.push(f.clone());
         }
+        if detail.model.is_empty() {
+            detail.model = std::fs::read_to_string(home.join("config.toml")).map(|t| starts_with(&t)).unwrap_or_default();
+        }
         let id = file.as_deref().map(session_id).unwrap_or_default();
         let old = old_list.iter().find(|s| s.pid == pid && s.agent == "codex");
         let since = match old {
             Some(o) if o.phase == phase && o.session_id == id => o.since,
-            _ => crate::now_ms(),
+            Some(_) => crate::now_ms(),
+            None => file.as_deref().map_or(started, crate::changed),
         };
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-        let started = crate::started(pid);
         let dir = crate::short(&cwd);
         out.push(Session {
             agent: "codex",
@@ -171,6 +175,13 @@ fn read(f: &Path) -> (Phase, Detail) {
     parse(lines)
 }
 
+/// The model a new session gets: `model = "…"` at the top of config.toml, before the first table.
+fn starts_with(config: &str) -> String {
+    let top = config.lines().map(str::trim).take_while(|l| !l.starts_with('['));
+    let value = top.filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == "model").map(|(_, v)| v.trim());
+    value.and_then(|v| v.strip_prefix('"')?.split('"').next()).unwrap_or("").to_string()
+}
+
 /// Rollout lines (oldest first): the newest turn event decides the phase, open tool calls the
 /// activity.
 fn parse<'a>(lines: impl Iterator<Item = &'a str>) -> (Phase, Detail) {
@@ -190,6 +201,11 @@ fn parse<'a>(lines: impl Iterator<Item = &'a str>) -> (Phase, Detail) {
             ("event_msg", "task_complete" | "turn_complete" | "turn_aborted") => {
                 phase = Phase::Done;
                 open.clear();
+            }
+            ("turn_context", _) => {
+                if let Some(m) = p["model"].as_str() {
+                    d.model = m.to_string();
+                }
             }
             ("event_msg", "token_count") => {
                 let info = &p["info"];
@@ -294,6 +310,14 @@ mod tests {
         assert_eq!((p, d.activity), (Phase::Done, None));
         // Before the first turn: running, nothing known.
         assert_eq!(parse(lines[..1].iter().copied()).0, Phase::Other);
+    }
+
+    #[test]
+    fn finds_the_model() {
+        let turn = r#"{"timestamp":"t","type":"turn_context","payload":{"cwd":"/p","model":"gpt-5"}}"#;
+        assert_eq!(parse([turn].into_iter()).1.model, "gpt-5");
+        assert_eq!(starts_with("# x\nmodel_provider = \"a\"\nmodel = \"gpt-5\" # best\n[profiles.x]\nmodel = \"o\""), "gpt-5");
+        assert_eq!(starts_with("[profiles.x]\nmodel = \"o\""), "");
     }
 
     #[test]

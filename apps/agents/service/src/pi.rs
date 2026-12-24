@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 use serde_json::Value as Json;
 
+use crate::assign::{Kept, Proc, assign};
 use crate::{Detail, Phase, Session};
 
 /// Bytes read from the end of a session, and when no message lies in them (a tool's long result, a picture).
@@ -62,20 +63,24 @@ pub struct Cache {
     models: Option<(u64, HashMap<String, u64>)>,
 }
 
-struct Proc {
-    pid: i64,
-    started: u64,
-    cwd: String,
-    /// The session it had at the last scan.
-    had: Option<String>,
-}
-
 #[derive(Clone)]
 struct File {
     path: PathBuf,
     id: String,
     created: u64,
     changed: u64,
+}
+
+impl Kept for File {
+    fn id(&self) -> &str {
+        &self.id
+    }
+    fn created(&self) -> u64 {
+        self.created
+    }
+    fn changed(&self) -> u64 {
+        self.changed
+    }
 }
 
 /// The running Pi sessions, for the scan.
@@ -107,18 +112,24 @@ pub fn sessions(old_list: &[Session], cache: &mut Cache) -> Vec<Session> {
         *f = folders;
     }
     let mut out = Vec::new();
+    let mut first = None;
     // `pi --print` and what other programs start is no session of the user's.
     for p in procs.iter().filter(|p| in_terminal(p.pid)) {
         let file = found.get(&p.pid);
-        let (mut phase, mut detail, model) = file.map_or((Phase::Other, Detail::default(), String::new()), |f| read_cached(cache, f, p.started));
+        let (mut phase, mut detail, mut model) = file.map_or((Phase::Other, Detail::default(), String::new()), |f| read_cached(cache, f, p.started));
         if phase == Phase::Working && detail.activity.as_ref().is_some_and(|(t, _)| ASKS.contains(&t.as_str())) {
             phase = Phase::NeedsYou;
         }
+        if model.is_empty() {
+            model = first.get_or_insert_with(|| starts_with(&home)).clone();
+        }
         detail.window = window_of(cache, &home, &model);
+        detail.model = model;
         let id = file.map(|f| f.id.clone()).unwrap_or_default();
         let since = match old_list.iter().find(|s| s.pid == p.pid && s.agent == "pi") {
             Some(o) if o.phase == phase && o.session_id == id => o.since,
-            _ => crate::now_ms(),
+            Some(_) => crate::now_ms(),
+            None => file.map_or(p.started, |f| f.changed),
         };
         let dir = crate::short(&p.cwd);
         out.push(Session {
@@ -183,29 +194,6 @@ fn cwd_of(f: &Path) -> Option<String> {
     (v["type"] == "session").then(|| v["cwd"].as_str().map(str::to_string))?
 }
 
-/// Which process writes which file, all of one folder: a file stays with the process that had it; a new one belongs to the
-/// process started last before it was made, one without a file first; an older one (resumed) to one without a file.
-/// Two sessions in one folder can be mixed up for a moment when the older one starts anew (`/new`).
-fn assign(procs: &[&Proc], files: Vec<File>) -> HashMap<i64, File> {
-    let mut found: HashMap<i64, File> = HashMap::new();
-    for f in files {
-        let free = || procs.iter().filter(|p| !found.contains_key(&p.pid) && f.changed >= p.started);
-        let owner = free()
-            .find(|p| p.had.as_deref() == Some(&f.id))
-            // Of a process that has its file already: a session it left.
-            .or_else(|| {
-                let left = procs.iter().any(|p| p.had.as_deref() == Some(&f.id));
-                free().filter(|p| !left && p.started <= f.created).max_by_key(|p| (p.had.is_none(), p.started))
-            })
-            .or_else(|| free().filter(|p| p.had.is_none()).max_by_key(|p| p.started))
-            .map(|p| p.pid);
-        if let Some(pid) = owner {
-            found.insert(pid, f);
-        }
-    }
-    found
-}
-
 /// What a session says, read again only when its size or mtime changed.
 fn read_cached(cache: &mut Cache, f: &File, started: u64) -> Said {
     let stamp = (std::fs::metadata(&f.path).map_or(0, |m| m.len()), f.changed);
@@ -250,6 +238,12 @@ fn parse<'a>(lines: impl Iterator<Item = &'a str>, started: u64) -> Said {
     let mut open: Vec<(String, (String, String))> = Vec::new();
     for line in lines {
         let Ok(v) = serde_json::from_str::<Json>(line) else { continue };
+        if v["type"] == "model_change" {
+            if let (Some(p), Some(i)) = (v["provider"].as_str(), v["modelId"].as_str()) {
+                model = format!("{p}/{i}");
+            }
+            continue;
+        }
         if v["type"] != "message" {
             continue;
         }
@@ -312,6 +306,16 @@ fn call(c: &Json) -> (String, String) {
     (c["name"].as_str().unwrap_or("tool").to_string(), crate::first_lines(target, 160))
 }
 
+/// The model a new session gets, as `provider/id`.
+fn starts_with(home: &Path) -> String {
+    let v: Json = std::fs::read(home.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    match (v["defaultProvider"].as_str(), v["defaultModel"].as_str()) {
+        (Some(p), Some(m)) => format!("{p}/{m}"),
+        (None, Some(m)) => m.to_string(),
+        _ => String::new(),
+    }
+}
+
 /// The context size of `provider/id` as the user's models.json has it (0: unknown, Pi's own models).
 fn window_of(cache: &mut Cache, home: &Path, model: &str) -> u64 {
     let f = home.join("models.json");
@@ -363,6 +367,9 @@ mod tests {
         // Stopped with Esc, and a turn a former process left unfinished.
         assert_eq!(p(&[USER, &END.replace("\"stop\"", "\"aborted\"")], 0).0, Phase::Done);
         assert_eq!(p(&[USER, CALL], 5000).0, Phase::Done);
+        // Another model picked: at once.
+        let change = r#"{"type":"model_change","provider":"anthropic","modelId":"claude-opus-5-6"}"#;
+        assert_eq!(p(&[USER, CALL, RESULT, END, change], 0).2, "anthropic/claude-opus-5-6");
         // The user's own shell command starts no turn.
         assert_eq!(p(&[USER, END, r#"{"type":"message","message":{"role":"bashExecution","command":"ls","timestamp":1400}}"#], 0).0, Phase::Done);
     }

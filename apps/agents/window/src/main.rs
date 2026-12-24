@@ -209,7 +209,7 @@ impl Agents {
                     "waiting" => "\u{f0026}",
                     "working" => "\u{f0954}",
                     "done" | "background" => "\u{f012c}",
-                    _ => "\u{f0a7a}",
+                    _ => "\u{f0130}",
                 };
                 (glyph, Self::colour(t, &s.phase), s.title(), s.line(now_ms()))
             }

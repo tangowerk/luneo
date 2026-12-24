@@ -9,7 +9,7 @@
 //!   while a tool call waits for the user's approval (the summary still says RUNNING then).
 //! - `brain/<id>/.system_generated/logs/transcript_full.jsonl`: steps as JSON lines, written live;
 //!   a PLANNER_RESPONSE carries `tool_calls` [{name, args}], model text is in `content`, tokens in
-//!   `input_tokens` / `cache_read_tokens`.
+//!   `input_tokens` / `cache_read_tokens`, the model in `model`; before the first answer it is `settings.json`'s `model`.
 //!
 //! Presence files of ended sessions stay behind: only open descriptors count.
 
@@ -41,8 +41,10 @@ pub fn dir() -> Option<PathBuf> {
 pub fn sessions(old_list: &[Session]) -> Vec<Session> {
     let Some(state) = dir().filter(|d| d.is_dir()) else { return Vec::new() };
     let mut out = Vec::new();
+    let mut first = None;
     for pid in processes() {
         let conv = conversation_of(pid, &state);
+        let started = crate::started(pid);
         let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
         let (phase, steps) = match &conv {
             Some(c) => phase_of(&state, c),
@@ -52,13 +54,17 @@ pub fn sessions(old_list: &[Session]) -> Vec<Session> {
         // A changed phase (or a new conversation) starts the clock again.
         let since = match old {
             Some(o) if o.phase == phase && o.session_id == conv.clone().unwrap_or_default() => o.since,
-            _ => crate::now_ms(),
+            Some(_) => crate::now_ms(),
+            // Seen for the first time: since its last step.
+            None => conv.as_ref().filter(|_| steps > 0).map_or(started, |c| crate::changed(&transcript(&state, c))),
         };
-        let detail = match &conv {
+        let mut detail = match &conv {
             Some(c) if steps > 0 => detail_of(&state, c),
             _ => Detail::default(),
         };
-        let started = crate::started(pid);
+        if detail.model.is_empty() {
+            detail.model = first.get_or_insert_with(|| starts_with(&state)).clone();
+        }
         let dir = crate::short(&cwd);
         out.push(Session {
             agent: "agy",
@@ -139,11 +145,20 @@ fn phase_of(state: &Path, conv: &str) -> (Phase, i64) {
     (phase, steps)
 }
 
+/// The model a new conversation gets ("Gemini Neon (High)").
+fn starts_with(state: &Path) -> String {
+    let v: Json = std::fs::read(state.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    v["model"].as_str().unwrap_or("").to_string()
+}
+
+fn transcript(state: &Path, conv: &str) -> PathBuf {
+    state.join("brain").join(conv).join(".system_generated/logs/transcript_full.jsonl")
+}
+
 /// The last tool call, the model's last text and the context from the transcript's end.
 fn detail_of(state: &Path, conv: &str) -> Detail {
-    let p = state.join("brain").join(conv).join(".system_generated/logs/transcript_full.jsonl");
     let mut d = Detail::default();
-    let Ok(mut f) = std::fs::File::open(&p) else { return d };
+    let Ok(mut f) = std::fs::File::open(transcript(state, conv)) else { return d };
     let len = f.metadata().map_or(0, |m| m.len());
     if len > TAIL && f.seek(SeekFrom::Start(len - TAIL)).is_err() {
         return d;
@@ -167,6 +182,9 @@ fn parse<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
         let Ok(v) = serde_json::from_str::<Json>(line) else { continue };
         if v["source"] != "MODEL" {
             continue;
+        }
+        if let Some(m) = v["model"].as_str() {
+            d.model = m.to_string();
         }
         let calls = v["tool_calls"].as_array();
         d.activity = calls.and_then(|c| c.last()).map(|c| {
@@ -203,13 +221,13 @@ mod tests {
     fn reads_the_last_tool_call_and_text() {
         let lines = [
             r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"do it"}"#,
-            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","content":"Running the tests.","input_tokens":1200,"cache_read_tokens":800,"tool_calls":[{"name":"run_command","args":{"CommandLine":"cargo test","WaitMsBeforeAsync":0,"toolSummary":"tests"}}]}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-high","content":"Running the tests.","input_tokens":1200,"cache_read_tokens":800,"tool_calls":[{"name":"run_command","args":{"CommandLine":"cargo test","WaitMsBeforeAsync":0,"toolSummary":"tests"}}]}"#,
         ];
         let mut d = Detail::default();
         parse(&mut d, lines.into_iter());
         assert_eq!(d.activity, Some(("run_command".into(), "cargo test".into())));
         assert_eq!(d.last, "Running the tests.");
-        assert_eq!(d.context, 2000);
+        assert_eq!((d.context, d.model.as_str()), (2000, "gemini-4-neon-high"));
         // A later answer without a tool call: nothing is pending.
         parse(&mut d, [r#"{"source":"MODEL","type":"PLANNER_RESPONSE","content":"Done."}"#].into_iter());
         assert_eq!(d.activity, None);

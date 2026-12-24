@@ -56,6 +56,11 @@ pub fn context_path() -> PathBuf {
     state_dir().join("claude-context.json")
 }
 
+/// The model of each Claude Code session (`{"<session id>": "<model id>"}`), kept the same way.
+pub fn models_path() -> PathBuf {
+    state_dir().join("claude-models.json")
+}
+
 /// The user's own status line command luneo replaced (run first, its output shown).
 pub fn chain_path() -> PathBuf {
     state_dir().join("claude-statusline.json")

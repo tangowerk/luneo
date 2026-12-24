@@ -58,18 +58,28 @@ fn save_context(v: &Value) {
     } else {
         model_size
     };
-    let path = claude::context_path();
+    keep(claude::context_path(), sid, Value::from(size));
+}
+
+/// Remembers the session's model, the same way.
+fn save_model(v: &Value) {
+    if let (Some(sid), Some(id)) = (v["session_id"].as_str(), v.pointer("/model/id").and_then(Value::as_str)) {
+        keep(claude::models_path(), sid, Value::from(id));
+    }
+}
+
+fn keep(path: std::path::PathBuf, sid: &str, v: Value) {
     let mut m: serde_json::Map<String, Value> =
         std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-    if remember(&mut m, sid, size) {
+    if remember(&mut m, sid, v) {
         replace(&path, &Value::Object(m).to_string());
     }
 }
 
-/// Sets a session's size in the map (oldest update first); false when it was already so. An update moves the
+/// Sets a session's value in the map (oldest update first); false when it was already so. An update moves the
 /// session to the end, so the 64 kept are the ones updated most recently.
-fn remember(m: &mut serde_json::Map<String, Value>, sid: &str, size: u64) -> bool {
-    if m.get(sid).and_then(Value::as_u64) == Some(size) {
+fn remember(m: &mut serde_json::Map<String, Value>, sid: &str, v: Value) -> bool {
+    if m.get(sid) == Some(&v) {
         return false;
     }
     m.shift_remove(sid);
@@ -77,7 +87,7 @@ fn remember(m: &mut serde_json::Map<String, Value>, sid: &str, size: u64) -> boo
         let Some(k) = m.keys().next().cloned() else { break };
         m.shift_remove(&k);
     }
-    m.insert(sid.to_string(), Value::from(size));
+    m.insert(sid.to_string(), v);
     true
 }
 
@@ -108,6 +118,7 @@ pub fn run() -> ExitCode {
         save(&l);
     }
     save_context(&v);
+    save_model(&v);
     let line = match chained() {
         Some(cmd) => {
             let child = Command::new("sh").arg("-c").arg(&cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
@@ -135,11 +146,11 @@ mod tests {
     fn context_map_keeps_the_recently_updated() {
         let mut m = serde_json::Map::new();
         for i in 0..64 {
-            assert!(remember(&mut m, &format!("s{i}"), 1));
+            assert!(remember(&mut m, &format!("s{i}"), Value::from(1)));
         }
-        assert!(!remember(&mut m, "s0", 1), "unchanged: no write");
-        assert!(remember(&mut m, "s0", 2), "s0 updated: now the newest");
-        assert!(remember(&mut m, "new", 1));
+        assert!(!remember(&mut m, "s0", Value::from(1)), "unchanged: no write");
+        assert!(remember(&mut m, "s0", Value::from(2)), "s0 updated: now the newest");
+        assert!(remember(&mut m, "new", Value::from(1)));
         assert_eq!(m.len(), 64);
         assert!(m.contains_key("s0") && !m.contains_key("s1"), "the least recently updated went");
         assert_eq!(m.keys().last().map(String::as_str), Some("new"));

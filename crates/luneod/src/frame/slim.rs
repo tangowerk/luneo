@@ -1,5 +1,5 @@
 //! The slim row over the app list (mockups/frame-calm, variant C): the browser controls of the app
-//! in front, or its notes. One row of a fixed height, whatever is in front, so the app list never
+//! in front, or its notes and what is known of a coding agent in it. One row of a fixed height, whatever is in front, so the app list never
 //! moves. Its button folds the tabs, the bookmark star, notes and checklist out over the list.
 
 use luneo_render::{Canvas, Rgba};
@@ -21,6 +21,8 @@ pub struct View {
     /// Its notes (id, first line) and checklist (title, items), by its identity (B-199 S4).
     notes: Vec<(u64, String)>,
     list: Option<(String, Vec<String>)>,
+    /// What is known of the coding agent in it.
+    agent: Vec<(&'static str, String)>,
     open: bool,
 }
 
@@ -38,7 +40,29 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
         app.ui.frame.fold = None;
     }
     let open = is_open(app, out);
-    Some(View { win, name, web, notes, list: n.list.map(|l| (l.title, l.items)), open })
+    let agent = crate::agents::in_window(app, &crate::wmc::addr(win)).map(|s| agent_lines(app, s)).unwrap_or_default();
+    Some(View { win, name, web, notes, list: n.list.map(|l| (l.title, l.items)), agent, open })
+}
+
+/// The coding agent in the app in front: the same lines for each, as far as it says them.
+fn agent_lines(app: &App, s: &crate::agents::Session) -> Vec<(&'static str, String)> {
+    let d = &s.detail;
+    let phase = crate::agents::phase_of(app, s);
+    let mut v = vec![("Agent", s.agent.label().to_string())];
+    let mut add = |k, x: String| {
+        if !x.is_empty() {
+            v.push((k, x));
+        }
+    };
+    add("Model", d.model.clone());
+    add("State", phase.label().to_string());
+    if let (Some((tool, target)), crate::agents::Phase::Working | crate::agents::Phase::NeedsYou) = (&d.activity, phase) {
+        add(if phase == crate::agents::Phase::Working { "Now" } else { "Asks" }, format!("{tool} {target}"));
+    }
+    add("Topic", crate::agents::topic(app, s).unwrap_or_default());
+    add("Context", crate::agents::context(d));
+    add("Branch", d.branch.clone());
+    v
 }
 
 pub fn toggle(app: &mut App, out: &str, win: u32) {
@@ -75,6 +99,7 @@ impl View {
         match &self.web {
             Some(w) => Some(many((w.tabs.len() + w.more).max(1), "tab")),
             None if !self.notes.is_empty() => Some(many(self.notes.len(), "note")),
+            None if !self.agent.is_empty() => Some(if small { String::new() } else { "info".to_string() }),
             None => self.list.as_ref().map(|_| if small { String::new() } else { "list".to_string() }),
         }
     }
@@ -151,7 +176,8 @@ pub fn paint_fold(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, w: f32
     let web_h = if v.web.is_some() { tabs_h + web.len() as f32 * TAB_H + 9.0 } else { 0.0 };
     let items = v.list.as_ref().map_or(0, |(_, i)| 1 + i.len().min(ITEMS_MAX));
     let notes_h = (v.notes.len().min(NOTES_MAX) + items + 1) as f32 * NOTE_H;
-    let bh = 5.0 + web_h + notes_h + 5.0;
+    let agent_h = if v.agent.is_empty() { 0.0 } else { v.agent.len() as f32 * NOTE_H + 9.0 };
+    let bh = 5.0 + web_h + agent_h + notes_h + 5.0;
     c.rrect(x + 1.0, y + 2.0, bw, bh, 9.0, Rgba(0, 0, 0, 60));
     c.rrect(x, y, bw, bh, 9.0, t.surface_2);
     c.border(x, y, bw, bh, 9.0, 1.0, t.line_strong);
@@ -171,6 +197,18 @@ pub fn paint_fold(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, w: f32
             fitted(c, ix + 27.0, my, label, tf, iw - 33.0, t.muted);
             hits.push(ix, cy, iw, TAB_H, Hit::Frame(hit));
             cy += TAB_H;
+        }
+        c.rect(ix + 4.0, cy + 4.0, iw - 8.0, 1.0, t.line);
+        cy += 9.0;
+    }
+    if !v.agent.is_empty() {
+        let f = panel::ui(t, t.fs_label, false);
+        let kw = v.agent.iter().map(|(k, _)| c.measure(k, f)).fold(0.0, f32::max) + 10.0;
+        for (k, x) in &v.agent {
+            let my = cy + NOTE_H / 2.0;
+            c.text(ix + 6.0, my, k, f, t.faint);
+            fitted(c, ix + 6.0 + kw, my, x, f, iw - 12.0 - kw, if *k == "Asks" { t.warn } else { t.text });
+            cy += NOTE_H;
         }
         c.rect(ix + 4.0, cy + 4.0, iw - 8.0, 1.0, t.line);
         cy += 9.0;

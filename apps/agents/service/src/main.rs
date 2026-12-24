@@ -9,10 +9,12 @@
 //! `{"ev": "sessions", "list": [Session…], "ended": [Ended…]}`.
 
 mod agy;
+mod assign;
 mod claude;
 mod codex;
 mod opencode;
 mod pi;
+mod same;
 mod watch;
 
 use std::collections::HashMap;
@@ -99,6 +101,8 @@ pub struct Detail {
     #[serde(rename = "limit")]
     pub window: u64,
     pub branch: String,
+    /// The model that answers, else the one the agent starts with (empty: unknown).
+    pub model: String,
     /// Of the transcript when it was read: size and mtime, bytes parsed so far, an unfinished last line, open tool calls.
     #[serde(skip)]
     stamp: (u64, i64),
@@ -151,6 +155,12 @@ fn comm(pid: i64) -> String {
 /// When process `pid` started, Unix milliseconds.
 fn started(pid: i64) -> u64 {
     let t = std::fs::metadata(format!("/proc/{pid}")).and_then(|m| m.modified()).ok();
+    t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// When file `p` last changed, Unix milliseconds (0: it isn't there).
+fn changed(p: &std::path::Path) -> u64 {
+    let t = std::fs::metadata(p).and_then(|m| m.modified()).ok();
     t.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -246,7 +256,7 @@ impl Lookout {
     /// The next look at the details: soon while somebody watches, now and then while a session works.
     fn look_next(&mut self) {
         let every = if self.look { LOOK } else { GLANCE };
-        let busy = self.list.iter().any(|s| s.agent == "claude" && (self.look || s.phase == Phase::Working));
+        let busy = self.list.iter().any(|s| s.agent == "claude" && (self.look || s.phase == Phase::Working || claude::fresh(s)));
         self.look_at = busy.then(|| self.look_at.map_or(Instant::now() + every, |t| t.min(Instant::now() + every)));
     }
 
@@ -264,7 +274,8 @@ impl Lookout {
 
     /// To everybody, when it is news.
     fn tell(&mut self) {
-        let v = json!({ "ev": "sessions", "list": self.list, "ended": self.ended }).to_string();
+        let list: Vec<Session> = self.list.iter().map(same::form).collect();
+        let v = json!({ "ev": "sessions", "list": list, "ended": self.ended }).to_string();
         if v != self.said {
             self.clients.retain(|_, s| writeln!(s, "{v}").is_ok());
             self.said = v;

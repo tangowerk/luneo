@@ -81,14 +81,19 @@ pub fn sessions(old: &[Session]) -> Vec<Session> {
             continue;
         }
         let was = old.iter().find(|o| o.agent == "claude" && o.pid == f.pid && o.session_id == f.session_id);
+        let said = was.and_then(|o| o.transcript.clone()).or_else(|| transcript_of(&f.session_id));
         v.push(Session {
             agent: "claude",
-            transcript: was.and_then(|o| o.transcript.clone()).or_else(|| transcript_of(&f.session_id)),
+            transcript: said.clone(),
             detail: was.map(|o| o.detail.clone()).unwrap_or_default(),
             pid: f.pid,
             name: if f.name.is_empty() { format!("claude {}", f.pid) } else { f.name },
             dir: short(&f.cwd),
-            phase: phase(&f.status),
+            // Before the first prompt nothing is done yet.
+            phase: match phase(&f.status) {
+                Phase::Done if said.is_none() => Phase::Other,
+                p => p,
+            },
             since: if f.status_at > 0 { f.status_at } else { f.updated_at },
             started: f.started_at,
             session_id: f.session_id,
@@ -105,15 +110,27 @@ fn transcript_of(id: &str) -> Option<PathBuf> {
     std::fs::read_dir(base()?.join("projects")).ok()?.flatten().map(|e| e.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())
 }
 
+/// Just started: its status line hasn't told the model yet.
+pub fn fresh(s: &Session) -> bool {
+    s.detail.model.is_empty() && crate::now_ms().saturating_sub(s.started) < 60_000
+}
+
 /// Bytes read from the end of a transcript.
 const TAIL: u64 = 256 * 1024;
 
 /// Reads the transcripts that grew on.
 pub fn details(list: &mut [Session]) {
-    let windows: HashMap<String, u64> =
-        std::fs::read_to_string(luneo_proto::claude::context_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    fn kept<T: serde::de::DeserializeOwned>(p: PathBuf) -> HashMap<String, T> {
+        std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+    let windows: HashMap<String, u64> = kept(luneo_proto::claude::context_path());
+    let models: HashMap<String, String> = kept(luneo_proto::claude::models_path());
     for s in list.iter_mut().filter(|s| s.agent == "claude") {
         s.detail.window = windows.get(&s.session_id).copied().unwrap_or(0);
+        // The status line knows it before the first answer and right after a change.
+        if let Some(m) = models.get(&s.session_id) {
+            s.detail.model = m.clone();
+        }
         // The first prompt makes it.
         if s.transcript.is_none() {
             s.transcript = transcript_of(&s.session_id);
@@ -131,6 +148,9 @@ pub fn details(list: &mut [Session]) {
             continue;
         }
         (d.stamp, d.window) = (stamp, s.detail.window);
+        if let Some(m) = models.get(&s.session_id) {
+            d.model = m.clone();
+        }
         s.detail = d;
     }
 }
@@ -178,12 +198,13 @@ fn parse_into<'a>(d: &mut Detail, lines: impl Iterator<Item = &'a str>) {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Json>(line) else { continue };
-        if let Some(b) = v["gitBranch"].as_str().filter(|b| !b.is_empty()) {
-            d.branch = b.to_string();
-        }
         let blocks = v["message"]["content"].as_array().cloned().unwrap_or_default();
         match v["type"].as_str() {
             Some("assistant") => {
+                // "<synthetic>": Claude Code's own words, no model's.
+                if let Some(m) = v["message"]["model"].as_str().filter(|m| !m.starts_with('<')) {
+                    d.model = m.to_string();
+                }
                 let u = &v["message"]["usage"];
                 let ctx = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
                     .iter()
@@ -294,14 +315,14 @@ mod tests {
     #[test]
     fn transcript_detail() {
         let lines = [
-            r#"{"type":"assistant","gitBranch":"main","message":{"content":[{"type":"text","text":"Build is green."}],"usage":{"input_tokens":2,"cache_read_input_tokens":1000,"cache_creation_input_tokens":8}}}"#,
+            r#"{"type":"assistant","gitBranch":"main","message":{"model":"claude-opus-5-6","content":[{"type":"text","text":"Build is green."}],"usage":{"input_tokens":2,"cache_read_input_tokens":1000,"cache_creation_input_tokens":8}}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"a","name":"Bash","input":{"command":"cargo test","description":"Run tests"}}]}}"#,
             r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"a","content":"ok"}]}}"#,
             r#"{"type":"assistant","message":{"content":[{"type":"tool_use","id":"b","name":"mcp__luneo__screen","input":{"op":"capture"}}]}}"#,
         ];
         let d = parse_detail(lines.into_iter());
         assert_eq!(d.activity, Some(("luneo:screen".into(), "capture".into())));
-        assert_eq!((d.last.as_str(), d.context, d.branch.as_str()), ("Build is green.", 1010, "main"));
+        assert_eq!((d.last.as_str(), d.context, d.model.as_str()), ("Build is green.", 1010, "claude-opus-5-6"));
     }
 
     #[test]
