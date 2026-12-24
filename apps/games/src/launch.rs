@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use crate::library::{self, Phase, Running};
 use crate::menu::{self, Choice, Kind};
 use crate::procs::{self, Frozen};
+use crate::wait::{Ends, Waiter};
 use crate::{MENU, STOP, WAKE, debug, screen, steam};
 
 /// Steam may update itself or the game first, or ask something.
@@ -76,6 +77,7 @@ pub fn run(id: u32) -> Result<(), String> {
     let state = crate::state_dir();
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let _lock = crate::alone(&state)?;
+    let waiter = Waiter::new();
     crate::menu_signals();
     let known = library::played().remove(&path).unwrap_or_default();
     let monitor = !known.tv;
@@ -96,10 +98,21 @@ pub fn run(id: u32) -> Result<(), String> {
     let mut ratio = 1.0;
     let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
     let mut rests: Option<Frozen> = None;
+    let mut ends: Option<Ends> = None;
     loop {
-        std::thread::sleep(Duration::from_millis(if rests.is_some() || asked.is_some() || seen.is_none() { 100 } else { 250 }));
+        // New windows come at the start, for a new resolution, and rarely later.
+        let ms = match () {
+            _ if top.is_none() || asked.is_some() => 100,
+            _ if begun.elapsed() < Duration::from_secs(120) => 250,
+            _ => 2000,
+        };
+        waiter.sleep(ends.as_ref().filter(|_| top.is_some()), Duration::from_millis(ms));
         // Its process while it lives, else a look at all of them.
+        let before = top;
         top = top.filter(|p| procs::reaper_is(*p, id)).or_else(|| procs::reaper(id));
+        if top != before {
+            ends = top.and_then(Ends::of);
+        }
         let Some(reaper) = top else {
             if seen.is_some_and(|t| t.elapsed() > GONE) || (seen.is_some() && asked.is_some()) {
                 return Ok(());
@@ -117,10 +130,8 @@ pub fn run(id: u32) -> Result<(), String> {
             running.phase(Phase::Runs)?;
         }
         seen = Some(Instant::now());
-        // New windows come at the start, for a new resolution, and rarely later.
-        let look = begun.elapsed() < Duration::from_secs(120) || begun.elapsed().as_millis() % 2000 < 260;
-        if rests.is_none() && look {
-            for w in screen::windows_of(id, &procs::below(reaper)) {
+        if rests.is_none() {
+            for w in screen::windows_of(id, |p| procs::is_below(p, reaper)) {
                 // It opens its own window for a start; only now, it may have asked something in it.
                 if !std::mem::replace(&mut steam_open, true)
                     && let Some(s) = screen::steam_window()
@@ -159,7 +170,7 @@ pub fn run(id: u32) -> Result<(), String> {
             }
             drop(frozen);
             running.phase(Phase::Runs)?;
-            screen::windows_of(id, &procs::below(reaper)).last().inspect(|w| screen::focus_window(w.id));
+            screen::windows_of(id, |p| procs::is_below(p, reaper)).last().inspect(|w| screen::focus_window(w.id));
             match choice {
                 Some(Choice::Overlay) => _ = debug::overlay(id, true),
                 Some(Choice::Quit) => STOP.store(true, Ordering::Relaxed),
@@ -173,7 +184,7 @@ pub fn run(id: u32) -> Result<(), String> {
                 procs::signal(&procs::below(reaper), libc::SIGKILL);
             } else if asked.is_none() {
                 running.phase(Phase::Ends)?;
-                screen::windows_of(id, &procs::below(reaper)).iter().for_each(|w| screen::close_window(w.id));
+                screen::windows_of(id, |p| procs::is_below(p, reaper)).iter().for_each(|w| screen::close_window(w.id));
                 asked = Some(Instant::now());
             }
         }

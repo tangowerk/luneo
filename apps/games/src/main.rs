@@ -25,6 +25,7 @@ mod procs;
 mod retroarch;
 mod screen;
 mod steam;
+mod wait;
 mod window;
 
 use std::io::Write;
@@ -44,23 +45,26 @@ static STOP: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn stop(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
+    wait::knock();
 }
 
 static MENU: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn wants_menu(_: libc::c_int) {
     MENU.store(true, Ordering::Relaxed);
+    wait::knock();
 }
 
 static WAKE: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn wake(_: libc::c_int) {
     WAKE.store(true, Ordering::Relaxed);
+    wait::knock();
 }
 
 /// SIGUSR1 opens the menu over the game, SIGUSR2 goes on with one that rests.
 fn menu_signals() {
-    // SAFETY: the handlers only set flags.
+    // SAFETY: the handlers only set flags and write to a pipe.
     unsafe {
         libc::signal(libc::SIGUSR1, wants_menu as *const () as libc::sighandler_t);
         libc::signal(libc::SIGUSR2, wake as *const () as libc::sighandler_t);
@@ -220,7 +224,9 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>, mut o
             Ok(())
         })
     };
+    let waiter = wait::Waiter::new();
     let mut child = cmd.spawn().map_err(|e| format!("retroarch: {e}"))?;
+    let ends = wait::Ends::of(child.id() as i32);
     let mut asked: Option<Instant> = None;
     let title = game.map(|g| library::title(&g.1.file_stem().unwrap_or_default().to_string_lossy())).unwrap_or_default();
     // RetroArch pauses itself: its sound ends cleanly.
@@ -245,7 +251,7 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>, mut o
             tell(&mut child, "PAUSE_TOGGLE");
             rests = false;
             running.phase(library::Phase::Runs)?;
-            screen::windows_of(0, &[child.id() as i32]).iter().for_each(|w| screen::focus_window(w.id));
+            screen::windows_of(0, |p| p == child.id() as i32).iter().for_each(|w| screen::focus_window(w.id));
             match choice {
                 Some(menu::Choice::Save) => tell(&mut child, "SAVE_STATE"),
                 Some(menu::Choice::Load) => tell(&mut child, "LOAD_STATE"),
@@ -265,7 +271,9 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>, mut o
             }
             _ => {}
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // Nothing to do while the game runs; without `ends` (an old kernel) it looks as before.
+        let quiet = ends.is_some() && asked.is_none() && !STOP.load(Ordering::Relaxed);
+        waiter.sleep(ends.as_ref(), Duration::from_millis(if quiet { 10_000 } else { 50 }));
     }
 }
 

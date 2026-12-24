@@ -168,12 +168,12 @@ fn ratio(pixels: (i32, i32), logical: (i32, i32)) -> Option<f64> {
     (l > 0).then(|| pixels.0.max(pixels.1) as f64 / l as f64)
 }
 
-/// The windows of these processes, or named after this Steam game.
-pub fn windows_of(steam: u32, pids: &[i32]) -> Vec<Placed> {
+/// The windows of the processes `is` knows, or named after this Steam game.
+pub fn windows_of(steam: u32, is: impl Fn(i32) -> bool) -> Vec<Placed> {
     let Some(state) = state() else { return Vec::new() };
     let output = |w: &Value| state["workspaces"].as_array().into_iter().flatten().find(|v| v["id"] == w["workspace"]).and_then(|v| v["output"].as_str()).unwrap_or_default().to_string();
     let name = format!("steam_app_{steam}");
-    let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| pids.contains(&(p as i32)));
+    let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| is(p as i32));
     state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true, size: (w["w"].as_u64().unwrap_or(0), w["h"].as_u64().unwrap_or(0)), floating: w["floating"] == true })).collect()
 }
 

@@ -30,6 +30,18 @@ pub fn below(top: i32) -> Vec<i32> {
     all.keys().copied().filter(|p| is(*p)).collect()
 }
 
+/// Whether `pid` is somewhere below `top`: only its own line of parents is read, not every process.
+pub fn is_below(mut pid: i32, top: i32) -> bool {
+    for _ in 0..64 {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")).ok().and_then(|s| parent(&s)) {
+            Some(up) if up == top => return true,
+            Some(up) if up > 1 => pid = up,
+            _ => return false,
+        }
+    }
+    false
+}
+
 pub fn signal(pids: &[i32], signal: i32) {
     for &p in pids.iter().filter(|p| **p > 1) {
         // SAFETY: plain syscall; processes of the user's own game.
@@ -95,7 +107,9 @@ mod tests {
     fn sleeps_and_wakes() {
         let mut c = std::process::Command::new("sleep").arg("20").spawn().unwrap();
         let pid = c.id() as i32;
-        assert!(below(std::process::id() as i32).contains(&pid));
+        let us = std::process::id() as i32;
+        assert!(below(us).contains(&pid));
+        assert!(is_below(pid, us) && !is_below(us, pid) && !is_below(us, us) && !is_below(-1, us));
         let state = || {
             std::thread::sleep(std::time::Duration::from_millis(50));
             std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap().rsplit_once(") ").unwrap().1[..1].to_string()
