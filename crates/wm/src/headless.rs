@@ -2,7 +2,7 @@
 //! devices. For CI and scripted tests (frame audit): everything else runs as nested, driven by
 //! `luneo-wm msg` and clients. GLES on the first EGL device (a GPU's render node, or Mesa's
 //! software device in a container without one; LUNEO_WM_HEADLESS_SOFTWARE=1 forces software).
-//! LUNEO_WM_HEADLESS_SIZE=WxH sets the output's size (default 1920x1080).
+//! LUNEO_WM_HEADLESS_SIZE=WxH sets the output's size (default 1920x1080), LUNEO_WM_HEADLESS_SCALE its scale (default 1).
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
@@ -21,6 +21,11 @@ pub struct Target {
 /// The output size LUNEO_WM_HEADLESS_SIZE asks for (default 1920x1080).
 pub fn size() -> Size<i32, Physical> {
     parse_size(std::env::var("LUNEO_WM_HEADLESS_SIZE").ok().as_deref()).unwrap_or((1920, 1080).into())
+}
+
+/// The output scale LUNEO_WM_HEADLESS_SCALE asks for (default 1).
+pub fn scale() -> f64 {
+    std::env::var("LUNEO_WM_HEADLESS_SCALE").ok().and_then(|s| s.trim().parse().ok()).filter(|s| (0.25..=10.0).contains(s)).unwrap_or(1.0)
 }
 
 fn parse_size(s: Option<&str>) -> Option<Size<i32, Physical>> {

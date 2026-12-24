@@ -22,10 +22,17 @@ const ITSELF: Duration = Duration::from_secs(2);
 /// Then quitting politely didn't work.
 const POLITE: Duration = Duration::from_secs(10);
 
+/// Whether a window has so many pixels of its own (`ratio`: `screen::pixel_ratio`). At scale 2 luneo-wm calls a game of
+/// 1280x720 640x360, which would be a message.
+fn at_least(w: &screen::Placed, ratio: f64, x: u32, y: u32) -> bool {
+    // Halves were rounded.
+    (w.size.0 + 1) as f64 * ratio > x as f64 && (w.size.1 + 1) as f64 * ratio > y as f64
+}
+
 /// The size of a window is wrong: `full` as chosen for the game, `age` since the window came.
-fn wrong_size(monitor: bool, full: bool, w: &screen::Placed, age: Duration) -> bool {
+fn wrong_size(monitor: bool, full: bool, w: &screen::Placed, ratio: f64, age: Duration) -> bool {
     // A message or a launcher keeps its size: stretched it would be hard to read.
-    let at_least = |x, y| w.size.0 >= x && w.size.1 >= y;
+    let at_least = |x, y| at_least(w, ratio, x, y);
     match (monitor, w.fullscreen) {
         // The TV set has no room for a window beside others.
         (false, false) => at_least(600, 400),
@@ -38,8 +45,8 @@ fn wrong_size(monitor: bool, full: bool, w: &screen::Placed, age: Duration) -> b
 
 /// A game's window of a fixed size floats above the other apps (luneo-wm takes it for a dialog). Chosen as a window it
 /// gets a place; messages and launchers keep floating.
-fn wants_place(monitor: bool, full: bool, w: &screen::Placed) -> bool {
-    monitor && !full && w.floating && !w.fullscreen && w.size.0 >= 960 && w.size.1 >= 540
+fn wants_place(monitor: bool, full: bool, w: &screen::Placed, ratio: f64) -> bool {
+    monitor && !full && w.floating && !w.fullscreen && at_least(w, ratio, 960, 540)
 }
 
 /// Hands `what` to Steam, which is started without its window if it doesn't run.
@@ -86,6 +93,7 @@ pub fn run(id: u32) -> Result<(), String> {
     let mut placed: HashMap<u64, (u32, Instant)> = HashMap::new();
     // Once each: afterwards the user may let it float.
     let mut given: HashSet<u64> = HashSet::new();
+    let mut ratio = 1.0;
     let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
     let mut rests: Option<Frozen> = None;
     loop {
@@ -120,13 +128,16 @@ pub fn run(id: u32) -> Result<(), String> {
                     screen::close_window(s);
                     screen::focus_window(w.id);
                 }
+                if !placed.contains_key(&w.id) {
+                    ratio = screen::pixel_ratio();
+                }
                 let (n, came) = placed.entry(w.id).or_insert((0, Instant::now()));
-                let size = wrong_size(monitor, full, &w, came.elapsed());
+                let size = wrong_size(monitor, full, &w, ratio, came.elapsed());
                 let wrong = !w.output.is_empty() && (w.output != to || size);
                 if wrong && *n < 3 {
                     *n += 1;
                     screen::place_window(w.id, &to, full && (size || w.fullscreen));
-                } else if came.elapsed() > ITSELF / 2 && wants_place(monitor, full, &w) && given.insert(w.id) {
+                } else if came.elapsed() > ITSELF / 2 && wants_place(monitor, full, &w, ratio) && given.insert(w.id) {
                     screen::give_place(w.id);
                 }
             }
@@ -189,19 +200,24 @@ mod tests {
         let w = |size, fullscreen| screen::Placed { id: 1, output: "DP-2".into(), fullscreen, size, floating: true };
         let s = Duration::from_secs;
         // Chosen for a game that opens a window: it gets time to do it itself, later it is the user's doing.
-        assert!(!wrong_size(true, true, &w((1280, 720), false), s(1)));
-        assert!(wrong_size(true, true, &w((1280, 720), false), s(3)));
-        assert!(!wrong_size(true, true, &w((1280, 720), false), s(60)));
-        assert!(!wrong_size(true, true, &w((2560, 1440), true), s(3)));
+        assert!(!wrong_size(true, true, &w((1280, 720), false), 1.0, s(1)));
+        assert!(wrong_size(true, true, &w((1280, 720), false), 1.0, s(3)));
+        assert!(!wrong_size(true, true, &w((1280, 720), false), 1.0, s(60)));
+        assert!(!wrong_size(true, true, &w((2560, 1440), true), 1.0, s(3)));
         // A window chosen.
-        assert!(wrong_size(true, false, &w((2560, 1440), true), s(1)));
-        assert!(!wrong_size(true, false, &w((1280, 720), false), s(3)));
-        assert!(wants_place(true, false, &w((1284, 724), false)));
-        assert!(!wants_place(true, false, &w((400, 180), false)));
-        assert!(!wants_place(true, true, &w((1284, 724), false)));
+        assert!(wrong_size(true, false, &w((2560, 1440), true), 1.0, s(1)));
+        assert!(!wrong_size(true, false, &w((1280, 720), false), 1.0, s(3)));
+        assert!(wants_place(true, false, &w((1284, 724), false), 1.0));
+        assert!(!wants_place(true, false, &w((400, 180), false), 1.0));
+        assert!(!wants_place(true, true, &w((1284, 724), false), 1.0));
+        // The same windows on a screen of scale 2.
+        assert!(wants_place(true, false, &w((642, 362), false), 2.0));
+        assert!(!wants_place(true, false, &w((200, 90), false), 2.0));
+        assert!(wrong_size(true, true, &w((640, 360), false), 2.0, s(3)));
+        assert!(!wrong_size(true, true, &w((200, 90), false), 2.0, s(3)));
         // Messages stay as they are, on the TV set as well.
-        assert!(!wrong_size(true, true, &w((400, 180), false), s(3)));
-        assert!(!wrong_size(false, true, &w((400, 180), false), s(3)));
-        assert!(wrong_size(false, true, &w((640, 480), false), s(1)));
+        assert!(!wrong_size(true, true, &w((400, 180), false), 1.0, s(3)));
+        assert!(!wrong_size(false, true, &w((400, 180), false), 1.0, s(3)));
+        assert!(wrong_size(false, true, &w((640, 480), false), 1.0, s(1)));
     }
 }

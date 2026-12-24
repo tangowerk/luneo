@@ -10,7 +10,13 @@ use crate::library::Look;
 use luneo_beam_proto::Mode;
 use luneo_wmconf::{BeamGeometry, Flicker};
 use serde_json::Value;
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use toml_edit::DocumentMut;
+use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::wl_output::WlOutput;
+use wayland_client::{Connection, QueueHandle};
 
 pub struct Screen {
     conf: PathBuf,
@@ -114,8 +120,52 @@ pub struct Placed {
     pub id: u64,
     pub output: String,
     pub fullscreen: bool,
+    /// As luneo-wm lays it out; the game's own pixels are `pixel_ratio` times as many.
     pub size: (u64, u64),
     pub floating: bool,
+}
+
+struct Outputs(RegistryState, OutputState);
+
+impl OutputHandler for Outputs {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.1
+    }
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+}
+
+impl ProvidesRegistryState for Outputs {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.0
+    }
+    registry_handlers![OutputState];
+}
+
+delegate_registry!(Outputs);
+delegate_dispatch2!(Outputs);
+
+/// Pixels of an X window per unit of its size in luneo-wm: the smallest scale of all screens, as luneo-wm tells Xwayland.
+/// Test monitors nobody sees have an Xwayland of their own and don't count.
+pub fn pixel_ratio() -> f64 {
+    let ask = || {
+        let conn = Connection::connect_to_env().ok()?;
+        let (globals, mut queue) = registry_queue_init::<Outputs>(&conn).ok()?;
+        let qh = queue.handle();
+        let mut o = Outputs(RegistryState::new(&globals), OutputState::new(&globals, &qh));
+        queue.roundtrip(&mut o).ok()?;
+        queue.roundtrip(&mut o).ok()?;
+        let infos = o.1.outputs().filter_map(|w| o.1.info(&w)).filter(|i| !i.name.as_ref().is_some_and(|n| n.starts_with("LUNEO-TEST")));
+        infos.filter_map(|i| ratio(i.modes.iter().find(|m| m.current)?.dimensions, i.logical_size?)).min_by(f64::total_cmp)
+    };
+    ask().unwrap_or(1.0).max(1.0)
+}
+
+/// The longer sides, as the screen may be turned.
+fn ratio(pixels: (i32, i32), logical: (i32, i32)) -> Option<f64> {
+    let l = logical.0.max(logical.1);
+    (l > 0).then(|| pixels.0.max(pixels.1) as f64 / l as f64)
 }
 
 /// The windows of these processes, or named after this Steam game.

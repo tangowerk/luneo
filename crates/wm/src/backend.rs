@@ -106,7 +106,7 @@ pub fn renderer(wm: &mut Wm) -> Option<crate::gfx::AnyRenderer<'_>> {
 pub fn init(wm: &mut Wm, event_loop: &mut EventLoop<'static, Wm>, headless: bool) -> Result<(), String> {
     let (mut gfx, events, size, scale) = if headless {
         let size = crate::headless::size();
-        (Surface::Headless(crate::headless::Target::new(size)?), None, size, 1.0)
+        (Surface::Headless(crate::headless::Target::new(size)?), None, size, crate::headless::scale())
     } else {
         // app_id luneo-wm (LUNEO_WM_APP_ID overrides it): test scripts place the window by it.
         let app_id = std::env::var("LUNEO_WM_APP_ID").unwrap_or_else(|_| "luneo-wm".into());
