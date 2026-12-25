@@ -20,16 +20,27 @@ pub fn outside_agent(pid: i32) -> Option<(String, String)> {
         if p <= 1 {
             return None;
         }
-        let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
-        let exe = std::fs::read_link(format!("/proc/{p}/exe")).ok();
-        let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if let Some(a) = AGENTS.iter().find(|a| comm.trim() == **a || exe == **a) {
+        if let Some(a) = agent_program(p, &AGENTS) {
             let cwd = std::fs::read_link(format!("/proc/{p}/cwd")).ok()?;
             return (!is_checkout(&cwd)).then(|| (a.to_string(), cwd.to_string_lossy().into_owned()));
         }
         p = parent(p)?;
     }
     None
+}
+
+/// Which of the agents `names` process `pid` is, by its name or its program's.
+pub fn agent_program<'a>(pid: i32, names: &[&'a str]) -> Option<&'a str> {
+    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap_or_default();
+    names.iter().copied().find(|n| is_program(n, comm.trim(), &exe))
+}
+
+/// A Claude Code session in its own daemon is named after its version (`…/claude/versions/2.1.0`); only the daemon, one for
+/// all sessions and in a folder of its own, is called `claude`.
+fn is_program(name: &str, comm: &str, exe: &Path) -> bool {
+    let versions = || exe.parent().is_some_and(|d| d.ends_with("claude/versions"));
+    comm == name || exe.file_name().is_some_and(|f| f == name) || (name == "claude" && versions())
 }
 
 /// Whether `dir` is (inside) a luneo source checkout: a folder up from it holds crates/wm and
@@ -54,6 +65,15 @@ fn parent(pid: i32) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_in_claudes_daemon_is_claude() {
+        let exe = Path::new("/home/user/.local/share/claude/versions/2.1.0");
+        assert!(is_program("claude", "2.1.0", exe));
+        assert!(!is_program("codex", "2.1.0", exe));
+        assert!(is_program("pi", "pi", Path::new("/usr/bin/node")));
+        assert!(!is_program("claude", "bash", Path::new("/usr/bin/bash")));
+    }
 
     #[test]
     fn checkout_is_found_from_inside() {

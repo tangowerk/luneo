@@ -384,10 +384,7 @@ fn above(pid: i32) -> Above {
         if p <= 1 {
             return Above::None;
         }
-        let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
-        let exe = std::fs::read_link(format!("/proc/{p}/exe")).ok();
-        let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        if names.iter().any(|n| comm.trim() == *n || exe == *n) {
+        if luneo_proto::devonly::agent_program(p, &names).is_some() {
             return Above::Agent(p);
         }
         let Some(pp) = std::fs::read_to_string(format!("/proc/{p}/stat"))
