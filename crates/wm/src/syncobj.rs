@@ -36,47 +36,76 @@ pub fn init(wm: &mut Wm, device: &DrmDeviceFd) {
 }
 
 /// Commits with a dmabuf since the last look (LUNEO_WM_STATS): with an acquire point; without one and the GPU still draws
-/// it (luneo-wm's own frame then waits for it); without one and finished.
+/// it (taken once it is done); without one and finished.
 static COMMITS: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
 
 pub fn take_commits() -> [u32; 3] {
     std::array::from_fn(|i| COMMITS[i].swap(0, Ordering::Relaxed))
 }
 
-fn count(explicit: bool, buffer: &smithay::backend::allocator::dmabuf::Dmabuf) {
-    let kind = if explicit { 0 } else if buffer.generate_blocker(Interest::READ).is_ok() { 1 } else { 2 };
-    COMMITS[kind].fetch_add(1, Ordering::Relaxed);
+fn count(kind: usize) {
+    if crate::udev::stats_log() {
+        COMMITS[kind].fetch_add(1, Ordering::Relaxed);
+    }
 }
 
-/// A new surface: a commit with a dmabuf and an acquire point waits until the point is reached.
+/// `LUNEO_WM_NO_FENCE_WAIT=1`: take unfinished pictures at once, as before 2026-12-25 (to compare).
+fn waits_for_fences() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("LUNEO_WM_NO_FENCE_WAIT").is_none_or(|v| v != "1"));
+    *ON
+}
+
+/// A new surface: a commit with a dmabuf counts once the GPU has finished the picture: at its acquire point, or
+/// without one (Xwayland, most programs) when the buffer's own fences are done. Taken earlier, luneo-wm's frame would
+/// wait for the program's drawing on the GPU, and the pointer with it.
 pub fn new_surface(surface: &WlSurface) {
     compositor::add_pre_commit_hook::<Wm, _>(surface, |wm, _dh, surface| {
-        if wm.syncobj.is_none() {
-            return;
-        }
-        let point = with_states(surface, |states| {
-            let point = states.cached_state.get::<DrmSyncobjCachedState>().pending().acquire_point.clone();
+        let (point, dmabuf) = with_states(surface, |states| {
             let dmabuf = match states.cached_state.get::<SurfaceAttributes>().pending().buffer.as_ref() {
                 Some(BufferAssignment::NewBuffer(b)) => smithay::wayland::dmabuf::get_dmabuf(b).ok().cloned(),
                 _ => None,
             };
-            if let Some(b) = dmabuf.as_ref().filter(|_| crate::udev::stats_log()) {
-                count(point.is_some(), b);
-            }
-            point.filter(|_| dmabuf.is_some())
+            let point = wm.syncobj.as_ref().and_then(|_| {
+                states.cached_state.get::<DrmSyncobjCachedState>().pending().acquire_point.clone()
+            });
+            (point, dmabuf)
         });
-        let Some(point) = point else { return };
+        let Some(dmabuf) = dmabuf else { return };
         let Some(client) = surface.client() else { return };
-        let (blocker, source) = match point.generate_blocker() {
-            Ok(b) => b,
-            Err(e) => {
-                eprintln!("luneo-wm: syncobj blocker: {e}");
-                return;
-            }
-        };
-        let added = wm.handle.insert_source(source, move |_, _, wm| {
+        let cleared = move |wm: &mut Wm| {
             let dh = wm.dh.clone();
             wm.client_compositor_state(&client).blocker_cleared(wm, &dh);
+        };
+        if let Some(point) = point {
+            count(0);
+            let (blocker, source) = match point.generate_blocker() {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("luneo-wm: syncobj blocker: {e}");
+                    return;
+                }
+            };
+            let added = wm.handle.insert_source(source, move |_, _, wm| {
+                cleared(wm);
+                Ok(())
+            });
+            if added.is_ok() {
+                compositor::add_blocker(surface, blocker);
+            }
+            return;
+        }
+        // An error means: nothing to wait for (finished, or no fences to ask).
+        let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) else {
+            count(2);
+            return;
+        };
+        count(1);
+        if !waits_for_fences() {
+            return;
+        }
+        let added = wm.handle.insert_source(source, move |_, _, wm| {
+            cleared(wm);
             Ok(())
         });
         if added.is_ok() {
