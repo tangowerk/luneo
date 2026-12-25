@@ -61,9 +61,20 @@ fn phase(s: &str) -> Phase {
     }
 }
 
-/// The running sessions; what was read of a transcript is kept from `old`.
-pub fn sessions(old: &[Session]) -> Vec<Session> {
+/// The session a `claude` process with these arguments only shows: Claude Code runs it in a daemon of its own then
+/// (`kind` "bg"), away from the terminal. The start of the session's id.
+fn attached(args: &[String]) -> Option<&str> {
+    match args {
+        [cmd, id, ..] if cmd == "attach" && id.len() >= 8 => Some(id),
+        _ => None,
+    }
+}
+
+/// The running sessions; what was read of a transcript is kept from `old`. True: some run apart from a terminal.
+pub fn sessions(old: &[Session]) -> (Vec<Session>, bool) {
     let mut v = Vec::new();
+    // Looked up when the first session needs it.
+    let mut shown: Option<Vec<(i64, Vec<String>)>> = None;
     for e in dir().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
         let p = e.path();
         if p.extension().is_none_or(|x| x != "json") {
@@ -74,9 +85,18 @@ pub fn sessions(old: &[Session]) -> Vec<Session> {
         if f.pid <= 0 || (!f.proc_start.is_empty() && proc_start(f.pid).as_deref() != Some(f.proc_start.as_str())) {
             continue;
         }
-        if !f.kind.is_empty() && f.kind != "interactive" {
-            continue;
-        }
+        let terminal = match f.kind.as_str() {
+            "" | "interactive" => 0,
+            // One no terminal shows is no session of the user's desk.
+            "bg" => {
+                let l = shown.get_or_insert_with(|| crate::processes("claude"));
+                match l.iter().find(|(_, a)| attached(a).is_some_and(|id| f.session_id.starts_with(id))) {
+                    Some((p, _)) => *p,
+                    None => continue,
+                }
+            }
+            _ => continue,
+        };
         // luneo's own Claude Code (the panel's AI and its warm spare) is no agent of the user.
         if ppid(f.pid).is_some_and(|p| comm(p) == "luneod") {
             continue;
@@ -88,6 +108,7 @@ pub fn sessions(old: &[Session]) -> Vec<Session> {
             transcript: said.clone(),
             detail: was.map(|o| o.detail.clone()).unwrap_or_default(),
             pid: f.pid,
+            terminal,
             name: if f.name.is_empty() { format!("claude {}", f.pid) } else { f.name },
             dir: short(&f.cwd),
             // Before the first prompt nothing is done yet.
@@ -100,7 +121,7 @@ pub fn sessions(old: &[Session]) -> Vec<Session> {
             session_id: f.session_id,
         });
     }
-    v
+    (v, shown.is_some())
 }
 
 /// `~/.claude/projects/<dir>/<session id>.jsonl` (the folder's name is Claude Code's mangled cwd).
@@ -342,6 +363,14 @@ mod tests {
         let d = parse_detail(lines.into_iter());
         assert_eq!(d.activity, Some(("luneo:screen".into(), "capture".into())));
         assert_eq!((d.last.as_str(), d.context, d.model.as_str()), ("Build is green.", 1010, "claude-opus-5-6"));
+    }
+
+    #[test]
+    fn terminal_that_shows_a_session() {
+        let a = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(attached(&a(&["attach", "3e2208d0"])), Some("3e2208d0"));
+        assert_eq!(attached(&a(&["attach", ""])), None, "would fit every session");
+        assert_eq!((attached(&a(&["--continue"])), attached(&[])), (None, None));
     }
 
     #[test]

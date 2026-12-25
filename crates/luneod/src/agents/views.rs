@@ -730,7 +730,8 @@ fn start(app: &mut App, id: u64, asked: bool) -> Result<String, String> {
 /// The window of the terminal the agent `pid` runs in.
 fn terminal(app: &App, pid: i32) -> Option<u32> {
     let windows = app.core.wm.windows.iter().filter(|w| w.pid > 0).map(|w| (w.pid as i64, crate::wmc::addr(w.id))).collect();
-    let addr = super::window_of(pid as i64, &windows)?;
+    let pid = app.core.agents.list.iter().find(|s| s.pid == pid as i64).map_or(pid as i64, |s| s.in_terminal());
+    let addr = super::window_of(pid, &windows)?;
     app.core.wm.windows.iter().find(|w| crate::wmc::addr(w.id) == addr).map(|w| w.id)
 }
 

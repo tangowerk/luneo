@@ -74,6 +74,8 @@ pub struct Session {
     /// Its program, as in app.toml.
     pub agent: &'static str,
     pub pid: i64,
+    /// Its process in the user's terminal, when that is another one (0: `pid` itself).
+    pub terminal: i64,
     pub name: String,
     /// Working directory, home as ~.
     pub dir: String,
@@ -221,7 +223,7 @@ struct Lookout {
 
 impl Lookout {
     fn scan(&mut self) {
-        let mut list = claude::sessions(&self.list);
+        let (mut list, apart) = claude::sessions(&self.list);
         list.extend(agy::sessions(&self.list));
         list.extend(opencode::sessions(&self.list, &self.opencode));
         list.extend(codex::sessions(&self.list, &mut self.codex));
@@ -248,7 +250,8 @@ impl Lookout {
         let n = self.ended.len();
         self.ended.drain(..n.saturating_sub(ENDED_KEEP));
         let next = if codex::working(&self.list) { CODEX } else { ALIVE };
-        self.scan_at = self.list.iter().any(|s| s.agent != "claude").then(|| Instant::now() + next);
+        // Nothing tells when a terminal joins or leaves a session that runs apart from it.
+        self.scan_at = (apart || self.list.iter().any(|s| s.agent != "claude")).then(|| Instant::now() + next);
         self.look_next();
         self.tell();
     }
@@ -381,7 +384,7 @@ mod tests {
     #[test]
     fn what_luneod_reads() {
         let s = Session {
-            agent: "claude", pid: 7, name: "p-1".into(), dir: "~/p".into(), phase: Phase::NeedsYou, since: 5, started: 1, transcript: None, session_id: "x".into(),
+            agent: "claude", pid: 7, terminal: 0, name: "p-1".into(), dir: "~/p".into(), phase: Phase::NeedsYou, since: 5, started: 1, transcript: None, session_id: "x".into(),
             detail: Detail { activity: Some(("Bash".into(), "ls".into())), pos: 9, ..Default::default() },
         };
         let v = serde_json::to_value(&s).unwrap();

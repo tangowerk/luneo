@@ -469,6 +469,7 @@ pub fn sessions(old_list: &[Session], st: &State) -> Vec<Session> {
             out.push(Session {
                 agent: "opencode",
                 pid: p.pid,
+                terminal: 0,
                 name: crate::project(&dir).to_string(),
                 dir,
                 phase,

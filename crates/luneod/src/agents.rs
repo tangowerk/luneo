@@ -78,6 +78,9 @@ pub struct Session {
     #[serde(deserialize_with = "agent")]
     pub agent: &'static Agent,
     pub pid: i64,
+    /// Its process in the user's terminal, when that is another one (0: `pid` itself).
+    #[serde(default)]
+    pub terminal: i64,
     /// Its own name ("luneo-70").
     pub name: String,
     /// Working directory, home as ~.
@@ -95,6 +98,13 @@ pub struct Session {
     pub session_id: String,
     #[serde(flatten)]
     pub detail: Detail,
+}
+
+impl Session {
+    /// The process below its terminal's window.
+    pub fn in_terminal(&self) -> i64 {
+        if self.terminal > 0 { self.terminal } else { self.pid }
+    }
 }
 
 /// What a session does.
@@ -265,7 +275,7 @@ fn find_windows(app: &mut App) -> bool {
     let windows: HashMap<i64, String> = app.core.wm.windows.iter().filter(|w| w.pid > 0).map(|w| (w.pid as i64, format!("0x{:x}", w.id))).collect();
     let mut any = false;
     for s in &mut app.core.agents.list {
-        let w = window_of(s.pid, &windows);
+        let w = window_of(s.in_terminal(), &windows);
         any |= w != s.window;
         s.window = w;
     }

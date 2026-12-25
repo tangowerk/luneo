@@ -86,6 +86,7 @@ pub fn sessions(old_list: &[Session], cache: &mut Cache) -> Vec<Session> {
         out.push(Session {
             agent: "codex",
             pid,
+            terminal: 0,
             name: crate::project(&dir).to_string(),
             dir,
             phase,
