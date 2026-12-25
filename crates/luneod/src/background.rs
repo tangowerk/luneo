@@ -88,9 +88,12 @@ pub fn sync(app: &mut App) {
             input: false,
             namespace: "luneo-background",
             output: Some(name),
-            tiny: false,
+            // One colour: a 1x1 picture stretched over the output, not one of the output's size.
+            tiny: true,
         };
-        app.place(role, spec);
+        app.place(role.clone(), spec);
+        // Nothing shows through it: the compositor may skip what lies under it.
+        app.set_opaque(&role, true);
     }
     let want = procedural(&app.theme);
     if app.bg.cur == Some(want) {

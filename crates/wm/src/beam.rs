@@ -41,6 +41,11 @@ const LINES: usize = 16;
 const GONE: Duration = Duration::from_secs(2);
 /// How often the mode is asked for: also keeps the display ours while nothing changes.
 const ASK: Duration = Duration::from_millis(300);
+/// A receiver that stayed silent this long is off: asked and looked for more rarely, so an idle session
+/// doesn't wake 50 times a second for a TV that is switched off.
+const OFF: Duration = Duration::from_secs(5);
+const ASK_OFF: Duration = Duration::from_secs(2);
+const WAIT_OFF_US: u64 = 500_000;
 /// Over a fullscreen window the pointer is only drawn this long after it was moved: nobody at the TV set moves it out of the way.
 const POINTER_REST: Duration = Duration::from_secs(2);
 
@@ -507,7 +512,8 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
     let mut offset: Option<i64> = None;
     while !link.stop.load(Ordering::Relaxed) {
         let mode = *link.mode.lock().unwrap();
-        if asked.is_none_or(|a| a.elapsed() >= ASK) || (up.is_some_and(|m| m != mode) && asked.is_none_or(|a| a.elapsed() >= Duration::from_millis(20))) {
+        let off = up.is_none() && heard.elapsed() > OFF;
+        if asked.is_none_or(|a| a.elapsed() >= if off { ASK_OFF } else { ASK }) || (up.is_some_and(|m| m != mode) && asked.is_none_or(|a| a.elapsed() >= Duration::from_millis(20))) {
             asked = Some(Instant::now());
             let mut p = [0; MAX_PACKET];
             if let Ok(n) = (SetMode { session, mode }).write(&mut p) {
@@ -567,6 +573,8 @@ fn follow(socket: &UdpSocket, name: &str, session: u32, link: &Link, tx: &Sender
                 continue;
             }
             Some(s) => (s.at_us - time).min(20_000),
+            // An answer ends the wait at once.
+            None if off => WAIT_OFF_US,
             None => 20_000,
         };
         if torn.0 > 0 && noted.elapsed() > Duration::from_secs(5) {

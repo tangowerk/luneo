@@ -1118,7 +1118,10 @@ fn sync_blink(app: &mut App, waiting: bool) {
         .handle()
         .insert_source(Timer::from_duration(HALF), |_, _, app: &mut App| {
             app.ui.frame.blink_off = !app.ui.frame.blink_off;
-            touch(app);
+            // Nobody sees it with the displays off or behind the lock screen: no repaint then.
+            if !app.core.idle.screens_off && app.core.lock.state == crate::lock::State::Unlocked {
+                touch(app);
+            }
             TimeoutAction::ToDuration(HALF)
         })
         .ok();

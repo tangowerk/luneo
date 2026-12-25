@@ -459,7 +459,6 @@ fn start_ticks(app: &mut App) {
     app.ui.card.load_timer = app
         .handle()
         .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
-            app.ui.card.load.sample();
             refresh(app);
             TimeoutAction::ToDuration(LOAD_TICK)
         })

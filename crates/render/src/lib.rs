@@ -320,9 +320,14 @@ impl Renderer {
 
     /// Starts a new frame at `scale` (physical pixels per logical pixel).
     pub fn canvas(&mut self, scale: f32) -> Canvas<'_> {
+        /// Frames a shaped run stays cached without being used (every surface's frame counts).
+        const SHAPE_AGES: u64 = 240;
         self.c.insts.clear();
         self.c.clips.clear();
         self.c.canvases += 1;
+        // Shaped runs are kept between frames (the same labels are measured and drawn again and again); what no
+        // frame used for a while goes.
+        self.c.fonts.shape_run_cache.trim(SHAPE_AGES);
         Canvas { c: &mut self.c, s: scale, alpha: 1.0, dx: 0.0, dy: 0.0 }
     }
 
