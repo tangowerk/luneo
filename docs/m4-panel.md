@@ -19,7 +19,7 @@ toasts at the column's spot, and the marker in the top-right corner while someth
   keyboard follows the mouse; the panel stays open and gets it back with the pointer. The hotkey pressed there opens the panel there.
 - **Items** (`items.rs`): `needs` (until the source removes them) and `notice` (dismissable),
   urgency normal/urgent, jump target (window, workspace or command, run via `hl.dsp.exec_cmd`).
-  In memory only. Actions `item.add` / `item.remove` / `item.clear`, CLI `luneo item …`.
+  In memory only. Actions `notify.add` / `notify.remove` / `notify.clear`, CLI `luneo item …`.
 - **Toasts**: new items (and items that turned urgent) while the panel is closed; 4 s, hover
   pauses, urgent stays, at most 3; click jumps, × closes. Opening the panel clears them.
 - **Marker**: on the focused monitor while needs or unread notices exist (accent dot, warn dot

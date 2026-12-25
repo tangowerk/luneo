@@ -14,7 +14,7 @@ private = true
 was = { section = "agents", keys = ["toast_waiting", "toast_done", "sound", "project_root"] }
 
 [inside]
-actions = ["session.", "desktop.agents"]
+actions = ["session."]
 
 [[agent]]
 command = "claude"

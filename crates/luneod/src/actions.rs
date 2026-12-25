@@ -120,6 +120,7 @@ pub fn all() -> impl Iterator<Item = &'static Def> {
 }
 
 pub fn find(name: &str) -> Option<&'static Def> {
+    let name = luneo_proto::names::current(name);
     all().find(|d| d.name == name).or_else(|| crate::optional::action(name).map(|a| &a.0))
 }
 
@@ -146,11 +147,11 @@ fn guest_fake(name: &str) -> bool {
     let set = |v: &str| std::env::var_os(v).is_some_and(|v| !v.is_empty());
     match name {
         // A debug luneo-lock on the guest's display (W6/W7 lock tests).
-        "lock" => set("LUNEO_LOCK_BIN"),
+        "system.lock" => set("LUNEO_LOCK_BIN"),
         // The fake sleep (LUNEO_GUEST_SLEEP): idle ends in sleepask's fake, never logind.
-        "idle.stay_awake" => crate::sleepask::is_fake(),
+        "system.stay_awake" => crate::sleepask::is_fake(),
         // The WAV file stands in for the microphone (dictate::capture refuses the real one anyway).
-        n if n.starts_with("dictate.") => set("LUNEO_DICTATE_FILE"),
+        n if n.starts_with("dictation.") => set("LUNEO_DICTATE_FILE"),
         // A guest sees only its own Claude Code sessions (agents::dir reads its CLAUDE_CONFIG_DIR).
         "session.jump" | "session.mirror" => true,
         _ => false,
@@ -163,6 +164,7 @@ fn guest_refusal(name: &str) -> Error {
 
 /// Runs an action. `journal`: record reversible changes (false while undoing).
 pub fn run(app: &mut App, c: Call, dry_run: bool, confirm: bool, journal: bool) -> Result<RunResult, Error> {
+    let c = Call::named(&c.name, c.params);
     let def = find(&c.name).ok_or_else(|| Error::new(code::UNKNOWN_ACTION, format!("unknown action {:?}", c.name)))?;
     if let Some(m) = crate::optional::gone_call(def.name, &c.params) {
         return Err(Error::new(code::UNAVAILABLE, format!("{} is switched off (Setup → Features)", m.name)));
@@ -505,10 +507,18 @@ mod tests {
         v.extend(crate::optional::defs().iter().filter(|(d, _, _)| d.class == Class::ReadOnly).map(|(d, _, _)| d.name));
         v.sort();
         let want = [
-            "app.list", "bluetooth.discover", "desktop.agents", "desktop.latency", "keys.list", "music.search", "network.scan",
-            "notify.list", "panel.rows", "printers.list", "printers.options",
+            "app.list", "bluetooth.discover", "keyboard.binds", "music.search", "network.scan", "notify.list", "panel.rows", "printers.list",
+            "printers.options", "session.list", "system.latency",
         ];
         assert_eq!(v, want);
+    }
+
+    #[test]
+    fn old_names_lead_to_an_action() {
+        for (old, new) in luneo_proto::names::OLD {
+            assert!(!all().any(|d| d.name == *old), "{old} is in use again");
+            assert_eq!(find(old).map(|d| d.name), Some(*new), "{old}");
+        }
     }
 
     #[test]
@@ -519,11 +529,13 @@ mod tests {
 
     #[test]
     fn real_system_areas_are_never_guest_safe() {
-        const AREAS: [&str; 10] =
-            ["audio.", "bluetooth.", "network.", "drive.", "media.", "system.", "session.", "agents.", "dictate.", "idle."];
-        const NAMES: [&str; 4] = ["lock", "display.brightness", "display.kbd_backlight", "apps.default"];
-        // session.view: a luneod only knows the views its own callers asked for, in a state folder of its own.
-        for d in all().filter(|d| d.guest && d.name != "session.view") {
+        const AREAS: [&str; 8] =
+            ["audio.", "bluetooth.", "network.", "drive.", "media.", "system.", "session.", "dictation."];
+        const NAMES: [&str; 4] = ["agent.limits", "monitor.brightness", "keyboard.backlight", "app.default"];
+        // session.list: a guest sees only its own sessions. session.view: a luneod only knows the views its own callers
+        // asked for, in a state folder of its own. The others stay on the guest's own screen and in its own journal.
+        const OWN: [&str; 6] = ["session.list", "session.view", "system.latency", "system.screensaver", "system.undo", "system.zoom"];
+        for d in all().filter(|d| d.guest && !OWN.contains(&d.name)) {
             assert!(!AREAS.iter().any(|a| d.name.starts_with(a)) && !NAMES.contains(&d.name), "{} reaches the real system", d.name);
         }
     }
@@ -600,7 +612,7 @@ fn stay_awake(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     }
     Ok(Outcome {
         effect: format!("stay awake {}", if on { "on" } else { "off" }),
-        inverse: (on != old).then(|| call("idle.stay_awake", json!({ "on": old }))),
+        inverse: (on != old).then(|| call("system.stay_awake", json!({ "on": old }))),
         key: None,
         state: json!({ "stay_awake": on }),
     })

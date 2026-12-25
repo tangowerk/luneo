@@ -400,7 +400,7 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
     };
     let mut tables = tables_of(doc.get("bind"), "bind")?;
     let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::binds::norm_keys);
-    // Old entries without their keys: they are keys.bind entries again (its undo).
+    // Old entries without their keys: they are keyboard.bind entries again (its undo).
     let as_json = |t: &toml_edit::Table| {
         Json::Object(t.iter().filter(|(k, _)| *k != "keys").filter_map(|(k, v)| Some((k.to_string(), to_json(v.as_value()?)))).collect())
     };

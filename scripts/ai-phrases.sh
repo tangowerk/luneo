@@ -7,7 +7,7 @@ luneo=${LUNEO:-$(dirname "$0")/../target/release/luneo}
 phrases=(
   "mach leiser"                                                   # audio.volume delta/step < 0
   "set the volume to 30 percent"                                  # audio.volume value 30
-  "Bildschirm etwas heller"                                       # display.brightness delta/step > 0
+  "Bildschirm etwas heller"                                       # monitor.brightness delta/step > 0
   "wechsel zu workspace 3"                                        # workspace.focus 3
   "öffne Chrome"                                                  # app.launch google-chrome
   "switch to the lunar theme and mute the microphone"             # config.set theme.name lunar + audio.mute input

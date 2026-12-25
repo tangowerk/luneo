@@ -11,7 +11,7 @@ use smithay::utils::{Logical, Physical, Point};
 use crate::backend::MapElement;
 use crate::state::Wm;
 
-/// Largest factor (luneod's desktop.zoom clamps there too).
+/// Largest factor (luneod's system.zoom clamps there too).
 pub const MAX: f64 = 20.0;
 
 /// Zoom factors set by luneod. Runtime only.

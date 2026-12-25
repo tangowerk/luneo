@@ -14,7 +14,7 @@ private = true
 was = { section = "stream", renamed = { enabled = "on" }, part_of = "video" }
 
 [inside]
-actions = ["display.network_test"]
+actions = ["monitor.network_test"]
 
 [[action]]
 name = "forget"

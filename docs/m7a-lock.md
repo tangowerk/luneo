@@ -19,9 +19,9 @@
 - luneod (`idle.rs`): ext-idle-notify-v1 timeouts (lock 1200 s, suspend 36000 s, like the author's
   hypridle/Omarchy setup), `org.freedesktop.ScreenSaver` (Inhibit/UnInhibit bound to the sender,
   cookies dropped when the client leaves the bus, GetActive, Lock), `luneo awake` / palette
-  action `idle.stay_awake` (undoable, shown as a needs item), logind idle inhibitors hold only
+  action `system.stay_awake` (undoable, shown as a needs item), logind idle inhibitors hold only
   the suspend (the author).
-- Actions `lock`, `idle.stay_awake`; CLI `luneo lock`, `luneo awake [on|off]`; runtime binds
+- Actions `system.lock`, `system.stay_awake`; CLI `luneo lock`, `luneo awake [on|off]`; runtime binds
   Super+Ctrl+L and the lid switch.
 
 ## Measurements (2026-12-02, x13, eDP-1 1.5× + DP-2 3440×1440)

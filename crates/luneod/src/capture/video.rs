@@ -87,12 +87,12 @@ pub fn cam_resized(frame: (f64, f64, f64, f64), r: [f32; 3], dy: f32) -> [f32; 3
 }
 
 /// A guest records its own picture only: the user's desktop sound (`audio.capture`), microphone
-/// (`dictate.mic`) and webcam (`capture.camera`) stay off unless LUNEO_GUEST_ALLOW lets them through.
+/// (`dictation.mic`) and webcam (`capture.camera`) stay off unless LUNEO_GUEST_ALLOW lets them through.
 fn guest_inputs(mut a: AudioChoice) -> AudioChoice {
     if crate::guest_gate("audio.capture").is_err() {
         a.desktop = false;
     }
-    if crate::guest_gate("dictate.mic").is_err() {
+    if crate::guest_gate("dictation.mic").is_err() {
         a.mic = false;
     }
     if crate::guest_gate("capture.camera").is_err() {

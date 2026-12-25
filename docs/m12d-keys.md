@@ -64,7 +64,7 @@ user's `[[hypr.bind]]`.
 - Mouse binds keep their button: their keys can't be recorded. Change them in luneo.toml.
 
 ## Writing
-- New action `keys.bind` (reversible, journalled, also an MCP tool).
+- New action `keyboard.bind` (reversible, journalled, also an MCP tool).
   - Takes `binds: [{ keys, entries }]` and replaces the user's entries on each key combination (keys compared normalised).
   - `entries: null` removes the user's entries, so luneo's defaults apply again.
   - `{ unbind = true }` turns a default off.
@@ -82,7 +82,7 @@ user's `[[hypr.bind]]`.
 ## As built (2026-12-05)
 - Tested by Claude:
   - On an isolated dev instance (`LUNEO_CONFIG` copy, `LUNEO_HYPR_DIR` in the scratchpad):
-    - `keys.bind` add, unbind and rejected dispatcher; luneo.toml byte-identical after the undos.
+    - `keyboard.bind` add, unbind and rejected dispatcher; luneo.toml byte-identical after the undos.
     - Through the panel with `panel.type`: add (record Super+Ctrl+Alt+F12), rename, move to F11, delete; luneo.toml identical afterwards.
     - Moving Super+W (a default) to Super+Ctrl+Alt+F10: one journal entry (F10 entry plus `unbind` on W). One `luneo undo` restored luneo.toml byte-identically.
   - With the installed build: the submap is entered on Enter and left on Esc, again on Enter, and also when the panel closes while recording (`hl.get_current_submap()`).

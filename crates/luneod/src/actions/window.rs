@@ -36,7 +36,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "window.pip",
+        name: "app.pip",
         class: Class::Reversible,
         summary: "Picture-in-picture of an app: state on, off, toggle",
         schema: schema::<pip::PipParams>,
@@ -44,7 +44,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "window.folder",
+        name: "app.folder",
         class: Class::Reversible,
         summary: "Set the project folder of an app (its identity, notes and git in the app list): dir a path (~/…; in a git checkout its root), empty: found automatically again",
         schema: schema::<WindowFolderParams>,
@@ -195,7 +195,7 @@ pub(super) fn window_folder(app: &mut App, p: Json, dry: bool) -> Result<Outcome
     crate::appinfo::changed(app);
     Ok(Outcome {
         effect,
-        inverse: Some(call("window.folder", json!({ "address": p.address, "dir": old }))),
+        inverse: Some(call("app.folder", json!({ "address": p.address, "dir": old }))),
         key: None,
         state: json!({ "address": p.address, "dir": to }),
     })

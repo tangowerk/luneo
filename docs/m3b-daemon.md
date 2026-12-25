@@ -9,7 +9,7 @@ Hyprland event socket, the PipeWire loop fd, a udev monitor, the config inotify 
   `action.list`, `undo`, `journal`, `introspect`, `subscribe`, `config.reload`, `ping`. Each
   connection is a non-blocking source with its own line buffer (64 KiB cap) and output queue
   (writable source only while something is queued). A live socket is never taken over.
-- **Actions** (`actions.rs`): `audio.volume`, `audio.mute`, `display.brightness`, `config.set`,
+- **Actions** (`actions.rs`): `audio.volume`, `audio.mute`, `monitor.brightness`, `config.set`,
   `config.unset`, `workspace.focus` (reversible), `window.close` (irreversible), `osd.show`,
   `osd.hide` (read-only). Typed params with JSON schema (schemars). `dry_run` everywhere;
   irreversible actions without `confirm` answer `needs_confirmation` with the effect.

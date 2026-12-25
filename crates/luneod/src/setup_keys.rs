@@ -1,7 +1,7 @@
 
 //! Setup → Keys (M12d, SPEC 2026-12-05): every key bind (luneo's defaults and the user's
 //! `[[bind]]`), grouped by the modifier scheme (Super = frequent, +Shift = move/stronger, +Ctrl =
-//! system and luneo, +Alt = apps), edited in a small form. A change goes through the `keys.bind`
+//! system and luneo, +Alt = apps), edited in a small form. A change goes through the `keyboard.bind`
 //! action (journalled, `luneo undo`): user binds on a key combination replace luneo's defaults on
 //! it, `unbind` turns a default off. Recording a combination asks luneo-wm for the next key
 //! (luneo_wm_v1 v8 capture_next_key, A-11), so no bind fires and the panel never sees it.
@@ -342,7 +342,7 @@ pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
 
 fn run(app: &mut App, changes: Vec<(String, Option<Vec<Json>>)>) -> Result<(), String> {
     let binds: Vec<Json> = changes.into_iter().map(|(k, e)| json!({ "keys": k, "entries": e })).collect();
-    let call = luneo_proto::Call { name: "keys.bind".into(), params: json!({ "binds": binds }) };
+    let call = luneo_proto::Call { name: "keyboard.bind".into(), params: json!({ "binds": binds }) };
     let r = crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message);
     load(app);
     r
@@ -359,7 +359,7 @@ fn defaults_on(app: &App, norm: &str) -> Vec<Json> {
         .unwrap_or_default()
 }
 
-/// A bind as an entry for `keys.bind` (without its keys).
+/// A bind as an entry for `keyboard.bind` (without its keys).
 fn entry(b: &Table) -> Json {
     let mut j = to_json(b);
     if let Json::Object(m) = &mut j {

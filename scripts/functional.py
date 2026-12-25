@@ -490,30 +490,30 @@ def ar_pip():
     a = win("fn0") or kitty("fn0")
     b = win("fn2") or kitty("fn2")
     run("app.show", address=addr(b))
-    r = run("window.pip", address=addr(a), state="on")
+    r = run("app.pip", address=addr(a), state="on")
     check("PiP on", good(r) and until(lambda: state()["pip"]["pips"]), (r, state()["pip"]))
     run("window.close", confirm=True, address=addr(a))
     check("its app closes: PiP goes", until(lambda: not state()["pip"]["pips"]), state()["pip"])
 
 
 def ar_misc():
-    r = run("screensaver.show", seconds=2)
+    r = run("system.screensaver", seconds=2)
     check("screensaver", good(r) and until(lambda: state()["idle"]["screensaver"]["shown"], 3), (r, state()["idle"]["screensaver"]))
     keys("Escape")
     check("a key ends it", until(lambda: not state()["idle"]["screensaver"]["shown"], 5), state()["idle"]["screensaver"])
     for i in range(3):
-        run("desktop.zoom", step="in")
+        run("system.zoom", step="in")
     z = until(lambda: state()["wm"]["zoom"])
-    run("desktop.zoom", step="reset")
+    run("system.zoom", step="reset")
     check("zoom in and out", z, z)
     r = run("osd.show", kind="volume", value=40)
     check("OSD", good(r), r)
     r = run("keyboard.layout", layout="de")
     check("keyboard layout", good(r) and raw("undo").get("ok"), r)
     check("unknown layout refused", not good(run("keyboard.layout", layout="xx-nope")) and not good(run("config.set", key="input.kb_layout", value="xx-nope")))
-    r = run("item.add", id="fn", title="T", source="fn")
-    check("item", good(r) and any("fn" in i["id"] for i in state()["items"]) and good(run("item.clear")), r)
-    for n in ("system.reboot", "system.logout", "lock", "network.wifi", "audio.volume", "bluetooth.power"):
+    r = run("notify.add", id="fn", title="T", source="fn")
+    check("item", good(r) and any("fn" in i["id"] for i in state()["items"]) and good(run("notify.clear")), r)
+    for n in ("system.reboot", "system.logout", "system.lock", "lock", "network.wifi", "audio.volume", "bluetooth.power"):
         r = run(n, confirm=True, dry=False, **({"delta": 1} if n == "audio.volume" else {}))
         check(f"the guest refuses {n}", not good(r) and "guest" in r, r)
 
@@ -525,6 +525,15 @@ def ar_test_monitor():
 
 def ar_actions():
     """Every action with nothing, with nonsense and with wrong types: an answer, no crash."""
+    # Names from before 2026-12-25 still work, everywhere a call comes in; lists show the new ones only.
+    names = {a["name"] for a in raw("action.list")["result"]}
+    old = {"desktop.zoom", "item.add", "display.scale", "keys.list", "lock", "window.pip", "dictate.start"}
+    check("the list has only new names", not names & old and {"system.zoom", "notify.add", "monitor.scale"} <= names, names & old)
+    check("an old name works", good(run("item.add", id="old", title="T", source="fn")) and any("old" in i["id"] for i in state()["items"]))
+    p = guest("luneo", "run", "item.remove", "id=old")
+    check("an old name works in the shell", p.returncode == 0 and until(lambda: not any("old" in i["id"] for i in state()["items"])), p.stderr)
+    r = run("display.nightlight", on=True)
+    check("an old name can be undone", good(r) and r["action"]["name"] == "monitor.nightlight" and good(run("desktop.undo")), r)
     pid = raw("ping")
     acts = raw("action.list")["result"]
     junk = [None, {}, [], "x", 3, {"zzz": 1}]
@@ -647,8 +656,8 @@ def ar_ipc():
         c.call("subscribe", {"events": [""]})
     for i in range(400):
         run("osd.show", kind="volume", value=i % 100)
-        run("item.add", id="lazy", title="x" * 2000 + str(i), source="fn")
-    run("item.clear")
+        run("notify.add", id="lazy", title="x" * 2000 + str(i), source="fn")
+    run("notify.clear")
     check("alive beside clients that never read", raw("ping").get("ok"))
     for c in lazy:
         c.close()
@@ -766,9 +775,9 @@ def leaks(*which):
 
     def pips():
         a = addr(win("fn0") or kitty("fn0"))
-        run("window.pip", address=a, state="on")
+        run("app.pip", address=a, state="on")
         time.sleep(0.1)
-        run("window.pip", address=a, state="off")
+        run("app.pip", address=a, state="off")
 
     for f, n in ((pages, 60), (notes, 60), (clients, 60), (clip, 60), (pictures, 30), (pips, 40), (windows, 24)):
         if f.__name__ not in which:

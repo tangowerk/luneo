@@ -2,7 +2,7 @@
 //! with "Keep? 15 s", docking in the arrangement and the hint for a new monitor.
 //!
 //! External monitors are matched by `desc:<description>`, internal panels by name. Every change
-//! writes the monitor's whole entry through `wm.outputs` (journalled); luneo-wm reloads the file. Risky changes (mode, scale, rotation, bit depth, mirror,
+//! writes the monitor's whole entry through `monitor.set` (journalled); luneo-wm reloads the file. Risky changes (mode, scale, rotation, bit depth, mirror,
 //! disable) show a dialog on every monitor; without "Keep" within 15 s the change is reverted.
 
 use std::collections::HashSet;
@@ -229,14 +229,14 @@ fn wm_entry(m: &Mon, fields: &[(&str, Option<Json>)]) -> Option<Map<String, Json
     (!e.is_empty()).then_some(e)
 }
 
-/// The `wm.outputs` call writing `m`'s entry (None when nothing changes).
+/// The `monitor.set` call writing `m`'s entry (None when nothing changes).
 fn wm_call(changes: &[(&Mon, Option<Map<String, Json>>)]) -> Option<Call> {
     let outs: Vec<Json> = changes
         .iter()
         .filter(|(m, e)| m.rule.is_some() || e.is_some())
         .map(|(m, e)| json!({ "name": m.rule.as_ref().map_or(&m.key, |r| &r.0), "output": e }))
         .collect();
-    (!outs.is_empty()).then(|| Call { name: "wm.outputs".into(), params: json!({ "outputs": outs }) })
+    (!outs.is_empty()).then(|| Call { name: "monitor.set".into(), params: json!({ "outputs": outs }) })
 }
 
 fn parse_mode(m: &str) -> (i64, i64, f64) {

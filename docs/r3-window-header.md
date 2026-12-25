@@ -20,7 +20,7 @@ of that folder and the window's agent. Variant A of `mockups/r3-header` ("bar in
 
 ## The folder of a window
 Only shown, never used to place a window (R2: no folder routing). In this order:
-1. picked by hand: Folder › (panel folder mode, `window.folder address=… dir=…`, reversible;
+1. picked by hand: Folder › (panel folder mode, `app.folder address=… dir=…`, reversible;
    `dir` empty goes back to the found one); kept until the window closes;
 2. the Claude Code session in the window (its working directory);
 3. a terminal: the working directory of its newest process (`launch::identity`);

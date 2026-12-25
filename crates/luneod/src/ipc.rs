@@ -475,7 +475,7 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     let mut for_agent = None;
     match req.method.as_str() {
         method::RUN => {
-            let call = Call { name: req.params["name"].as_str().unwrap_or_default().to_string(), params: req.params["params"].clone() };
+            let call = Call::named(req.params["name"].as_str().unwrap_or_default(), req.params["params"].clone());
             match crate::agentshell::may_run(app, client, &call) {
                 Ok(a) => for_agent = a,
                 Err(e) => return Some(Response::err(id, e)),
@@ -511,7 +511,7 @@ fn run_line(app: &mut App, client: u64, req: Request) -> Option<Response> {
             app.core.journal.set_origin(Some(o));
         }
         let later = move |app: &mut App, r: Result<_, Error>| reply(app, client, id, r.map(|r| json!(r)));
-        let now = crate::optional::run_for(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, later);
+        let now = crate::optional::run_for(app, Call::named(&r.name, r.params), r.dry_run, r.confirm, later);
         app.core.journal.set_origin(prev);
         return now.map(|r| match r {
             Ok(r) => Response::ok(id, json!(r)),
@@ -595,7 +595,7 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
             if origin.is_some() {
                 app.core.journal.set_origin(origin);
             }
-            let res = actions::run(app, Call { name: r.name, params: r.params }, r.dry_run, r.confirm, true).map(to_json);
+            let res = actions::run(app, Call::named(&r.name, r.params), r.dry_run, r.confirm, true).map(to_json);
             app.core.journal.set_origin(prev);
             res
         }

@@ -75,7 +75,7 @@ impl Inside {
         let line = line.trim().strip_prefix("run ").unwrap_or(line.trim());
         let starts = |c: &str| line.strip_prefix(c).is_some_and(|r| r.is_empty() || r.starts_with(' '));
         let view = line.strip_prefix("panel ").map(|r| r.trim_start_matches("show ").trim_start_matches("toggle ")).and_then(|r| Mode::parse(r.split(' ').next()?));
-        self.commands.iter().any(|c| starts(c)) || line.split(' ').next().is_some_and(|w| self.action(w)) || view.is_some_and(|m| self.mode(m))
+        self.commands.iter().any(|c| starts(c)) || line.split(' ').next().is_some_and(|w| self.action(luneo_proto::names::current(w))) || view.is_some_and(|m| self.mode(m))
     }
 }
 
@@ -171,7 +171,7 @@ mod tests {
     fn owns_calls() {
         let (ai, video, agents) = (inside("ai"), inside("video"), inside("agents"));
         assert!(ai.call("panel.ask", &Json::Null) && !ai.call("panel.show", &json!({})));
-        assert!(ai.call("dictate.start", &json!({ "ai": true })) && !ai.call("dictate.start", &json!({})));
+        assert!(ai.call("dictation.start", &json!({ "ai": true })) && !ai.call("dictation.start", &json!({})));
         assert!(ai.call("panel.show", &json!({ "mode": "setup", "page": "ai" })));
         assert!(video.call("capture.start", &json!({ "mode": "video" })) && !video.call("capture.start", &json!({ "mode": "screenshot" })));
         assert!(!video.action("capture.start"), "screenshots stay");

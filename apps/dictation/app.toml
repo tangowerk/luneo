@@ -12,7 +12,7 @@ private = true
 was = { section = "dictation", renamed = { enabled = "on" } }
 
 [inside]
-actions = ["dictate."]
+actions = ["dictation."]
 commands = ["dictate"]
 
 [[setting]]

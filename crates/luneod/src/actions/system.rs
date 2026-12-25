@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "desktop.zoom",
+        name: "system.zoom",
         class: Class::Acts,
         summary: "Zoom the screen around the pointer: step in, out ([desktop] zoom_step) or reset",
         schema: schema::<ZoomParams>,
@@ -12,7 +12,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "desktop.latency",
+        name: "system.latency",
         class: Class::ReadOnly,
         summary: "What the person waited for: luneo-wm's latency counters, input to screen per second (last 60 s) and per minute (last hour), late frames, hold timeouts, bind round trips, the worst apps of the hour. Each call also asks luneo-wm for fresh numbers: `age_ms` says how old these are (call again for fresh ones)",
         schema: schema::<Empty>,
@@ -20,7 +20,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "desktop.undo",
+        name: "system.undo",
         class: Class::Acts,
         summary: "Undo the newest undoable step, like the user's Super+Ctrl+Z (`luneo undo`); an agent may only undo its own steps: refused when the newest step is the user's or another agent's",
         schema: schema::<Empty>,
@@ -36,7 +36,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "desktop.key",
+        name: "clipboard.key",
         class: Class::Acts,
         summary: "Universal copy/paste: send Ctrl+C/V/X/A to the focused window (Ctrl+Shift+C/V in terminals); what = copy, paste, cut or all",
         schema: schema::<UniversalParams>,
@@ -44,7 +44,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "lock",
+        name: "system.lock",
         class: Class::Acts,
         summary: "Lock the screen (unlock with password or fingerprint)",
         schema: schema::<Empty>,
@@ -52,7 +52,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "idle.stay_awake",
+        name: "system.stay_awake",
         class: Class::Reversible,
         summary: "Stay awake on/off (absent: toggle): no idle lock or suspend while on",
         schema: schema::<NotifyDndParams>,
@@ -60,7 +60,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "screensaver.show",
+        name: "system.screensaver",
         class: Class::Acts,
         summary: "Show the screensaver now; the next input ends it, or `seconds` (default: until input)",
         schema: schema::<SaverParams>,

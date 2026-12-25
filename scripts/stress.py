@@ -187,8 +187,8 @@ def ph_osd():
 
 def ph_items():
     for i in range(30):
-        g("luneo", "run", "item.add", f"id=st{i}", f"title=Item {i}", "source=stress")
-    g("luneo", "run", "item.clear")
+        g("luneo", "run", "notify.add", f"id=st{i}", f"title=Item {i}", "source=stress")
+    g("luneo", "run", "notify.clear")
 
 
 def ph_screenshots():
@@ -209,11 +209,11 @@ def ph_pip():
     ws = windows()
     for _ in range(5):
         for w in ws[:3]:
-            g("luneo", "run", "window.pip", f"address=0x{w['id']:x}", "state=on")
+            g("luneo", "run", "app.pip", f"address=0x{w['id']:x}", "state=on")
         g("luneo", "app", "show", "8")
         time.sleep(1)
         for w in ws[:3]:
-            g("luneo", "run", "window.pip", f"address=0x{w['id']:x}", "state=off")
+            g("luneo", "run", "app.pip", f"address=0x{w['id']:x}", "state=off")
 
 
 def ph_pip_live():
@@ -221,11 +221,11 @@ def ph_pip_live():
     for i in range(3):
         kitty(f"stclock{i}", "while :; do date +%T.%N; sleep 0.016; done")
     for w in windows("stclock"):
-        g("luneo", "run", "window.pip", f"address=0x{w['id']:x}", "state=on")
+        g("luneo", "run", "app.pip", f"address=0x{w['id']:x}", "state=on")
     g("luneo", "app", "show", "1")
     time.sleep(10)
     for w in windows("stclock"):
-        g("luneo", "run", "window.pip", f"address=0x{w['id']:x}", "state=off")
+        g("luneo", "run", "app.pip", f"address=0x{w['id']:x}", "state=off")
         g("luneo-wm", "msg", "close", str(w["id"]))
 
 

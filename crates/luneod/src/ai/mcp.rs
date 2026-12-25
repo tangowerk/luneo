@@ -30,7 +30,7 @@ const AI_WAIT_MAX: f64 = 300.0;
 /// Actions not offered over MCP: `ai.*` would call the AI from inside the AI, and
 /// `panel.type` could press Enter on the agent's own confirmation.
 fn offered(name: &str) -> bool {
-    !name.starts_with("ai.") && !name.starts_with("capture.") && !name.starts_with("agent.") && name != "panel.type"
+    !name.starts_with("ai.") && !name.starts_with("capture.") && (!name.starts_with("agent.") || name == "agent.limits") && name != "panel.type"
 }
 
 /// The grouped MCP tool list of a profile (`mcp.tools`).
@@ -438,8 +438,8 @@ const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15
 /// the state, not only the effect line (Take 9 #54: app:list said only "2 apps").
 const DATA: &[&str] = &["app.list"];
 
-/// (desktop.agents and panel.rows are not among them either: session texts and window titles.)
-const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list"];
+/// (session.list and panel.rows are not among them either: session texts and window titles.)
+const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keyboard.binds"];
 
 /// An action anyone may call without the grant (it only reads, nothing private).
 pub fn free_read(name: &str) -> bool {
@@ -478,15 +478,15 @@ fn sensitive_key(key: &str) -> bool {
 /// (AI provider commands and URLs, speech endpoint, phone control).
 pub fn sensitive(call: &Call) -> bool {
     match call.name.as_str() {
-        "keys.bind" | "autostart.set" => true,
+        "keyboard.bind" | "autostart.set" => true,
         // What runs on a file or link (and so on every later file.open), and commands installed into
         // Claude Code's settings.json (status line for limits).
-        "apps.default" | "agents.claude_limits" => true,
+        "app.default" | "agent.limits" => true,
         // Mute/hide rules decide which notifications the user sees (as notify.rule does).
         "notify.mute" => true,
         // A panel item whose button runs a command, opens a file, or runs an action that would ask:
         // the user's later click must not run what the agent couldn't run itself.
-        "item.add" => call.params.get("target").is_some_and(|t| match serde_json::from_value::<crate::items::Target>(t.clone()) {
+        "notify.add" => call.params.get("target").is_some_and(|t| match serde_json::from_value::<crate::items::Target>(t.clone()) {
             Ok(t) => target_asks(&t),
             Err(_) => !t.is_null(),
         }),
@@ -505,7 +505,7 @@ fn target_asks(t: &crate::items::Target) -> bool {
     match t {
         Target::Window(_) | Target::Workspace(_) => false,
         Target::Command(_) | Target::Open(_) => true,
-        Target::Run(name, params) => ai_must_ask(&Call { name: name.clone(), params: params.clone() }),
+        Target::Run(name, params) => ai_must_ask(&Call::named(name, params.clone())),
         Target::Expand { then, .. } => target_asks(then),
     }
 }
@@ -578,7 +578,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     // Ops that pick the active monitor by default take the agent's own (Take 10 #89).
     let key = match info.name.as_str() {
         "app.show" | "app.dual" => Some("monitor"),
-        "panel.show" | "item.add" => Some("output"),
+        "panel.show" | "notify.add" => Some("output"),
         _ => None,
     };
     if let Some(k) = key
@@ -1114,7 +1114,7 @@ mod confirm_tests {
     fn what_asks_first() {
         assert!(sensitive(&c("config.set", json!({ "key": "env.PATH", "value": "/x" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "ai.providers.x.url", "value": "http://x" }))));
-        assert!(sensitive(&c("keys.bind", json!({}))));
+        assert!(sensitive(&c("keyboard.bind", json!({}))));
         // Sends a screen and sound to a device in the network.
         assert!(sensitive(&c("config.set", json!({ "key": "beam", "value": [{ "name": "tv", "address": "x", "mode": "576i50" }] }))));
         assert!(sensitive(&c("autostart.set", json!({}))));
@@ -1137,19 +1137,24 @@ mod confirm_tests {
         assert!(sensitive(&c("config.unset", json!({ "key": "desktop" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "template", "value": [] }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "desktop.zoom_step", "value": 0.5 }))));
-        assert!(sensitive(&c("apps.default", json!({ "category": "browser", "app": "x" }))));
-        assert!(sensitive(&c("agents.claude_limits", json!({ "on": true }))));
+        assert!(sensitive(&c("app.default", json!({ "category": "browser", "app": "x" }))));
+        assert!(sensitive(&c("agent.limits", json!({ "on": true }))));
         assert!(sensitive(&c("config.set", json!({ "key": "palette.web_search", "value": "https://x/?q={q}" }))));
         assert!(!sensitive(&c("keyboard.layout", json!({ "layout": "de" }))));
         assert!(sensitive(&c("notify.mute", json!({ "app": "x" }))));
-        let item = |target: serde_json::Value| c("item.add", json!({ "source": "a", "title": "t", "target": target }));
-        assert!(!sensitive(&c("item.add", json!({ "source": "a", "title": "t" }))));
+        let item = |target: serde_json::Value| c("notify.add", json!({ "source": "a", "title": "t", "target": target }));
+        assert!(!sensitive(&c("notify.add", json!({ "source": "a", "title": "t" }))));
         assert!(!sensitive(&item(json!({ "window": "0x1" }))));
         assert!(sensitive(&item(json!({ "command": "true" }))));
         assert!(sensitive(&item(json!({ "open": "/tmp/x" }))));
         assert!(sensitive(&item(json!({ "run": ["config.set", { "key": "autostart", "value": [] }] }))));
         assert!(sensitive(&item(json!({ "run": ["app.run", { "command": "true" }] }))));
         assert!(!sensitive(&item(json!({ "run": ["audio.volume", { "value": 10 }] }))));
+        // An old name asks as the new one does.
+        assert!(sensitive(&item(json!({ "run": ["keys.bind", {}] }))));
+        for old in ["keys.bind", "apps.default", "agents.claude_limits"] {
+            assert!(sensitive(&serde_json::from_value(json!({ "name": old })).unwrap()) && sensitive(&Call::named(old, json!({}))), "{old}");
+        }
         assert!(sensitive(&item(json!({ "bogus": 1 }))));
         assert!(ai_must_ask(&c("app.run", json!({ "command": "true" }))));
         assert!(ai_must_ask(&c("system.reboot", json!({}))));

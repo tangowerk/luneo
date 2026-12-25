@@ -121,7 +121,7 @@ fn run(d: &mut Desk, chat: &str, cmd: &str) {
             let unread = d.sh.store.lock().unwrap().chats(400, &own).iter().filter(|c| c.unread > 0 && !c.own).count();
             done(d, &chat, &cmd, r.map(|v| status(&v, unread)));
         }),
-        "lock" | "sperren" => act(d, "lock", json!({}), Some("screen locked")),
+        "lock" | "sperren" => act(d, "system.lock", json!({}), Some("screen locked")),
         "volume" | "lautstärke" | "vol" => match volume(rest) {
             Ok(Some(p)) => act(d, "audio.volume", p, None),
             Ok(None) => d.ask(luneo_proto::method::INTROSPECT, Value::Null, move |d, r| {

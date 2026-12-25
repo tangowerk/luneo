@@ -49,7 +49,7 @@ fn names(text: &str) -> Vec<String> {
     luneo_wmconf::parse(text).expect("valid for wmconf").window_rules.into_iter().map(|r| r.name).collect()
 }
 
-/// Applies the inverse that `wm.rules` builds (olds in reverse order).
+/// Applies the inverse that `window.rules` builds (olds in reverse order).
 fn undo(text: &str, changes: &[Change], olds: &[(Option<Json>, Option<usize>)]) -> String {
     let inv: Vec<Change> = changes
         .iter()

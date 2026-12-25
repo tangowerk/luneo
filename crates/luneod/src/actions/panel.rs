@@ -76,7 +76,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "item.add",
+        name: "notify.add",
         class: Class::Acts,
         summary: "Add or replace (same id) an item in the notifications; new ones show as toast",
         schema: schema::<ItemParams>,
@@ -84,7 +84,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "item.remove",
+        name: "notify.remove",
         class: Class::Acts,
         summary: "Remove items by id or by source",
         schema: schema::<ItemRemoveParams>,
@@ -92,7 +92,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "item.clear",
+        name: "notify.clear",
         class: Class::Acts,
         summary: "Dismiss all dismissable items (\"Clear all\")",
         schema: schema::<Empty>,
@@ -126,7 +126,7 @@ pub(super) struct ItemParams {
     /// needs (stays until removed) or notice (dismissable). Default notice.
     #[serde(default)]
     kind: items::Kind,
-    /// Who adds it, e.g. "claude" or "build" (also used by item.remove).
+    /// Who adds it, e.g. "claude" or "build" (also used by notify.remove).
     source: String,
     title: String,
     #[serde(default)]

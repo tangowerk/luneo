@@ -26,9 +26,9 @@ Closes the binds and features lost with the switch from Omarchy (SPEC 2026-12-04
 | `window.minimize` / `window.restore` | `luneo minimize` / `restore` | reversible (each other's inverse) |
 | `window.close_all` | `luneo close-all`, menu "Close all windows" | irreversible (second Enter) |
 | `app.run` (`focus` regex, `here`) | `luneo launch [--focus RE] [--here] -- CMD` | nothing to undo |
-| `display.kbd_backlight` | `luneo kbd [cycle\|+\|-\|N]` | reversible |
+| `keyboard.backlight` | `luneo kbd [cycle\|+\|-\|N]` | reversible |
 | `audio.output` `name = "next"` | `luneo output next` | reversible, text OSD |
-| `display.brightness` value 100 / 1 | `luneo brightness max\|min` | reversible |
+| `monitor.brightness` value 100 / 1 | `luneo brightness max\|min` | reversible |
 
 - Minimized windows live on `special:luneo-min`; Hyprland is the source of truth, so after
   a luneod restart they are found again (icon instead of snapshot).

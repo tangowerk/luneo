@@ -9,7 +9,7 @@
 - **luneod** (`crates/luneod/src/saver.rs`): overlay layer `luneo-saver` per output,
   exclusive keyboard, first input ends it (700 ms grace for the key that showed it).
   Frame-callback pacing at `fps` / `fps_battery`; stops when no output takes frames (DPMS off).
-  `luneo run screensaver.show`, introspect `.idle.screensaver`, snapshot `saver-<theme>.pam`.
+  `luneo run system.screensaver`, introspect `.idle.screensaver`, snapshot `saver-<theme>.pam`.
 - **Idle chain** (`idle.rs`): four ext-idle-notify timeouts (saver, lock, screen off, suspend)
   from `[idle.ac]` / `[idle.battery]`, re-created when the power source changes. Displays off
   through `hl.dsp.dpms`. Suspend goes through `lock::sleep`: suspend-then-hibernate with the

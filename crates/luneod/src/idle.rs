@@ -290,7 +290,7 @@ pub fn set_stay_awake(app: &mut App, on: bool) -> bool {
             crate::items::Urgency::Normal,
         );
         item.action = Some("Turn off".into());
-        item.target = Some(crate::items::Target::Command(format!("{} run idle.stay_awake on=false", luneo_bin())));
+        item.target = Some(crate::items::Target::Command(format!("{} run system.stay_awake on=false", luneo_bin())));
         crate::status::add_item(app, item);
     } else if app.core.items.remove(STAY_AWAKE_ITEM).is_some() {
         app.items_changed(None);

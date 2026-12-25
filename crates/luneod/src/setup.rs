@@ -301,7 +301,7 @@ fn set_mon(app: &mut App, field: &'static str, value: Option<Json>) {
     } else if field == FLICKER {
         let name = m.name.as_deref().unwrap_or_default().trim_start_matches("NET-");
         let value = value.filter(|v| *v != json!(luneo_wmconf::Flicker::default()));
-        let call = luneo_proto::Call { name: "wm.beam".into(), params: json!({ "name": name, "flicker_filter": value }) };
+        let call = luneo_proto::Call { name: "monitor.beam".into(), params: json!({ "name": name, "flicker_filter": value }) };
         crate::actions::run(app, call, false, false, true).map(drop).map_err(|e| e.message)
     } else {
         let value = match (field, value) {

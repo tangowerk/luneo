@@ -1,5 +1,5 @@
 //! The folder each window works in (R3, 2026-12-16), only for its header: luneo places no
-//! window by it. Picked by hand (Folder ›, `window.folder`) first, else found: the Claude Code
+//! window by it. Picked by hand (Folder ›, `app.folder`) first, else found: the Claude Code
 //! session in the window, the working directory of a terminal's newest process, a path in the
 //! title, the folder most of its open files lie in. A folder is shown as its root (crate::folders::
 //! root: the git repository, the folder right under ~/projects); the home folder and ~/projects
@@ -23,7 +23,7 @@ const AGAIN: Duration = Duration::from_secs(2);
 #[derive(Default)]
 pub struct Folders {
     seen: HashMap<u32, Seen>,
-    /// Picked by hand (`window.folder`), `~` form; until the window closes.
+    /// Picked by hand (`app.folder`), `~` form; until the window closes.
     pub manual: HashMap<u32, String>,
     /// Windows whose title changed within `AGAIN` of the last look: looked at again then.
     late: HashSet<u32>,

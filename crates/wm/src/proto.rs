@@ -590,7 +590,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::CaptureNextKey => crate::keycap::start(wm, resource),
             R::CancelCapture => crate::keycap::cancel(wm, resource),
-            // v9 (A-12): luneod's only (desktop.zoom), any client in a debug test guest.
+            // v9 (A-12): luneod's only (system.zoom), any client in a debug test guest.
             R::SetZoom { name, factor } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::zoom_any() {
                     crate::zoom::set(wm, &name, factor);

@@ -393,7 +393,7 @@ pub(super) fn run_bind(app: &mut App, id: u32, keyed: bool) {
         Cmd::Dictate { ref hold, ai } => {
             let seq_before = crate::dictate::seq(app);
             let sig = st.keys.get(&id).and_then(|k| dictation_sig(&cmd, *k));
-            let call = luneo_proto::Call { name: "dictate.start".into(), params: json!({ "hold": hold, "ai": ai }) };
+            let call = luneo_proto::Call { name: "dictation.start".into(), params: json!({ "hold": hold, "ai": ai }) };
             if let Err(e) = crate::actions::run(app, call, false, false, true) {
                 eprintln!("luneod: dictation bind: {}", e.message);
             }

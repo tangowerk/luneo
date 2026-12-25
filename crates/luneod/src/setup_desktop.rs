@@ -48,7 +48,7 @@ enum Row {
     /// `[desktop] app_scopes`: each app in its own systemd scope.
     AppScopes,
     /// `[desktop] frame`: status line and app list on every monitor (B-199).
-    /// Claude Code's status line feeds the subscription gauges (agents.claude_limits).
+    /// Claude Code's status line feeds the subscription gauges (agent.limits).
     ClaudeLimits,
     /// `[corners]` action of a corner: 0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right.
     Corner(usize),
@@ -481,7 +481,7 @@ fn change(app: &mut App, r: Row, d: i64) {
 
 /// Switches Claude Code's status line through the journaled action (undo works).
 fn claude_limits(app: &mut App, on: bool) {
-    let c = luneo_proto::Call { name: "agents.claude_limits".into(), params: json!({ "on": on }) };
+    let c = luneo_proto::Call { name: "agent.limits".into(), params: json!({ "on": on }) };
     match crate::actions::run(app, c, false, false, true) {
         Ok(r) => note(app, &r.effect, false),
         Err(e) => note(app, &e.message, true),

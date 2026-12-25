@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "display.brightness",
+        name: "monitor.brightness",
         class: Class::Reversible,
         summary: "Set or change the display brightness (percent)",
         schema: schema::<LevelParams>,
@@ -12,7 +12,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "display.kbd_backlight",
+        name: "keyboard.backlight",
         class: Class::Reversible,
         summary: "Set or change the keyboard backlight (percent, or step = one device level; cycle = next level, wrapping)",
         schema: schema::<KbdParams>,
@@ -20,7 +20,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "display.nightlight",
+        name: "monitor.nightlight",
         class: Class::Reversible,
         summary: "Nightlight on/off (absent: toggle): warmer colours on every monitor",
         schema: schema::<NotifyDndParams>,
@@ -28,7 +28,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "display.scale",
+        name: "monitor.scale",
         class: Class::Reversible,
         summary: "Set a monitor's scale (kept across restarts), e.g. 1, 1.25, 1.5, 2",
         schema: schema::<ScaleParams>,
@@ -36,7 +36,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "display.mirror",
+        name: "monitor.mirror",
         class: Class::Reversible,
         summary: "Let a monitor mirror another one (of absent: stop mirroring)",
         schema: schema::<MirrorParams>,
@@ -44,7 +44,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "display.mirror_toggle",
+        name: "monitor.mirror_toggle",
         class: Class::Reversible,
         summary: "Mirror on or off (Super+Shift+M): stops every mirror; otherwise with two monitors the other one shows the focused one, with more it opens the System menu's \"Mirror monitors\"",
         schema: schema::<Empty>,
@@ -52,7 +52,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "display.network_test",
+        name: "monitor.network_test",
         class: Class::Acts,
         summary: "Guest only (tests): add or remove a network display without a device",
         schema: schema::<NetTestParams>,
@@ -118,8 +118,8 @@ pub(super) fn display_brightness(app: &mut App, p: Json, dry: bool) -> Result<Ou
     }
     Ok(Outcome {
         effect: format!("brightness {cur} → {new}"),
-        inverse: changed.then(|| call("display.brightness", json!({ "value": cur }))),
-        key: Some("display.brightness".into()),
+        inverse: changed.then(|| call("monitor.brightness", json!({ "value": cur }))),
+        key: Some("monitor.brightness".into()),
         state: json!({ "value": new }),
     })
 }
@@ -144,8 +144,8 @@ pub(super) fn display_kbd_backlight(app: &mut App, p: Json, dry: bool) -> Result
     }
     Ok(Outcome {
         effect: format!("keyboard backlight {cur} → {new} (of {})", k.max),
-        inverse: changed.then(|| call("display.kbd_backlight", json!({ "value": k.percent_of(cur) }))),
-        key: Some("display.kbd_backlight".into()),
+        inverse: changed.then(|| call("keyboard.backlight", json!({ "value": k.percent_of(cur) }))),
+        key: Some("keyboard.backlight".into()),
         state: json!({ "level": new, "max": k.max }),
     })
 }
@@ -155,9 +155,9 @@ pub(super) fn display_scale(app: &mut App, p: Json, dry: bool) -> Result<Outcome
     let (old, new) = crate::system::set_scale(app, &p.output, p.scale, dry).map_err(failed)?;
     Ok(Outcome {
         effect: format!("scale {} {old} → {new}", p.output),
-        // Journalled as the wm.outputs change it made (one undo step, "Keep?" reverts it).
+        // Journalled as the monitor.set change it made (one undo step, "Keep?" reverts it).
         inverse: None,
-        key: Some(format!("display.scale:{}", p.output)),
+        key: Some(format!("monitor.scale:{}", p.output)),
         state: json!({ "output": p.output, "scale": new }),
     })
 }
@@ -171,9 +171,9 @@ pub(super) fn display_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcom
     };
     Ok(Outcome {
         effect,
-        // Journalled as the wm.outputs change it made.
+        // Journalled as the monitor.set change it made.
         inverse: None,
-        key: Some(format!("display.mirror:{}", p.output)),
+        key: Some(format!("monitor.mirror:{}", p.output)),
         state: json!({ "output": p.output, "of": p.of }),
     })
 }
@@ -224,7 +224,7 @@ pub(super) fn display_mirror_toggle(app: &mut App, p: Json, dry: bool) -> Result
         return Ok(Outcome {
             effect: format!("{} shows its own picture", mirroring.join(", ")),
             inverse: None,
-            key: Some("display.mirror_toggle".into()),
+            key: Some("monitor.mirror_toggle".into()),
             state: json!({ "stopped": mirroring }),
         });
     }
@@ -238,7 +238,7 @@ pub(super) fn display_mirror_toggle(app: &mut App, p: Json, dry: bool) -> Result
             Ok(Outcome {
                 effect: format!("{dst} mirrors {src}"),
                 inverse: None,
-                key: Some("display.mirror_toggle".into()),
+                key: Some("monitor.mirror_toggle".into()),
                 state: json!({ "output": dst, "of": src }),
             })
         }

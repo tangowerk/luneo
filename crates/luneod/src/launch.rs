@@ -60,7 +60,7 @@ fn leaf_cwd(pid: i64) -> Option<PathBuf> {
 /// App ids that are terminals besides [`TERMINALS`] (other spellings, TUI apps started as `TUI.<name>`).
 const TERMINAL_CLASS: &str = r"(Alacritty|kitty|com.mitchellh.ghostty|foot|org\.codeberg\.dnkl\.foot|wezterm|TUI\..*)";
 
-/// Whether a window is a terminal for universal copy and paste (desktop.key): the first enabled `[[window_rule]]`
+/// Whether a window is a terminal for universal copy and paste (clipboard.key): the first enabled `[[window_rule]]`
 /// that matches it and sets `terminal` decides, else the terminals luneo knows by app_id.
 pub fn has_terminal_tag(app_id: &str, title: &str, rules: &[luneo_wmconf::WindowRule]) -> bool {
     if let Some(t) = rules.iter().filter(|r| r.applies(app_id, title)).find_map(|r| r.terminal) {

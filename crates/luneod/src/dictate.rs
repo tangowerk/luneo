@@ -4,7 +4,7 @@
 //! Held key (push-to-talk): the bind is flagged release and the key going up arrives as `bind_released`
 //! (`key_released`). The text goes to the panel's input when the panel was open, to a Claude Code session when its
 //! terminal had the focus (without Enter), else into the focused window through the virtual keyboard, once no modifier
-//! is held any more. With Ctrl (`dictate.start ai`) the text is a spoken command for luneo's AI instead: it is collected
+//! is held any more. With Ctrl (`dictation.start ai`) the text is a spoken command for luneo's AI instead: it is collected
 //! until the recording is complete and sent as a new conversation, the panel stays closed and the OSD shows the steps
 //! and the answer.
 
@@ -462,7 +462,7 @@ fn key_up(app: &mut App, held: Duration, cfg: Cfg) -> bool {
     }
 }
 
-/// The newest recording's number (taken before a bind's press runs dictate.start).
+/// The newest recording's number (taken before a bind's press runs dictation.start).
 pub fn seq(app: &App) -> u64 {
     app.core.dictate.seq
 }
@@ -744,7 +744,7 @@ fn remember_in(l: &mut Option<Last>, d: &Typed) {
     }
 }
 
-/// luneo-wm: a part was not typed. `dictate.last` stays: it holds only what really was typed
+/// luneo-wm: a part was not typed. `dictation.last` stays: it holds only what really was typed
 /// (remember runs after typing), so paste again, undo and the joining space keep working.
 fn refused(app: &mut App, msg: &str) {
     fail(app, msg);

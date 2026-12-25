@@ -546,11 +546,11 @@ fn main() -> ExitCode {
         "close-all" => act(Ok(("window.close_all", json!({})))),
         "restart-wm" => act(Ok(("system.restart_wm", json!({})))),
         "kbd" => match a(1).unwrap_or("cycle") {
-            "cycle" => act(Ok(("display.kbd_backlight", json!({ "cycle": true })))),
-            "+" => act(Ok(("display.kbd_backlight", json!({ "step": 1 })))),
-            "-" => act(Ok(("display.kbd_backlight", json!({ "step": -1 })))),
+            "cycle" => act(Ok(("keyboard.backlight", json!({ "cycle": true })))),
+            "+" => act(Ok(("keyboard.backlight", json!({ "step": 1 })))),
+            "-" => act(Ok(("keyboard.backlight", json!({ "step": -1 })))),
             v => match v.parse::<u8>() {
-                Ok(n) => act(Ok(("display.kbd_backlight", json!({ "value": n })))),
+                Ok(n) => act(Ok(("keyboard.backlight", json!({ "value": n })))),
                 Err(_) => Err(format!("kbd [cycle|+|-|N], got {v:?}")),
             },
         },
@@ -586,7 +586,7 @@ fn main() -> ExitCode {
                 act(Ok(("app.run", json!({ "command": cmd, "focus": focus, "here": here }))))
             }
         }
-        "lock" => act(Ok(("lock", json!({})))),
+        "lock" => act(Ok(("system.lock", json!({})))),
         "agent" => match a(1) {
             Some("stop") => act(Ok(("agent.stop", json!({})))),
             _ => Err("agent stop".into()),
@@ -596,9 +596,9 @@ fn main() -> ExitCode {
             None => Err("media play-pause|next|prev".into()),
         },
         "awake" => match a(1) {
-            None => act(Ok(("idle.stay_awake", json!({})))),
-            Some("on") => act(Ok(("idle.stay_awake", json!({ "on": true })))),
-            Some("off") => act(Ok(("idle.stay_awake", json!({ "on": false })))),
+            None => act(Ok(("system.stay_awake", json!({})))),
+            Some("on") => act(Ok(("system.stay_awake", json!({ "on": true })))),
+            Some("off") => act(Ok(("system.stay_awake", json!({ "on": false })))),
             Some(v) => Err(format!("awake [on|off], got {v:?}")),
         },
         "theme" => match a(1) {
@@ -656,13 +656,13 @@ fn main() -> ExitCode {
             }
         },
         "dictate" => match a(1) {
-            None | Some("toggle") => act(Ok(("dictate.start", json!({})))),
-            Some("start") => act(Ok(("dictate.start", if a(2).is_some() { json!({ "hold": a(2) }) } else { json!({}) }))),
-            Some("ai") => act(Ok(("dictate.start", if a(2).is_some() { json!({ "hold": a(2), "ai": true }) } else { json!({ "ai": true }) }))),
-            Some("stop") => act(Ok(("dictate.stop", json!({})))),
-            Some("cancel") => act(Ok(("dictate.cancel", json!({})))),
-            Some("last") => act(Ok(("dictate.last", json!({})))),
-            Some("undo") => act(Ok(("dictate.undo", json!({})))),
+            None | Some("toggle") => act(Ok(("dictation.start", json!({})))),
+            Some("start") => act(Ok(("dictation.start", if a(2).is_some() { json!({ "hold": a(2) }) } else { json!({}) }))),
+            Some("ai") => act(Ok(("dictation.start", if a(2).is_some() { json!({ "hold": a(2), "ai": true }) } else { json!({ "ai": true }) }))),
+            Some("stop") => act(Ok(("dictation.stop", json!({})))),
+            Some("cancel") => act(Ok(("dictation.cancel", json!({})))),
+            Some("last") => act(Ok(("dictation.last", json!({})))),
+            Some("undo") => act(Ok(("dictation.undo", json!({})))),
             Some(v) => Err(format!("dictate [start [HELD-KEYSYM]|ai [HELD-KEYSYM]|toggle|stop|cancel|last|undo], got {v:?}")),
         },
         "record" => match a(1) {
@@ -697,8 +697,8 @@ fn main() -> ExitCode {
         }
         "item" => match a(1) {
             Some("rm") => match a(2) {
-                Some(s) if s.starts_with("source=") => act(Ok(("item.remove", json!({ "source": &s[7..] })))),
-                Some(id) => act(Ok(("item.remove", json!({ "id": id })))),
+                Some(s) if s.starts_with("source=") => act(Ok(("notify.remove", json!({ "source": &s[7..] })))),
+                Some(id) => act(Ok(("notify.remove", json!({ "id": id })))),
                 None => Err("item rm <id> | item rm source=<s>".into()),
             },
             Some(title) => kv(&args[2..]).map(|mut p| {
@@ -706,12 +706,12 @@ fn main() -> ExitCode {
                 if p.get("source").is_none() {
                     p["source"] = json!("cli");
                 }
-                run_action("item.add", p, dry_run, yes)
+                run_action("notify.add", p, dry_run, yes)
             }),
             None => Err("item <title> [key=value …]".into()),
         },
         "items" => match a(1) {
-            Some("clear") => act(Ok(("item.clear", json!({})))),
+            Some("clear") => act(Ok(("notify.clear", json!({})))),
             _ => Ok((method::INTROSPECT.into(), Json::Null)),
         },
         "run" => match a(1) {

@@ -14,7 +14,7 @@ core = true
 private = true
 
 [inside]
-actions = ["ai.", "panel.ask", "notify.summarize", "capture.start mode=ask", "capture.start mode=explain", "capture.start mode=translate", "dictate.start ai=true"]
+actions = ["ai.", "panel.ask", "notify.summarize", "capture.start mode=ask", "capture.start mode=explain", "capture.start mode=translate", "dictation.start ai=true"]
 pages = ["ai"]
 commands = ["ask", "dictate ai", "capture ask", "capture explain", "capture translate"]
 sections = ["ai"]

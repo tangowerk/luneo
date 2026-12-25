@@ -2,7 +2,7 @@
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
 //! simple rows (name, app_id and title as whole-string regexes, output, fullscreen,
 //! floating, size, Super keys, tearing, blur, terminal, enabled). A new rule can be filled from the focused or another open window.
-//! Every change goes through the `wm.rules` action (journal, `luneo undo` puts a removed rule back
+//! Every change goes through the `window.rules` action (journal, `luneo undo` puts a removed rule back
 //! where it was); the rule is built as a `luneo_wmconf::WindowRule`, so a bad regex or size is an
 //! inline error and nothing is written.
 
@@ -414,14 +414,14 @@ fn summary(r: &WindowRule) -> String {
 // ---------------------------------------------------------------------------------------------
 // Changes
 
-/// Runs `wm.rules` with `changes` (name, rule or None, at).
+/// Runs `window.rules` with `changes` (name, rule or None, at).
 fn run(app: &mut App, changes: Vec<(String, Option<&WindowRule>, Option<usize>)>) -> Result<(), String> {
     let mut list = Vec::new();
     for (name, rule, at) in changes {
         let rule = rule.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
         list.push(json!({ "name": name, "rule": rule, "at": at }));
     }
-    let call = luneo_proto::Call { name: "wm.rules".into(), params: json!({ "rules": list }) };
+    let call = luneo_proto::Call { name: "window.rules".into(), params: json!({ "rules": list }) };
     crate::actions::run(app, call, false, false, true).map(|_| ()).map_err(|e| e.message)
 }
 

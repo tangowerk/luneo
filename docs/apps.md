@@ -20,6 +20,10 @@ for any feature (`apps/`, `app.toml`, `[app.ID]`); what users read says "feature
 2. Nothing else: `install-user.sh` and the PKGBUILDs take programs and `app.toml` from there.
 3. `cargo test --release -p luneod optional` refuses an `app.toml` with a mistake.
 
+Names of actions are `noun.verb`: the noun singular and from `docs/glossary.md`, for a feature its id (`dictation.start`). A
+renamed action keeps its old name as an alias in `crates/proto/src/names.rs`; it is translated as a call comes in, before the
+rules about grants and confirmations look at it.
+
 ## app.toml
 | Key | Meaning |
 |---|---|

@@ -45,7 +45,7 @@ After every move the layout is shifted so it starts at 0,0.
     the journal entry.
   - A second risky change while one is open keeps the first.
   - The last monitor that is on can't be turned off.
-- `display.scale` and `display.mirror` (menu, AI, MCP) go through the same rule (one journal entry, the same
+- `monitor.scale` and `monitor.mirror` (menu, AI, MCP) go through the same rule (one journal entry, the same
   dialog). The old state file `display.json` (scales before M12c) moves into luneo.toml once.
   Runtime `hl.monitor` evals are gone.
 - Defaults: a catch-all rule `output = ""` (preferred, auto, auto). A monitor that appears with no rule of

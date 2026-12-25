@@ -4,7 +4,7 @@
 //! The file types go into `[Default Applications]` of `$XDG_CONFIG_HOME/mimeapps.list` (and of
 //! `hyprland-mimeapps.list` when that exists: under XDG_CURRENT_DESKTOP=Hyprland it wins), which
 //! xdg-open, GLib/GTK apps and browsers read. The terminal is `[desktop] terminal` in luneo.toml.
-//! ‹ › switch at once through journaled actions (`apps.default`, `config.set`): undo goes back.
+//! ‹ › switch at once through journaled actions (`app.default`, `config.set`): undo goes back.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -403,7 +403,7 @@ fn change(app: &mut App, r: Row, d: i64) {
                 None => list.len() - 1,
             };
             let id = list[next].0.clone();
-            let call = luneo_proto::Call { name: "apps.default".into(), params: json!({ "category": c.id, "app": id }) };
+            let call = luneo_proto::Call { name: "app.default".into(), params: json!({ "category": c.id, "app": id }) };
             match crate::actions::run(app, call, false, false, true) {
                 Ok(_) => note(app, &format!("{}: {}", c.label, list[next].1), false),
                 Err(e) => note(app, &e.message, true),

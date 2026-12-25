@@ -14,7 +14,7 @@ its service `luneo-ear` records, finds the pauses and has a transcription server
 | Tap **Super+<** | Like Menu: nothing, unless `tap = true`. |
 | The **microphone** at the right end of the panel's search field | Dictates until a pause; a second click stops. Filled in the accent colour while it records. Hidden with dictation off and in password fields (Wi-Fi, API key; a key press is refused there too). MCP ref `panel:mic`. Where the text goes (`palette::dictate_into`, also for the keys while the panel is open): an open notification reply gets it appended; an empty search field on the panel becomes an AI request (`< ` in front); a search (a mode such as Music, Emoji, Setup's filter, or a plain search term) gets it without the closing full stop; an AI request or `@session` reply being written gets it as spoken. When the whole dictation is in (`send`, default on): an AI request is sent at once, an `@session` reply too when the name matches exactly one session, a notification reply after a 2 s countdown shown in its field (any key stops it, closing the panel too); searches are never sent (Enter would run their first result). |
 | Hold **Ctrl+Menu** or **Super+Ctrl+<** | A spoken **AI command** (2026-12-10, the author): "verschiebe das aktuelle Fenster auf Workspace zwei". Records while Menu / `<` is held (Ctrl and Super may be let go); nothing is typed. When every part is recognised, the text goes to luneo's AI as a new conversation (`ai::ask`, like `< …` in the panel) and the panel stays closed. The OSD shows "Speak your command", the words, then each step as it runs ("move kitty: workspace 1 → 2"), then the answer for 4 s (no answer: the last step). The panel opens on the AI view only when the panel was open already, the AI asks for a confirmation (log out, restart, shut down) or the answer is longer than one OSD line (90 characters); `<` in the panel shows the conversation later. |
-| `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` is what the bind runs (a held key ends it, so from a shell it stops at once); `ai` records an AI command (without KEYSYM until a pause). Action `dictate.start` with `ai = true`. |
+| `luneo dictate [start [KEYSYM]\|ai [KEYSYM]\|toggle\|stop\|cancel\|last\|undo]` | The same from a shell or another bind; `start less` is what the bind runs (a held key ends it, so from a shell it stops at once); `ai` records an AI command (without KEYSYM until a pause). Action `dictation.start` with `ai = true`. |
 
 Where the text goes, decided when recording starts:
 
@@ -154,7 +154,7 @@ Service (`apps/dictation/service`: `main.rs` recordings, parts, previews; `mic.r
 ## Tests
 
 - `cargo test --release -p luneo-ear` (parts, previews, filters, WAV, speech counting), `-p luneod dictate` (keys, order, typing).
-- Guest, without a microphone: `GUEST_ENV="LUNEO_DICTATE_FILE=/path/speech.wav LUNEO_GUEST_ALLOW=dictate." scripts/wm-guest.sh start`
+- Guest, without a microphone: `GUEST_ENV="LUNEO_DICTATE_FILE=/path/speech.wav LUNEO_GUEST_ALLOW=dictation." scripts/wm-guest.sh start`
   feeds the WAV (16 kHz mono 16-bit) in real time while recording (silence after its end); point `[app.dictation] endpoint` of
   the guest config at a mock server (answers `{"text": …}`, log the form fields), open a kitty probe
   (`stty -icanon -echo; cat > file`) and run `scripts/wm-guest.sh run luneo dictate` / `stop`.

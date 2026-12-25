@@ -2407,7 +2407,7 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
             _ => in_win("presses"),
         },
         "window_close" => format!("closes {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
-        t if t.starts_with("window_") => format!("arranges {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
+        t if t.starts_with("window_") && t != "window_rules" || matches!(t, "app_folder" | "app_pip") => format!("arranges {}", win.as_ref().map_or("a window", |w| w.0.as_str())),
         _ => brief_args(args),
     };
     let out = win

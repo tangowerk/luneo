@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "desktop.agents",
+        name: "session.list",
         class: Class::ReadOnly,
         summary: "The coding-agent sessions luneo follows (Claude Code, Antigravity, opencode … as in the Agents window): name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
         schema: schema::<AgentsParams>,
@@ -12,7 +12,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "agents.claude_limits",
+        name: "agent.limits",
         class: Class::Reversible,
         summary: "Show Claude Code's subscription limits in the Agents window: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
         schema: schema::<NotifyDndParams>,
@@ -88,8 +88,8 @@ pub(super) fn agents_claude_limits(_app: &mut App, p: Json, dry: bool) -> Result
     let was = crate::agents::claude::statusline_on();
     let on = p.on.unwrap_or(!was);
     let effect = crate::agents::claude::set_statusline(on, dry).map_err(failed)?;
-    let inverse = (on != was).then(|| call("agents.claude_limits", json!({ "on": was })));
-    Ok(Outcome { effect, inverse, key: Some("agents.claude_limits".into()), state: json!({ "on": on }) })
+    let inverse = (on != was).then(|| call("agent.limits", json!({ "on": was })));
+    Ok(Outcome { effect, inverse, key: Some("agent.limits".into()), state: json!({ "on": on }) })
 }
 
 #[derive(Deserialize, JsonSchema)]

@@ -215,7 +215,7 @@ fn key_of(r: Row) -> Option<String> {
 fn change(app: &mut App, r: Row, d: i64) {
     let Some(key) = key_of(r) else {
         // Show now: the panel goes first (the screensaver ends at the first input).
-        crate::panel::close_then(app, luneo_proto::Call { name: "screensaver.show".into(), params: json!({}) });
+        crate::panel::close_then(app, luneo_proto::Call { name: "system.screensaver".into(), params: json!({}) });
         return;
     };
     let v = match r {

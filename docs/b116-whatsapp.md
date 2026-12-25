@@ -353,7 +353,7 @@ Mockup `mockups/c1-chat-actions` (the author picked B, F, D, L).
   kill -9 during the conversion: plain store intact, leftover removed, converted on the next start.
   No Secret Service at all (own bus without activation): `absent`, plain.
 - Dictation into the chat input (2026-12-13): `LUNEO_DICTATE_FILE`, chat open with the input focused,
-  `luneo run dictate.start`: the text lands in the draft at the cursor (36 characters), a second
+  `luneo run dictation.start`: the text lands in the draft at the cursor (36 characters), a second
   dictation appends with a space; nothing is sent (the auto-send of `[dictation] send` only applies
   to the search/AI field).
 - Guest: `GUEST_ENV="LUNEO_WA_DEMO_UNLINKED=1" scripts/guest.sh start`, then `luneo panel show

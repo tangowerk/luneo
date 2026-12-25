@@ -52,7 +52,7 @@ nightlight is on and sets a diagonal matrix (Tanner Helland's Kelvin fit, as hyp
 output, again for outputs that appear later. Off = destroy the manager, which resets all outputs
 to identity (also when luneod dies). If another client holds the CTM (`blocked`), luneo falls back
 to a hyprsunset child as before. `luneo --json introspect | jq .display` (backend ctm/hyprsunset).
-Tested: on/off via `display.nightlight`, no protocol error; `grim` doesn't show the matrix, so the
+Tested: on/off via `monitor.nightlight`, no protocol error; `grim` doesn't show the matrix, so the
 colour itself needs the author's eyes.
 
 ## Wired network health and adapter reset (`wired.rs`, 2026-12-05)

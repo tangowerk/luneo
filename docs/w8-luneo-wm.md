@@ -318,7 +318,7 @@ islands layout ignores it; leaving the grid or floating clears it.
   when its output goes.
 - The nested single-output path now builds its elements through `udev::elements` too (as DRM and
   the split test bed): one place decides map / fullscreen / world and the zoom.
-- luneod's side (B-10): luneo_wm_v1 bound up to v9; desktop.zoom (binds, palette, MCP) sends
+- luneod's side (B-10): luneo_wm_v1 bound up to v9; system.zoom (binds, palette, MCP) sends
   `set_zoom("", f)` with Hyprland's steps and limits and keeps the factor itself (introspect
   `.wm.zoom`; 1.0 at every bind, as luneo-wm forgets it). No reset on lock (as Hyprland). Agent
   captures map the zoomed view from the factor and a pointer answer newer than the image
@@ -702,7 +702,7 @@ On luneo-wm the monitor list comes from luneo-wm, not from Hyprland's `j/monitor
 - New entries: `desc:<make model serial>` when the serial is known (the entry follows the
   monitor to another port), else the connector; internal panels (eDP/LVDS/DSI) always by
   connector.
-- Edits go through the `wm.outputs` action (journalled, `luneo undo`; a removed entry comes back
+- Edits go through the `monitor.set` action (journalled, `luneo undo`; a removed entry comes back
   at its index): mode ("preferred" removes it), scale ("1 (default)" removes it), VRR
   (off | on | fullscreen), enabled, and positions from the arrangement. Mode, scale and turning
   off ask "Keep?" for 15 s as on Hyprland. luneo-wm reloads the file itself.
@@ -752,7 +752,7 @@ at start) and acts on luneo-wm only (Hyprland keeps its switch bind and `desktop
 - Notifications: an invoked action sends `ActivationToken` (spec 1.2) right before
   `ActionInvoked`, so the app can present its window with it (luneo-wm only; the default action
   still focuses the sender's window from luneod as before).
-- Dictation hold key: binds `luneo = "dictate start|ai <keysym>"` run `dictate.start` inside
+- Dictation hold key: binds `luneo = "dictate start|ai <keysym>"` run `dictation.start` inside
   luneod (not through the CLI: the recording must exist before the release arrives) and are
   flagged release (`set_bind_flags` 8, v5). `bind_released` ends a held recording; shorter
   than `[dictation] tap_ms` is a tap (`tap`: until a pause, else nothing). Older luneo-wm and the

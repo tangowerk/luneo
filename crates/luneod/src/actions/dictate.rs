@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "dictate.start",
+        name: "dictation.start",
         class: Class::Reversible,
         summary: "Start dictation (speech to text): with hold = a keysym it stops when that key is released (push-to-talk), else at the next pause; again while running stops it; ai = true sends the text to luneo's AI as a command instead of typing it",
         schema: schema::<DictateStartParams>,
@@ -12,7 +12,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false, // the real microphone (LUNEO_GUEST_ALLOW=dictate. with LUNEO_DICTATE_FILE)
     },
     Def {
-        name: "dictate.stop",
+        name: "dictation.stop",
         class: Class::Reversible,
         summary: "Stop dictation and type the recognised text (panel input, the focused Claude Code session, or the focused window)",
         schema: schema::<Empty>,
@@ -20,7 +20,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "dictate.cancel",
+        name: "dictation.cancel",
         class: Class::Reversible,
         summary: "Stop dictation without recognising it",
         schema: schema::<Empty>,
@@ -28,7 +28,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "dictate.last",
+        name: "dictation.last",
         class: Class::Reversible,
         summary: "Type the last dictated text again where the focus is",
         schema: schema::<Empty>,
@@ -36,7 +36,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: false,
     },
     Def {
-        name: "dictate.undo",
+        name: "dictation.undo",
         class: Class::Reversible,
         summary: "Remove the last dictated text (Backspace), if its window still has the focus",
         schema: schema::<Empty>,

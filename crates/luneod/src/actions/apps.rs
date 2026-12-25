@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "apps.default",
+        name: "app.default",
         class: Class::Reversible,
         summary: "Set the default app for a kind of file or link (category: browser, mail, files, text, images, video, music, pdf, archives; app: desktop id) or for single types (set: {mime: desktop id or null}); written to ~/.config/mimeapps.list",
         schema: schema::<AppsDefaultParams>,
@@ -170,11 +170,11 @@ pub(super) fn apps_default(app: &mut App, p: Json, dry: bool) -> Result<Outcome,
         (Some(c), Some(a), None) => {
             let cat = crate::setup_apps::cat(&c).ok_or_else(|| bad(format!("unknown category {c:?}")))?;
             let a = if a.ends_with(".desktop") { a } else { format!("{a}.desktop") };
-            (cat.mimes.iter().map(|m| (m.to_string(), Some(a.clone()))).collect(), format!("apps.default:{c}"), format!("{} → {a}", cat.label))
+            (cat.mimes.iter().map(|m| (m.to_string(), Some(a.clone()))).collect(), format!("app.default:{c}"), format!("{} → {a}", cat.label))
         }
         (None, None, Some(s)) if !s.is_empty() => {
             let what = format!("{} type{}", s.len(), if s.len() == 1 { "" } else { "s" });
-            (s, "apps.default:set".to_string(), what)
+            (s, "app.default:set".to_string(), what)
         }
         _ => return Err(bad("give category and app, or set".into())),
     };
@@ -184,7 +184,7 @@ pub(super) fn apps_default(app: &mut App, p: Json, dry: bool) -> Result<Outcome,
     let old = crate::setup_apps::write(&set).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     // A browser chosen: links follow it (through luneo only while it is Chrome).
     crate::browser::links::sync(app);
-    let inverse = Call { name: "apps.default".into(), params: json!({ "set": old }) };
+    let inverse = Call { name: "app.default".into(), params: json!({ "set": old }) };
     Ok(Outcome { effect: format!("default app: {what}"), inverse: Some(inverse), key: Some(key), state: Json::Null })
 }
 

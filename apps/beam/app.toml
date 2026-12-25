@@ -9,4 +9,4 @@ glyph = "\U000F0502"
 used_by = "beam"
 
 [inside]
-actions = ["wm.beam"]
+actions = ["monitor.beam"]

@@ -35,9 +35,9 @@ pub struct Tool {
 /// Registry actions the model may call.
 const AI_ACTIONS: &[&str] = &[
     "audio.volume",
-    "desktop.agents",
+    "session.list",
     "audio.mute",
-    "display.brightness",
+    "monitor.brightness",
     "config.set",
     "config.unset",
     "window.focus",
@@ -47,9 +47,9 @@ const AI_ACTIONS: &[&str] = &[
     "app.show",
     "app.dual",
     "app.monitor",
-    "display.kbd_backlight",
+    "keyboard.backlight",
     "app.launch",
-    "item.clear",
+    "notify.clear",
 ];
 
 const READ_STATE: &str = "desktop_state";

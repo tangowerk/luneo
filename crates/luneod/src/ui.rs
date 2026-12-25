@@ -506,7 +506,7 @@ pub fn activate(app: &mut App, id: &str) -> Result<bool, String> {
         }
         Target::Command(cmd) => exec(app, &crate::spawn::terminal_cmd(&cmd))?,
         Target::Run(name, params) => {
-            actions::run(app, luneo_proto::Call { name, params }, false, false, true).map_err(|e| e.message)?;
+            actions::run(app, luneo_proto::Call::named(&name, params), false, false, true).map_err(|e| e.message)?;
         }
         Target::Open(path) => exec(app, &format!("xdg-open '{}'", path.replace('\'', "'\\''")))?,
         Target::Expand { .. } => return Ok(false),

@@ -51,7 +51,7 @@ impl Kbd {
     }
 
     pub fn set(&self, level: u32) -> Result<(), String> {
-        crate::guest_gate("display.kbd_backlight")?;
+        crate::guest_gate("keyboard.backlight")?;
         let level = level.min(self.max);
         if self.direct {
             return std::fs::write(self.dir.join("brightness"), format!("{level}\n")).map_err(|e| e.to_string());

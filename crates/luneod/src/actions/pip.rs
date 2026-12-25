@@ -1,4 +1,4 @@
-//! window.pip: picture-in-picture of an app (crate::pip; Super+P, the frame's app tiles, agents).
+//! app.pip: picture-in-picture of an app (crate::pip; Super+P, the frame's app tiles, agents).
 
 use luneo_proto::{Error, code};
 use schemars::JsonSchema;
@@ -37,7 +37,7 @@ pub fn window_pip(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let addr = crate::wmc::addr(id);
     Ok(Outcome {
         effect: format!("picture-in-picture {} for {addr}", if now { "on" } else { "off" }),
-        inverse: (now != was).then(|| call("window.pip", json!({ "address": addr, "state": if was { "on" } else { "off" } }))),
+        inverse: (now != was).then(|| call("app.pip", json!({ "address": addr, "state": if was { "on" } else { "off" } }))),
         key: None,
         state: crate::pip::state(app),
     })

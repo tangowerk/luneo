@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) const ACTIONS: &[Def] = &[
     Def {
-        name: "keys.list",
+        name: "keyboard.binds",
         class: Class::ReadOnly,
         summary: "The key binds (the same list as the panel's keys mode): group, what it does, keys, and the combo for keyboard:press; `query` filters by words",
         schema: schema::<KeysListParams>,
@@ -44,7 +44,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "wm.rules",
+        name: "window.rules",
         class: Class::Reversible,
         summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
         schema: schema::<WmRulesParams>,
@@ -52,7 +52,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "wm.beam",
+        name: "monitor.beam",
         class: Class::Reversible,
         summary: "The flicker filter of a TV set ([[beam]] in luneo.toml, by its name): \"off\", \"light\" or \"strong\", null: the default (off). It mixes neighbouring lines in interlaced modes, never in fullscreen games. Changes at once",
         schema: schema::<WmBeamParams>,
@@ -60,7 +60,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true, // luneod's own surfaces and state (XDG_STATE_HOME of the guest).
     },
     Def {
-        name: "wm.outputs",
+        name: "monitor.set",
         class: Class::Reversible,
         summary: "Set or remove luneo-wm's monitor entries ([[output]] in luneo.toml, kept by name: a connector like \"DP-2\" or \"desc:<make model serial>\"): output = { mode \"WxH\" or \"WxH@Hz\", position \"XxY\" (logical px), scale, transform normal|90|180|270|flipped|flipped-90|flipped-180|flipped-270, vrr off|on|fullscreen, enabled }, null removes the entry. luneo-wm reloads the file itself",
         schema: schema::<WmOutputsParams>,
@@ -68,7 +68,7 @@ pub(super) const ACTIONS: &[Def] = &[
         guest: true,
     },
     Def {
-        name: "keys.bind",
+        name: "keyboard.bind",
         class: Class::Reversible,
         summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action: window.close, window.fullscreen with mode fullscreen|maximized|pseudo, window.float, window.swap, window.resize relative), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
         schema: schema::<KeysBindParams>,
@@ -297,8 +297,8 @@ pub(super) fn wm_beam(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Erro
     let shown = json!(p.flicker_filter.unwrap_or_default());
     Ok(Outcome {
         effect: format!("{}: flicker filter {}", p.name, shown.as_str().unwrap_or_default()),
-        inverse: changed.then(|| call("wm.beam", json!({ "name": p.name, "flicker_filter": old }))),
-        key: Some(format!("wm.beam:{}", p.name)),
+        inverse: changed.then(|| call("monitor.beam", json!({ "name": p.name, "flicker_filter": old }))),
+        key: Some(format!("monitor.beam:{}", p.name)),
         state: json!({ "flicker_filter": shown }),
     })
 }
@@ -339,12 +339,12 @@ pub(super) fn wm_outputs(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
                 json!({ "name": n, "output": old, "at": at })
             })
             .collect();
-        call("wm.outputs", json!({ "outputs": outs }))
+        call("monitor.set", json!({ "outputs": outs }))
     });
     Ok(Outcome {
         effect: format!("luneo-wm monitors: {}", names.join(", ")),
         inverse,
-        key: Some(format!("wm.outputs:{}", names.join(","))),
+        key: Some(format!("monitor.set:{}", names.join(","))),
         state: json!({ "outputs": names }),
     })
 }
@@ -374,7 +374,7 @@ pub(super) fn wm_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
     let inverse = changed.then(|| {
         // Backwards, so a rename (remove + insert at the old index) is undone in the right order.
         let rules: Vec<Json> = changes.iter().zip(&olds).rev().map(|((n, _, _), (old, at))| json!({ "name": n, "rule": old, "at": at })).collect();
-        call("wm.rules", json!({ "rules": rules }))
+        call("window.rules", json!({ "rules": rules }))
     });
     Ok(Outcome {
         effect: format!("luneo-wm window rules: {}", names.join(", ")),
@@ -382,7 +382,7 @@ pub(super) fn wm_rules(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
         // Edits of the same rules coalesce; adding or removing one is a step of its own (a delete
         // and a re-add of the same name must not merge into one undo).
         key: Some(format!(
-            "wm.rules:{}",
+            "window.rules:{}",
             changes
                 .iter()
                 .zip(&olds)
@@ -420,7 +420,7 @@ pub(super) fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
     let keys: Vec<&str> = changes.iter().map(|(k, _)| k.as_str()).collect();
     let inverse = changed.then(|| {
         let binds: Vec<Json> = changes.iter().zip(&olds).map(|((k, _), old)| json!({ "keys": k, "entries": old })).collect();
-        call("keys.bind", json!({ "binds": binds }))
+        call("keyboard.bind", json!({ "binds": binds }))
     });
     Ok(Outcome {
         effect: format!("key binds: {}", keys.join(", ")),

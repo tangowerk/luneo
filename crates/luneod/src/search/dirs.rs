@@ -1,5 +1,5 @@
 //! The panel's folder mode (B-159; B-199): picks the project folder an app works in (a
-//! terminal's identity, window.folder). Empty: the folders other apps work in, home, then the
+//! terminal's identity, app.folder). Empty: the folders other apps work in, home, then the
 //! repositories under ~/projects; typing filters them; a path (`~/…`, `/…`) lists that folder's
 //! folders, Tab completes the selected one. Opened by the search entry and
 //! `panel.show mode=folder window=`.
@@ -19,7 +19,7 @@ const GLYPH_DIR: &str = "\u{f024b}";
 /// What the folder mode places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirFor {
-    /// A window's project folder (window.folder).
+    /// A window's project folder (app.folder).
     WinFolder(u32),
 }
 
@@ -79,7 +79,7 @@ fn hint(app: &App, t: Option<DirFor>) -> String {
 /// The run of picking folder `dir` (`~` form) for the target.
 fn pick(t: DirFor, dir: &str) -> super::Run {
     let DirFor::WinFolder(id) = t;
-    call("window.folder", json!({ "address": format!("0x{id:x}"), "dir": dir }))
+    call("app.folder", json!({ "address": format!("0x{id:x}"), "dir": dir }))
 }
 
 fn dir_entry(t: DirFor, dir: &str, detail: String) -> Entry {

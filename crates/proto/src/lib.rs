@@ -18,6 +18,7 @@ pub mod cond;
 pub mod devonly;
 pub mod doctor;
 pub mod mpv;
+pub mod names;
 pub mod service;
 pub mod session;
 pub mod spawn;
@@ -152,9 +153,17 @@ pub struct ActionInfo {
 /// Name + params of an action, as stored for inverses and in the journal.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Call {
+    #[serde(deserialize_with = "names::action")]
     pub name: String,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
+}
+
+impl Call {
+    /// A call by a name from outside, which may be an old one.
+    pub fn named(name: &str, params: Value) -> Call {
+        Call { name: names::current(name).to_string(), params }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -253,5 +262,5 @@ pub fn level(target: Option<&str>, arg: &str) -> Result<(&'static str, Value), S
         a => ("value", json!(a.parse::<u8>().map_err(|_| format!("expected +, -, +N, -N or N, got {a}"))?)),
     };
     p.insert(k.into(), v);
-    Ok((if target.is_some() { "audio.volume" } else { "display.brightness" }, Value::Object(p)))
+    Ok((if target.is_some() { "audio.volume" } else { "monitor.brightness" }, Value::Object(p)))
 }

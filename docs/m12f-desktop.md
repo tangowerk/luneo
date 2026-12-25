@@ -37,12 +37,12 @@ Since 2026-12-08 this split is the `shared` mode; the default is real per-monito
 - Closed without: `lid_alone` = lock (default; logind still decides about sleep), suspend (locks
   first) or nothing.
 
-## Universal copy/paste (`desktop.key`)
+## Universal copy/paste (`clipboard.key`)
 - Super+C/V/X/A → Ctrl+C/V/X/A; Ctrl+Shift+C/V in windows tagged `terminal` (luneo's
   `terminal-tag` rule). Sent with `send_key_state` down, then up 50 ms later, without a window
   target (layer surfaces get it too).
 
-## Zoom (`desktop.zoom`)
+## Zoom (`system.zoom`)
 - Super+Ctrl+´ / ß / 0 (code:21 / 20 / 19): `cursor:zoom_factor` ± `zoom_step` (min 1, max 20),
   reset to 1. Runtime only (a reload resets it).
 

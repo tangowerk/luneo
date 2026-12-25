@@ -78,8 +78,8 @@ pub(super) fn requires_params(schema: &Json) -> bool {
 
 /// Actions the system menu lists with their state (not repeated as plain action entries).
 pub(super) const MENU_ACTIONS: &[&str] = &[
-    "lock",
-    "screensaver.show",
+    "system.lock",
+    "system.screensaver",
     "system.suspend",
     "system.hibernate",
     "system.logout",
@@ -87,10 +87,10 @@ pub(super) const MENU_ACTIONS: &[&str] = &[
     "system.reboot",
     "system.shutdown",
     "notify.dnd",
-    "idle.stay_awake",
-    "display.nightlight",
-    "display.scale",
-    "display.mirror",
+    "system.stay_awake",
+    "monitor.nightlight",
+    "monitor.scale",
+    "monitor.mirror",
     "audio.output",
     "capture.start",
     "capture.edit",
@@ -118,8 +118,8 @@ pub(super) fn menu_entries(app: &App) -> Vec<Entry> {
         e.order = v.len() as i64;
         v.push(e);
     };
-    add("lock", "Lock".into(), String::new(), call("lock", json!({})), "screen");
-    add("saver", "Screensaver".into(), String::new(), call("screensaver.show", json!({})), "screen saver idle clock particles bildschirmschoner");
+    add("lock", "Lock".into(), String::new(), call("system.lock", json!({})), "screen");
+    add("saver", "Screensaver".into(), String::new(), call("system.screensaver", json!({})), "screen saver idle clock particles bildschirmschoner");
     add("suspend", "Suspend".into(), String::new(), call("system.suspend", json!({})), "sleep standby");
     if crate::lock::can(app, "CanHibernate").is_some_and(|c| c != "na" && c != "no") {
         add("hibernate", "Hibernate".into(), String::new(), call("system.hibernate", json!({})), "disk");
@@ -147,10 +147,10 @@ pub(super) fn menu_entries(app: &App) -> Vec<Entry> {
     let dnd = app.core.config.notify.dnd;
     add("dnd", "Do not disturb".into(), on_off(dnd).into(), call("notify.dnd", json!({ "on": !dnd })), "dnd notifications quiet");
     let awake = app.core.idle.stay_awake;
-    add("awake", "Stay awake".into(), on_off(awake).into(), call("idle.stay_awake", json!({ "on": !awake })), "idle caffeine");
+    add("awake", "Stay awake".into(), on_off(awake).into(), call("system.stay_awake", json!({ "on": !awake })), "idle caffeine");
     if crate::system::nightlight_available(app) {
         let n = app.core.config.display.nightlight;
-        add("nightlight", "Nightlight".into(), on_off(n).into(), call("display.nightlight", json!({ "on": !n })), "night light warm sunset");
+        add("nightlight", "Nightlight".into(), on_off(n).into(), call("monitor.nightlight", json!({ "on": !n })), "night light warm sunset");
     }
     if let Some(a) = &app.core.audio {
         let outs = a.outputs();
@@ -251,12 +251,12 @@ pub(super) fn menu_sub(app: &App, id: &str) -> Vec<Entry> {
             for of in mons.iter().filter(|o| o.name != m.name && o.placed()) {
                 let Some(of) = &of.name else { continue };
                 let on = m.mirror == *of;
-                v.push(sub(format!("{name} shows {of}"), if on { "current" } else { "" }, call("display.mirror", json!({ "output": name, "of": of }))));
+                v.push(sub(format!("{name} shows {of}"), if on { "current" } else { "" }, call("monitor.mirror", json!({ "output": name, "of": of }))));
             }
         }
         for m in mons.iter().filter(|m| !m.mirror.is_empty()) {
             let Some(name) = &m.name else { continue };
-            v.push(sub(format!("Stop mirroring on {name}"), "", call("display.mirror", json!({ "output": name }))));
+            v.push(sub(format!("Stop mirroring on {name}"), "", call("monitor.mirror", json!({ "output": name }))));
         }
     } else if let Some(name) = id.strip_prefix("scale:")
         && let Ok(m) = crate::system::monitor(app, name)
@@ -264,7 +264,7 @@ pub(super) fn menu_sub(app: &App, id: &str) -> Vec<Entry> {
         for s in crate::system::SCALES {
             let s = crate::system::clean_scale(s, m.width, m.height);
             let cur = (m.scale - s).abs() < 0.005;
-            v.push(sub(scale_str(s), if cur { "current" } else { "" }, call("display.scale", json!({ "output": name, "scale": s }))));
+            v.push(sub(scale_str(s), if cur { "current" } else { "" }, call("monitor.scale", json!({ "output": name, "scale": s }))));
         }
     }
     v
