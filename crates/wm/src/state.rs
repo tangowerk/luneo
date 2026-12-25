@@ -886,7 +886,7 @@ impl XdgShellHandler for Wm {
     // commit (the initial configure comes then).
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         let id = self.wins.iter().find(|w| w.window.toplevel() == Some(&surface)).map(|w| w.id);
-        let changed = id.is_some_and(|id| self.set_maximized(id, 1));
+        let changed = id.is_some_and(|id| self.wish_maximized(id));
         if !changed && surface.is_initial_configure_sent() {
             surface.send_configure();
         }

@@ -9,6 +9,9 @@ use smithay::utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size};
 use crate::camera::View;
 use crate::state::Wm;
 
+/// How long after it opened a window's own wish to be maximized doesn't count.
+const OPENING: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// One toplevel window.
 pub struct Win {
     pub id: u32,
@@ -928,6 +931,13 @@ impl Wm {
         self.windows_dirty.insert(id);
         self.relayout();
         true
+    }
+
+    /// The client itself asks to be maximized. Right after it opened that is a memory of its last run, not a wish of now
+    /// (kitty, milliseconds after its first picture): beside another app it would cover it (B-224).
+    pub fn wish_maximized(&mut self, id: u32) -> bool {
+        let opening = self.win(id).and_then(|w| w.placed_at).is_some_and(|t| t.elapsed() < OPENING);
+        !opening && self.set_maximized(id, 1)
     }
 
     /// Hidden on (1), shown (0) or toggled (2) (luneo_wm_v1 set_minimized, an app's own

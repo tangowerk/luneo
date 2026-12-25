@@ -460,26 +460,26 @@ pub fn welcome(app: &mut App) {
     }
     let _ = std::fs::write(&marker, "");
     // The system check runs at the first start too (2026-12-11), off the loop: it asks
-    // systemctl, pacman and D-Bus. The toast names what's missing.
+    // systemctl, pacman and D-Bus. The toast says how many problems it found, as the dot in Setup does.
     let daemon = doctor_input(crate::polkit::state(app), crate::apptheme::browser_on(app));
     crate::setup_ai::background(app, move || doctor::run(Some(&daemon)), |app, checks| {
-        let missing = checks.iter().filter(|c| c.level == Level::Missing).count();
         app.ui.setup.system.checks = checks;
-        welcome_toast(app, missing);
+        let open = counts(app, "").0;
+        welcome_toast(app, open);
     });
 }
 
 /// The first-start toast: the keys to know and what the system check found.
-fn welcome_toast(app: &mut App, missing: usize) {
+fn welcome_toast(app: &mut App, open: usize) {
     crate::setup::preselect(app, "optional");
     crate::pages::open(app, crate::search::Mode::Setup, None);
     let mut body = "Pick the features you want in Setup → Features; the others stay out of the way. Super+Space opens the panel; F1 there lists the keys of each view.".to_string();
-    if missing > 0 {
-        body.push_str(&format!(
-            " The system check found {missing} missing piece{} (Setup → System check installs them).",
-            if missing == 1 { "" } else { "s" }
-        ));
-    }
+    // Also when all is well: the guide promises the check, and silence reads as if it hadn't run (os-tester F4).
+    body.push_str(&match open {
+        0 => " The system check found no problem.".to_string(),
+        1 => " The system check found 1 problem: see Setup → System check.".to_string(),
+        n => format!(" The system check found {n} problems: see Setup → System check."),
+    });
     let item = crate::items::Item {
         id: "luneo:welcome".into(),
         kind: crate::items::Kind::Notice,

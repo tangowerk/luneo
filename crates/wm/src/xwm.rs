@@ -887,7 +887,7 @@ impl XwmHandler for Wm {
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(id) = win_of(self, &window) {
-            self.set_maximized(id, 1);
+            self.wish_maximized(id);
         }
     }
 

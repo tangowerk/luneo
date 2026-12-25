@@ -46,7 +46,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 - **Files**: every app's open and save dialog is luneo's own ([file-chooser.md](file-chooser.md)).
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes have an app of their own ("theme").
-- At the first login luneo runs its system check and says in a toast what is missing;
+- At the first login luneo runs its system check and says in the welcome notification what it found;
   `luneo doctor` shows it any time, Setup → System check installs it.
 - After an update of luneo itself `luneo restart-wm` starts the new version without logging out (every app closes).
 - Ctrl+Alt+Delete closes every app; luneo asks first.

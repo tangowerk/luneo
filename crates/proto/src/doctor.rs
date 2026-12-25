@@ -441,7 +441,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     }
 
     // Secrets (B-120 API keys, the key of the chats' store): report only.
-    let (level, detail) = keyring_state();
+    let (level, detail) = keyring_of(&session, keyring_state());
     push("keyring", "Secrets", "Keyring (Secret Service)", "AI provider keys and the key of the WhatsApp store", level, detail, Some("gnome-keyring"));
     if Path::new("/etc/pam.d/greetd").is_file() && has("gnome-keyring-daemon") {
         let pam = std::fs::read_to_string("/etc/pam.d/greetd").is_ok_and(|t| t.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("pam_gnome_keyring.so")));
@@ -487,6 +487,15 @@ fn keyring_state() -> (Level, String) {
         Some(v) if v == "b false" => (Level::Ok, "running, default keyring unlocked".into()),
         Some(_) => (Level::Warn, "running, default keyring locked: unlock it (or log in with pam_gnome_keyring)".into()),
         None => (Level::Warn, "running, but no default keyring".into()),
+    }
+}
+
+/// Another desktop's keyring (Plasma's kwallet …) says nothing about the one luneo's session gets, so no advice about it
+/// (os-tester P2).
+fn keyring_of(s: &Session, found: (Level, String)) -> (Level, String) {
+    match s {
+        Session::Other(d) if found.0 == Level::Warn => (Level::Optional, format!("this is {d}'s keyring; run the check in the luneo session")),
+        _ => found,
     }
 }
 
@@ -577,6 +586,13 @@ mod tests {
         assert_eq!(session_check(&Session::LuneoWmElsewhere, true).0, Level::Ok);
         assert_eq!(session_check(&Session::LuneoWm, false).0, Level::Ok);
         assert!(session_check(&Session::Other("KDE".into()), false).1.starts_with("luneo-wm is not installed"));
+    }
+
+    #[test]
+    fn another_desktops_keyring_is_no_warning() {
+        let locked = || (Level::Warn, "locked".to_string());
+        assert_eq!(keyring_of(&Session::Other("KDE".into()), locked()).0, Level::Optional);
+        assert_eq!(keyring_of(&Session::LuneoWm, locked()), locked());
     }
 
     #[test]

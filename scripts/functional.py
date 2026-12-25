@@ -241,6 +241,13 @@ def ar_stage():
     a = str(win(front)["id"])
     guest("luneo-wm", "msg", "maximize", a, "1")
     check("maximizing a half still works", until(lambda: win(front)["maximized"]), win(front))
+    guest("luneo-wm", "msg", "maximize", a, "0")
+    # A window that wants to be maximized as it opens (kitty remembers its last run) takes its half only (B-224).
+    w = kitty("fnmax", "--start-as=maximized", "sleep", "900")
+    time.sleep(0.5)
+    check("a window that opens maximized leaves its neighbour visible", w and not win("fnmax")["maximized"], win("fnmax"))
+    run("window.close", address=addr(w), confirm=True)
+    until(lambda: not win("fnmax"))
     run("app.dual", state="off")
     check("dual off shows one", until(lambda: sum(c in shown() for c in names) == 1), shown())
     r = run("app.place", address=addr(win("fn3")), place=1)
