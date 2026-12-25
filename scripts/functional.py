@@ -355,6 +355,12 @@ def ar_clipboard():
     n = len(n) if isinstance(n, list) else n
     check("history keeps three", until(lambda: (lambda e: (len(e) if isinstance(e, list) else e) == 3)(entries())), n)
     check("newest is on the clipboard", guest("wl-paste", "-n").stdout == ("gamma " * 5000).encode())
+    # The open panel takes the keyboard back with every frame: wl-copy's window must have had its moment first.
+    run("panel.show", mode="all")
+    lost = [i for i in range(8) if copy(f"beside the panel {i}".encode()) or not until(lambda: guest("wl-paste", "-n").stdout == f"beside the panel {i}".encode(), 2)]
+    check("copies beside the open panel", not lost, lost)
+    check("the panel has the keyboard again", state()["ui"]["panel"]["open"] and (keys("z"), until(lambda: "z" in (state()["ui"]["search"].get("query") or "")))[1], state()["ui"]["search"])
+    run("panel.hide")
     png = subprocess.run(["magick", "-size", "300x200", "plasma:red-blue", "png:-"], capture_output=True).stdout
     copy(png, "-t", "image/png")
     check("picture", until(lambda: guest("wl-paste", "-t", "image/png").stdout == png), "differs")

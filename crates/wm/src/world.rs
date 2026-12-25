@@ -94,7 +94,7 @@ pub struct Held {
 /// and take the keyboard for a moment to reach the clipboard. As an app of its own that window
 /// took the focused half of a dual view and left the other half alone (Claude Code copies its
 /// selection with wl-copy; 2026-12-22): it counts as a dialog of the focused window instead.
-fn clipboard_helper(app_id: &str) -> bool {
+pub fn clipboard_helper(app_id: &str) -> bool {
     matches!(app_id, "io.github.bugaevc.wl-clipboard" | "wl-clipboard")
 }
 

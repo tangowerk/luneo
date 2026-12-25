@@ -592,8 +592,12 @@ fn selection(app: &mut App, offer: Option<ExtDataControlOfferV1>) {
 /// is gone with it, and nothing says so (luneo-wm sends no event): luneo offers the entry on (os-tester 0.8.0 AI5).
 pub fn window_closed(app: &mut App, id: u32) {
     let Current::Entry { id: entry, .. } = app.clip.current else { return };
-    let pid = app.core.wm.windows.iter().find(|w| w.id == id).map_or(0, |w| w.pid);
-    if id != app.clip.from || pid <= 0 {
+    let win = app.core.wm.windows.iter().find(|w| w.id == id);
+    let pid = win.map_or(0, |w| w.pid);
+    // wl-copy goes on offering without its window, from a process of its own: taking over would only make a paste
+    // that comes just then find nothing.
+    let stays = win.is_some_and(|w| w.app_id.ends_with("wl-clipboard"));
+    if id != app.clip.from || pid <= 0 || stays {
         return;
     }
     app.clip.from = 0;

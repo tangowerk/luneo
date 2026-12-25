@@ -14,7 +14,7 @@ use luneo_proto::mpv::Said;
 use luneo_proto::service::{self, Clients, Net};
 use serde_json::{Value, json};
 
-use player::Player;
+use player::{Kept, Player};
 use tube::{Stream, Track};
 
 pub enum Ev {
@@ -44,6 +44,9 @@ const FRESH: Duration = Duration::from_secs(30 * 60);
 const WAIT: Duration = Duration::from_secs(45);
 /// Without a window and with nothing to do the service stays this long.
 const LINGER: Duration = Duration::from_secs(20);
+/// Paused music without a window waits this long for the play key; then its queue and place are kept (`KEPT`).
+const PAUSED: Duration = Duration::from_secs(600);
+const KEPT: &str = "kept.json";
 /// What a window is to show waits this long for it.
 const SHOW: Duration = Duration::from_secs(20);
 /// Thumbnails kept.
@@ -51,8 +54,7 @@ const PICTURES: usize = 64;
 
 /// A play that waits for its first track's stream.
 struct Pending {
-    queue: Vec<Track>,
-    volume: Option<i64>,
+    what: Kept,
     until: Instant,
 }
 
@@ -65,6 +67,8 @@ pub struct Tunes {
     /// The query a window is to show.
     show: Option<(String, Instant)>,
     player: Option<Player>,
+    /// What a long pause left: shown as the queue until something plays.
+    kept: Option<Kept>,
     runs: u64,
     pending: Option<Pending>,
     streams: HashMap<String, Stream>,
@@ -120,22 +124,29 @@ impl Tunes {
     }
 
     fn play(&mut self, queue: Vec<Track>, volume: Option<i64>) -> Answer {
-        let first = queue.first().cloned().ok_or("tracks: empty")?;
+        if queue.is_empty() {
+            return Err("tracks: empty".into());
+        }
         if !queue.iter().all(Track::valid) {
             return Err("tracks: give them as search returns them".into());
         }
+        Ok(self.play_from(Kept { queue, volume: volume.map(|v| v as f64), ..Kept::default() }))
+    }
+
+    fn play_from(&mut self, what: Kept) -> Value {
+        let first = what.queue[what.at].clone();
         self.stop();
         self.ahead(&first);
-        self.pending = Some(Pending { queue, volume, until: Instant::now() + WAIT });
+        self.pending = Some(Pending { what, until: Instant::now() + WAIT });
         self.begin();
         let effect = format!("{} {}", if self.pending.is_some() { "starting" } else { "playing" }, first.title);
-        Ok(json!({ "effect": effect, "undo": { "action": "stop", "params": {}, "key": "play" } }))
+        json!({ "effect": effect, "undo": { "action": "stop", "params": {}, "key": "play" } })
     }
 
     /// Starts a waiting play once its stream is served, resolving failed, or the wait is over.
     fn begin(&mut self) {
         let Some(p) = &self.pending else { return };
-        let id = &p.queue[0].id;
+        let id = &p.what.queue[p.what.at].id;
         let over = Instant::now() >= p.until;
         let served = self.fresh(id).filter(|s| s.available_at <= tube::unix_now()).cloned();
         if served.is_none() && !over && (self.resolving.contains(id) || self.fresh(id).is_some()) {
@@ -143,7 +154,7 @@ impl Tunes {
         }
         let Some(p) = self.pending.take() else { return };
         self.runs += 1;
-        match Player::start(self.runs, p.queue, served, p.volume, &self.tx) {
+        match Player::start(self.runs, p.what, served, &self.tx) {
             Ok(m) => self.player = Some(m),
             Err(e) => {
                 eprintln!("{NAME}: {e}");
@@ -153,9 +164,26 @@ impl Tunes {
     }
 
     fn stop(&mut self) -> bool {
+        self.keep(None);
         let waited = self.pending.take().is_some();
         let played = self.player.take().map(Player::quit).is_some();
         waited || played
+    }
+
+    /// What to go on with later, also after this service (None: nothing any more).
+    fn keep(&mut self, k: Option<Kept>) {
+        if k == self.kept {
+            return;
+        }
+        let f = self.dir.join(KEPT);
+        let r = match &k {
+            Some(k) => std::fs::write(&f, json!(k).to_string()),
+            None => std::fs::remove_file(&f),
+        };
+        if let Err(e) = r {
+            eprintln!("{NAME}: {}: {e}", f.display());
+        }
+        self.kept = k;
     }
 
     /// One command of a client. None: answered later.
@@ -198,6 +226,30 @@ impl Tunes {
                 Err(e) => Err(format!("tracks: {e}")),
             },
             "stop" => Ok(json!({ "effect": if self.stop() { "music stopped" } else { "no music playing" } })),
+            "jump" if self.player.is_none() && self.kept.is_some() => (|| {
+                let mut k = self.kept.clone().ok_or("no music playing")?;
+                let i = v["index"].as_u64().map_or(k.at, |i| i as usize);
+                if i >= k.queue.len() {
+                    return Err("no such track in the queue".into());
+                }
+                if i != k.at {
+                    (k.at, k.secs) = (i, 0.0);
+                }
+                Ok(self.play_from(k))
+            })(),
+            "remove" if self.player.is_none() && self.kept.is_some() => (|| {
+                let mut k = self.kept.clone().ok_or("no music playing")?;
+                let i = v["index"].as_u64().map(|i| i as usize).filter(|i| *i < k.queue.len()).ok_or("no such track in the queue")?;
+                let t = k.queue.remove(i);
+                if i == k.at {
+                    k.secs = 0.0;
+                }
+                if i < k.at || k.at == k.queue.len() {
+                    k.at = k.at.saturating_sub(1);
+                }
+                self.keep(Some(k).filter(|k| !k.queue.is_empty()));
+                Ok(json!({ "effect": format!("removed {}", t.title) }))
+            })(),
             "jump" => (|| {
                 let p = self.player.as_mut().ok_or("no music playing")?;
                 let i = index(p)?;
@@ -229,11 +281,13 @@ impl Tunes {
 
     /// What the window shows.
     fn state(&self) -> Value {
+        let kept = self.kept.as_ref().filter(|_| self.player.is_none() && self.pending.is_none());
         json!({
             "ev": "state",
-            "queue": self.player.as_ref().map(|p| &p.queue),
-            "current": self.player.as_ref().and_then(Player::current),
-            "starting": self.pending.as_ref().map(|p| &p.queue[0].title),
+            "queue": self.player.as_ref().map(|p| &p.queue).or(kept.map(|k| &k.queue)),
+            "current": self.player.as_ref().and_then(Player::current).or(kept.map(|k| k.at)),
+            "kept": kept.is_some(),
+            "starting": self.pending.as_ref().map(|p| &p.what.queue[p.what.at].title),
         })
     }
 
@@ -308,16 +362,21 @@ impl Tunes {
 
     /// How long until something is due (None: until the next event).
     fn due(&mut self) -> Option<Duration> {
-        if self.player.is_some() || !self.clients.is_empty() || self.jobs > 0 || self.pending.is_some() {
+        let playing = self.player.as_ref().is_some_and(|p| !p.paused);
+        if playing || !self.clients.is_empty() || self.jobs > 0 || self.pending.is_some() {
             self.quiet = Instant::now();
             // A stream that is there, but not served yet, or the end of the wait.
             return self.pending.is_some().then_some(Duration::from_millis(250));
         }
-        Some(LINGER.saturating_sub(self.quiet.elapsed()))
+        Some(self.linger().saturating_sub(self.quiet.elapsed()))
+    }
+
+    fn linger(&self) -> Duration {
+        if self.player.is_some() { PAUSED } else { LINGER }
     }
 
     fn over(&self) -> bool {
-        self.quiet.elapsed() >= LINGER
+        self.quiet.elapsed() >= self.linger()
     }
 }
 
@@ -325,14 +384,19 @@ fn serve() -> Result<(), String> {
     let (door, tx, rx) = service::open::<Ev>(NAME)?;
     let dir = luneo_proto::apps::dir("music");
     std::fs::create_dir_all(dir.join("covers")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // A file by hand could name what isn't there.
+    let kept = std::fs::read(dir.join(KEPT)).ok().and_then(|b| serde_json::from_slice::<Kept>(&b).ok());
+    let kept = kept.filter(|k| k.at < k.queue.len() && k.queue.iter().all(Track::valid));
     let mut p = Tunes {
-        dir, tx, clients: Clients::default(), windows: HashSet::new(), show: None, player: None, runs: 0, pending: None, streams: HashMap::new(), resolving: HashSet::new(), pictures: HashSet::new(),
+        kept, dir, tx, clients: Clients::default(), windows: HashSet::new(), show: None, player: None, runs: 0, pending: None, streams: HashMap::new(), resolving: HashSet::new(), pictures: HashSet::new(),
         jobs: 0, told: Value::Null, published: Value::Null, quiet: Instant::now(),
     };
+    let mut paused = None;
     loop {
         p.settle();
         let due = p.due();
         if due.is_some() && p.over() {
+            paused = p.player.as_ref().and_then(Player::keep);
             break;
         }
         match service::next(&rx, due) {
@@ -357,7 +421,11 @@ fn serve() -> Result<(), String> {
         }
     }
     drop(door);
-    p.stop();
+    // Without a player there is nothing to stop, and what an earlier pause left stays.
+    if p.player.is_some() || p.pending.is_some() {
+        p.stop();
+        p.keep(paused);
+    }
     p.settle();
     Ok(())
 }

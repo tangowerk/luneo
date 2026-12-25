@@ -85,6 +85,8 @@ pub struct Music {
     now_at: Instant,
     queue: Option<Vec<Track>>,
     current: Option<usize>,
+    /// The queue is what a long pause left: no player has it.
+    kept: bool,
     starting: Option<String>,
     find: Input,
     /// Which edit of the field the pending search belongs to.
@@ -115,7 +117,7 @@ type C = Cx<Music>;
 impl Music {
     fn new() -> Music {
         Music {
-            tunes: Default::default(), now: None, now_at: Instant::now(), queue: None, current: None, starting: None, find: Input::new(1), typed: 0, results: Vec::new(),
+            tunes: Default::default(), now: None, now_at: Instant::now(), queue: None, current: None, kept: false, starting: None, find: Input::new(1), typed: 0, results: Vec::new(),
             found: String::new(), searching: None, error: None, wanted: None, sel: 0, follow: false, scroll: 0.0, max: 0.0, hits: Hits::default(), hover: None, drag: None,
             note: None, visualizer: false, viz: Default::default(), geo: None,
         }
@@ -162,6 +164,7 @@ impl Music {
         let had = self.queue.is_some();
         self.queue = serde_json::from_value(v["queue"].clone()).unwrap_or_default();
         self.current = v["current"].as_u64().map(|i| i as usize);
+        self.kept = v["kept"] == true;
         self.starting = v["starting"].as_str().map(String::from);
         if !had && self.queue.is_some() && self.query().is_empty() {
             self.first();
@@ -302,7 +305,7 @@ impl Music {
             Row::Starting(s) => ("\u{f04db}", format!("Starting {s} …"), "enter stops it".into(), ""),
             Row::Queue(i) => {
                 let q = self.queue.as_ref().and_then(|q| q.get(*i)).cloned().unwrap_or_default();
-                (if playing { "\u{f040a}" } else { "\u{f075a}" }, q.title.clone(), q.detail(), if !playing { "" } else if self.now.as_ref().is_some_and(|n| !n.playing) { "paused" } else { "playing" })
+                (if playing { "\u{f040a}" } else { "\u{f075a}" }, q.title.clone(), q.detail(), if !playing { "" } else if self.kept || self.now.as_ref().is_some_and(|n| !n.playing) { "paused" } else { "playing" })
             }
             Row::Result(i) => ("\u{f075a}", self.results[*i].title.clone(), self.results[*i].detail(), ""),
             Row::Hint => ("\u{f0349}", "Type to search YouTube".into(), "Enter plays a result and the ones after it".into(), ""),
@@ -460,7 +463,9 @@ impl luneo_kit::App for Music {
                 if !q.is_empty() && q != self.found && self.error.is_none() { self.search(cx) } else { self.press(cx, self.sel) }
             }
             Keysym::space if empty && plain => {
-                if !repeat {
+                if !repeat && self.kept && !self.now.as_ref().is_some_and(|n| n.playing) {
+                    link::tell(&mut self.tunes, json!({ "cmd": "jump" }));
+                } else if !repeat {
                     link::act(cx, "media.control", json!({ "cmd": "play-pause", "osd": false }));
                 }
             }

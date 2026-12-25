@@ -13,6 +13,7 @@ use smithay::input::pointer::Focus;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::output::Output;
+use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::{LoopHandle, LoopSignal};
 use smithay::reexports::wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecoMode;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
@@ -71,6 +72,8 @@ impl ClientData for ClientState {
 
 /// Namespace of luneo's panel (luneod, panel.rs).
 const PANEL: &str = "luneo-panel";
+/// The longest a clipboard helper's window keeps the keyboard from the panel (it needs milliseconds).
+const HELPER_KEEPS: std::time::Duration = std::time::Duration::from_secs(3);
 
 pub struct Wm {
     pub start: Instant,
@@ -100,6 +103,8 @@ pub struct Wm {
     pub last_area: Vec<Rectangle<i32, Logical>>,
     /// Mapped top/overlay layer surfaces that want the keyboard (to see new ones appear).
     pub focusable_layers: Vec<WlSurface>,
+    /// The window of wl-copy or wl-paste that has the keyboard for a moment (`helper_took`).
+    pub helper: Option<u32>,
     /// Layer surfaces that have a buffer (a bufferless commit of one that hasn't asks for a configure).
     pub mapped_layers: Vec<WlSurface>,
     pub cursor: CursorImageStatus,
@@ -279,6 +284,7 @@ impl Wm {
             div: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),
+            helper: None,
             mapped_layers: Vec::new(),
             cursor: CursorImageStatus::default_named(),
             cursor_client: None,
@@ -598,6 +604,9 @@ impl Wm {
     pub fn first_place(&mut self, id: u32) {
         let Some(window) = self.win(id).filter(|w| !w.placed).map(|w| w.window.clone()) else { return };
         self.place_new(id);
+        if crate::world::clipboard_helper(&crate::xwm::names(&window).0) {
+            self.helper_took(id);
+        }
         self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
         let Some(toplevel) = window.toplevel().cloned() else { return };
         // A floating window picks its size itself: at most what there is (os-tester 0.8.0 E1).
@@ -610,6 +619,23 @@ impl Wm {
         });
         if initial_sent == Some(false) {
             toplevel.send_configure();
+        }
+    }
+
+    /// wl-copy's window `id` takes the keyboard: it keeps it until it closes, `HELPER_KEEPS` at most. The panel's next
+    /// frame would take it back, and a selection that arrives after that is dropped without a word: the copy is lost.
+    fn helper_took(&mut self, id: u32) {
+        self.helper = Some(id);
+        let _ = self.handle.insert_source(Timer::from_duration(HELPER_KEEPS), move |_, _, wm: &mut Wm| {
+            wm.helper_done(id);
+            TimeoutAction::Drop
+        });
+    }
+
+    fn helper_done(&mut self, id: u32) {
+        if self.helper == Some(id) {
+            self.helper = None;
+            self.layer_focus();
         }
     }
 
@@ -658,6 +684,10 @@ impl Wm {
     pub fn layer_focus(&mut self) {
         if self.lock.locked {
             // The lock keeps the keyboard; unlocking runs this again.
+            return;
+        }
+        if self.helper.is_some() && self.helper == self.focused {
+            // Runs again when it is done (helper_done).
             return;
         }
         let Some(output) = self.output.clone() else { return };
@@ -1021,6 +1051,7 @@ impl Wm {
             let time = self.start.elapsed().as_millis() as u32;
             crate::input::pointer_to(self, self.pointer_screen, time);
         }
+        self.helper_done(w.id);
         crate::proto::changed(self);
     }
 

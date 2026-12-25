@@ -5,6 +5,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::Sender;
 
 use luneo_proto::mpv::Mpv;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::Ev;
@@ -18,46 +19,67 @@ pub struct Player {
     /// Which mpv the events belong to.
     pub run: u64,
     pub queue: Vec<Track>,
-    /// The first track's stream address, when mpv got that instead of the track's own.
-    first: Option<String>,
+    /// The entry whose stream address mpv got instead of the track's own.
+    first: Option<(usize, String)>,
     /// mpv's playlist: file name, and the list a video came from.
     list: Vec<(String, String)>,
     pos: Option<usize>,
     /// mpv's title of what plays.
     title: String,
     pub paused: bool,
+    volume: Option<f64>,
+    /// Seconds into the track, as of the pause.
+    secs: f64,
+}
+
+/// Request id of the question where mpv is.
+const WHERE: u64 = 7;
+
+/// What a player that ended while paused leaves behind: it goes on from here.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub queue: Vec<Track>,
+    pub at: usize,
+    pub secs: f64,
+    pub volume: Option<f64>,
 }
 
 impl Player {
-    pub fn start(run: u64, queue: Vec<Track>, stream: Option<Stream>, volume: Option<i64>, tx: &Sender<Ev>) -> Result<Player, String> {
+    /// Plays `k.queue` from entry `k.at` on; `stream` is that entry's.
+    pub fn start(run: u64, k: Kept, stream: Option<Stream>, tx: &Sender<Ev>) -> Result<Player, String> {
         let mut c = luneo_proto::spawn::command("mpv");
         c.args(["--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, "--title=luneo music"]);
         c.arg("--audio-client-name=Music");
-        if let Some(v) = volume {
-            c.arg(format!("--volume={}", v.clamp(0, 100)));
+        if let Some(v) = k.volume {
+            c.arg(format!("--volume={}", v.clamp(0.0, 100.0)));
+        }
+        if k.at > 0 {
+            c.arg(format!("--playlist-start={}", k.at));
         }
         // Tests: never on the real speakers (`null`, or a device such as `pipewire/SINK`).
         if let Ok(ao) = std::env::var("LUNEO_MUSIC_AO") {
             c.arg(format!("--{}={ao}", if ao.contains('/') { "audio-device" } else { "ao" }));
         }
-        for (i, t) in queue.iter().enumerate() {
-            match stream.as_ref().filter(|_| i == 0) {
-                // Its options only for this entry.
-                Some(s) => {
-                    c.arg("--{").arg(format!("--force-media-title={}", t.title));
-                    if !s.user_agent.is_empty() {
-                        c.arg(format!("--user-agent={}", s.user_agent));
-                    }
-                    c.arg(&s.url).arg("--}");
-                }
-                None => {
-                    c.arg(t.url());
+        for (i, t) in k.queue.iter().enumerate() {
+            let s = stream.as_ref().filter(|_| i == k.at);
+            // Options only for this entry.
+            c.arg("--{");
+            if i == k.at && k.secs > 0.0 {
+                c.arg(format!("--start={:.1}", k.secs));
+            }
+            if let Some(s) = s {
+                c.arg(format!("--force-media-title={}", t.title));
+                if !s.user_agent.is_empty() {
+                    c.arg(format!("--user-agent={}", s.user_agent));
                 }
             }
+            c.arg(s.map_or_else(|| t.url(), |s| s.url.clone())).arg("--}");
         }
         let tx = tx.clone();
         let mpv = Mpv::start(crate::NAME, run, c, move |s| tx.send(Ev::Mpv(run, s)).is_ok())?;
-        Ok(Player { mpv, run, queue, first: stream.map(|s| s.url), list: Vec::new(), pos: Some(0), title: String::new(), paused: false })
+        Ok(Player {
+            mpv, run, queue: k.queue, first: stream.map(|s| (k.at, s.url)), list: Vec::new(), pos: Some(k.at), title: String::new(), paused: false, volume: k.volume, secs: 0.0,
+        })
     }
 
     pub fn pid(&self) -> u32 {
@@ -68,7 +90,7 @@ impl Player {
         if let Err(e) = self.mpv.connected(out) {
             eprintln!("{}: {e}", crate::NAME);
         }
-        for (i, n) in ["pause", "playlist", "playlist-pos", "media-title"].iter().enumerate() {
+        for (i, n) in ["pause", "playlist", "playlist-pos", "media-title", "volume"].iter().enumerate() {
             let _ = self.cmd(json!(["observe_property", i + 1, n]));
         }
     }
@@ -80,7 +102,7 @@ impl Player {
     /// Whether mpv's entry `e` is queue entry `i` (or one of its videos).
     fn is(&self, i: usize, e: &(String, String)) -> bool {
         let u = self.queue[i].url();
-        e.0 == u || e.1 == u || (i == 0 && self.first.as_ref() == Some(&e.0))
+        e.0 == u || e.1 == u || self.first.as_ref().is_some_and(|(k, u)| *k == i && *u == e.0)
     }
 
     /// The queue entry that plays.
@@ -131,20 +153,28 @@ impl Player {
                 *p -= 1;
             }
         }
-        if i == 0 {
-            self.first = None;
-        }
+        self.first = self.first.take().filter(|(k, _)| *k != i).map(|(k, u)| (if k > i { k - 1 } else { k }, u));
         Ok(self.queue.remove(i))
     }
 
     /// Whether something changed that is shown.
     pub fn event(&mut self, v: &Value) -> bool {
+        if v["request_id"] == WHERE {
+            self.secs = v["data"].as_f64().unwrap_or(self.secs);
+            return false;
+        }
+        // Paused, or moved while paused: where it is counts when the pause gets long.
+        let moved = v["event"] == "playback-restart" && self.paused;
+        if moved || v["event"] == "property-change" && v["name"] == "pause" && v["data"] == true {
+            let _ = self.mpv.send(&json!({ "command": ["get_property", "time-pos"], "request_id": WHERE }));
+        }
         if v["event"] != "property-change" {
             return false;
         }
         let d = &v["data"];
         match v["name"].as_str().unwrap_or("") {
             "pause" => self.paused = d == true,
+            "volume" => self.volume = d.as_f64(),
             "playlist-pos" => self.pos = d.as_u64().map(|p| p as usize),
             "media-title" => self.title = d.as_str().unwrap_or("").to_string(),
             "playlist" => {
@@ -154,6 +184,14 @@ impl Player {
             _ => return false,
         }
         true
+    }
+
+    /// What it takes to go on later (None: mpv plays nothing of the queue).
+    pub fn keep(&self) -> Option<Kept> {
+        let at = self.current()?;
+        // In a channel or playlist the video isn't known by itself: it starts over.
+        let secs = if self.queue[at].single() { self.secs } else { 0.0 };
+        Some(Kept { queue: self.queue.clone(), at, secs, volume: self.volume })
     }
 
     pub fn quit(self) {
@@ -167,7 +205,7 @@ mod tests {
 
     fn player(ids: &[&str]) -> Player {
         let queue = ids.iter().map(|i| Track { id: i.to_string(), title: format!("T {i}"), channel: "C".into(), duration: 9 }).collect();
-        Player { mpv: luneo_proto::mpv::fake(), run: 1, queue, first: Some("https://stream/1".into()), list: Vec::new(), pos: Some(0), title: String::new(), paused: false }
+        Player { mpv: luneo_proto::mpv::fake(), run: 1, queue, first: Some((0, "https://stream/1".into())), list: Vec::new(), pos: Some(0), title: String::new(), paused: false, volume: None, secs: 0.0 }
     }
 
     fn list(p: &mut Player, l: &[(&str, &str)], pos: usize) {
@@ -189,6 +227,20 @@ mod tests {
         let mut p = player(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
         assert_eq!((p.jump(1), p.remove(2).map(|t| t.id)), (Ok(()), Ok("ccccccccccc".into())));
         assert_eq!((p.queue.len(), p.jump(1)), (2, Ok(())));
+    }
+
+    #[test]
+    fn keeps_where_it_was() {
+        let mut p = player(&["aaaaaaaaaaa", "bbbbbbbbbbb", "UCpiM1VjFQ5Ke7lW6LICmYzA"]);
+        for (n, d) in [("volume", json!(40.0)), ("playlist-pos", json!(1)), ("pause", json!(true))] {
+            p.event(&json!({ "event": "property-change", "name": n, "data": d }));
+        }
+        p.event(&json!({ "request_id": WHERE, "error": "success", "data": 61.5 }));
+        assert_eq!(p.keep().map(|k| (k.at, k.secs, k.volume, k.queue.len())), Some((1, 61.5, Some(40.0), 3)));
+        assert_eq!(p.remove(0).map(|t| t.id), Ok("aaaaaaaaaaa".into()));
+        assert_eq!((p.first.clone(), p.keep().map(|k| k.at)), (None, Some(0)));
+        p.event(&json!({ "event": "property-change", "name": "playlist-pos", "data": 1 }));
+        assert_eq!(p.keep().map(|k| k.secs), Some(0.0), "a channel starts over");
     }
 
     #[test]
