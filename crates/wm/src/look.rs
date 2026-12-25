@@ -314,8 +314,10 @@ pub fn window_elements<R: Gfx>(
     let (id, fullscreen, dimmed) = win.unwrap_or((0, false, false));
     let alpha = alpha_in(wm, id);
     let tone = if R::EFFECTS { tone(wm, id, fullscreen) } else { Tone { dark: tone(wm, id, fullscreen).dark, ..Tone::default() } };
+    // Scaled afterwards (squeeze.rs), its corners shall be as round as the others'.
+    let larger = wm.win_by_window(window).and_then(|w| wm.drawn_in(w)).map_or(1.0, |q| q.k.x.max(0.01));
     let look = &wm.conf.cur.look;
-    let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os };
+    let radius = if fullscreen { 0.0 } else { look.rounding as f64 * os / larger };
     let modal = if dimmed { look.dim_strength as f32 } else { 0.0 };
     let dim = 1.0 - (1.0 - modal) * (1.0 - tone.dark);
     let surface = &surface;
@@ -432,8 +434,11 @@ pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
 pub fn shadow_frame(wm: &Wm, window: &Window) -> Option<(u32, Rectangle<i32, Logical>, f32)> {
     // Held (world.rs `Held`): the frame as before the fullscreen change.
     let w = wm.win_by_window(window).filter(|w| w.held().map_or(!w.fullscreen, |h| h.framed))?;
-    let geo = window.geometry();
-    Some((w.id, Rectangle::new((0, 0).into(), geo.size), alpha_in(wm, w.id)))
+    let frame = match wm.drawn_in(w) {
+        Some(q) => Rectangle::new(q.pic.loc - q.full.loc, q.pic.size),
+        None => Rectangle::from_size(window.geometry().size),
+    };
+    Some((w.id, frame, alpha_in(wm, w.id)))
 }
 
 /// Forgets a closed window's ids and fade.

@@ -975,6 +975,7 @@ impl Wm {
             want_fullscreen: false,
             pseudo_fs: false,
             own: None,
+            draws: None,
             fs_shape: None,
             band: smithay::backend::renderer::element::Id::new(),
             maximized: false,

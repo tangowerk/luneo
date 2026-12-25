@@ -1,6 +1,9 @@
 //! Full screen for X windows of a fixed size (Wine games): the picture keeps the window's shape, black around it. The
 //! window itself still covers the monitor, or Wine would leave full screen at once, and the game stretches its picture
 //! over it; luneo-wm draws that squeezed back into shape and turns pointer positions the other way.
+//!
+//! The same for an X window with a resolution of its own (`Win.draws`, chosen for a game): it has that many pixels
+//! whatever its place's size, and its picture is made as large as fits there.
 
 use smithay::input::pointer::{
     AxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
@@ -34,6 +37,16 @@ impl Squeeze {
         let less = |a: i32, b: i32| (a as f64) < b as f64 * 0.995;
         let k = Scale::from((pic.size.w as f64 / drawn.w as f64, pic.size.h as f64 / drawn.h as f64));
         (less(pic.size.w, full.size.w) || less(pic.size.h, full.size.h)).then_some(Squeeze { full, pic, k })
+    }
+
+    /// A window's picture of size `drawn`, its corner at `loc`, as large as fits into `place`.
+    pub fn fit(loc: Point<i32, Logical>, place: Rectangle<i32, Logical>, drawn: Size<i32, Logical>) -> Option<Squeeze> {
+        if place.size.w <= 0 || place.size.h <= 0 || drawn.w <= 0 || drawn.h <= 0 {
+            return None;
+        }
+        let pic = own_rect(place, (drawn.w, drawn.h));
+        let k = Scale::from((pic.size.w as f64 / drawn.w as f64, pic.size.h as f64 / drawn.h as f64));
+        Some(Squeeze { full: Rectangle::new(loc, drawn), pic, k })
     }
 
     /// Where the window has what shows at `p`.
@@ -70,6 +83,9 @@ pub fn shape_of(wm: &Wm, w: &Win) -> Option<(i32, i32)> {
 impl Wm {
     /// How `w`'s picture is squeezed now. After full screen too, while its old picture is held.
     pub fn squeeze(&self, w: &Win) -> Option<Squeeze> {
+        if let Some(q) = self.drawn_in(w) {
+            return Some(q);
+        }
         let shape = w.fs_shape?;
         let (on, loc) = match w.held() {
             Some(h) => (!h.framed, h.loc),
@@ -78,9 +94,33 @@ impl Wm {
         if !on {
             return None;
         }
-        let drawn = |s: WlSurface| smithay::backend::renderer::utils::with_renderer_surface_state(&s, |s| s.surface_size()).flatten();
         let full = Rectangle::new(loc?, self.fullscreen_rect(w.id)?.size);
         Squeeze::new(full, shape, w.surface().and_then(drawn).unwrap_or(full.size))
+    }
+
+    /// A window in its place with a resolution of its own (`Win.draws`). The size it really drew counts: it may be late.
+    pub fn drawn_in(&self, w: &Win) -> Option<Squeeze> {
+        w.draws.filter(|_| w.own.is_none() && !w.floating && !w.hidden && w.held().map_or(!w.fullscreen, |h| h.framed))?;
+        Squeeze::fit(self.space.element_location(&w.window)?, self.place_of(w)?, w.surface().and_then(drawn)?)
+    }
+
+    /// Where a window shows (world): its geometry, or its picture's.
+    pub fn shown_rect(&self, window: &smithay::desktop::Window) -> Option<Rectangle<i32, Logical>> {
+        let q = self.win_by_window(window).and_then(|w| self.drawn_in(w));
+        q.map(|q| q.pic).or_else(|| self.space.element_geometry(window))
+    }
+
+    /// The pixels an X window draws in its place, whatever that one's size (0 0: its place's own).
+    pub fn set_resolution(&mut self, id: u32, size: (u32, u32)) {
+        let draws = (size.0 > 0 && size.1 > 0).then(|| (size.0.min(16384) as i32, size.1.min(16384) as i32));
+        let Some(w) = self.wins.iter_mut().find(|w| w.id == id && w.window.x11_surface().is_some()) else { return };
+        if w.draws == draws {
+            return;
+        }
+        w.draws = draws;
+        self.places_dirty.insert(id);
+        self.relayout();
+        self.schedule_redraw();
     }
 
     fn squeeze_of(&self, s: &WlSurface) -> Option<Squeeze> {
@@ -93,6 +133,10 @@ impl Wm {
             w.fs_shape = None;
         }
     }
+}
+
+fn drawn(s: WlSurface) -> Option<Size<i32, Logical>> {
+    smithay::backend::renderer::utils::with_renderer_surface_state(&s, |s| s.surface_size()).flatten()
 }
 
 /// `s`'s origin as a pointer at `pos` has to see it: `pos` minus this is the place in the surface.
@@ -230,6 +274,19 @@ mod tests {
         // Still or already another size: the same place on the monitor.
         let q = Squeeze::new(full, (640, 360), (1920, 1080).into()).unwrap();
         assert_eq!((q.pic.loc, q.k), ((-100, 150).into(), Scale::from((1.0, 1.0))));
+    }
+
+    #[test]
+    fn a_resolution_of_its_own() {
+        // 1600x1200 pixels at scale 2 in a wide place, larger and centred.
+        let place = Rectangle::new((100, 10).into(), (2000, 1200).into());
+        let q = Squeeze::fit((300, 10).into(), place, (800, 600).into()).unwrap();
+        assert_eq!((q.pic, q.k), (Rectangle::new((300, 10).into(), (1600, 1200).into()), Scale::from((2.0, 2.0))));
+        assert_eq!(q.to_window(p(1100.0, 610.0)), p(700.0, 310.0));
+        assert_eq!(q.to_screen(p(700.0, 310.0)), p(1100.0, 610.0));
+        // Half a monitor: smaller.
+        let place = Rectangle::new((0, 0).into(), (400, 1200).into());
+        assert_eq!(Squeeze::fit((0, 450).into(), place, (800, 600).into()).unwrap().k, Scale::from((0.5, 0.5)));
     }
 
     #[test]

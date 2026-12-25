@@ -94,6 +94,9 @@ pub struct Played {
     /// Fills the monitor instead of being a window there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full: bool,
+    /// The pixels a Steam game draws in its window; [0, 0]: as many as its place has.
+    #[serde(skip_serializing_if = "is_own")]
+    pub pixels: [u16; 2],
     /// A Steam game or an upright arcade game on the TV set: those are on the monitor otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tv: bool,
@@ -103,6 +106,17 @@ pub struct Played {
     /// How a Steam game is shown there.
     #[serde(skip_serializing_if = "Look::is_default")]
     pub look: Look,
+}
+
+fn is_own(pixels: &[u16; 2]) -> bool {
+    *pixels == [0, 0]
+}
+
+/// Usual resolutions for a game in a window, those larger than the monitor left out.
+pub fn resolutions(monitor: Option<(u32, u32)>) -> Vec<[u16; 2]> {
+    let all = [[1280, 720], [1280, 960], [1600, 1200], [1920, 1080], [2560, 1440]];
+    let fits = |s: &[u16; 2]| monitor.is_none_or(|(w, h)| u32::from(s[0]) <= w && u32::from(s[1]) <= h);
+    all.into_iter().filter(fits).collect()
 }
 
 impl Played {
@@ -434,5 +448,15 @@ mod tests {
         let list = retro(&conf, &mut BTreeMap::new());
         assert_eq!((list.len(), list[0].title.as_str(), list[0].game.norm), (1, "Moss Castle", Norm::Pal));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resolutions_up_to_the_monitors() {
+        assert_eq!(resolutions(Some((1920, 1200))), [[1280, 720], [1280, 960], [1600, 1200], [1920, 1080]]);
+        assert_eq!(resolutions(None).len(), 5);
+        // Files from before have none, and it is written only when chosen.
+        let p: Played = serde_json::from_str(r#"{"full":false}"#).unwrap();
+        assert_eq!(p.pixels, [0, 0]);
+        assert!(!serde_json::to_string(&p).unwrap().contains("pixels"));
     }
 }

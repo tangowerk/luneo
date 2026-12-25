@@ -103,6 +103,12 @@ pub fn gone(wm: &mut Wm) {
     wm.schedule_redraw();
 }
 
+/// X pixels per unit of a window's size here.
+pub fn client_scale(wm: &Wm) -> f64 {
+    let data = wm.xwayland.client.as_ref().and_then(|c| c.get_data::<XWaylandClientData>());
+    data.map_or(1.0, |d| d.compositor_state.client_scale())
+}
+
 /// Xwayland's client scale: the smallest output scale (see the module text). X windows get
 /// their places again in it.
 pub fn update_scale(wm: &Wm) {

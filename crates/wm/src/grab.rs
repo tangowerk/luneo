@@ -103,7 +103,7 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
         return false;
     }
     let window = w.window.clone();
-    let Some(start) = wm.space.element_geometry(&window) else { return false };
+    let Some(start) = wm.shown_rect(&window) else { return false };
     let ptr = pointer_world(wm);
     let edges = edges.unwrap_or_else(|| corner(start, ptr));
     let ratio = if tiled { wm.stage.view_of(id).filter(|v| v.dual()).map(|v| v.ratio) } else { None };
@@ -137,7 +137,8 @@ pub fn start_binding(wm: &mut Wm, kind: Kind) -> bool {
     let pos = pointer_world(wm);
     let Some((surface, _)) = wm.surface_under(pos) else { return false };
     let Some((window, loc)) = wm.window_under(pos) else { return false };
-    let hit = window.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, _)| s);
+    let at = wm.win_by_window(&window).and_then(|w| wm.drawn_in(w)).map_or(pos, |q| q.to_window(pos));
+    let hit = window.surface_under(at - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, _)| s);
     if hit.as_ref() != Some(&surface) {
         return false;
     }

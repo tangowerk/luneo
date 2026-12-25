@@ -96,6 +96,8 @@ pub fn run(id: u32) -> Result<(), String> {
     let mut placed: HashMap<u64, (u32, Instant)> = HashMap::new();
     // Once each: afterwards the user may let it float.
     let mut given: HashSet<u64> = HashSet::new();
+    // Once each as well, for the resolution chosen.
+    let mut sized: HashSet<u64> = HashSet::new();
     let mut ratio = 1.0;
     let (mut top, mut seen, mut asked): (Option<i32>, Option<Instant>, Option<Instant>) = (None, None, None);
     let mut rests: Option<Frozen> = None;
@@ -144,6 +146,10 @@ pub fn run(id: u32) -> Result<(), String> {
                 }
                 if !placed.contains_key(&w.id) {
                     ratio = screen::pixel_ratio();
+                }
+                // Before its place: the game needn't draw in that one's size first.
+                if monitor && !full && known.pixels != [0, 0] && at_least(&w, ratio, 960, 540) && sized.insert(w.id) {
+                    screen::set_resolution(w.id, known.pixels);
                 }
                 let (n, came) = placed.entry(w.id).or_insert((0, Instant::now()));
                 // With a place of its own the game is settled: full screen is the user's doing then (Super+F).

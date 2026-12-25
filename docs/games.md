@@ -95,6 +95,10 @@
   first picture: opened as one it keeps a size of its own, and sizes sent earlier are lost. A window rule may send RetroArch to the TV set, so the launcher
   moves the window itself. For full screen it goes off and on again
   after that: luneo-wm leaves a full screen window its old size when it changes the screen.
+- Resolution (Steam games in a window; `pixels` in `played.json`): a game takes its window's size for its resolution, so on a large monitor it draws millions of pixels and its menus are
+  tiny; a smaller one chosen in the game is gone at once. The usual sizes up to the monitor's are offered before the start. The launcher tells luneo-wm once per window (`resolution`, from 960x540 up):
+  the X window then has that many pixels whatever its place, luneo-wm shows its picture as large as fits (`Win.draws`, `squeeze.rs`) and turns pointer positions. Not for a window of
+  a fixed size (it keeps its own), nor in full screen. X menus of such a game would open at the unscaled place; games draw theirs themselves.
 - Picture position: `picture.json`, a `shift` per mode, because a TV set needs another one at 50 and at 60 Hz. While a game runs the arrows change the
   `[[beam]]` at once. A mode nobody moved has the `shift` of luneo.toml. One step sideways is 3/720 of the width (one or two pixels).
 - Borders (`cut` in `played.json`, `Way.cut` in the catalogue): the C64's frame, the outer 8 pixels of the NES. The rest keeps its place on the TV set and its

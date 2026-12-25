@@ -76,8 +76,8 @@ pub struct Bound {
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199;
 /// v31 live views, PiP; v32 window live views, PiP step 2; v33 live views in luneod's windows, PiP step 3;
-/// v36 started over without headers, map and world surfaces: the opcodes moved).
-pub const VERSION: u32 = 36;
+/// v36 started over without headers, map and world surfaces: the opcodes moved; v37 a window's resolution).
+pub const VERSION: u32 = 37;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -280,7 +280,7 @@ fn send_pointer(wm: &Wm, res: &LuneoWmV1) {
 
 fn send_place(wm: &Wm, res: &LuneoWmV1, id: u32) {
     let Some(w) = wm.win(id).filter(|w| w.placed) else { return };
-    let Some(g) = wm.space.element_geometry(&w.window) else { return };
+    let Some(g) = wm.shown_rect(&w.window) else { return };
     res.window_place(id, g.loc.x, g.loc.y, g.size.w, g.size.h);
 }
 
@@ -490,6 +490,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_floating(id, state);
             }
+            R::SetResolution { window, width, height } => wm.set_resolution(window, (width, height)),
             R::SetFullscreen { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_fullscreen(id, state);
@@ -746,6 +747,7 @@ mod tests {
             (w::REQ_GET_WINDOW_LIVE_VIEW_OPCODE, 45),
             (w::REQ_SET_TAB_OPCODE, 46),
             (w::REQ_SHOW_TAB_OPCODE, 47),
+            (w::REQ_SET_RESOLUTION_OPCODE, 48),
         ];
         let evt = [
             (w::EVT_WORKSPACE_OPCODE, 0),

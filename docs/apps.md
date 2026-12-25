@@ -148,7 +148,7 @@ Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with 
 | `app.screenshot` | `path`: the focused monitor; not while the screen is locked |
 | `app.picture` `{monitor, w, h}` | `path`, `w`, `h`: an agent's test monitor as raw RGBA, at most that large; whoever asked deletes the file. No other monitor, and not while the screen is locked |
 | `app.windows` | `monitors`, `views`, `windows`: what luneo-wm tells only luneod. This and the next also while the app is off (picture geometry); a coding agent's shell needs its grant |
-| `app.window` `{id, do, monitor, on}` | `show` (on `monitor`), `focus`, `close`, `fullscreen`, `float` (`on`): for a launcher that places a game's window |
+| `app.window` `{id, do, monitor, on, size}` | `show` (on `monitor`), `focus`, `close`, `fullscreen`, `float` (`on`), `resolution` (`size` [w, h] in the window's own pixels, [0, 0]: as large as it is shown): for a launcher that places a game's window |
 | `app.open` `{params}`, `app.setup` | The app's window; Setup → Features |
 
 Actions of luneod itself run with `action.run`, as for the CLI.

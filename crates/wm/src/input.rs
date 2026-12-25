@@ -104,7 +104,11 @@ impl Wm {
         }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
             self.window_under(pos)
-                .and_then(|(w, loc)| w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64())))
+                .and_then(|(w, loc)| {
+                    // With a resolution of its own (squeeze.rs) as above.
+                    let at = self.win_by_window(&w).and_then(|w| self.drawn_in(w)).map_or(pos, |q| q.to_window(pos));
+                    w.surface_under(at - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64() + (pos - at)))
+                })
                 .or_else(|| in_layer(Layer::Bottom))
                 .or_else(|| in_layer(Layer::Background))
         })
@@ -620,7 +624,7 @@ pub fn hover_focus(wm: &mut Wm) {
     let hovered = (!above)
         .then(|| wm.window_under(pos).map(|(w, _)| w))
         .flatten()
-        .filter(|w| wm.win_by_window(w).is_some() && wm.space.element_geometry(w).is_some_and(|r| geo.contains_rect(r)));
+        .filter(|w| wm.win_by_window(w).is_some() && wm.shown_rect(w).is_some_and(|r| geo.contains_rect(r)));
     match hovered {
         Some(window) => {
             // While the panel had the keyboard the window may have stayed the focused one.

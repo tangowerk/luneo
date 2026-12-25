@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::wmc::State;
 use luneo_proto::{Error, code};
 
-/// `app.windows` → {monitors, views, windows}; `app.window` {id, do, monitor, on}. None: another method.
+/// `app.windows` → {monitors, views, windows}; `app.window` {id, do, monitor, on, size}. None: another method.
 pub fn ipc(app: &mut App, client: u64, method: &str, p: &Json) -> Option<Result<Json, Error>> {
     if !matches!(method, "app.windows" | "app.window") {
         return None;
@@ -43,7 +43,11 @@ fn change(app: &mut App, p: &Json) -> Result<(), String> {
         "close" => wm.close_window(id),
         "fullscreen" => wm.set_fullscreen(id, on),
         "float" => wm.set_floating(id, on),
-        other => return Err(format!("do {other:?}: show, focus, close, fullscreen or float")),
+        "resolution" => {
+            let n = |i: usize| p["size"][i].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("size: [width, height]");
+            wm.set_resolution(id, n(0)?, n(1)?)
+        }
+        other => return Err(format!("do {other:?}: show, focus, close, fullscreen, float or resolution")),
     }
     Ok(())
 }

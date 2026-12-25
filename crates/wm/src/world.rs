@@ -40,6 +40,8 @@ pub struct Win {
     pub pseudo_fs: bool,
     /// An X window of a fixed size with a place (Wine games): it keeps that shape, as large as fits (`own_rect`).
     pub own: Option<(i32, i32)>,
+    /// The resolution chosen for an X window (its own pixels; None: its place's size), shown as large as fits (squeeze.rs).
+    pub draws: Option<(i32, i32)>,
     /// The shape its picture keeps in full screen (squeeze.rs; None: it fills the monitor).
     pub fs_shape: Option<(i32, i32)>,
     /// The black around it (render element).
@@ -152,6 +154,9 @@ impl Wm {
         use smithay::desktop::space::SpaceElement;
         self.space.elements().rev().find_map(|e| {
             let loc = self.space.element_location(e)? - e.geometry().loc;
+            if let Some(q) = self.win_by_window(e).and_then(|w| self.drawn_in(w)) {
+                return q.pic.to_f64().contains(pos).then(|| (e.clone(), loc));
+            }
             let bbox = e.bbox();
             let inside = Rectangle::new(bbox.loc + loc, bbox.size).to_f64().contains(pos);
             (inside && e.is_in_input_region(&(pos - loc.to_f64()))).then(|| (e.clone(), loc))
@@ -481,6 +486,10 @@ impl Wm {
                 if let Some(old) = self.space.element_location(&w.window).filter(|o| *o != loc) {
                     moves.push((w.id, old, loc));
                 }
+                // Its picture may have another size at the same corner.
+                if w.draws.is_some() {
+                    self.places_dirty.insert(w.id);
+                }
                 if self.space.element_location(&w.window) != Some(loc) {
                     self.space.map_element(w.window.clone(), loc, false);
                     self.places_dirty.insert(w.id);
@@ -610,12 +619,20 @@ impl Wm {
 
     /// The place around a window that keeps its own size in it: drawn black.
     pub fn band(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
+        if self.drawn_in(w).is_some() {
+            return self.place_of(w);
+        }
         if let Some(q) = self.squeeze(w) {
             return Some(q.full);
         }
         if w.own.is_none() || w.fullscreen || w.floating || w.hidden {
             return None;
         }
+        self.place_of(w)
+    }
+
+    /// The place the stage gives an app (world).
+    pub fn place_of(&self, w: &Win) -> Option<Rectangle<i32, Logical>> {
         let r = if w.maximized { self.stage.max_rect(w.id) } else { None }.or_else(|| self.stage.rect(w.id))?;
         Some(Rectangle::new((r.x as i32, r.y as i32).into(), (r.w as i32, r.h as i32).into()))
     }
@@ -632,6 +649,12 @@ impl Wm {
             let maxed = if w.maximized { self.stage.max_rect(w.id) } else { None };
             let r = maxed.or_else(|| self.stage.rect(w.id))?;
             let place = Rectangle::new((r.x as i32, r.y as i32).into(), (r.w as i32, r.h as i32).into());
+            if let Some(draws) = w.draws.filter(|_| w.own.is_none()) {
+                let scale = crate::xwm::client_scale(self);
+                let size = (draws.0 as f64 / scale, draws.1 as f64 / scale);
+                let size = (size.0.round().max(1.0) as i32, size.1.round().max(1.0) as i32);
+                return Some((own_rect(place, size).loc, Some(size), maxed.is_none()));
+            }
             let r = w.own.map_or(place, |own| own_rect(place, own));
             Some((r.loc, Some((r.size.w, r.size.h)), maxed.is_none()))
         }

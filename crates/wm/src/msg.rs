@@ -42,6 +42,7 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   go l|r|next|prev|last|cycle|cycle_prev|1-9   the other half / the next app / place N
   swap l|r              a dual view's halves change sides
   latency               the latency counters (B-197) as JSON
+  resolution ID W H     an X window draws W x H pixels, shown as large as its place (0 0: the place's own)
   float ID 0|1|2        window back into the tiling / floating / toggle (ID 0: focused)
   fullscreen ID 0|1|2   fullscreen off / on / toggle (ID 0: focused)
   reset-layout VIEW     a dual view's divider back to 50:50 (VIEW 0: the active monitor's)
@@ -652,6 +653,7 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "tab" => wm.set_tab(num(a(1))?, num(a(2))?, a(3).is_some_and(|s| s == "show") as u32),
         "show-tab" => wm.show_tab(num(a(1))?),
         "float" => wm.set_floating(num(a(1))?, num(a(2))?),
+        "resolution" => wm.set_resolution(num(a(1))?, num(a(2))?, num(a(3))?),
         "fullscreen" => wm.set_fullscreen(num(a(1))?, num(a(2))?),
         "bind-button" => wm.bind_button(num(a(1))?, num(a(2))?, num(a(3))?, a(4).ok_or("missing action")?.clone()),
         "mods" => wm.test_mods(num(a(1))?),

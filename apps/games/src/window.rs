@@ -75,6 +75,7 @@ enum Hit {
     Full(PathBuf, bool),
     /// The picture on the TV set.
     Look(PathBuf, Look),
+    Pixels(PathBuf, [u16; 2]),
     /// Steam's own controller for the game.
     Input(u32, bool),
     Norm(PathBuf, Norm),
@@ -125,6 +126,8 @@ struct Games {
     now: Option<Now>,
     /// Whether a TV set is there, once known.
     tv: Option<bool>,
+    /// The largest monitor's pixels.
+    pixels: Option<(u32, u32)>,
     pad_all: bool,
     pad_open: Option<usize>,
     /// Asked to start, the launcher hasn't said it runs yet.
@@ -287,7 +290,7 @@ fn norm_name(n: Norm) -> &'static str {
 impl Games {
     fn new(page: Page) -> Games {
         Games {
-            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, wanted: HashSet::new(), loads: HashMap::new(), agreed: HashMap::new(), stopping: HashSet::new(), watching: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
+            conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pixels: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, wanted: HashSet::new(), loads: HashMap::new(), agreed: HashMap::new(), stopping: HashSet::new(), watching: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
             collected: None, boards: Arc::default(), naming: false, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, want: None, pads: None, padded: false, pointed: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
@@ -310,14 +313,14 @@ impl Games {
         let read = || {
             let conf = Conf::load();
             let list = library::load(conf.as_ref().unwrap_or(&Conf::default()));
-            (conf, list, library::running(), screen::tv())
+            (conf, list, library::running(), screen::tv(), screen::monitor())
         };
-        cx.spawn(read, |a: &mut Games, cx, (conf, list, now, tv)| {
+        cx.spawn(read, |a: &mut Games, cx, (conf, list, now, tv, pixels)| {
             match conf {
                 Ok(c) => a.conf = c,
                 Err(e) => a.say(cx, e),
             }
-            (a.list, a.tv) = (list, Some(tv));
+            (a.list, a.tv, a.pixels) = (list, Some(tv), pixels);
             a.agree();
             a.names(cx);
             a.set_now(now);
@@ -702,6 +705,14 @@ impl Games {
                 }
                 if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
                     e.played.full = full;
+                }
+            }
+            Hit::Pixels(p, pixels) => {
+                if let Err(e) = library::change(&p, |x| x.pixels = pixels) {
+                    return self.say(cx, e);
+                }
+                if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
+                    e.played.pixels = pixels;
                 }
             }
             Hit::Look(p, look) => {
@@ -1437,6 +1448,18 @@ impl Games {
             let why = if runs.is_some() { "Takes effect at the next start" } else { "Beside your other windows, or alone" };
             self.size_setting(c, t, k, why, &path, e.played.full);
         }
+        if !tv && !e.played.full {
+            let why = if runs.is_some() { "Takes effect at the next start" } else { "Less is faster and makes menus larger" };
+            let own = e.played.pixels;
+            // One chosen for a larger monitor stays in sight.
+            let mut sizes = library::resolutions(self.pixels);
+            if own != [0, 0] && !sizes.contains(&own) {
+                sizes.push(own);
+            }
+            let name = |s: [u16; 2]| if s == [0, 0] { "As the window".to_string() } else { format!("{} × {}", s[0], s[1]) };
+            let choices: Vec<_> = [[0, 0]].into_iter().chain(sizes).map(|s| (name(s), own == s, Hit::Pixels(path.clone(), s))).collect();
+            self.setting(c, t, k, "Resolution", why, &choices);
+        }
         if tv {
             let l = e.played.look;
             let later = |s: &str| if runs.is_some() { "Takes effect at the next start".to_string() } else { s.to_string() };
@@ -1491,8 +1514,28 @@ impl Games {
 
     /// A line with what can be chosen at its right end.
     fn setting(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, name: &str, why: &str, choices: &[(String, bool, Hit)]) {
-        let (mid, f) = (k.y + 28.0, ui(t, 13.0, false));
+        let (mut mid, f) = (k.y + 28.0, ui(t, 13.0, false));
         let mut right = k.x + k.w - 10.0;
+        // Many choices, or a slim window: they get lines of their own under the name.
+        let wide: f32 = choices.iter().map(|(s, ..)| c.measure(s, f) + 36.0).sum();
+        if choices.len() > 3 && wide > k.w - 280.0 {
+            let (bf, sf, w) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false), k.w - 20.0);
+            let (name, why) = (fit(c, name, bf, w), fit(c, why, sf, w));
+            c.text(k.x + 10.0, mid - 10.0, &name, bf, t.text);
+            c.text(k.x + 10.0, mid + 10.0, &why, sf, t.muted);
+            mid += 42.0;
+            let mut x = k.x + 10.0;
+            for (s, on, hit) in choices {
+                let pw = c.measure(s, f) + 28.0;
+                if x > k.x + 10.0 && x + pw > k.x + k.w - 10.0 {
+                    (x, mid) = (k.x + 10.0, mid + 38.0);
+                }
+                self.pill(c, t, x, mid - 15.0, s, *on, hit.clone());
+                x += pw + 8.0;
+            }
+            k.y = mid + 28.0;
+            return;
+        }
         for (s, on, hit) in choices.iter().rev() {
             right -= c.measure(s, f) + 28.0;
             self.pill(c, t, right, mid - 15.0, s, *on, hit.clone());

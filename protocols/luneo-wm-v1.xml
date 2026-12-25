@@ -27,7 +27,7 @@
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="36">
+  <interface name="luneo_wm_v1" version="37">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -887,6 +887,17 @@
         hidden tab.
       </description>
       <arg name="window" type="uint"/>
+    </request>
+    <request name="set_resolution" since="37">
+      <description summary="how many pixels an X window draws in its place">
+        An X window in a place of its own (an app, not floating, not full screen) gets width x
+        height of its own pixels whatever the place's size; luneo-wm shows its picture as large as
+        fits there, in the same shape, black around it. For games: fewer pixels are faster and make
+        their writing larger. 0 0: the place's own size again. A window of a fixed size ignores it.
+      </description>
+      <arg name="window" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
     </request>
   </interface>
   <interface name="luneo_live_view_v1" version="1">

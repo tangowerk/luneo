@@ -98,6 +98,17 @@ pub fn tv() -> bool {
     outputs().iter().any(|o| o.0.starts_with("NET-"))
 }
 
+/// The pixels of the largest monitor (no TV set).
+pub fn monitor() -> Option<(u32, u32)> {
+    let state = state()?;
+    let size = |o: &Value| {
+        let (w, h) = o["modes"][0].as_str()?.split_once('@')?.0.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    };
+    let monitors = state["monitors"].as_array()?.iter().filter(|o| o["name"].as_str().is_some_and(|n| !n.starts_with("NET-")));
+    monitors.filter_map(size).max_by_key(|s: &(u32, u32)| s.0 * s.1)
+}
+
 /// Puts an application's window on a screen and makes it fill that (`full`, else it is a window there), once it is there (a window rule may send it elsewhere).
 pub fn to_output(app: &'static str, output: String, full: bool) {
     std::thread::spawn(move || {
@@ -203,6 +214,11 @@ pub fn place_window(id: u64, output: &str, full: bool) {
 /// A window that floats becomes an app with a place of its own, like others.
 pub fn give_place(id: u64) {
     window(id, "float", json!({ "on": false }));
+}
+
+/// A game's window draws so many pixels, whatever its place's size.
+pub fn set_resolution(id: u64, size: [u16; 2]) {
+    window(id, "resolution", json!({ "size": size }));
 }
 
 /// Steam's main window, if it is open.
