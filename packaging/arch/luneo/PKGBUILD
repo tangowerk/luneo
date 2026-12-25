@@ -63,7 +63,12 @@ prepare() {
 build() {
   cd "$_pkgname"
   export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
-  cargo build --frozen --profile dist --workspace
+  # Optimising a whole program takes up to 7 GB for one of them: as many at once as the memory holds.
+  local gb jobs
+  gb=$(awk '/^MemTotal/ { print int($2 / 1048576) }' /proc/meminfo)
+  jobs=$((gb / 7 > 0 ? gb / 7 : 1))
+  ((jobs < $(nproc))) || jobs=$(nproc)
+  CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-$jobs} cargo build --frozen --profile dist --workspace
 }
 
 check() {

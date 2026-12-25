@@ -2,6 +2,8 @@ name: Release
 on:
   push:
     tags: ['v*']
+  # Started by hand: builds and installs the package of the version in Cargo.toml, publishes nothing.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -15,8 +17,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: scripts/ci.sh package "$GITHUB_REF_NAME" out
+      - name: Package
+        run: |
+          tag=$GITHUB_REF_NAME
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            git config --system --add safe.directory '*'
+            git tag "$tag"
+          fi
+          scripts/ci.sh package "$tag" out
+      - name: It installs
+        run: |
+          pacman -U --noconfirm out/luneo-*.pkg.tar.zst
+          luneo --version
       - name: GitHub release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
