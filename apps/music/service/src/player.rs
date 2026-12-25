@@ -1,13 +1,10 @@
 //! mpv plays the queue: one process per play, followed over its JSON socket. It shows itself to the desktop through
 //! mpv-mpris (media keys, the frame's player, repeat, the position).
 
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
+use luneo_proto::mpv::Mpv;
 use serde_json::{Value, json};
 
 use crate::Ev;
@@ -17,8 +14,7 @@ use crate::tube::{Stream, Track};
 const PLAYLIST_END: &str = "--ytdl-raw-options-append=playlist-end=25";
 
 pub struct Player {
-    child: Child,
-    out: Option<UnixStream>,
+    mpv: Mpv,
     /// Which mpv the events belong to.
     pub run: u64,
     pub queue: Vec<Track>,
@@ -32,17 +28,11 @@ pub struct Player {
     pub paused: bool,
 }
 
-fn socket(run: u64) -> Result<PathBuf, String> {
-    Ok(luneo_proto::apps::socket(crate::NAME)?.with_extension(format!("mpv{run}")))
-}
-
 impl Player {
     pub fn start(run: u64, queue: Vec<Track>, stream: Option<Stream>, volume: Option<i64>, tx: &Sender<Ev>) -> Result<Player, String> {
-        let sock = socket(run)?;
-        let _ = std::fs::remove_file(&sock);
         let mut c = luneo_proto::spawn::command("mpv");
         c.args(["--no-video", "--no-terminal", "--force-window=no", "--ytdl-format=bestaudio/best", PLAYLIST_END, "--title=luneo music"]);
-        c.arg("--audio-client-name=Music").arg(format!("--input-ipc-server={}", sock.display()));
+        c.arg("--audio-client-name=Music");
         if let Some(v) = volume {
             c.arg(format!("--volume={}", v.clamp(0, 100)));
         }
@@ -65,31 +55,26 @@ impl Player {
                 }
             }
         }
-        let child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "mpv isn't installed".to_string(),
-            _ => format!("mpv: {e}"),
-        })?;
         let tx = tx.clone();
-        let pid = child.id();
-        std::thread::spawn(move || follow(run, pid, &sock, &tx));
-        Ok(Player { child, out: None, run, queue, first: stream.map(|s| s.url), list: Vec::new(), pos: Some(0), title: String::new(), paused: false })
+        let mpv = Mpv::start(crate::NAME, run, c, move |s| tx.send(Ev::Mpv(run, s)).is_ok())?;
+        Ok(Player { mpv, run, queue, first: stream.map(|s| s.url), list: Vec::new(), pos: Some(0), title: String::new(), paused: false })
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.mpv.pid()
     }
 
     pub fn connected(&mut self, out: UnixStream) {
-        let _ = out.set_write_timeout(Some(Duration::from_secs(1)));
-        self.out = Some(out);
+        if let Err(e) = self.mpv.connected(out) {
+            eprintln!("{}: {e}", crate::NAME);
+        }
         for (i, n) in ["pause", "playlist", "playlist-pos", "media-title"].iter().enumerate() {
             let _ = self.cmd(json!(["observe_property", i + 1, n]));
         }
     }
 
     fn cmd(&mut self, c: Value) -> Result<(), String> {
-        let out = self.out.as_mut().ok_or("the player is just starting")?;
-        writeln!(out, "{}", json!({ "command": c })).map_err(|e| format!("mpv: {e}"))
+        self.mpv.cmd(c)
     }
 
     /// Whether mpv's entry `e` is queue entry `i` (or one of its videos).
@@ -122,19 +107,26 @@ impl Player {
         (if known { self.title.clone() } else { t.title.clone() }, if t.channel.is_empty() { t.title.clone() } else { t.channel.clone() }, id.into())
     }
 
+    /// mpv's playlist has one entry per queue entry (also before mpv told it: it was started with the queue).
+    fn plain(&self) -> bool {
+        self.list.is_empty() || self.list.len() == self.queue.len()
+    }
+
     pub fn jump(&mut self, i: usize) -> Result<(), String> {
-        let at = if self.list.len() == self.queue.len() { Some(i) } else { self.list.iter().position(|e| self.is(i, e)) };
+        let at = if self.plain() { Some(i) } else { self.list.iter().position(|e| self.is(i, e)) };
         self.cmd(json!(["playlist-play-index", at.ok_or("the player doesn't have this track any more")?]))?;
         self.cmd(json!(["set_property", "pause", false]))
     }
 
     /// Takes entry `i` out (the one playing: the next one plays).
     pub fn remove(&mut self, i: usize) -> Result<Track, String> {
-        let all: Vec<usize> = if self.list.len() == self.queue.len() { vec![i] } else { (0..self.list.len()).filter(|&k| self.is(i, &self.list[k])).collect() };
+        let all: Vec<usize> = if self.plain() { vec![i] } else { (0..self.list.len()).filter(|&k| self.is(i, &self.list[k])).collect() };
         for k in all.into_iter().rev() {
             self.cmd(json!(["playlist-remove", k]))?;
             // mpv tells the new list in a moment; until then this one counts.
-            self.list.remove(k);
+            if k < self.list.len() {
+                self.list.remove(k);
+            }
             if let Some(p) = self.pos.as_mut().filter(|p| **p > k) {
                 *p -= 1;
             }
@@ -164,43 +156,9 @@ impl Player {
         true
     }
 
-    pub fn quit(mut self) {
-        let _ = self.cmd(json!(["quit"]));
-        for _ in 0..25 {
-            if self.out.is_none() || self.child.try_wait().is_ok_and(|s| s.is_some()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = socket(self.run).map(std::fs::remove_file);
+    pub fn quit(self) {
+        self.mpv.quit();
     }
-}
-
-/// Connects to mpv once it listens and passes on what it says, until it ends.
-fn follow(run: u64, pid: u32, sock: &std::path::Path, tx: &Sender<Ev>) {
-    let there = || std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
-    let s = loop {
-        if let Ok(s) = UnixStream::connect(sock) {
-            break Some(s);
-        }
-        if !there() {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    if let Some((s, w)) = s.and_then(|s| s.try_clone().ok().map(|w| (s, w)))
-        && tx.send(Ev::Up(run, w)).is_ok()
-    {
-        for l in BufReader::new(s).lines().map_while(Result::ok) {
-            let Ok(v) = serde_json::from_str(&l) else { continue };
-            if tx.send(Ev::Mpv(run, Some(v))).is_err() {
-                return;
-            }
-        }
-    }
-    let _ = tx.send(Ev::Mpv(run, None));
 }
 
 #[cfg(test)]
@@ -209,8 +167,7 @@ mod tests {
 
     fn player(ids: &[&str]) -> Player {
         let queue = ids.iter().map(|i| Track { id: i.to_string(), title: format!("T {i}"), channel: "C".into(), duration: 9 }).collect();
-        let child = luneo_proto::spawn::command("true").spawn().unwrap();
-        Player { child, out: None, run: 1, queue, first: Some("https://stream/1".into()), list: Vec::new(), pos: Some(0), title: String::new(), paused: false }
+        Player { mpv: luneo_proto::mpv::fake(), run: 1, queue, first: Some("https://stream/1".into()), list: Vec::new(), pos: Some(0), title: String::new(), paused: false }
     }
 
     fn list(p: &mut Player, l: &[(&str, &str)], pos: usize) {
@@ -225,6 +182,13 @@ mod tests {
         assert_eq!(p.current(), Some(0), "before mpv answers");
         list(&mut p, &[("https://stream/1", ""), ("https://www.youtube.com/watch?v=bbbbbbbbbbb", "")], 1);
         assert_eq!((p.current(), p.now().0.as_str()), (Some(1), "T bbbbbbbbbbb"));
+    }
+
+    #[test]
+    fn before_mpv_tells_its_list() {
+        let mut p = player(&["aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"]);
+        assert_eq!((p.jump(1), p.remove(2).map(|t| t.id)), (Ok(()), Ok("ccccccccccc".into())));
+        assert_eq!((p.queue.len(), p.jump(1)), (2, Ok(())));
     }
 
     #[test]

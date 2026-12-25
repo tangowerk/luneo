@@ -9,12 +9,11 @@ mod mic;
 mod speech;
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::time::{Duration, Instant};
 
+use luneo_proto::service::{self, Clients, Net};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -39,15 +38,18 @@ const CLOSE_MS: usize = 150;
 const TEST_FILE: &str = "LUNEO_DICTATE_FILE";
 
 pub enum Ev {
-    Client(UnixStream),
-    Line(u64, String),
-    Gone(u64),
+    Net(Net),
     /// Sound of a recording.
     Pcm(u64, Vec<i16>),
     /// The microphone of a recording failed.
     MicGone(u64, String),
     Done(Job, u64, Result<String, String>),
-    Term,
+}
+
+impl From<Net> for Ev {
+    fn from(n: Net) -> Ev {
+        Ev::Net(n)
+    }
 }
 
 /// Where speech is recognised.
@@ -137,8 +139,7 @@ enum Kind {
 struct Ear {
     tx: Sender<Ev>,
     jobs: Sender<Job>,
-    clients: HashMap<u64, UnixStream>,
-    next: u64,
+    clients: Clients,
     set: Option<Settings>,
     warmed: Option<Server>,
     rec: Option<Rec>,
@@ -165,19 +166,8 @@ fn samples(ms: usize) -> usize {
 }
 
 impl Ear {
-    fn say(&mut self, client: u64, v: &Value) {
-        if self.clients.get_mut(&client).is_some_and(|c| writeln!(c, "{v}").is_err()) {
-            self.clients.remove(&client);
-        }
-    }
-
     fn reply(&mut self, client: u64, req: &Value, r: Result<Value, String>) {
-        let mut v = match r {
-            Ok(v) => json!({ "ok": true, "text": v }),
-            Err(e) => json!({ "ok": false, "error": e }),
-        };
-        (v["ev"], v["req"]) = (json!("reply"), req.clone());
-        self.say(client, &v);
+        self.clients.reply(client, req, r.map(|t| json!({ "text": t })));
     }
 
     fn command(&mut self, client: u64, v: &Value) {
@@ -284,7 +274,7 @@ impl Ear {
     fn ended(&mut self, id: u64) {
         let Some(client) = self.open.get(&id).map(|o| o.client) else { return };
         let v = json!({ "ev": "ended", "rec": id, "text": self.live(id) });
-        self.say(client, &v);
+        self.clients.say(client, &v);
     }
 
     /// Recording `id` is over and all its parts are back: says so.
@@ -294,7 +284,7 @@ impl Ear {
         }
         let Some(o) = self.open.remove(&id) else { return };
         let note = o.note.or((o.words.is_empty() && o.error.is_none() && !o.quiet).then_some("No speech recognised"));
-        self.say(o.client, &json!({ "ev": "done", "rec": id, "note": note, "error": o.error }));
+        self.clients.say(o.client, &json!({ "ev": "done", "rec": id, "note": note, "error": o.error }));
     }
 
     /// The words of recording `id` so far, with the preview.
@@ -402,7 +392,7 @@ impl Ear {
         let mut v = json!({ "ev": "level", "rec": id, "level": level, "db": r.buf.level_db, "speech_ms": ms(voiced), "parts": r.parts });
         self.rec = Some(r);
         v["text"] = json!(self.live(id));
-        self.say(client, &v);
+        self.clients.say(client, &v);
     }
 
     /// Live words: recognises the current part again (one request at a time, never while a part waits for its text).
@@ -461,7 +451,7 @@ impl Ear {
         match r {
             Ok(Some(t)) => {
                 o.words.push(t.clone());
-                self.say(client, &json!({ "ev": "part", "rec": id, "text": t, "audio_ms": audio_ms, "server_ms": took }));
+                self.clients.say(client, &json!({ "ev": "part", "rec": id, "text": t, "audio_ms": audio_ms, "server_ms": took }));
             }
             Ok(None) => {}
             Err(e) => o.error = Some(format!("Speech recognition failed: {e}")),
@@ -470,7 +460,7 @@ impl Ear {
     }
 
     fn gone(&mut self, client: u64) {
-        self.clients.remove(&client);
+        self.clients.remove(client);
         if self.rec.as_ref().is_some_and(|r| r.client == client) {
             self.rec = None;
         }
@@ -502,23 +492,6 @@ impl Ear {
             }
             self.published = v;
         }
-    }
-
-    fn client(&mut self, s: UnixStream) {
-        self.next += 1;
-        let id = self.next;
-        let Ok(r) = s.try_clone() else { return };
-        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-        self.clients.insert(id, s);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            for l in BufReader::new(r).lines().map_while(Result::ok) {
-                if tx.send(Ev::Line(id, l)).is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(Ev::Gone(id));
-        });
     }
 }
 
@@ -560,113 +533,59 @@ fn warm(to: Server) {
 }
 
 fn serve() -> Result<(), String> {
-    let sock = luneo_proto::apps::socket(NAME)?;
-    if UnixStream::connect(&sock).is_ok() {
-        return Err("already running".into());
-    }
-    // SAFETY: before any thread starts.
-    unsafe { libc::umask(0o077) };
+    let (_door, tx, rx) = service::open::<Ev>(NAME)?;
     let dir = luneo_proto::apps::dir("dictation");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (tx, rx) = channel::<Ev>();
-    signals(tx.clone());
-    let _ = std::fs::remove_file(&sock);
-    let l = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-    let t = tx.clone();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            if t.send(Ev::Client(s)).is_err() {
-                return;
-            }
-        }
-    });
     let mut e = Ear {
-        jobs: worker(tx.clone()), tx, clients: HashMap::new(), next: 0, set: None, warmed: None, rec: None, open: HashMap::new(),
+        jobs: worker(tx.clone()), tx, clients: Clients::default(), set: None, warmed: None, rec: None, open: HashMap::new(),
         preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, looked: None, published: Value::Null,
     };
     let mut due = Instant::now();
     loop {
         e.publish();
-        let ev = if e.rec.is_some() {
+        let wait = if e.rec.is_some() {
             let left = due.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 due = Instant::now() + TICK;
                 e.tick();
                 continue;
             }
-            rx.recv_timeout(left)
+            Some(left)
         } else {
             due = Instant::now() + TICK;
             // It may start later: Setup shows then that all is well.
-            if e.looked.as_ref().is_some_and(|l| !l.2) {
-                rx.recv_timeout(LOOK_EVERY)
-            } else {
-                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            }
+            e.looked.as_ref().is_some_and(|l| !l.2).then_some(LOOK_EVERY)
         };
-        match ev {
-            Ok(Ev::Client(s)) => e.client(s),
-            Ok(Ev::Line(c, l)) => {
-                if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                    e.command(c, &v);
-                }
-            }
-            Ok(Ev::Gone(c)) => e.gone(c),
-            Ok(Ev::Pcm(id, pcm)) => {
+        match service::next(&rx, wait) {
+            Some(Ev::Net(Net::Client(c, s))) => e.clients.add(c, s),
+            Some(Ev::Net(Net::Line(c, v))) => e.command(c, &v),
+            Some(Ev::Net(Net::Gone(c))) => e.gone(c),
+            Some(Ev::Net(Net::Term)) => return Ok(()),
+            Some(Ev::Pcm(id, pcm)) => {
                 if let Some(r) = e.rec.as_mut().filter(|r| r.id == id) {
                     r.buf.push(&pcm);
                 }
             }
-            Ok(Ev::MicGone(id, err)) => {
+            Some(Ev::MicGone(id, err)) => {
                 if e.rec.as_ref().is_some_and(|r| r.id == id) {
                     e.broke(id, err);
                 }
             }
-            Ok(Ev::Done(j, took, r)) => e.answered(j, took, r),
-            Ok(Ev::Term) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Some(Ev::Done(j, took, r)) => e.answered(j, took, r),
+            None => {}
         }
     }
-    let _ = std::fs::remove_file(&sock);
-    Ok(())
-}
-
-/// SIGTERM and SIGINT end the service in order.
-fn signals(tx: Sender<Ev>) {
-    // SAFETY: plain signal-set calls; the mask is inherited by the threads started later.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
-    std::thread::spawn(move || {
-        let mut n = 0;
-        // SAFETY: waits for the blocked signals above.
-        unsafe { libc::sigwait(&set, &mut n) };
-        let _ = tx.send(Ev::Term);
-    });
 }
 
 fn main() {
-    let r = match std::env::args().nth(1).as_deref() {
-        None => serve(),
-        Some("--version") => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        _ => Err(format!("usage: {NAME} [--version]")),
-    };
-    if let Err(e) = r {
-        eprintln!("{NAME}: {e}");
-        std::process::exit(1);
-    }
+    service::main(NAME, env!("CARGO_PKG_VERSION"), serve);
 }
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::net::UnixStream;
+
     use super::*;
 
     /// An Ear with one client whose lines are read back, and the jobs it sends to the server.
@@ -674,13 +593,15 @@ mod tests {
         let (tx, _) = channel();
         let (jobs, rx) = channel();
         let (a, b) = UnixStream::pair().unwrap();
+        let mut clients = Clients::default();
+        clients.add(1, a);
         b.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         let set = Settings {
             endpoint: "https://x".into(), model: "m".into(), warm: false, silence_ms: 1500, segment_ms: 600, preview: false, speech_dbfs: -45.0,
             speech_margin_db: 10.0, min_speech_ms: 250, max_s: 120, replace: "Bild = Build".into(),
         };
         let e = Ear {
-            tx, jobs, clients: HashMap::from([(1, a)]), next: 1, set: Some(set), warmed: None, rec: None, open: HashMap::new(),
+            tx, jobs, clients, set: Some(set), warmed: None, rec: None, open: HashMap::new(),
             preview_busy: false, preview_at: None, preview_len: None, promote: None, last: None, looked: None, published: Value::Null,
         };
         (e, BufReader::new(b), rx)

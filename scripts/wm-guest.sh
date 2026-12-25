@@ -63,7 +63,8 @@ host_wm_windows() {
 
 guest_env() {
     [ -f "$G/pid" ] || { echo "luneo-wm guest is not running (scripts/wm-guest.sh start)" >&2; exit 1; }
-    export WAYLAND_DISPLAY=$SOCK LUNEO_WM=1 PATH="$BIN:$PATH"
+    # LUNEO_GUEST: programs started here talk to the guest's services, never to the user's.
+    export WAYLAND_DISPLAY=$SOCK LUNEO_WM=1 LUNEO_GUEST=1 PATH="$BIN:$PATH"
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$G/bus" XDG_STATE_HOME="$G/state" LUNEO_CONFIG="$G/cfg/luneo.toml"
     unset DISPLAY
     # luneo-wm's X display (W6/W10a, its own Xwayland on demand), when it has one.

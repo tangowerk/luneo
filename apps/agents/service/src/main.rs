@@ -17,13 +17,11 @@ mod pi;
 mod same;
 mod watch;
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use luneo_proto::service::{self, Clients, Net};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -42,9 +40,7 @@ const GLANCE: Duration = Duration::from_secs(5);
 const ENDED_KEEP: usize = 30;
 
 pub enum Ev {
-    Client(UnixStream),
-    Line(u64, String),
-    Gone(u64),
+    Net(Net),
     /// Claude Code changed a session's state: at once.
     Claude,
     /// Another agent wrote something.
@@ -52,7 +48,12 @@ pub enum Ev {
     /// opencode's service.json changed.
     Service,
     Opencode(opencode::Msg),
-    Term,
+}
+
+impl From<Net> for Ev {
+    fn from(n: Net) -> Ev {
+        Ev::Net(n)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -204,8 +205,7 @@ fn first_lines(s: &str, max: usize) -> String {
 
 struct Lookout {
     tx: Sender<Ev>,
-    clients: HashMap<u64, UnixStream>,
-    next: u64,
+    clients: Clients,
     list: Vec<Session>,
     ended: Vec<Ended>,
     opencode: opencode::State,
@@ -277,7 +277,7 @@ impl Lookout {
         let list: Vec<Session> = self.list.iter().map(same::form).collect();
         let v = json!({ "ev": "sessions", "list": list, "ended": self.ended, "limits": self.look.then(claude::limits) }).to_string();
         if v != self.said {
-            self.clients.retain(|_, s| writeln!(s, "{v}").is_ok());
+            self.clients.tell_line(&v);
             self.said = v;
         }
     }
@@ -300,31 +300,9 @@ impl Lookout {
             // This app's settings are luneod's business.
             "settings" => {}
             c => {
-                if let Some(s) = self.clients.get_mut(&client) {
-                    let _ = writeln!(s, "{}", json!({ "ev": "reply", "req": v["req"], "ok": false, "error": format!("unknown command {c:?}") }));
-                }
+                self.clients.reply(client, &v["req"], Err(format!("unknown command {c:?}")));
             }
         }
-    }
-
-    fn client(&mut self, mut s: UnixStream) {
-        self.next += 1;
-        let id = self.next;
-        let Ok(r) = s.try_clone() else { return };
-        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-        if writeln!(s, "{}", self.said).is_err() {
-            return;
-        }
-        self.clients.insert(id, s);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            for l in BufReader::new(r).lines().map_while(Result::ok) {
-                if tx.send(Ev::Line(id, l)).is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(Ev::Gone(id));
-        });
     }
 
     fn opencode(&mut self, m: opencode::Msg) {
@@ -344,55 +322,35 @@ impl Lookout {
 }
 
 fn serve() -> Result<(), String> {
-    let sock = luneo_proto::apps::socket(NAME)?;
-    if UnixStream::connect(&sock).is_ok() {
-        return Err("runs already".into());
-    }
-    let (tx, rx) = channel::<Ev>();
-    signals(tx.clone());
-    let _ = std::fs::remove_file(&sock);
-    let l = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-    let t = tx.clone();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            if t.send(Ev::Client(s)).is_err() {
-                return;
-            }
-        }
-    });
+    let (_door, tx, rx) = service::open::<Ev>(NAME)?;
     watch::add(&tx);
     let mut o = Lookout {
-        tx, clients: HashMap::new(), next: 0, list: Vec::new(), ended: Vec::new(), opencode: Default::default(), codex: Default::default(), pi: Default::default(),
+        tx, clients: Clients::default(), list: Vec::new(), ended: Vec::new(), opencode: Default::default(), codex: Default::default(), pi: Default::default(),
         look: false, scan_at: None, look_at: None, said: String::new(),
     };
     opencode::connect(&mut o.opencode, &o.tx);
     o.scan();
     loop {
         let due = [o.scan_at, o.look_at].into_iter().flatten().min();
-        let ev = match due {
-            Some(t) => rx.recv_timeout(t.saturating_duration_since(Instant::now())),
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        match ev {
-            Ok(Ev::Client(s)) => o.client(s),
-            Ok(Ev::Line(c, l)) => {
-                if let Ok(v) = serde_json::from_str::<Value>(&l) {
-                    o.command(c, &v);
-                }
+        match service::next(&rx, due.map(|t| t.saturating_duration_since(Instant::now()))) {
+            Some(Ev::Net(Net::Client(c, s))) => {
+                o.clients.add(c, s);
+                o.clients.say_line(c, &o.said);
             }
-            Ok(Ev::Gone(c)) => {
-                o.clients.remove(&c);
+            Some(Ev::Net(Net::Line(c, v))) => o.command(c, &v),
+            Some(Ev::Net(Net::Gone(c))) => {
+                o.clients.remove(c);
                 // Whoever watched is gone.
                 if o.clients.is_empty() {
                     o.look = false;
                 }
             }
-            Ok(Ev::Claude) => o.scan(),
-            Ok(Ev::Soon) => o.soon(),
-            Ok(Ev::Service) => opencode::connect(&mut o.opencode, &o.tx),
-            Ok(Ev::Opencode(m)) => o.opencode(m),
-            Ok(Ev::Term) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Some(Ev::Net(Net::Term)) => return Ok(()),
+            Some(Ev::Claude) => o.scan(),
+            Some(Ev::Soon) => o.soon(),
+            Some(Ev::Service) => opencode::connect(&mut o.opencode, &o.tx),
+            Some(Ev::Opencode(m)) => o.opencode(m),
+            None => {}
         }
         // Also after events: many of them must not keep it from looking.
         let now = Instant::now();
@@ -403,42 +361,10 @@ fn serve() -> Result<(), String> {
             o.details();
         }
     }
-    let _ = std::fs::remove_file(&sock);
-    Ok(())
-}
-
-/// SIGTERM and SIGINT end the service in order.
-fn signals(tx: Sender<Ev>) {
-    // SAFETY: plain signal-set calls; the mask is inherited by the threads started later.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
-    std::thread::spawn(move || {
-        let mut n = 0;
-        // SAFETY: waits for the blocked signals above.
-        unsafe { libc::sigwait(&set, &mut n) };
-        let _ = tx.send(Ev::Term);
-    });
 }
 
 fn main() {
-    let r = match std::env::args().nth(1).as_deref() {
-        None => serve(),
-        Some("--version") => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        _ => Err(format!("usage: {NAME} [--version]")),
-    };
-    if let Err(e) = r {
-        eprintln!("{NAME}: {e}");
-        std::process::exit(1);
-    }
+    service::main(NAME, env!("CARGO_PKG_VERSION"), serve);
 }
 
 #[cfg(test)]

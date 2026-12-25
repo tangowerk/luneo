@@ -207,16 +207,6 @@ fn spawn(app: &mut App) -> Result<(), String> {
         cmd.env_remove(k);
     }
     cmd.env("VK_LOADER_LAYERS_DISABLE", "~implicit~");
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
     let mut child = cmd.spawn().map_err(|e| format!("luneo-lock: {e}"))?;
     let pid = child.id();
     // Before luneo-lock asks to lock: luneo-wm grants the lock to this pid only.

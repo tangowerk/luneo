@@ -1,8 +1,9 @@
 # The features (2026-12-23)
 
 A feature lives in `apps/NAME/`: its programs (crates of the workspace) and an `app.toml`. It ships in luneo's
-package; the user turns it on and off in Setup → Features (`[app.ID] on`). luneod holds no code of an app: it reads the
-`app.toml` files at its start (`crates/luneod/src/optional.rs`) and shows entries, actions, settings and toasts from them.
+package; the user turns it on and off in Setup → Features (`[app.ID] on`). luneod reads the `app.toml` files at its start
+(`crates/luneod/src/optional.rs`) and shows entries, actions, settings and toasts from them. It holds no code of an app, but
+for the exceptions named in [What of an app is in luneod](#what-of-an-app-is-in-luneod-and-why); a new app gets by without one.
 
 A feature need not be an app: Dictation is a key and a service, without a window. The code, the folders and this page still say "app"
 for any feature (`apps/`, `app.toml`, `[app.ID]`); what users read says "feature" ([glossary.md](glossary.md)).
@@ -58,6 +59,23 @@ What keeps running because of a setting (the AI providers) reads as off in
 luneod's memory while the part is off (`mask`); the file keeps the user's values. Desktop access off also ends every
 agent's access and refuses new ones; luneo's own AI keeps its tools.
 
+### What of an app is in luneod, and why
+The rule is: no code of an app in luneod. These are the exceptions; a new one needs a reason of the same kind and a line here.
+
+| App | In luneod | Because |
+|---|---|---|
+| Desktop access | `ai/{mcp,surface,scope,seq,remember}.rs`, `capture/{agent,control,testmon,testwm,preview}.rs` | It is the way to luneod's own actions and decides who may use them |
+| AI | `ai/{mind,look,window}.rs`, `setup_ai.rs` | Its tool calls run luneod's actions without a grant: only luneod can vouch for them. The conversation and the providers are luneo-mind's |
+| Agent sessions | `agents.rs`, `agents/` | Which window is whose terminal, dots in the frame, toasts, what agents show the user. Reading the sessions is luneo-lookout's |
+| Dictation | `dictate.rs`, `dictate/link.rs` | The held key, the display over everything, typing into the focused window. Sound and recognition are luneo-ear's |
+| Recording | `capture/video.rs` | The compositor lets only luneod's children capture; pill, marker and toast belong to capturing. The recorder is luneo-rec |
+| Network displays | `stream.rs`, `stream/`, `netdisp.rs` | Making displays and the person's input. The host is luneo-stream |
+| Editor | `capture/edit.rs` | Opens it on what was just captured |
+| Games | `guide.rs`, a few lines of Setup | The controller's guide button works over every window |
+| Beam | the action, and in luneo-wm `beam.rs`, `beam_sound.rs`, `priority.rs` | It sends the compositor's own frames |
+| Music, Printers | their names in the tools for agents | – |
+| Chats, Podcasts | nothing | – |
+
 ## The service
 - Started on demand as a transient user unit (`luneo_proto::apps::start`); it ends by itself when it has nothing to do.
   One with `always` stays, and starts again when an update replaced its program.
@@ -65,6 +83,11 @@ agent's access and refuses new ones; luneo's own AI keeps its tools.
 - Socket `$XDG_RUNTIME_DIR/SERVICE.sock` (`apps::socket`), JSON lines: `{"cmd", "req", …}` is answered by
   `{"ev": "reply", "req", "ok", "error"}`. luneod shows an error as a notification.
 - Data in `$XDG_STATE_HOME/luneo/ID` (`apps::dir`).
+- `luneo_proto::service` is all of this but the commands: `service::main`, `open` (socket, signals, umask), `next` (the next
+  event, or that a wait is over), `Clients` (`say`, `tell`, `reply`). `luneo_proto::mpv` is mpv as its player. Pattern:
+  `apps/podcasts/service/src/main.rs`. Only luneo-wa has a server of its own (tokio, and it checks who connects).
+- Its window talks to it with `luneo_kit::link` (`Link::ask`, a new connection when the service comes back) and hears events of
+  luneod with `Cx::follow`; `luneo_kit::desk::luneod` asks luneod once.
 
 `publish.json` there is what luneod shows without a running process; written by rename, read when it changed:
 
@@ -103,7 +126,8 @@ Some things only luneod can do and no other program may ask for: `apps/stream` m
 and luneo-wm lets only luneod's children capture the screen. With `child = true` luneod starts the service itself (again after
 a crash) and both talk through its stdin and stdout, JSON lines: its `send` actions arrive there, it says `{"event": "publish",
 "publish": {…}}` and `{"event": "toast", "toast": {…}}`; the rest is its own (`apps/stream/host/src/host.rs`, `crates/luneod/src/stream.rs`).
-It ends with SIGTERM, or with luneod.
+It ends with SIGTERM, or with luneod (its stdin closes). luneod's side is `crates/luneod/src/child.rs`, for every helper it talks to
+that way (luneo-rec, luneo-cast, luneo-mind, luneo-stream).
 
 ## What luneod does for an app
 Methods on luneod's socket (JSON lines `{"id", "method", "params"}`), each with `app: ID`; an app that is off gets nothing.

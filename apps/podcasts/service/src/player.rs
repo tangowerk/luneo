@@ -2,13 +2,10 @@
 //! desktop through mpv-mpris (media keys, the panel's player).
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::mpsc::Sender;
-use std::time::Duration;
 
+use luneo_proto::mpv::Mpv;
 use serde_json::{Value, json};
 
 use crate::Ev;
@@ -22,8 +19,7 @@ const SILENCE: &str = "@sil:lavfi=[silencedetect=n=-38dB:d=0.45]";
 const FAST: f64 = 4.0;
 
 pub struct Player {
-    child: Child,
-    out: UnixStream,
+    mpv: Mpv,
     /// Which mpv the events belong to.
     pub run: u64,
     /// What mpv was given: address or file → episode.
@@ -59,20 +55,13 @@ pub enum News {
     Chapters(Vec<Chapter>),
 }
 
-fn socket() -> Result<PathBuf, String> {
-    let p = luneo_proto::apps::socket("luneo-pod")?;
-    Ok(p.with_extension("mpv"))
-}
-
 impl Player {
     pub fn start(run: u64, silence: bool, tx: &Sender<Ev>) -> Result<Player, String> {
-        let sock = socket()?;
-        let _ = std::fs::remove_file(&sock);
         let mut c = luneo_proto::spawn::command("mpv");
         c.args(["--idle=yes", "--no-video", "--no-terminal", "--force-window=no", "--ytdl=no", "--save-position-on-quit=no", "--resume-playback=no"]);
         c.args(["--cache=yes", "--demuxer-max-bytes=48MiB", "--demuxer-readahead-secs=180", "--network-timeout=30", "--gapless-audio=no"]);
         c.args(["--audio-client-name=Podcasts", "--loop-file=no", "--loop-playlist=no", "--shuffle=no", "--keep-open=no", "--speed=1"]);
-        c.arg(format!("--user-agent={}", crate::net::AGENT)).arg(format!("--input-ipc-server={}", sock.display()));
+        c.arg(format!("--user-agent={}", crate::net::AGENT));
         // Tests: never on the real speakers.
         if let Ok(ao) = std::env::var("LUNEO_POD_AO") {
             c.arg(format!("--ao={ao}"));
@@ -80,41 +69,10 @@ impl Player {
         if silence {
             c.arg(format!("--af={SILENCE}"));
         }
-        let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).spawn().map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => "mpv isn't installed".to_string(),
-            _ => format!("mpv: {e}"),
-        })?;
-        let mut out = None;
-        for _ in 0..200 {
-            if let Ok(s) = UnixStream::connect(&sock) {
-                out = Some(s);
-                break;
-            }
-            if child.try_wait().is_ok_and(|s| s.is_some()) {
-                return Err("mpv ended at once".into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let Some(out) = out else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("mpv doesn't answer".into());
-        };
-        let _ = out.set_write_timeout(Some(Duration::from_secs(1)));
-        let r = out.try_clone().map_err(|e| e.to_string())?;
         let tx = tx.clone();
-        std::thread::spawn(move || {
-            for l in BufReader::new(r).lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str(&l)
-                    && tx.send(Ev::Mpv(run, Some(v))).is_err()
-                {
-                    return;
-                }
-            }
-            let _ = tx.send(Ev::Mpv(run, None));
-        });
+        let mpv = Mpv::start(crate::NAME, run, c, move |s| tx.send(Ev::Mpv(run, s)).is_ok())?;
         let mut p = Player {
-            child, out, run, given: HashMap::new(), cur: Ep::default(), pos: 0.0, secs: 0.0, paused: false, buffering: true, begun: false, next: None,
+            mpv, run, given: HashMap::new(), cur: Ep::default(), pos: 0.0, secs: 0.0, paused: false, buffering: true, begun: false, next: None,
             sil: Default::default(), fast: false,
         };
         for (i, n) in ["pause", "duration", "path", "paused-for-cache", "chapter-list", "idle-active", "af-metadata/sil"].iter().enumerate() {
@@ -124,12 +82,18 @@ impl Player {
     }
 
     pub fn pid(&self) -> u32 {
-        self.child.id()
+        self.mpv.pid()
+    }
+
+    pub fn connected(&mut self, out: UnixStream) {
+        if let Err(e) = self.mpv.connected(out) {
+            eprintln!("{}: {e}", crate::NAME);
+        }
     }
 
     fn cmd(&mut self, c: Value) {
-        if let Err(e) = writeln!(self.out, "{}", json!({ "command": c })) {
-            eprintln!("luneo-pod: mpv: {e}");
+        if let Err(e) = self.mpv.cmd(c) {
+            eprintln!("{}: {e}", crate::NAME);
         }
     }
 
@@ -199,7 +163,9 @@ impl Player {
     }
 
     pub fn ask_pos(&mut self) {
-        let _ = writeln!(self.out, "{}", json!({ "command": ["get_property", "time-pos"], "request_id": POS }));
+        if self.mpv.up() {
+            let _ = self.mpv.send(&json!({ "command": ["get_property", "time-pos"], "request_id": POS }));
+        }
     }
 
     pub fn event(&mut self, v: &Value) -> News {
@@ -282,16 +248,7 @@ impl Player {
         }
     }
 
-    pub fn quit(mut self) {
-        self.cmd(json!(["quit"]));
-        for _ in 0..50 {
-            if self.child.try_wait().is_ok_and(|s| s.is_some()) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = socket().map(std::fs::remove_file);
+    pub fn quit(self) {
+        self.mpv.quit();
     }
 }

@@ -72,16 +72,6 @@ fn user() -> String {
 pub(crate) fn run(app: &mut App, argv: &[&str], on_line: Option<fn(&mut App, &str)>, on_exit: Box<dyn FnOnce(&mut App, Option<i32>, String)>) -> Result<u32, String> {
     let mut cmd = crate::spawn::command("sh");
     cmd.arg("-c").arg("exec stdbuf -oL \"$@\" 2>&1").arg("sh").args(argv).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    // Children must not inherit our blocked signal mask.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
     let mut child: Child = cmd.spawn().map_err(|e| format!("{}: {e}", argv[0]))?;
     let pid = child.id();
     let out: ChildStdout = child.stdout.take().ok_or("no pipe")?;

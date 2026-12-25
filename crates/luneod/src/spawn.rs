@@ -276,13 +276,10 @@ pub fn spawn_env(app: &mut App, argv: &[String], env: &[(&str, &str)], on_exit: 
     guest_line_gate(argv.iter().map(String::as_str))?;
     let mut cmd = command(prog);
     cmd.args(args).envs(env.iter().copied()).stdin(Stdio::null()).stdout(Stdio::null());
-    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
+    // SAFETY: setsid is async-signal-safe.
     unsafe {
         use std::os::unix::process::CommandExt;
         cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
             libc::setsid();
             Ok(())
         });

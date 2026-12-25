@@ -10,13 +10,9 @@
 mod follow;
 
 use std::collections::HashMap;
-use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd};
-use std::process::{ChildStdin, Stdio};
-use std::time::{Duration, Instant};
+use std::os::fd::AsFd;
+use std::time::Duration;
 
-use calloop::generic::Generic;
-use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
 use serde_json::{Value as Json, json};
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_pointer;
@@ -25,6 +21,7 @@ use wayland_protocols_wlr::virtual_pointer::v1::client::zwlr_virtual_pointer_v1:
 use xkbcommon::xkb;
 
 use crate::app::{App, GlobalData};
+use crate::child::Child;
 
 /// The app's id.
 const ID: &str = "stream";
@@ -32,19 +29,11 @@ const SERVICE: &str = "luneo-stream";
 
 #[derive(Default)]
 pub struct State {
-    helper: Option<Helper>,
+    helper: Option<Child>,
     /// Streams by device id.
     sessions: HashMap<String, Sess>,
     kb: Option<Kb>,
     ptrs: HashMap<String, ZwlrVirtualPointerV1>,
-}
-
-struct Helper {
-    pid: u32,
-    since: Instant,
-    stdin: Option<ChildStdin>,
-    buf: Vec<u8>,
-    token: Option<RegistrationToken>,
 }
 
 struct Sess {
@@ -86,69 +75,23 @@ fn again(app: &mut App, wait: Duration) {
 }
 
 fn spawn(app: &mut App) -> Result<(), String> {
-    let mut cmd = crate::spawn::command(luneo_proto::apps::program(SERVICE));
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            // Not our blocked signal mask (calloop blocks SIGTERM …).
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("luneo-stream: {e}"))?;
-    let pid = child.id();
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().ok_or("luneo-stream: no stdout")?;
-    // SAFETY: fcntl on an fd we own.
-    unsafe {
-        let fd = stdout.as_raw_fd();
-        let fl = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-    }
-    let token = app
-        .handle()
-        .insert_source(Generic::new(stdout, Interest::READ, CMode::Level), move |_, out, app: &mut App| {
-            let mut chunk = [0u8; 8192];
-            loop {
-                // SAFETY: read into a local buffer from the fd we own.
-                let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
-                if n > 0 {
-                    if let Some(h) = app.core.stream.helper.as_mut().filter(|h| h.pid == pid) {
-                        h.buf.extend_from_slice(&chunk[..n as usize]);
-                    }
-                    continue;
-                }
-                lines(app, pid);
-                return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
-            }
-        })
-        .map_err(|e| format!("luneo-stream output: {e}"))?;
-    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
-    app.core.stream.helper = Some(Helper { pid, since: Instant::now(), stdin, buf: Vec::new(), token: Some(token) });
+    let cmd = crate::spawn::command(luneo_proto::apps::program(SERVICE));
+    app.core.stream.helper = Some(crate::child::start(app, SERVICE, cmd, |app, _, ev| event(app, &ev), |app, _, code| exited(app, code))?);
     Ok(())
 }
 
 fn stop(app: &mut App) {
     if let Some(h) = app.core.stream.helper.take() {
-        if let Some(t) = h.token {
-            app.handle().remove(t);
-        }
-        // SAFETY: plain kill of our own child; it puts the default sound output back.
-        unsafe { libc::kill(h.pid as i32, libc::SIGTERM) };
+        // It puts the default sound output back.
+        h.signal(libc::SIGTERM);
     }
     crate::approve::pin_gone(app);
     end_all(app);
 }
 
-fn exited(app: &mut App, pid: u32, code: Option<i32>) {
-    let Some(h) = app.core.stream.helper.as_ref().filter(|h| h.pid == pid) else { return };
+fn exited(app: &mut App, code: Option<i32>) {
+    let Some(h) = app.core.stream.helper.take() else { return };
     let ran = h.since.elapsed();
-    lines(app, pid);
-    app.core.stream.helper = None;
     crate::approve::pin_gone(app);
     end_all(app);
     eprintln!("luneod: {SERVICE} ended ({})", code.map_or("signal".into(), |c| format!("exit {c}")));
@@ -158,22 +101,8 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
 
 /// A line for the service; it hears nothing while it isn't there.
 pub fn send(app: &mut App, cmd: Json) {
-    let Some(s) = app.core.stream.helper.as_mut().and_then(|h| h.stdin.as_mut()) else { return };
-    let mut line = cmd.to_string();
-    line.push('\n');
-    // Short lines into a pipe luneo-stream reads all the time: a blocking write is fine.
-    if let Err(e) = s.write_all(line.as_bytes()) {
-        eprintln!("luneod: luneo-stream command: {e}");
-    }
-}
-
-fn lines(app: &mut App, pid: u32) {
-    loop {
-        let Some(h) = app.core.stream.helper.as_mut().filter(|h| h.pid == pid) else { return };
-        let Some(nl) = h.buf.iter().position(|&b| b == b'\n') else { return };
-        let line: Vec<u8> = h.buf.drain(..=nl).collect();
-        let Ok(ev) = serde_json::from_slice::<Json>(&line) else { continue };
-        event(app, &ev);
+    if let Some(h) = app.core.stream.helper.as_mut() {
+        h.say(&cmd.to_string());
     }
 }
 

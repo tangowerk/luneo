@@ -437,14 +437,10 @@ fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
     if let Some(d) = &cwd {
         c.current_dir(d);
     }
-    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
-    // SAFETY: only async-signal-safe calls between fork and exec.
+    // SAFETY: setsid is async-signal-safe.
     unsafe {
         use std::os::unix::process::CommandExt;
         c.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
             libc::setsid();
             Ok(())
         });

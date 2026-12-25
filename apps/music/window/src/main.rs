@@ -257,10 +257,10 @@ impl Music {
 
     fn press(&mut self, cx: &mut C, i: usize) {
         match self.rows().get(i) {
-            Some(Row::Starting(_)) => self.tunes.tell(json!({ "cmd": "stop" })),
-            Some(Row::Queue(i)) => self.tunes.tell(json!({ "cmd": "jump", "index": i })),
+            Some(Row::Starting(_)) => link::tell(&mut self.tunes, json!({ "cmd": "stop" })),
+            Some(Row::Queue(i)) => link::tell(&mut self.tunes, json!({ "cmd": "jump", "index": i })),
             Some(Row::Result(i)) => {
-                self.tunes.tell(json!({ "cmd": "play", "tracks": self.results[*i..] }));
+                link::tell(&mut self.tunes, json!({ "cmd": "play", "tracks": self.results[*i..] }));
                 // The queue it starts shows; typing brings the results back.
                 self.find.set("");
                 self.typed += 1;
@@ -276,7 +276,7 @@ impl Music {
 
     fn remove(&mut self, i: usize) {
         if let Some(Row::Queue(i)) = self.rows().get(i) {
-            self.tunes.tell(json!({ "cmd": "remove", "index": i }));
+            link::tell(&mut self.tunes, json!({ "cmd": "remove", "index": i }));
         }
     }
 
@@ -286,7 +286,7 @@ impl Music {
         self.follow = true;
         // Enter then plays at once.
         if let Some(Row::Result(i)) = rows.get(self.sel) {
-            self.tunes.tell(json!({ "cmd": "ahead", "track": self.results[*i] }));
+            link::tell(&mut self.tunes, json!({ "cmd": "ahead", "track": self.results[*i] }));
         }
     }
 

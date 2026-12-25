@@ -284,7 +284,7 @@ impl Chats {
             self.write.set("");
             self.keep_draft();
         } else if let Some(d) = self.drafts.remove(chat) {
-            self.wa.tell(json!({ "cmd": "draft", "chat": chat, "text": "", "ai": d.ai }));
+            crate::link::tell(&mut self.wa, json!({ "cmd": "draft", "chat": chat, "text": "", "ai": d.ai }));
         }
         self.conv.to_newest();
         cx.redraw();

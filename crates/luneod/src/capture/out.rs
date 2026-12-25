@@ -430,16 +430,6 @@ fn tesseract_raw(data: &[u8], langs: &str, psm: Option<&str>, tsv: bool) -> Resu
     if tsv {
         cmd.arg("tsv");
     }
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
     let mut child = cmd.spawn().map_err(|e| format!("tesseract: {e} (is it installed?)"))?;
     let mut stdin = child.stdin.take().ok_or("tesseract: no stdin")?;
     let writer = std::thread::spawn(move || {

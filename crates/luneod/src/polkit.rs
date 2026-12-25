@@ -496,16 +496,6 @@ fn spawn(app: &mut App, req: &Request) -> Result<u32, String> {
     let mut cmd = crate::spawn::command(&argv[0]);
     // The result is the exit code (0 = authenticated); stdout is not needed.
     cmd.args(&argv[1..]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit());
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
     let mut child = cmd.spawn().map_err(|e| format!("luneo-lock --polkit: {e}"))?;
     let pid = child.id();
     // The request is small (far below the pipe buffer): this write doesn't block.

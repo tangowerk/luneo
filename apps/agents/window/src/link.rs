@@ -1,10 +1,9 @@
 //! The lines to luneod: the sessions as they change, actions, the picture of a test monitor.
 
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use luneo_kit::{Cx, desk};
+use luneo_kit::desk::{self, News};
+use luneo_kit::Cx;
 use serde_json::{Value, json};
 
 use crate::Agents;
@@ -33,30 +32,10 @@ pub fn picture(mon: &str, w: u32, h: u32) -> Result<(u32, u32, Vec<u8>), String>
 }
 
 /// Follows luneod's `agents` event for as long as the window is open.
-pub fn start(cx: &C) {
-    let tx = cx.sender();
-    std::thread::spawn(move || {
-        loop {
-            let s = luneo_proto::socket_path().and_then(|p| UnixStream::connect(p).map_err(|e| e.to_string()));
-            if let Ok(mut s) = s
-                && writeln!(s, "{}", json!({ "id": 1, "method": "subscribe", "params": { "events": ["agents"] } })).is_ok()
-            {
-                for l in BufReader::new(s).lines().map_while(Result::ok) {
-                    let Ok(mut v) = serde_json::from_str::<Value>(&l) else { continue };
-                    if v["event"] != "agents" {
-                        continue;
-                    }
-                    let d = v["data"].take();
-                    if tx.send(Box::new(move |a: &mut Agents, cx: &mut C| a.told(cx, Some(d)))).is_err() {
-                        return;
-                    }
-                }
-            }
-            // luneod restarts: what it said doesn't count until it is back.
-            if tx.send(Box::new(|a: &mut Agents, cx: &mut C| a.told(cx, None))).is_err() {
-                return;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
+pub fn start(cx: &mut C) {
+    cx.follow("agents", |a, cx, n| match n {
+        News::Up => {}
+        News::Said(v) => a.told(cx, Some(v)),
+        News::Down => a.told(cx, None),
     });
 }

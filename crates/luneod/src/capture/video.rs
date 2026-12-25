@@ -11,15 +11,11 @@
 //! shows them in the box where the picture goes (drag to move, wheel to resize). The pill
 //! toggles the webcam during the recording.
 
-use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Stdio};
 use std::time::{Duration, Instant};
 
-use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
-use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
+use calloop::RegistrationToken;
 use luneo_render::{Font, Rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -28,6 +24,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use super::wl::{Shot, Source};
 use super::{Area, Out};
 use crate::app::{App, Input, Role, Spec};
+use crate::child::Child;
 use crate::notify::{ImageHint, Request};
 use crate::hits::Hits;
 
@@ -149,8 +146,7 @@ enum State {
 pub type Waiter = Box<dyn FnOnce(&mut App, Result<Json, String>)>;
 
 pub struct Recording {
-    pid: u32,
-    stdin: Option<ChildStdin>,
+    child: Child,
     pub path: PathBuf,
     area: Area,
     /// Agent connection that started it.
@@ -167,8 +163,6 @@ pub struct Recording {
     /// commit there can cost the recorded output a frame (eDP-1 PSR makes DP-2 drop one).
     pill_static: bool,
     preview: Option<Shot>,
-    out_token: Option<RegistrationToken>,
-    buf: Vec<u8>,
     warnings: Vec<String>,
     /// Pill click targets (x from, x to) for camera, pause and stop, in logical pill coordinates.
     cam_x: (f32, f32),
@@ -200,7 +194,7 @@ pub struct Video {
     /// The latest webcam preview frame (overlay or paused recording).
     pic: Option<CamPic>,
     /// `luneo-rec --preview` while the overlay shows the webcam box.
-    preview: Option<Helper>,
+    preview: Option<Child>,
 }
 
 /// A webcam preview frame and the size it is uploaded at.
@@ -208,13 +202,6 @@ struct CamPic {
     shot: Shot,
     uploaded: Option<(u32, u32)>,
     fresh: bool,
-}
-
-struct Helper {
-    pid: u32,
-    /// Held only: dropping it (EOF) ends the helper.
-    _stdin: Option<ChildStdin>,
-    buf: Vec<u8>,
 }
 
 /// Renderer key of the webcam preview image.
@@ -275,16 +262,6 @@ fn file_name(prefix: &str, class: Option<&str>) -> String {
     let app = app.trim_matches('-');
     let suffix = if app.is_empty() { String::new() } else { format!("-{app}") };
     format!("{prefix}{stamp}{suffix}.mp4")
-}
-
-/// The luneo-rec binary: next to luneod, else from PATH.
-fn rec_binary() -> PathBuf {
-    if let Some(p) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("luneo-rec")))
-        && p.exists()
-    {
-        return p;
-    }
-    PathBuf::from("luneo-rec")
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -404,55 +381,12 @@ pub fn start(
             format!("{:02x}{:02x}{:02x}", a.0, a.1, a.2),
         ]);
     }
-    let mut cmd = crate::spawn::command(rec_binary());
-    cmd.args(&args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("luneo-rec: {e}"))?;
-    let pid = child.id();
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().ok_or("luneo-rec: no stdout")?;
-    // Non-blocking reads: lines are collected in `buf`.
-    // SAFETY: fcntl on an fd we own.
-    unsafe {
-        let fd = stdout.as_raw_fd();
-        let fl = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-    }
-    let src = Generic::new(stdout, Interest::READ, CMode::Level);
-    let token = app
-        .handle()
-        .insert_source(src, |_, out, app: &mut App| {
-            let mut chunk = [0u8; 4096];
-            loop {
-                // SAFETY: read into a local buffer from the fd we own.
-                let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
-                if n > 0 {
-                    if let Some(r) = app.cap.video.rec.as_mut() {
-                        r.buf.extend_from_slice(&chunk[..n as usize]);
-                    }
-                    continue;
-                }
-                let eof = n == 0;
-                lines(app);
-                return Ok(if eof { PostAction::Remove } else { PostAction::Continue });
-            }
-        })
-        .map_err(|e| format!("luneo-rec output: {e}"))?;
-    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
+    let mut cmd = crate::spawn::command(luneo_proto::apps::program("luneo-rec"));
+    cmd.args(&args);
+    let child = crate::child::start(app, "luneo-rec", cmd, |app, _, v| event(app, v), |app, _, code| exited(app, code))?;
 
     app.cap.video.rec = Some(Recording {
-        pid,
-        stdin,
+        child,
         path: path.clone(),
         area: area.clone(),
         agent,
@@ -464,8 +398,6 @@ pub fn start(
         pill_timer: None,
         pill_static: false,
         preview: None,
-        out_token: Some(token),
-        buf: Vec::new(),
         warnings: Vec::new(),
         cam_x: (0.0, 0.0),
         pause_x: (0.0, 0.0),
@@ -510,9 +442,7 @@ fn grab_preview(app: &mut App, area: Area) {
 }
 
 fn send(app: &mut App, cmd: &str) -> bool {
-    let Some(r) = app.cap.video.rec.as_mut() else { return false };
-    let Some(s) = r.stdin.as_mut() else { return false };
-    s.write_all(format!("{cmd}\n").as_bytes()).and_then(|_| s.flush()).is_ok()
+    app.cap.video.rec.as_mut().is_some_and(|r| r.child.say(cmd))
 }
 
 /// Stops the running recording (the toast follows when the file is done).
@@ -520,38 +450,20 @@ pub fn stop(app: &mut App) -> bool {
     if !running(app) {
         return false;
     }
-    if !send(app, "stop")
-        && let Some(r) = app.cap.video.rec.as_ref()
-    {
-        // SAFETY: plain kill of our own child; luneo-rec finishes the file on SIGTERM.
-        unsafe { libc::kill(r.pid as libc::pid_t, libc::SIGTERM) };
+    let on = app.handle();
+    let heard = send(app, "stop");
+    let Some(r) = app.cap.video.rec.as_ref() else { return false };
+    if !heard {
+        // luneo-rec finishes the file on SIGTERM.
+        r.child.signal(libc::SIGTERM);
     }
-    // A helper that hangs would block every later recording: it gets a deadline.
-    if let Some(pid) = app.cap.video.rec.as_ref().map(|r| r.pid) {
-        end_after(app, pid, STOP_WAIT, libc::SIGTERM);
-    }
+    // One that hangs would block every later recording.
+    r.child.deadline(&on, STOP_WAIT);
     true
 }
 
-/// How long luneo-rec may take to finish its file after `stop`, and to end after SIGTERM.
+/// How long luneo-rec may take to finish its file after `stop`.
 const STOP_WAIT: Duration = Duration::from_secs(10);
-const TERM_WAIT: Duration = Duration::from_secs(3);
-
-/// Signals the recorder `pid` after `wait` if it is still the running one: SIGTERM, then SIGKILL.
-fn end_after(app: &mut App, pid: u32, wait: Duration, sig: i32) {
-    let _ = app.handle().insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
-        // Still our child (not reaped while `rec` holds it), so the number is not reused.
-        if app.cap.video.rec.as_ref().is_some_and(|r| r.pid == pid) {
-            eprintln!("luneod: luneo-rec did not end in time, signal {sig}");
-            // SAFETY: plain kill of our own child.
-            unsafe { libc::kill(pid as libc::pid_t, sig) };
-            if sig != libc::SIGKILL {
-                end_after(app, pid, TERM_WAIT, libc::SIGKILL);
-            }
-        }
-        TimeoutAction::Drop
-    });
-}
 
 /// Pauses (`pause`) or resumes the running recording. Returns the recorded time so far.
 pub fn set_paused(app: &mut App, pause: bool) -> Result<Duration, String> {
@@ -588,16 +500,6 @@ pub fn toggle_pause(app: &mut App) -> Option<bool> {
 
 // ---------------------------------------------------------------------------------------------
 // Events from luneo-rec
-
-fn lines(app: &mut App) {
-    loop {
-        let Some(r) = app.cap.video.rec.as_mut() else { return };
-        let Some(i) = r.buf.iter().position(|&b| b == b'\n') else { return };
-        let line: Vec<u8> = r.buf.drain(..=i).collect();
-        let Ok(v) = serde_json::from_slice::<Json>(&line) else { continue };
-        event(app, v);
-    }
-}
 
 fn event(app: &mut App, v: Json) {
     let kind = v["event"].as_str().unwrap_or("").to_string();
@@ -681,13 +583,7 @@ fn event(app: &mut App, v: Json) {
 }
 
 /// luneo-rec exited (after `stopped`, or crashed).
-fn exited(app: &mut App, pid: u32, code: Option<i32>) {
-    let Some(r) = app.cap.video.rec.as_ref() else { return };
-    if r.pid != pid {
-        return;
-    }
-    // Pick up anything still in the pipe.
-    lines(app);
+fn exited(app: &mut App, code: Option<i32>) {
     if app.cap.video.rec.as_ref().is_some_and(|r| !r.finished) {
         let why = app
             .cap
@@ -698,11 +594,7 @@ fn exited(app: &mut App, pid: u32, code: Option<i32>) {
             .unwrap_or_else(|| format!("luneo-rec ended ({})", code.map_or("signal".into(), |c| format!("exit {c}"))));
         finished(app, Err(why));
     }
-    if let Some(r) = app.cap.video.rec.take()
-        && let Some(t) = r.out_token
-    {
-        app.handle().remove(t);
-    }
+    app.cap.video.rec = None;
 }
 
 fn finished(app: &mut App, r: Result<Json, String>) {
@@ -711,7 +603,7 @@ fn finished(app: &mut App, r: Result<Json, String>) {
         return;
     }
     rec.finished = true;
-    rec.stdin = None;
+    rec.child.hush();
     let path = rec.path.clone();
     let preview = rec.preview.take();
     let started = std::mem::take(&mut rec.started_waiters);
@@ -1198,7 +1090,7 @@ pub fn preview_want(app: &mut App, want: bool) {
         return;
     }
     if !want {
-        // Closing stdin ends it; its exit cleans up.
+        // Letting go of it ends it.
         app.cap.video.preview = None;
         cam_drop(app);
         return;
@@ -1208,77 +1100,20 @@ pub fn preview_want(app: &mut App, want: bool) {
         return;
     }
     let webcam = app.core.config.capture.webcam.trim().to_string();
-    let mut cmd = crate::spawn::command(rec_binary());
+    let mut cmd = crate::spawn::command(luneo_proto::apps::program("luneo-rec"));
     cmd.arg("--preview");
     if !webcam.is_empty() {
         cmd.args(["--camera", &webcam]);
     }
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("luneod: webcam preview: {e}");
-            return;
-        }
+    let said = |app: &mut App, _, v: Json| match v["event"].as_str() {
+        Some("preview") => preview_frame(app, &v),
+        Some("warning" | "error") => eprintln!("luneod: webcam preview: {}", v["message"].as_str().unwrap_or("")),
+        _ => {}
     };
-    let pid = child.id();
-    let stdin = child.stdin.take();
-    let Some(stdout) = child.stdout.take() else { return };
-    // SAFETY: fcntl on an fd we own.
-    unsafe {
-        let fd = stdout.as_raw_fd();
-        let fl = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+    match crate::child::start(app, "luneo-rec", cmd, said, |app, _, _| app.cap.video.preview = None) {
+        Ok(c) => app.cap.video.preview = Some(c),
+        Err(e) => eprintln!("luneod: webcam preview: {e}"),
     }
-    let src = Generic::new(stdout, Interest::READ, CMode::Level);
-    let r = app.handle().insert_source(src, move |_, out, app: &mut App| {
-        let mut chunk = [0u8; 4096];
-        loop {
-            // SAFETY: read into a local buffer from the fd we own.
-            let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
-            if n > 0 {
-                if let Some(h) = app.cap.video.preview.as_mut().filter(|h| h.pid == pid) {
-                    h.buf.extend_from_slice(&chunk[..n as usize]);
-                }
-                continue;
-            }
-            loop {
-                let Some(h) = app.cap.video.preview.as_mut().filter(|h| h.pid == pid) else { break };
-                let Some(i) = h.buf.iter().position(|&b| b == b'\n') else { break };
-                let line: Vec<u8> = h.buf.drain(..=i).collect();
-                let Ok(v) = serde_json::from_slice::<Json>(&line) else { continue };
-                match v["event"].as_str() {
-                    Some("preview") => preview_frame(app, &v),
-                    Some("warning" | "error") => eprintln!("luneod: webcam preview: {}", v["message"].as_str().unwrap_or("")),
-                    _ => {}
-                }
-            }
-            return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
-        }
-    });
-    if let Err(e) = r {
-        eprintln!("luneod: webcam preview output: {e}");
-    }
-    let _ = crate::spawn::watch(
-        app,
-        child,
-        Some(Box::new(move |app: &mut App, _| {
-            if app.cap.video.preview.as_ref().is_some_and(|h| h.pid == pid) {
-                app.cap.video.preview = None;
-            }
-        })),
-    );
-    app.cap.video.preview = Some(Helper { pid, _stdin: stdin, buf: Vec::new() });
 }
 
 /// The held box follows the pointer (keeping the grab offset).
@@ -1369,7 +1204,7 @@ pub fn state(app: &App) -> Json {
         "seconds": r.elapsed().as_secs_f64(),
         "agent": r.agent,
         "pill": r.pill,
-        "pid": r.pid,
+        "pid": r.child.pid,
         "warnings": r.warnings,
         "camera": r.cam,
         "camera_on": r.cam_on,

@@ -3,18 +3,14 @@
 //! permission), so nothing else may send them.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::Write;
-use std::os::fd::{AsFd, AsRawFd};
-use std::process::{ChildStdin, Stdio};
 use std::time::{Duration, Instant};
 
-use calloop::generic::Generic;
-use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
 use luneo_proto::{Call, Class};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
 use super::*;
+use crate::child::Child;
 use crate::ipc;
 use crate::procid::Proc;
 
@@ -44,14 +40,6 @@ pub struct Ai {
     /// Called once the AI has settled (idle, or waiting for the user's confirmation).
     waiters: Vec<Box<dyn FnOnce(&mut App)>>,
     pub win: super::window::State,
-}
-
-struct Child {
-    pid: u32,
-    since: Instant,
-    stdin: Option<ChildStdin>,
-    buf: Vec<u8>,
-    token: Option<RegistrationToken>,
 }
 
 /// A picture for the next question: JPEG, the recognised text for providers without vision, its size.
@@ -214,49 +202,8 @@ fn configure(app: &mut App) {
 }
 
 fn spawn(app: &mut App) -> Result<(), String> {
-    let mut cmd = crate::spawn::command(luneo_proto::apps::program(SERVICE));
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            // Not our blocked signal mask (calloop blocks SIGTERM …).
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("{SERVICE}: {e}"))?;
-    let pid = child.id();
-    let stdin = child.stdin.take();
-    let stdout = child.stdout.take().ok_or("luneo-mind: no stdout")?;
-    // SAFETY: fcntl on an fd we own.
-    unsafe {
-        let fd = stdout.as_raw_fd();
-        let fl = libc::fcntl(fd, libc::F_GETFL);
-        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-    }
-    let token = app
-        .handle()
-        .insert_source(Generic::new(stdout, Interest::READ, CMode::Level), move |_, out, app: &mut App| {
-            let mut chunk = [0u8; 16384];
-            loop {
-                // SAFETY: read into a local buffer from the fd we own.
-                let n = unsafe { libc::read(out.as_fd().as_raw_fd(), chunk.as_mut_ptr() as *mut _, chunk.len()) };
-                if n > 0 {
-                    if let Some(c) = app.core.ai.child.as_mut().filter(|c| c.pid == pid) {
-                        c.buf.extend_from_slice(&chunk[..n as usize]);
-                    }
-                    continue;
-                }
-                lines(app, pid);
-                return Ok(if n == 0 { PostAction::Remove } else { PostAction::Continue });
-            }
-        })
-        .map_err(|e| format!("{SERVICE} output: {e}"))?;
-    let _ = crate::spawn::watch(app, child, Some(Box::new(move |app: &mut App, code| exited(app, pid, code))));
-    app.core.ai.child = Some(Child { pid, since: Instant::now(), stdin, buf: Vec::new(), token: Some(token) });
+    let cmd = crate::spawn::command(luneo_proto::apps::program(SERVICE));
+    app.core.ai.child = Some(crate::child::start(app, SERVICE, cmd, |app, pid, ev| event(app, ev, pid), |app, _, code| exited(app, code))?);
     app.core.ai.config.clear();
     configure(app);
     // A window that is open already shows the conversation again.
@@ -265,20 +212,16 @@ fn spawn(app: &mut App) -> Result<(), String> {
 }
 
 fn stop(app: &mut App) {
-    let Some(mut c) = app.core.ai.child.take() else { return };
-    if let Some(t) = c.token.take() {
-        app.handle().remove(t);
-    }
     // The end of its input is its end; it takes its Claude Code along.
-    drop(c.stdin.take());
+    if app.core.ai.child.take().is_none() {
+        return;
+    }
     gone(app);
 }
 
-fn exited(app: &mut App, pid: u32, code: Option<i32>) {
-    let Some(c) = app.core.ai.child.as_ref().filter(|c| c.pid == pid) else { return };
+fn exited(app: &mut App, code: Option<i32>) {
+    let Some(c) = app.core.ai.child.take() else { return };
     let ran = c.since.elapsed();
-    lines(app, pid);
-    app.core.ai.child = None;
     eprintln!("luneod: {SERVICE} ended ({})", code.map_or("signal".into(), |c| format!("exit {c}")));
     gone(app);
     again(app, Duration::from_secs(if ran > Duration::from_secs(30) { 1 } else { 30 }));
@@ -304,10 +247,8 @@ fn gone(app: &mut App) {
 }
 
 fn send(app: &mut App, v: Json) {
-    let Some(s) = app.core.ai.child.as_mut().and_then(|c| c.stdin.as_mut()) else { return };
-    // It reads all the time (a thread of its own): a blocking write is fine, also of a picture.
-    if let Err(e) = s.write_all(format!("{v}\n").as_bytes()) {
-        eprintln!("luneod: {SERVICE}: {e}");
+    if let Some(c) = app.core.ai.child.as_mut() {
+        c.say(&v.to_string());
     }
 }
 
@@ -326,16 +267,6 @@ pub(super) fn request(app: &mut App, mut v: Json, done: impl FnOnce(&mut App, Re
     app.core.ai.asked.insert(req, Box::new(done));
     send(app, v);
     Ok(req)
-}
-
-fn lines(app: &mut App, pid: u32) {
-    loop {
-        let Some(c) = app.core.ai.child.as_mut().filter(|c| c.pid == pid) else { return };
-        let Some(nl) = c.buf.iter().position(|&b| b == b'\n') else { return };
-        let line: Vec<u8> = c.buf.drain(..=nl).collect();
-        let Ok(ev) = serde_json::from_slice::<Json>(&line) else { continue };
-        event(app, ev, pid);
-    }
 }
 
 fn event(app: &mut App, mut ev: Json, child: u32) {

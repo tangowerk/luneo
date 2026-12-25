@@ -11,27 +11,32 @@ mod player;
 mod store;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::Write;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use luneo_proto::mpv::Said;
+use luneo_proto::service::{self, Clients, Net};
 use serde_json::{Value, json};
 
 use player::{News, Player};
 use store::Store;
 
 pub enum Ev {
-    Client(UnixStream),
-    Line(u64, String),
-    Gone(u64),
-    Mpv(u64, Option<Value>),
+    Net(Net),
+    Mpv(u64, Said),
     /// The result of a job on a thread.
     Do(Box<dyn FnOnce(&mut Pod) + Send>),
-    Term,
+}
+
+impl From<Net> for Ev {
+    fn from(n: Net) -> Ev {
+        Ev::Net(n)
+    }
 }
 
 /// Of the unit and the socket.
@@ -52,8 +57,7 @@ const TICK: Duration = Duration::from_secs(1);
 pub struct Pod {
     store: Store,
     tx: Sender<Ev>,
-    clients: HashMap<u64, UnixStream>,
-    next: u64,
+    clients: Clients,
     player: Option<Player>,
     runs: u64,
     silence: bool,
@@ -93,32 +97,9 @@ impl Pod {
         });
     }
 
-    fn tell(&mut self, v: &Value) {
-        let line = format!("{v}\n");
-        // A window that doesn't read any more is dropped; it connects again.
-        self.clients.retain(|_, c| c.write_all(line.as_bytes()).is_ok());
-    }
-
     fn note(&mut self, s: impl Into<String>) {
         let s = s.into();
-        self.tell(&json!({ "ev": "note", "text": s }));
-    }
-
-    fn reply(&mut self, client: u64, req: &Value, r: Answer) {
-        let ok = r.is_ok();
-        let mut v = match r {
-            Ok(v) if v.is_object() => v,
-            Ok(_) => json!({}),
-            Err(e) => json!({ "error": e }),
-        };
-        v["ok"] = json!(ok);
-        v["ev"] = json!("reply");
-        v["req"] = req.clone();
-        if let Some(c) = self.clients.get_mut(&client)
-            && writeln!(c, "{v}").is_err()
-        {
-            self.clients.remove(&client);
-        }
+        self.clients.tell(&json!({ "ev": "note", "text": s }));
     }
 
     fn state(&self) -> Value {
@@ -132,7 +113,7 @@ impl Pod {
     fn show_state(&mut self) {
         if !self.clients.is_empty() {
             let v = self.state();
-            self.tell(&v);
+            self.clients.tell(&v);
         }
     }
 
@@ -211,11 +192,13 @@ impl Pod {
         self.dirty = true;
     }
 
-    fn mpv(&mut self, run: u64, v: Option<Value>) {
+    fn mpv(&mut self, run: u64, said: Said) {
         let Some(p) = self.player.as_mut().filter(|p| p.run == run) else { return };
-        let Some(v) = v else {
+        let v = match said {
+            Said::Up(s) => return p.connected(s),
+            Said::Event(v) => v,
             // mpv is gone (killed, crashed).
-            return self.stop();
+            Said::Gone => return self.stop(),
         };
         let id = p.cur.id;
         match p.event(&v) {
@@ -267,7 +250,7 @@ impl Pod {
             News::Chapters(c) => {
                 if self.store.details(id).is_ok_and(|d| d["chapters"].as_array().is_none_or(|a| a.is_empty())) {
                     self.store.set_chapters(id, &c);
-                    self.tell(&json!({ "ev": "episode", "id": id }));
+                    self.clients.tell(&json!({ "ev": "episode", "id": id }));
                 }
             }
         }
@@ -354,7 +337,7 @@ impl Pod {
                     if let Some(d) = p.downloads.get_mut(&id) {
                         d.1 = k;
                     }
-                    p.tell(&json!({ "ev": "download", "id": id, "part": k }));
+                    p.clients.tell(&json!({ "ev": "download", "id": id, "part": k }));
                 })));
             }
         };
@@ -401,7 +384,7 @@ impl Pod {
                         move |p, r| {
                             if let Ok(b) = r {
                                 p.store.set_chapters(id, &feed::chapters(&b));
-                                p.tell(&json!({ "ev": "episode", "id": id }));
+                                p.clients.tell(&json!({ "ev": "episode", "id": id }));
                             }
                         },
                     );
@@ -415,7 +398,7 @@ impl Pod {
                 };
                 self.job(
                     move || net::bytes(&url, 16 << 20).map(|b| json!({ "lines": feed::transcript(&b, &kind) })),
-                    move |p, r| p.reply(client, &req, r),
+                    move |p, r| p.clients.reply(client, &req, r),
                 );
                 return None;
             }
@@ -425,7 +408,7 @@ impl Pod {
             }
             "search" => {
                 let q = v["q"].as_str().unwrap_or("").trim().to_string();
-                self.job(move || net::search(&q).map(|r| json!({ "results": r })), move |p, r| p.reply(client, &req, r));
+                self.job(move || net::search(&q).map(|r| json!({ "results": r })), move |p, r| p.clients.reply(client, &req, r));
                 return None;
             }
             // Looks at a podcast by its address (nothing is subscribed yet).
@@ -442,7 +425,7 @@ impl Pod {
                             p.fetched(id, Ok(Some(got)));
                             Ok(json!({ "id": id }))
                         });
-                        p.reply(client, &req, r);
+                        p.clients.reply(client, &req, r);
                     },
                 );
                 return None;
@@ -521,7 +504,7 @@ impl Pod {
                 self.dirty = true;
             }
             // Another program wants the window to show something.
-            "show" => self.tell(&json!({ "ev": "show", "feed": v["feed"], "now": v["now"] })),
+            "show" => self.clients.tell(&json!({ "ev": "show", "feed": v["feed"], "now": v["now"] })),
             // A check beside us changed the database.
             "changed" => self.dirty = true,
             c => return Some(Err(format!("unknown command {c:?}"))),
@@ -591,7 +574,7 @@ impl Pod {
         }
         self.index();
         self.show_state();
-        self.tell(&json!({ "ev": "changed" }));
+        self.clients.tell(&json!({ "ev": "changed" }));
     }
 
     /// Asks mpv where it is, once a second while it plays.
@@ -723,59 +706,38 @@ mod tests {
 }
 
 fn serve() -> Result<(), String> {
-    let sock = luneo_proto::apps::socket(NAME)?;
-    if UnixStream::connect(&sock).is_ok() {
-        return Err("already running".into());
-    }
-    // SAFETY: before any thread starts.
-    unsafe { libc::umask(0o077) };
+    let (door, tx, rx) = service::open::<Ev>(NAME)?;
     let store = Store::open(&luneo_proto::apps::dir("podcasts"))?;
     if let Err(e) = store.sweep() {
         eprintln!("luneo-pod: sweep: {e}");
     }
-    let (tx, rx) = channel::<Ev>();
-    signals(tx.clone());
-    let _ = std::fs::remove_file(&sock);
-    let l = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-    let t = tx.clone();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            if t.send(Ev::Client(s)).is_err() {
-                return;
-            }
-        }
-    });
     let silence = store.get("silence") == "1";
     let mut p = Pod {
-        store, tx, clients: HashMap::new(), next: 0, player: None, runs: 0, silence, downloads: HashMap::new(), covers: HashSet::new(), fetching: 0, jobs: 0, dirty: true, was_paused: None,
+        store, tx, clients: Clients::default(), player: None, runs: 0, silence, downloads: HashMap::new(), covers: HashSet::new(), fetching: 0, jobs: 0, dirty: true, was_paused: None,
         quiet: Instant::now(), saved: Instant::now(), tick: Instant::now(),
     };
     loop {
         p.settle();
         p.ask();
-        let ev = match p.due() {
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(_) if p.over() => break,
-            Some(d) => rx.recv_timeout(d),
-        };
-        match ev {
-            Ok(Ev::Client(s)) => p.client(s),
-            Ok(Ev::Line(c, l)) => {
-                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+        let due = p.due();
+        if due.is_some() && p.over() {
+            break;
+        }
+        match service::next(&rx, due) {
+            Some(Ev::Net(Net::Client(c, s))) => p.clients.add(c, s),
+            Some(Ev::Net(Net::Line(c, v))) => {
                 if let Some(r) = p.command(c, &v) {
-                    p.reply(c, &v["req"], r);
+                    p.clients.reply(c, &v["req"], r);
                 }
             }
-            Ok(Ev::Gone(c)) => {
-                p.clients.remove(&c);
-            }
-            Ok(Ev::Mpv(run, v)) => p.mpv(run, v),
-            Ok(Ev::Do(f)) => f(&mut p),
-            Ok(Ev::Term) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Some(Ev::Net(Net::Gone(c))) => p.clients.remove(c),
+            Some(Ev::Net(Net::Term)) => break,
+            Some(Ev::Mpv(run, v)) => p.mpv(run, v),
+            Some(Ev::Do(f)) => f(&mut p),
+            None => {}
         }
     }
-    let _ = std::fs::remove_file(&sock);
+    drop(door);
     p.stop();
     for d in p.downloads.values() {
         d.0.store(true, Ordering::Relaxed);
@@ -784,59 +746,14 @@ fn serve() -> Result<(), String> {
     Ok(())
 }
 
-impl Pod {
-    fn client(&mut self, s: UnixStream) {
-        self.next += 1;
-        let id = self.next;
-        let Ok(r) = s.try_clone() else { return };
-        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-        self.clients.insert(id, s);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            for l in BufReader::new(r).lines().map_while(Result::ok) {
-                if tx.send(Ev::Line(id, l)).is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(Ev::Gone(id));
-        });
-    }
-}
-
-/// SIGTERM and SIGINT end the service in order (the position is saved, mpv goes too).
-fn signals(tx: Sender<Ev>) {
-    // SAFETY: plain signal-set calls; the mask is inherited by the threads started later.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
-    std::thread::spawn(move || {
-        let mut n = 0;
-        // SAFETY: waits for the blocked signals above.
-        unsafe { libc::sigwait(&set, &mut n) };
-        let _ = tx.send(Ev::Term);
-    });
-}
-
 fn main() {
-    let r = match std::env::args().nth(1).as_deref() {
-        None => serve(),
-        Some("--check") => check(),
-        Some("--version") => {
-            println!("luneo-pod {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+    // What luneo doctor shows.
+    if std::env::args().nth(1).as_deref() == Some("--check") {
+        if let Err(e) = check() {
+            eprintln!("{NAME}: {e}");
+            std::process::exit(1);
         }
-        _ => {
-            eprintln!("usage: luneo-pod [--check | --version]");
-            std::process::exit(2);
-        }
-    };
-    if let Err(e) = r {
-        eprintln!("luneo-pod: {e}");
-        std::process::exit(1);
+        return;
     }
+    service::main(NAME, env!("CARGO_PKG_VERSION"), serve);
 }

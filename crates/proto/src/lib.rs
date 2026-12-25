@@ -13,14 +13,16 @@ use serde_json::{Value, json};
 /// Longest accepted request line; longer ones close the connection.
 pub const MAX_LINE: usize = 64 * 1024;
 
-/// Methods besides the actions themselves.
 pub mod claude;
 pub mod cond;
 pub mod devonly;
 pub mod doctor;
+pub mod mpv;
+pub mod service;
 pub mod session;
 pub mod spawn;
 
+/// Methods besides the actions themselves.
 pub mod method {
     /// `{"name","params"?,"dry_run"?,"confirm"?}` → [`super::RunResult`]
     pub const RUN: &str = "action.run";

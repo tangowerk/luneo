@@ -239,7 +239,7 @@ impl Chats {
         match v["ev"].as_str().unwrap_or("") {
             "hello" => {
                 self.show(cx, &v["show"]);
-                self.wa.tell(json!({ "cmd": "desk" }));
+                link::tell(&mut self.wa, json!({ "cmd": "desk" }));
             }
             "show" => self.show(cx, &v["show"]),
             "desk" => self.offered(&v),
@@ -462,14 +462,14 @@ impl Chats {
             if let Some(c) = self.chats.iter_mut().find(|c| c.id == id) {
                 c.unread = 0;
             }
-            self.wa.tell(json!({ "cmd": "read", "chat": id }));
+            link::tell(&mut self.wa, json!({ "cmd": "read", "chat": id }));
         }
     }
 
     /// Tells luneo-wa which chat is in front of the user (no notifications for it).
     fn tell_viewing(&mut self, cx: &Cx<Self>) {
         let chat = (cx.focused && self.seen(cx)).then(|| self.open.clone());
-        self.wa.tell(json!({ "cmd": "viewing", "chat": chat }));
+        link::tell(&mut self.wa, json!({ "cmd": "viewing", "chat": chat }));
     }
 
     // ---- writing
@@ -487,7 +487,7 @@ impl Chats {
             return;
         }
         let ai = self.is_ai(&text);
-        self.wa.tell(json!({ "cmd": "draft", "chat": self.open, "text": text, "ai": ai }));
+        link::tell(&mut self.wa, json!({ "cmd": "draft", "chat": self.open, "text": text, "ai": ai }));
         self.drafts.insert(self.open.clone(), Draft { text, ai });
     }
 
@@ -556,7 +556,7 @@ impl Chats {
             self.write.set(text);
             self.keep_draft();
         } else {
-            self.wa.tell(json!({ "cmd": "draft", "chat": chat, "text": text, "if_empty": true }));
+            link::tell(&mut self.wa, json!({ "cmd": "draft", "chat": chat, "text": text, "if_empty": true }));
         }
     }
 
@@ -1011,7 +1011,7 @@ impl luneo_kit::App for Chats {
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
         if on {
-            self.desk_hello(cx);
+            self.ask_offers();
             if self.seen(cx) {
                 self.read();
             }
@@ -1077,7 +1077,7 @@ fn run() -> Result<(), String> {
         }
     }
     if !given {
-        theme = desk::theme();
+        theme = luneo_kit::desk::theme().unwrap_or_default();
     }
     let o = Options {
         app_id: APP_ID,
@@ -1091,7 +1091,6 @@ fn run() -> Result<(), String> {
         std::thread::spawn(attach::sweep);
         return luneo_kit::run(o, |cx| {
             link::start(cx);
-            desk::start(cx);
             Ok(Chats::new(None))
         })
         .map(|_| ());

@@ -2,8 +2,6 @@
 //! as its content, up to the screen; then the middle scrolls. Closing it means later: what was filled in stays in luneod.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -13,7 +11,7 @@ use luneo_kit::images::Fit;
 use luneo_kit::input::{Edit, Input};
 use luneo_kit::window::Shape;
 use luneo_kit::window::keyboard::{KeyEvent, Keysym};
-use luneo_kit::desk::luneod as ask;
+use luneo_kit::desk::{News, luneod as ask};
 use luneo_kit::{Cx, Hits, Options, Paste, Pointer, ThemeArgs};
 use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba, marks};
@@ -905,31 +903,19 @@ fn get(id: u64) -> Result<Asked, String> {
 }
 
 /// Closes the window when the view is over (withdrawn, its agent gone).
-fn follow(cx: &C, id: u64) {
-    let tx = cx.sender();
-    std::thread::spawn(move || {
-        loop {
-            if let Some(mut s) = luneo_proto::socket_path().ok().and_then(|p| UnixStream::connect(p).ok())
-                && writeln!(s, "{}", json!({ "id": 1, "method": "subscribe", "params": { "events": ["view"] } })).is_ok()
-            {
-                // After a restart of luneod, or if it ended meanwhile.
-                let mut over = get(id).is_err();
-                let mut lines = BufReader::new(s).lines().map_while(Result::ok);
-                while !over {
-                    let Some(l) = lines.next() else { break };
-                    let v: Value = serde_json::from_str(&l).unwrap_or_default();
-                    over = v["event"] == "view" && v["data"]["view"] == id;
-                }
-                if over {
-                    let _ = tx.send(Box::new(|v: &mut View, cx: &mut C| {
-                        v.over = true;
-                        cx.quit();
-                    }));
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(1));
+fn follow(cx: &mut C) {
+    fn over(v: &mut View, cx: &mut C) {
+        v.over = true;
+        cx.quit();
+    }
+    cx.follow("view", |v, cx, n| match n {
+        // After a restart of luneod, or if it ended meanwhile.
+        News::Up => {
+            let id = v.id;
+            cx.spawn(move || get(id).is_err(), |v, cx, gone| if gone { over(v, cx) });
         }
+        News::Said(d) if d["view"] == v.id => over(v, cx),
+        _ => {}
     });
 }
 
@@ -937,7 +923,7 @@ pub fn run(id: u64, room: (u32, u32), unasked: bool, theme: ThemeArgs, scale120:
     let a = get(id)?;
     let o = Options { app_id: APP, title: a.window.clone(), min_size: None, theme: theme.theme(), scale120, image_budget: 32 << 20 };
     luneo_kit::run(o, |cx| {
-        follow(cx, id);
+        follow(cx);
         let mut v = View::new(id, room, a);
         v.deaf = unasked.then(|| Instant::now() + START);
         Ok(v)

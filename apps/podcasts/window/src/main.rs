@@ -11,6 +11,7 @@ mod side;
 
 use std::time::{Duration, Instant};
 
+use luneo_kit::desk;
 use luneo_kit::draw::{centred, fit, icon, mix, tint, ui};
 use luneo_kit::input::{Edit, Input};
 use luneo_kit::window::Shape;
@@ -145,7 +146,7 @@ impl Podcasts {
 
     fn connected(&mut self, cx: &mut Cx<Self>) {
         self.note = None;
-        self.pod.tell(json!({ "cmd": "hello" }));
+        link::tell(&mut self.pod, json!({ "cmd": "hello" }));
         self.reload(cx);
         self.load_page();
     }
@@ -238,7 +239,7 @@ impl Podcasts {
                     }
                 });
             }
-            Page::Episode(id) => self.pod.ask(json!({ "cmd": "episode", "id": id }), move |a, _, v| {
+            Page::Episode(id) => _ = self.pod.ask(json!({ "cmd": "episode", "id": id }), move |a, _, v| {
                 if a.page == Page::Episode(id) && v["ok"] == true {
                     a.details = serde_json::from_value(v).ok();
                 }
@@ -415,7 +416,7 @@ impl Podcasts {
     }
 
     fn import(&mut self, cx: &mut Cx<Self>) {
-        let ask = || link::luneod("app.pick", json!({ "title": "Import podcasts (OPML)", "app": "podcasts" }), None);
+        let ask = || desk::luneod("app.pick", json!({ "title": "Import podcasts (OPML)", "app": "podcasts" }), None);
         cx.spawn(ask, |a: &mut Podcasts, cx, r| {
             match r {
                 Ok(v) => {
@@ -474,7 +475,7 @@ impl Podcasts {
     }
 
     fn click(&mut self, cx: &mut Cx<Self>, h: Hit) {
-        let mut cmd = |name: &str, id: i64| self.pod.tell(json!({ "cmd": name, "id": id }));
+        let mut cmd = |name: &str, id: i64| link::tell(&mut self.pod, json!({ "cmd": name, "id": id }));
         match h {
             Hit::Find | Hit::Seek(..) => {}
             Hit::ClearFind => self.clear_find(),
@@ -483,24 +484,24 @@ impl Podcasts {
                 self.go(p);
             }
             Hit::Back => self.back(),
-            Hit::Play(id) if self.playing.id == Some(id) => self.pod.tell(json!({ "cmd": "pause" })),
+            Hit::Play(id) if self.playing.id == Some(id) => link::tell(&mut self.pod, json!({ "cmd": "pause" })),
             Hit::Play(id) => cmd("play", id),
             Hit::Enqueue(id) => cmd("enqueue", id),
             Hit::Dequeue(id) => cmd("dequeue", id),
             Hit::Download(id) => cmd("download", id),
             Hit::Undownload(id) => cmd("undownload", id),
-            Hit::Heard(id, on) => self.pod.tell(json!({ "cmd": "heard", "id": id, "on": on })),
-            Hit::Toggle => self.pod.tell(json!({ "cmd": "pause" })),
-            Hit::Skip(by) => self.pod.tell(json!({ "cmd": "seek", "by": by })),
-            Hit::Next => self.pod.tell(json!({ "cmd": "next" })),
+            Hit::Heard(id, on) => link::tell(&mut self.pod, json!({ "cmd": "heard", "id": id, "on": on })),
+            Hit::Toggle => link::tell(&mut self.pod, json!({ "cmd": "pause" })),
+            Hit::Skip(by) => link::tell(&mut self.pod, json!({ "cmd": "seek", "by": by })),
+            Hit::Next => link::tell(&mut self.pod, json!({ "cmd": "next" })),
             Hit::At(t) => {
                 // A chapter of an episode that doesn't play starts it there.
                 if let Page::Episode(id) = self.page {
-                    self.pod.tell(json!({ "cmd": "play", "id": id, "at": t }));
+                    link::tell(&mut self.pod, json!({ "cmd": "play", "id": id, "at": t }));
                 }
             }
-            Hit::Silence => self.pod.tell(json!({ "cmd": "silence", "on": !self.playing.silence })),
-            Hit::Subscribe(id, on) => self.pod.tell(json!({ "cmd": "subscribe", "id": id, "on": on })),
+            Hit::Silence => link::tell(&mut self.pod, json!({ "cmd": "silence", "on": !self.playing.silence })),
+            Hit::Subscribe(id, on) => link::tell(&mut self.pod, json!({ "cmd": "subscribe", "id": id, "on": on })),
             Hit::Found(i) => {
                 if let Some(f) = self.found.get(i) {
                     self.open_url(f.url.clone());
@@ -528,7 +529,7 @@ impl Podcasts {
                     });
                 }
             }
-            Hit::Refresh => self.pod.tell(json!({ "cmd": "refresh" })),
+            Hit::Refresh => link::tell(&mut self.pod, json!({ "cmd": "refresh" })),
             Hit::Import => self.import(cx),
             Hit::Export => self.export(),
             Hit::ClearNote => self.note = None,
@@ -843,7 +844,7 @@ impl luneo_kit::App for Podcasts {
                 let Some((px, py, h)) = self.press.take() else { return };
                 if let Some(to) = self.dragging.take() {
                     self.playing.pos = to;
-                    return self.pod.tell(json!({ "cmd": "seek", "to": to }));
+                    return link::tell(&mut self.pod, json!({ "cmd": "seek", "to": to }));
                 }
                 let moved = (x - px).abs().max((y - py).abs()) > 6.0;
                 if !moved && self.hits.at(x, y).is_some_and(|q| q.1 == h) {
@@ -927,7 +928,7 @@ fn run() -> Result<(), String> {
         }
     }
     if !given {
-        theme = link::theme().unwrap_or_default();
+        theme = desk::theme().unwrap_or_default();
     }
     let o = Options {
         app_id: APP_ID,

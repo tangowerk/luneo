@@ -6,28 +6,28 @@ mod player;
 mod tube;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
+use luneo_proto::mpv::Said;
+use luneo_proto::service::{self, Clients, Net};
 use serde_json::{Value, json};
 
 use player::Player;
 use tube::{Stream, Track};
 
 pub enum Ev {
-    Client(UnixStream),
-    Line(u64, String),
-    Gone(u64),
-    /// mpv listens.
-    Up(u64, UnixStream),
-    /// What mpv says; None: it ended.
-    Mpv(u64, Option<Value>),
+    Net(Net),
+    Mpv(u64, Said),
     /// The result of a job on a thread.
     Do(Box<dyn FnOnce(&mut Tunes) + Send>),
-    Term,
+}
+
+impl From<Net> for Ev {
+    fn from(n: Net) -> Ev {
+        Ev::Net(n)
+    }
 }
 
 /// Of the unit and the socket.
@@ -59,8 +59,7 @@ struct Pending {
 pub struct Tunes {
     dir: PathBuf,
     tx: Sender<Ev>,
-    clients: HashMap<u64, UnixStream>,
-    next: u64,
+    clients: Clients,
     /// Clients that said hello: windows.
     windows: HashSet<u64>,
     /// The query a window is to show.
@@ -92,19 +91,6 @@ impl Tunes {
                 done(p, r);
             })));
         });
-    }
-
-    fn reply(&mut self, client: u64, req: &Value, r: Answer) {
-        let ok = r.is_ok();
-        let mut v = match r {
-            Ok(v) if v.is_object() => v,
-            Ok(_) => json!({}),
-            Err(e) => json!({ "error": e }),
-        };
-        (v["ok"], v["ev"], v["req"]) = (json!(ok), json!("reply"), req.clone());
-        if self.clients.get_mut(&client).is_some_and(|c| writeln!(c, "{v}").is_err()) {
-            self.clients.remove(&client);
-        }
     }
 
     fn fresh(&self, id: &str) -> Option<&Stream> {
@@ -161,7 +147,7 @@ impl Tunes {
             Ok(m) => self.player = Some(m),
             Err(e) => {
                 eprintln!("{NAME}: {e}");
-                self.tell(&json!({ "ev": "note", "text": e }));
+                self.clients.tell(&json!({ "ev": "note", "text": e }));
             }
         }
     }
@@ -179,9 +165,7 @@ impl Tunes {
         Some(match v["cmd"].as_str().unwrap_or("") {
             "hello" => {
                 let s = self.state();
-                if self.clients.get_mut(&client).is_some_and(|c| writeln!(c, "{s}").is_err()) {
-                    self.clients.remove(&client);
-                }
+                self.clients.say(client, &s);
                 self.windows.insert(client);
                 self.shown();
                 Ok(Value::Null)
@@ -197,7 +181,7 @@ impl Tunes {
                         for t in r.iter().flatten().take(AHEAD) {
                             p.ahead(t);
                         }
-                        p.reply(client, &req, r.map(|t| json!({ "effect": format!("{} results", t.len()), "state": t })));
+                        p.clients.reply(client, &req, r.map(|t| json!({ "effect": format!("{} results", t.len()), "state": t })));
                     },
                 );
                 return None;
@@ -236,7 +220,7 @@ impl Tunes {
                 Ok(Value::Null)
             }
             "settings" => {
-                self.tell(&json!({ "ev": "settings", "settings": v["settings"] }));
+                self.clients.tell(&json!({ "ev": "settings", "settings": v["settings"] }));
                 Ok(Value::Null)
             }
             c => Err(format!("unknown command {c:?}")),
@@ -255,21 +239,15 @@ impl Tunes {
 
     /// Hands the window the query it is to show, once there is one.
     fn shown(&mut self) {
-        self.windows.retain(|w| self.clients.contains_key(w));
+        self.windows.retain(|w| self.clients.has(*w));
         if self.windows.is_empty() {
             return;
         }
         if let Some((q, at)) = self.show.take()
             && at.elapsed() < SHOW
         {
-            self.tell(&json!({ "ev": "show", "query": q }));
+            self.clients.tell(&json!({ "ev": "show", "query": q }));
         }
-    }
-
-    fn tell(&mut self, v: &Value) {
-        let line = format!("{v}\n");
-        // A window that doesn't read any more is dropped; it connects again.
-        self.clients.retain(|_, c| c.write_all(line.as_bytes()).is_ok());
     }
 
     /// The thumbnail of video `id`; fetched when it isn't there.
@@ -310,7 +288,7 @@ impl Tunes {
         self.begin();
         let s = self.state();
         if s != self.told {
-            self.tell(&s);
+            self.clients.tell(&s);
             self.told = s;
         }
         let now = self.player.as_ref().map(|p| (p.pid(), p.now(), p.paused));
@@ -341,123 +319,49 @@ impl Tunes {
     fn over(&self) -> bool {
         self.quiet.elapsed() >= LINGER
     }
-
-    fn client(&mut self, s: UnixStream) {
-        self.next += 1;
-        let id = self.next;
-        let Ok(r) = s.try_clone() else { return };
-        let _ = s.set_write_timeout(Some(Duration::from_millis(500)));
-        self.clients.insert(id, s);
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            for l in BufReader::new(r).lines().map_while(Result::ok) {
-                if tx.send(Ev::Line(id, l)).is_err() {
-                    return;
-                }
-            }
-            let _ = tx.send(Ev::Gone(id));
-        });
-    }
 }
 
 fn serve() -> Result<(), String> {
-    let sock = luneo_proto::apps::socket(NAME)?;
-    if UnixStream::connect(&sock).is_ok() {
-        return Err("already running".into());
-    }
-    // SAFETY: before any thread starts.
-    unsafe { libc::umask(0o077) };
+    let (door, tx, rx) = service::open::<Ev>(NAME)?;
     let dir = luneo_proto::apps::dir("music");
     std::fs::create_dir_all(dir.join("covers")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let (tx, rx) = channel::<Ev>();
-    signals(tx.clone());
-    let _ = std::fs::remove_file(&sock);
-    let l = UnixListener::bind(&sock).map_err(|e| format!("{}: {e}", sock.display()))?;
-    let t = tx.clone();
-    std::thread::spawn(move || {
-        for s in l.incoming().flatten() {
-            if t.send(Ev::Client(s)).is_err() {
-                return;
-            }
-        }
-    });
     let mut p = Tunes {
-        dir, tx, clients: HashMap::new(), next: 0, windows: HashSet::new(), show: None, player: None, runs: 0, pending: None, streams: HashMap::new(), resolving: HashSet::new(), pictures: HashSet::new(),
+        dir, tx, clients: Clients::default(), windows: HashSet::new(), show: None, player: None, runs: 0, pending: None, streams: HashMap::new(), resolving: HashSet::new(), pictures: HashSet::new(),
         jobs: 0, told: Value::Null, published: Value::Null, quiet: Instant::now(),
     };
     loop {
         p.settle();
-        let ev = match p.due() {
-            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(_) if p.over() => break,
-            Some(d) => rx.recv_timeout(d),
-        };
-        match ev {
-            Ok(Ev::Client(s)) => p.client(s),
-            Ok(Ev::Line(c, l)) => {
-                let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
+        let due = p.due();
+        if due.is_some() && p.over() {
+            break;
+        }
+        match service::next(&rx, due) {
+            Some(Ev::Net(Net::Client(c, s))) => p.clients.add(c, s),
+            Some(Ev::Net(Net::Line(c, v))) => {
                 if let Some(r) = p.command(c, &v) {
-                    p.reply(c, &v["req"], r);
+                    p.clients.reply(c, &v["req"], r);
                 }
             }
-            Ok(Ev::Gone(c)) => {
-                p.clients.remove(&c);
-            }
-            Ok(Ev::Up(run, s)) => {
-                if let Some(m) = p.player.as_mut().filter(|m| m.run == run) {
-                    m.connected(s);
+            Some(Ev::Net(Net::Gone(c))) => p.clients.remove(c),
+            Some(Ev::Net(Net::Term)) => break,
+            Some(Ev::Mpv(run, said)) => {
+                let Some(m) = p.player.as_mut().filter(|m| m.run == run) else { continue };
+                match said {
+                    Said::Up(s) => m.connected(s),
+                    Said::Event(v) => _ = m.event(&v),
+                    Said::Gone => _ = p.stop(),
                 }
             }
-            Ok(Ev::Mpv(run, v)) => match (p.player.as_mut().filter(|m| m.run == run), v) {
-                (Some(m), Some(v)) => {
-                    m.event(&v);
-                }
-                (Some(_), None) => {
-                    p.stop();
-                }
-                (None, _) => {}
-            },
-            Ok(Ev::Do(f)) => f(&mut p),
-            Ok(Ev::Term) | Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {}
+            Some(Ev::Do(f)) => f(&mut p),
+            None => {}
         }
     }
-    let _ = std::fs::remove_file(&sock);
+    drop(door);
     p.stop();
     p.settle();
     Ok(())
 }
 
-/// SIGTERM and SIGINT end the service in order (mpv goes too).
-fn signals(tx: Sender<Ev>) {
-    // SAFETY: plain signal-set calls; the mask is inherited by the threads started later.
-    let set = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-        set
-    };
-    std::thread::spawn(move || {
-        let mut n = 0;
-        // SAFETY: waits for the blocked signals above.
-        unsafe { libc::sigwait(&set, &mut n) };
-        let _ = tx.send(Ev::Term);
-    });
-}
-
 fn main() {
-    let r = match std::env::args().nth(1).as_deref() {
-        None => serve(),
-        Some("--version") => {
-            println!("{NAME} {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        _ => Err(format!("usage: {NAME} [--version]")),
-    };
-    if let Err(e) = r {
-        eprintln!("{NAME}: {e}");
-        std::process::exit(1);
-    }
+    service::main(NAME, env!("CARGO_PKG_VERSION"), serve);
 }

@@ -1,24 +1,14 @@
-//! What Chats asks luneod for: the theme and the file dialog; and what luneo-wa offers through luneod: AI reply
-//! suggestions and voice messages as text. Without luneod these are missing and everything else works.
+//! What Chats has through luneod: the file dialog, and what luneo-wa offers with it: AI reply suggestions and voice
+//! messages as text. Without luneod these are missing and everything else works.
 
-use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
-use std::time::Duration;
-
-use luneo_kit::{Cx, ThemeArgs};
+use luneo_kit::{Cx, desk};
 use serde_json::{Value, json};
 
 use crate::Chats;
 use crate::model::Msg;
 
-type Answer = Box<dyn FnOnce(&mut Chats, &mut Cx<Chats>, Result<Value, String>)>;
-
 #[derive(Default)]
 pub struct Desk {
-    out: Option<UnixStream>,
-    next: u64,
-    waiting: HashMap<u64, Answer>,
     /// Suggestions are on and a provider is there: its name.
     pub ai: Option<String>,
     /// Messages the AI wrote, sent unchanged, start with 🤖.
@@ -31,99 +21,10 @@ pub struct Desk {
     asked: std::collections::HashSet<String>,
 }
 
-fn connect() -> Option<UnixStream> {
-    UnixStream::connect(luneo_proto::socket_path().ok()?).ok()
-}
-
-/// The theme before the first frame; the default one when luneod doesn't answer at once.
-pub fn theme() -> ThemeArgs {
-    let ask = || {
-        let mut s = connect()?;
-        s.set_read_timeout(Some(Duration::from_millis(200))).ok()?;
-        writeln!(s, "{}", json!({ "id": 1, "method": "app.hello", "params": { "app": "chats" } })).ok()?;
-        let mut l = String::new();
-        BufReader::new(s).read_line(&mut l).ok()?;
-        serde_json::from_str::<Value>(&l).ok()
-    };
-    ask().map(|v| theme_of(&v["result"])).unwrap_or_default()
-}
-
-fn theme_of(v: &Value) -> ThemeArgs {
-    let mut t = ThemeArgs::default();
-    let mut it = v["theme"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from);
-    while let Some(a) = it.next() {
-        if let Err(e) = t.take(&a, || it.next()) {
-            eprintln!("luneo-chats: theme: {e}");
-        }
-    }
-    t
-}
-
-pub fn start(cx: &Cx<Chats>) {
-    let tx = cx.sender();
-    let _ = std::thread::Builder::new().name("luneo-desk".into()).spawn(move || {
-        loop {
-            if let Some(s) = connect()
-                && let Ok(w) = s.try_clone()
-            {
-                let up = move |a: &mut Chats, cx: &mut Cx<Chats>| {
-                    a.desk.out = Some(w);
-                    a.desk_hello(cx);
-                };
-                if tx.send(Box::new(up)).is_err() {
-                    return;
-                }
-                for l in BufReader::new(s).lines().map_while(Result::ok) {
-                    let Ok(v) = serde_json::from_str::<Value>(&l) else { continue };
-                    let got = move |a: &mut Chats, cx: &mut Cx<Chats>| {
-                        let Some(f) = v["id"].as_u64().and_then(|i| a.desk.waiting.remove(&i)) else { return };
-                        let r = if v["ok"] == true { Ok(v["result"].clone()) } else { Err(v["error"]["message"].as_str().unwrap_or("no answer").to_string()) };
-                        f(a, cx, r);
-                        cx.redraw();
-                    };
-                    if tx.send(Box::new(got)).is_err() {
-                        return;
-                    }
-                }
-                let down = |a: &mut Chats, cx: &mut Cx<Chats>| {
-                    a.desk.out = None;
-                    for (_, f) in std::mem::take(&mut a.desk.waiting) {
-                        f(a, cx, Err("luneo isn't running".into()));
-                    }
-                    cx.redraw();
-                };
-                if tx.send(Box::new(down)).is_err() {
-                    return;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    });
-}
-
-impl Desk {
-    pub fn up(&self) -> bool {
-        self.out.is_some()
-    }
-
-    fn ask(&mut self, method: &str, params: Value, done: impl FnOnce(&mut Chats, &mut Cx<Chats>, Result<Value, String>) + 'static) -> Option<u64> {
-        let out = self.out.as_mut()?;
-        self.next += 1;
-        writeln!(out, "{}", json!({ "id": self.next, "method": method, "params": params })).ok()?;
-        self.waiting.insert(self.next, Box::new(done));
-        Some(self.next)
-    }
-}
-
 impl Chats {
-    /// The theme, and what the service offers: at the start and when the window gets the focus (settings may have changed).
-    pub fn desk_hello(&mut self, _: &mut Cx<Self>) {
-        self.desk.ask("app.hello", json!({ "app": "chats" }), |a, cx, r| {
-            let Ok(v) = r else { return };
-            cx.theme = theme_of(&v).theme();
-            a.conv.changed();
-        });
-        self.wa.tell(json!({ "cmd": "desk" }));
+    /// What the service offers: when the window gets the focus (settings may have changed).
+    pub fn ask_offers(&mut self) {
+        crate::link::tell(&mut self.wa, json!({ "cmd": "desk" }));
     }
 
     /// The service's `desk` event.
@@ -172,24 +73,25 @@ impl Chats {
     /// A voice message on screen without its text: the service writes it down (it arrives as a changed message).
     pub fn want_text(&mut self, m: &Msg) {
         if self.desk.transcribe && m.kind == "voice" && m.transcript.is_empty() && !m.deleted && self.desk.asked.insert(m.id.clone()) {
-            self.wa.tell(json!({ "cmd": "transcribe", "chat": m.chat, "id": m.id }));
+            crate::link::tell(&mut self.wa, json!({ "cmd": "transcribe", "chat": m.chat, "id": m.id }));
         }
     }
 
-    pub fn pick_files(&mut self, _: &mut Cx<Self>) {
+    pub fn pick_files(&mut self, cx: &mut Cx<Self>) {
         let chat = self.open.clone();
         if chat.is_empty() {
             return;
         }
-        let asked = self.desk.ask("app.pick", json!({ "app": "chats", "title": "Attach files", "multiple": true }), move |a, cx, r| match r {
-            Ok(v) => {
-                let f = v["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Into::into).collect();
-                a.attach(cx, &chat, f);
+        let ask = || desk::luneod("app.pick", json!({ "app": "chats", "title": "Attach files", "multiple": true }), None);
+        cx.spawn(ask, move |a: &mut Chats, cx, r| {
+            match r {
+                Ok(v) => {
+                    let f = v["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(Into::into).collect();
+                    a.attach(cx, &chat, f);
+                }
+                Err(e) => a.note = Some(format!("No file dialog ({e}); files can be dropped or pasted here")),
             }
-            Err(e) => a.note = Some(format!("No file dialog: {e}")),
+            cx.redraw();
         });
-        if asked.is_none() {
-            self.note = Some("The file dialog needs luneod; files can be dropped or pasted here".into());
-        }
     }
 }

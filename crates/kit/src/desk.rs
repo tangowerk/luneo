@@ -1,12 +1,13 @@
-//! Asking luneod: its methods and its theme.
+//! luneod for a window: its methods, its theme and its events.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use calloop::channel::Sender;
 use serde_json::{Value, json};
 
-use crate::ThemeArgs;
+use crate::{App, Cx, Job, ThemeArgs};
 
 /// One question to luneod; blocks until it answers (`wait`: at most that long).
 pub fn luneod(method: &str, params: Value, wait: Option<Duration>) -> Result<Value, String> {
@@ -36,25 +37,68 @@ fn of(v: &Value) -> Option<ThemeArgs> {
     Some(t)
 }
 
-/// Calls `f` with each theme luneod changes to, until `f` says no. Blocks; sleeps while nothing changes, and
-/// waits for a luneod that restarts (its theme may be another one then).
-pub fn follow_theme(mut f: impl FnMut(ThemeArgs) -> bool) {
-    let mut again = false;
+/// What [`Cx::follow`] hears of a luneod event.
+pub enum News {
+    /// luneod is there (again): what it said before may be old.
+    Up,
+    Said(Value),
+    /// luneod is gone (a restart): what it said doesn't count until it is back.
+    Down,
+}
+
+/// Follows an event of luneod.
+pub(crate) type Follower<A> = (&'static str, fn(&mut A, &mut Cx<A>, News));
+
+/// Follows luneod for a window: one connection for `on` and, with `themes`, its theme. Ends with the window; sleeps
+/// while nothing changes and waits for a luneod that restarts.
+pub(crate) fn follow<A: App>(tx: &Sender<Job<A>>, on: &[Follower<A>], themes: bool) {
+    let mut events: Vec<&str> = on.iter().map(|f| f.0).collect();
+    if themes {
+        events.push("theme");
+    }
+    let subscribe = json!({ "id": 1, "method": "subscribe", "params": { "events": events } });
+    let to_theme = |t: ThemeArgs| -> Job<A> {
+        let t = t.theme();
+        Box::new(move |a, cx| {
+            cx.theme = t;
+            a.themed(cx);
+            cx.redraw();
+        })
+    };
+    let all = |n: fn() -> News| on.iter().all(|&(_, f)| tx.send(Box::new(move |a, cx| f(a, cx, n()))).is_ok());
+    // None: the first try.
+    let mut there = None;
     loop {
         if let Some(s) = luneo_proto::socket_path().ok().and_then(|p| UnixStream::connect(p).ok())
-            && writeln!(&s, "{}", json!({ "id": 1, "method": "subscribe", "params": { "events": ["theme"] } })).is_ok()
+            && writeln!(&s, "{subscribe}").is_ok()
         {
-            if again && theme().is_some_and(|t| !f(t)) {
+            // Its theme may be another one now.
+            let new = (themes && there.is_some()).then(theme).flatten();
+            if new.is_some_and(|t| tx.send(to_theme(t)).is_err()) || !all(|| News::Up) {
                 return;
             }
+            there = Some(true);
             for l in BufReader::new(s).lines().map_while(Result::ok) {
-                let v: Value = serde_json::from_str(&l).unwrap_or_default();
-                if v["event"] == "theme" && of(&v["data"]).is_some_and(|t| !f(t)) {
+                let mut v: Value = serde_json::from_str(&l).unwrap_or_default();
+                let d = v["data"].take();
+                let sent = if let Some(&(_, f)) = on.iter().find(|f| v["event"] == f.0) {
+                    tx.send(Box::new(move |a, cx| f(a, cx, News::Said(d))))
+                } else if v["event"] == "theme"
+                    && let Some(t) = of(&d)
+                {
+                    tx.send(to_theme(t))
+                } else {
+                    continue;
+                };
+                if sent.is_err() {
                     return;
                 }
             }
         }
-        again = true;
-        std::thread::sleep(Duration::from_secs(2));
+        if there != Some(false) && !all(|| News::Down) {
+            return;
+        }
+        there = Some(false);
+        std::thread::sleep(Duration::from_secs(1));
     }
 }

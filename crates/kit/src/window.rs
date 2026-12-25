@@ -231,6 +231,8 @@ pub struct Cx<A: App> {
     qh: QueueHandle<Win<A>>,
     handle: LoopHandle<'static, Win<A>>,
     jobs: Sender<Job<A>>,
+    /// Events of luneod the app follows, until the thread for them runs.
+    follows: Vec<crate::desk::Follower<A>>,
     compositor: CompositorState,
     dmabuf: DmabufState,
     syncobj: Option<wp_linux_drm_syncobj_manager_v1::WpLinuxDrmSyncobjManagerV1>,
@@ -429,6 +431,27 @@ impl<A: App> Cx<A> {
     /// Sends jobs to the app from other threads.
     pub fn sender(&self) -> Sender<Job<A>> {
         self.jobs.clone()
+    }
+
+    pub fn app_id(&self) -> &'static str {
+        self.app_id
+    }
+
+    /// Hears luneod's `event` for as long as the window is open. Only while the app is made ([`run`]'s `make`).
+    pub fn follow(&mut self, event: &'static str, f: fn(&mut A, &mut Cx<A>, crate::desk::News)) {
+        self.follows.push((event, f));
+    }
+
+    fn listen(&mut self, themes: bool) {
+        let on = std::mem::take(&mut self.follows);
+        if on.is_empty() && !themes {
+            return;
+        }
+        let tx = self.jobs.clone();
+        let run = move || crate::desk::follow(&tx, &on, themes);
+        if let Err(e) = std::thread::Builder::new().name("luneo-desk".into()).stack_size(256 << 10).spawn(run) {
+            eprintln!("{}: thread: {e}", self.app_id);
+        }
     }
 
     /// Runs `work` on its own thread and `done` with its result back here.
@@ -893,6 +916,7 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         qh: qh.clone(),
         handle: handle.clone(),
         jobs,
+        follows: Vec::new(),
         compositor: CompositorState::bind(&globals, &qh).map_err(|_| "compositor lacks wl_compositor")?,
         dmabuf: DmabufState::new(&globals, &qh),
         syncobj: globals.bind(&qh, 1..=1, GlobalData).ok(),
@@ -1011,21 +1035,7 @@ fn open<A: App>(
     win.cx.update_sync(&surface);
     let shell = shell(&mut win, surface, &globals, &mut event_loop)?;
     win.cx.window = Some(shell);
-    let tx = win.cx.jobs.clone();
-    let follow = move || {
-        crate::desk::follow_theme(|t| {
-            let t = t.theme();
-            tx.send(Box::new(move |a: &mut A, cx: &mut Cx<A>| {
-                cx.theme = t;
-                a.themed(cx);
-                cx.redraw();
-            }))
-            .is_ok()
-        })
-    };
-    if let Err(e) = std::thread::Builder::new().name("luneo-theme".into()).stack_size(128 << 10).spawn(follow) {
-        eprintln!("{}: thread: {e}", o.app_id);
-    }
+    win.cx.listen(true);
     while !win.cx.exit {
         event_loop.dispatch(None, &mut win).map_err(|e| e.to_string())?;
         win.flush();
@@ -1044,6 +1054,7 @@ pub fn snapshot<A: App>(
     let (mut win, mut event_loop, _, _) = connect(&o, make)?;
     win.cx.logical = size;
     win.app.resized(&mut win.cx);
+    win.cx.listen(false);
     let t = Instant::now();
     // Two quiet frames in a row: the first may lay out what the second draws.
     let mut quiet = 0;

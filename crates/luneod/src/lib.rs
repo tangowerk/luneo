@@ -169,6 +169,7 @@ pub(crate) mod hits;
 pub(crate) mod toasts;
 pub(crate) mod psi;
 
+pub(crate) mod child;
 pub(crate) mod spawn;
 pub(crate) mod status;
 pub(crate) mod sysbus;

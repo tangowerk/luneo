@@ -8,7 +8,7 @@
 
 use std::os::fd::{AsFd, AsRawFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode as CMode, PostAction, RegistrationToken};
@@ -52,22 +52,6 @@ pub(crate) fn theme_args(app: &App) -> Vec<String> {
     v
 }
 
-fn command(argv0: &Path) -> Command {
-    let mut cmd = crate::spawn::command(argv0);
-    // Children must not inherit our blocked signal mask (calloop Signals blocks SIGTERM …).
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        use std::os::unix::process::CommandExt;
-        cmd.pre_exec(|| {
-            let mut set: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&mut set);
-            libc::pthread_sigmask(libc::SIG_SETMASK, &set, std::ptr::null_mut());
-            Ok(())
-        });
-    }
-    cmd
-}
-
 /// Opens the editor on `file`; the result goes to `out` (default: next to the file).
 /// `objects`: an annotation document to start with (editable).
 pub fn open(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<Json>) -> Result<u32, String> {
@@ -94,7 +78,7 @@ fn open_with(app: &mut App, file: &Path, out: Option<PathBuf>, objects: Option<J
         }
         None => None,
     };
-    let mut cmd = command(&binary());
+    let mut cmd = crate::spawn::command(binary());
     cmd.arg(file);
     if let Some(o) = &out {
         cmd.arg("--out").arg(o);
@@ -224,7 +208,7 @@ pub fn last_screenshot(app: &App) -> Option<PathBuf> {
 pub fn annotate(file: &Path, doc: &Json, out: &Path, theme: Vec<String>) -> Result<Json, String> {
     use std::io::Write;
     check()?;
-    let mut cmd = command(&binary());
+    let mut cmd = crate::spawn::command(binary());
     cmd.arg("--apply").arg(file).arg("--out").arg(out).args(theme);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("luneo-edit: {e}"))?;
