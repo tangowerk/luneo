@@ -1,0 +1,151 @@
+use super::*;
+
+/// A folder of its own for each test, gone afterwards.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> (Dir, Store) {
+        let p = std::env::temp_dir().join(format!("luneo-notes-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        let s = Store::new(p.join("Notes"));
+        (Dir(p), s)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn a_note_is_a_file_named_after_its_title() {
+    let (_d, s) = Dir::new("create");
+    assert!(s.notes().is_empty(), "no folder yet");
+    let a = s.create("Haus", "# Balkon: Frühjahr/Sommer\n\nKästen messen #Garten\n").unwrap();
+    assert_eq!(a.path, "Haus/Balkon Frühjahr Sommer.md");
+    assert_eq!(s.create("Haus", "# Balkon: Frühjahr/Sommer\n").unwrap().path, "Haus/Balkon Frühjahr Sommer 2.md");
+    let n = s.note(&a.path).unwrap();
+    assert_eq!((n.title.as_str(), n.preview.as_str(), n.tags.clone(), n.folder()), ("Balkon: Frühjahr/Sommer", "Kästen messen #Garten", vec!["garten".to_string()], "Haus"));
+    assert!(s.create("", "  \n").is_err());
+    assert_eq!(s.folders(), ["Haus"]);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(s.root().join(&a.path).metadata().unwrap().permissions().mode() & 0o077, 0, "nobody else reads it");
+    assert!(!std::fs::read_dir(s.root().join("Haus")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with('.')), "nothing left behind");
+}
+
+#[test]
+fn a_new_title_renames_only_files_luneo_named() {
+    let (_d, s) = Dir::new("rename");
+    let a = s.create(INBOX, "One\ntext").unwrap();
+    let b = s.save(&a.path, "Two\ntext", a.stamp).unwrap();
+    assert_eq!((b.path.as_str(), b.conflict), ("Inbox/Two.md", false));
+    assert!(s.read(&a.path).is_err());
+    std::fs::write(s.root().join("Inbox/mine.md"), "One\n").unwrap();
+    let (_, st) = s.read("Inbox/mine.md").unwrap();
+    assert_eq!(s.save("Inbox/mine.md", "Three\n", st).unwrap().path, "Inbox/mine.md");
+}
+
+#[test]
+fn both_versions_stay() {
+    let (_d, s) = Dir::new("conflict");
+    let a = s.create(INBOX, "One\nmine").unwrap();
+    std::fs::write(s.root().join(&a.path), "One\nfrom outside").unwrap();
+    let b = s.save(&a.path, "One\nmine, changed", a.stamp).unwrap();
+    assert!(b.conflict && b.path != a.path);
+    assert_eq!(s.read(&a.path).unwrap().0, "One\nfrom outside");
+    assert_eq!(s.read(&b.path).unwrap().0, "One\nmine, changed");
+    // The same text from both sides is none, and a file deleted meanwhile comes back.
+    let (t, _) = s.read(&a.path).unwrap();
+    assert!(!s.save(&a.path, &t, a.stamp).unwrap().conflict);
+    std::fs::remove_file(s.root().join(&a.path)).unwrap();
+    assert_eq!(s.save(&a.path, "One\nlast", a.stamp).unwrap().path, a.path);
+}
+
+#[test]
+fn nothing_outside_the_folder() {
+    let (d, s) = Dir::new("outside");
+    std::fs::write(d.0.join("secret.md"), "x").unwrap();
+    s.create("", "In").unwrap();
+    std::os::unix::fs::symlink(&d.0, s.root().join("link")).unwrap();
+    for p in ["../secret.md", "/etc/passwd", "link/secret.md", ".trash/a.md", "a/../../secret.md", "", "In.txt"] {
+        assert!(s.read(p).is_err(), "{p}");
+        assert!(s.trash(p).is_err(), "{p}");
+    }
+    assert!(s.create("../x", "a").is_err());
+    assert_eq!(s.notes().len(), 1);
+    std::fs::write(s.root().join("bin.md"), [0xff, 0xfe]).unwrap();
+    assert!(s.read("bin.md").is_err(), "what isn't text is left alone");
+}
+
+#[test]
+fn trash_and_back() {
+    let (_d, s) = Dir::new("trash");
+    let a = s.create("Haus", "One").unwrap();
+    let k = s.trash(&a.path).unwrap();
+    assert!(s.notes().is_empty());
+    assert_eq!(s.trashed(), [(k.clone(), "One".to_string())]);
+    s.create("Haus", "One").unwrap();
+    assert_eq!(s.restore(&k).unwrap(), "Haus/One 2.md");
+    assert!(s.trashed().is_empty() && s.restore(&k).is_err() && s.restore("../x.md").is_err());
+    s.trash("Haus/One 2.md").unwrap();
+    s.sweep(SystemTime::now() + KEEP - Duration::from_secs(60));
+    assert_eq!(s.trashed().len(), 1);
+    s.sweep(SystemTime::now() + KEEP + Duration::from_secs(60));
+    assert!(s.trashed().is_empty());
+}
+
+#[test]
+fn places() {
+    let (_d, s) = Dir::new("places");
+    assert_eq!(s.place("~/a/site"), None);
+    assert_eq!(s.place_for("~/a/site").unwrap(), "Projects/site");
+    assert_eq!(s.place_for("~/b/site").unwrap(), "Projects/site 2");
+    assert_eq!(s.place_for("~").unwrap(), "Projects/Home");
+    assert_eq!(s.place_for("app:firefox").unwrap(), "Apps/firefox");
+    assert_eq!(s.place_for("").unwrap(), INBOX);
+    assert_eq!(s.place("~/a/site").as_deref(), Some("Projects/site"));
+    std::fs::write(s.places_file(), "{").unwrap();
+    assert!(s.place_for("~/c").is_err(), "a damaged file isn't replaced");
+}
+
+#[test]
+fn moves_and_searches() {
+    let (_d, s) = Dir::new("move");
+    let a = s.create(INBOX, "Linsensuppe\nKreuzkümmel #kochen").unwrap();
+    assert_eq!(s.move_to(&a.path, "Kochen").unwrap(), "Kochen/Linsensuppe.md");
+    let n = s.note("Kochen/Linsensuppe.md").unwrap();
+    assert!(text::score("linsen", &n) > text::score("kreuz", &n));
+    assert!(text::score("#koch suppe", &n).is_some());
+    assert_eq!(text::score("#suppe", &n), None);
+    assert_eq!(text::score("linsen fehlt", &n), None);
+}
+
+#[test]
+fn tags_of_a_text() {
+    assert_eq!(text::tags("# Kopf\n#Eins, (#zwei) a#b #3 # x\n```\n#code\n```\n#eins #drei-vier"), ["eins", "zwei", "drei-vier"]);
+    assert_eq!(text::title("\n- [x] Einkaufen\nmehr"), "Einkaufen");
+    assert_eq!(text::title("#tag vorn"), "#tag vorn");
+    assert_eq!(clean("..."), "Note");
+    assert!(clean(&"ü".repeat(400)).len() < 200);
+}
+
+#[test]
+fn old_notes_move_once() {
+    let (d, s) = Dir::new("old");
+    let f = d.0.join("workspace-notes.json");
+    std::fs::write(&f, r#"{"~/p/site":{"notes":[{"id":1,"text":"first","by":"","t":1000},{"id":2,"text":"second","t":2000}],
+        "list":{"title":"Todo","items":["one","two"],"t":3000}},"general":{"notes":[{"id":1,"text":"g","t":1}]},
+        "archive":{"notes":[{"id":1,"text":"z","t":1}]},"app:x":{"notes":[]}}"#).unwrap();
+    // One that was moved before it was broken off.
+    s.create(&s.place_for("~/p/site").unwrap(), "first").unwrap();
+    assert_eq!(move_in(&s, &f, "general", "archive").unwrap(), Some(Moved { notes: 5 }));
+    let mut p: Vec<_> = s.notes().into_iter().map(|n| n.path).collect();
+    p.sort();
+    assert_eq!(p, ["Inbox/g.md", "Older notes/z.md", "Projects/site/Todo.md", "Projects/site/first.md", "Projects/site/second.md"]);
+    assert_eq!(s.read("Projects/site/Todo.md").unwrap().0, "# Todo\n\n- [ ] one\n- [ ] two\n");
+    assert_eq!(s.note("Projects/site/second.md").unwrap().changed, UNIX_EPOCH + Duration::from_secs(2));
+    assert!(!f.exists() && d.0.join("workspace-notes.json.before-notes-app").exists());
+    assert_eq!(move_in(&s, &f, "general", "archive").unwrap(), None);
+}

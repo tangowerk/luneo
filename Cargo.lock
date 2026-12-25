@@ -2315,6 +2315,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-notes-store"
+version = "0.8.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "luneo-pod"
 version = "0.8.1"
 dependencies = [

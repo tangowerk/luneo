@@ -1,0 +1,447 @@
+//! The folder luneo's notes are kept in: Markdown files, one per note, readable and writable by any other program.
+//!
+//! A note's first line is its title, its file is named after it. `Inbox/` holds what has no place yet, `Projects/NAME/`
+//! the notes of a project folder, `Apps/NAME/` those pinned to an app; every other folder is the user's own.
+//! `.luneo/places.json` says which project or app a folder belongs to, `.trash/` keeps deleted notes for 30 days.
+//!
+//! Nothing is overwritten unseen: [`Store::save`] takes the [`Stamp`] of the text the change began with. When the file
+//! holds something else by now, both versions stay.
+
+mod old;
+pub mod text;
+
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub use old::{Moved, move_in};
+
+pub const INBOX: &str = "Inbox";
+pub const PROJECTS: &str = "Projects";
+pub const APPS: &str = "Apps";
+const OWN: &str = ".luneo";
+const TRASH: &str = ".trash";
+/// How long a deleted note can be brought back.
+pub const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
+/// A larger file is no note.
+const MAX: u64 = 4 << 20;
+/// Folders in folders, at most.
+const DEPTH: usize = 8;
+
+/// What a file held when it was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp(u64);
+
+/// A note as lists show it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    /// Its file beneath the notes folder, with `/`: what it is known by.
+    pub path: String,
+    pub title: String,
+    /// The first line of text after the title.
+    pub preview: String,
+    pub tags: Vec<String>,
+    pub changed: SystemTime,
+    pub text: String,
+}
+
+impl Note {
+    /// The folder it lies in ("" at the top).
+    pub fn folder(&self) -> &str {
+        self.path.rsplit_once('/').map_or("", |(f, _)| f)
+    }
+
+    /// A number for it as long as its file keeps its name.
+    pub fn id(&self) -> u64 {
+        id(&self.path)
+    }
+}
+
+/// The number of the note at `path`; small enough to be exact in JSON.
+pub fn id(path: &str) -> u64 {
+    hash(path.as_bytes()) >> 12
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Saved {
+    pub path: String,
+    pub stamp: Stamp,
+    /// The file had been changed meanwhile: it stays as it is, and the text went into the file at `path`.
+    pub conflict: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    root: PathBuf,
+}
+
+fn hash(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf2_9ce4_8422_2325, |h, c| (h ^ u64::from(*c)).wrapping_mul(0x0100_0000_01b3))
+}
+
+fn fail(p: &Path, e: impl std::fmt::Display) -> String {
+    format!("{}: {e}", p.display())
+}
+
+/// `name` as a file or folder name: no separators, nothing hidden, not too long.
+pub fn clean(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
+    let mut out = String::new();
+    for w in s.split_whitespace() {
+        // 80 characters, and far from the 255 bytes a name may have.
+        if out.chars().count() + w.chars().count() > 80 || out.len() + w.len() > 180 {
+            if out.is_empty() {
+                out = w.chars().take(45).collect();
+            }
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    let out = out.trim_matches(|c: char| c == '.' || c == ' ').to_string();
+    if out.is_empty() { "Note".into() } else { out }
+}
+
+impl Store {
+    pub fn new(root: impl Into<PathBuf>) -> Store {
+        Store { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The file of a path from outside: only beneath the notes folder, nothing hidden, and not through a link.
+    fn file(&self, rel: &str) -> Result<PathBuf, String> {
+        let p = self.dir(rel)?;
+        if rel.is_empty() || p.extension().is_none_or(|e| e != "md") {
+            return Err(format!("{rel}: not a note"));
+        }
+        Ok(p)
+    }
+
+    fn dir(&self, rel: &str) -> Result<PathBuf, String> {
+        let mut p = self.root.clone();
+        for c in Path::new(rel).components() {
+            match c {
+                Component::Normal(n) if !n.to_string_lossy().starts_with('.') => p.push(n),
+                _ => return Err(format!("{rel}: not a place in the notes folder")),
+            }
+            if p.is_symlink() {
+                return Err(format!("{rel}: is a link"));
+            }
+        }
+        Ok(p)
+    }
+
+    /// All notes, the newest first. A folder that isn't there yet has none.
+    pub fn notes(&self) -> Vec<Note> {
+        let mut out = Vec::new();
+        self.walk("", DEPTH, &mut |_| {}, &mut |rel| out.extend(self.note(rel).ok()));
+        sort(&mut out);
+        out
+    }
+
+    /// The notes right in `folder`, the newest first.
+    pub fn notes_in(&self, folder: &str) -> Vec<Note> {
+        let mut out = Vec::new();
+        self.walk(folder, 0, &mut |_| {}, &mut |rel| out.extend(self.note(rel).ok()));
+        sort(&mut out);
+        out
+    }
+
+    /// Every folder, by name.
+    pub fn folders(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.walk("", DEPTH, &mut |d| out.push(d.to_string()), &mut |_| {});
+        out.sort_by_key(|f| f.to_lowercase());
+        out
+    }
+
+    fn walk(&self, rel: &str, deep: usize, dir: &mut dyn FnMut(&str), file: &mut dyn FnMut(&str)) {
+        let Ok(p) = self.dir(rel) else { return };
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            let (Ok(name), Ok(t)) = (e.file_name().into_string(), e.file_type()) else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let sub = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+            if t.is_dir() {
+                dir(&sub);
+                if deep > 0 {
+                    self.walk(&sub, deep - 1, dir, file);
+                }
+            } else if t.is_file() && sub.ends_with(".md") {
+                file(&sub);
+            }
+        }
+    }
+
+    /// One note as lists show it.
+    pub fn note(&self, rel: &str) -> Result<Note, String> {
+        let (text, _) = self.read(rel)?;
+        let p = self.file(rel)?;
+        let changed = p.metadata().and_then(|m| m.modified()).map_err(|e| fail(&p, e))?;
+        let title = match text::title(&text) {
+            "" => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            t => t.to_string(),
+        };
+        Ok(Note { path: rel.into(), title, preview: text::preview(&text), tags: text::tags(&text), changed, text })
+    }
+
+    pub fn read(&self, rel: &str) -> Result<(String, Stamp), String> {
+        let p = self.file(rel)?;
+        if p.metadata().map_err(|e| fail(&p, e))?.len() > MAX {
+            return Err(format!("{rel}: too large for a note"));
+        }
+        let b = std::fs::read(&p).map_err(|e| fail(&p, e))?;
+        let stamp = Stamp(hash(&b));
+        // Saving something that isn't text would destroy it.
+        Ok((String::from_utf8(b).map_err(|_| format!("{rel}: not UTF-8 text"))?, stamp))
+    }
+
+    /// A new note in `folder`, named after its title.
+    pub fn create(&self, folder: &str, text: &str) -> Result<Saved, String> {
+        if text.trim().is_empty() {
+            return Err("the note is empty".into());
+        }
+        self.put_new(folder, &clean(text::title(text)), text, false)
+    }
+
+    fn put_new(&self, folder: &str, name: &str, text: &str, conflict: bool) -> Result<Saved, String> {
+        let dir = self.dir(folder)?;
+        private_dirs(&dir)?;
+        let tmp = write_beside(&dir, text)?;
+        let r = free(&dir, name, "md", |to| std::fs::hard_link(&tmp, to));
+        let _ = std::fs::remove_file(&tmp);
+        let name = r?;
+        let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+        Ok(Saved { path, stamp: Stamp(hash(text.as_bytes())), conflict })
+    }
+
+    /// Writes a changed note. `from`: what it held when the change began. A new title gives the file a new name.
+    pub fn save(&self, rel: &str, text: &str, from: Stamp) -> Result<Saved, String> {
+        let p = self.file(rel)?;
+        let folder = rel.rsplit_once('/').map_or("", |(f, _)| f);
+        let stem = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stamp = Stamp(hash(text.as_bytes()));
+        let old = match std::fs::read(&p) {
+            Ok(b) => b,
+            // Deleted elsewhere: what is being written isn't lost with it.
+            Err(e) if e.kind() == ErrorKind::NotFound => return self.put_new(folder, &stem, text, true),
+            Err(e) => return Err(fail(&p, e)),
+        };
+        let now = Stamp(hash(&old));
+        if now == stamp {
+            return Ok(Saved { path: rel.into(), stamp, conflict: false });
+        }
+        if now != from {
+            return self.put_new(folder, &format!("{stem} (other version {})", text::day(SystemTime::now())), text, true);
+        }
+        let dir = p.parent().unwrap_or(&self.root);
+        let tmp = write_beside(dir, text)?;
+        if let Err(e) = std::fs::rename(&tmp, &p) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(fail(&p, e));
+        }
+        // Only a file luneo named follows its title: one the user named keeps its name.
+        let before = String::from_utf8(old).map(|t| clean(text::title(&t))).unwrap_or_default();
+        let after = clean(text::title(text));
+        if !text::title(text).is_empty() && before != after && numbered(&stem, &before) {
+            return Ok(Saved { path: self.move_file(rel, folder, &after)?, stamp, conflict: false });
+        }
+        Ok(Saved { path: rel.into(), stamp, conflict: false })
+    }
+
+    /// Puts a note into another folder; returns its new path.
+    pub fn move_to(&self, rel: &str, folder: &str) -> Result<String, String> {
+        let p = self.file(rel)?;
+        if rel.rsplit_once('/').map_or("", |(f, _)| f) == folder {
+            return Ok(rel.into());
+        }
+        self.move_file(rel, folder, &p.file_stem().unwrap_or_default().to_string_lossy())
+    }
+
+    fn move_file(&self, rel: &str, folder: &str, name: &str) -> Result<String, String> {
+        let (from, dir) = (self.file(rel)?, self.dir(folder)?);
+        private_dirs(&dir)?;
+        let name = free(&dir, name, "md", |to| rename_new(&from, to))?;
+        Ok(if folder.is_empty() { name } else { format!("{folder}/{name}") })
+    }
+
+    pub fn make_folder(&self, rel: &str) -> Result<(), String> {
+        private_dirs(&self.dir(rel)?)
+    }
+
+    /// Deletes a note: into the trash. What it returns brings it back with [`Store::restore`].
+    pub fn trash(&self, rel: &str) -> Result<String, String> {
+        let from = self.file(rel)?;
+        let dir = self.root.join(TRASH);
+        private_dirs(&dir)?;
+        // The day it was deleted and where it was are in its name.
+        let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        for n in 0..1000u64 {
+            let sub = dir.join(format!("{secs}-{n}"));
+            match std::fs::create_dir(&sub) {
+                Ok(()) => {
+                    let to = sub.join(rel);
+                    let r = private_dirs(to.parent().unwrap_or(&sub)).and_then(|()| std::fs::rename(&from, &to).map_err(|e| fail(&from, e)));
+                    if r.is_err() {
+                        let _ = std::fs::remove_dir_all(&sub);
+                    }
+                    return r.map(|()| format!("{secs}-{n}/{rel}"));
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(fail(&sub, e)),
+            }
+        }
+        Err("the trash is full".into())
+    }
+
+    /// Brings a deleted note back to where it was; returns its path (another name when that one is taken).
+    pub fn restore(&self, key: &str) -> Result<String, String> {
+        let (sub, rel) = key.split_once('/').ok_or("not in the trash")?;
+        if !sub.chars().all(|c| c.is_ascii_digit() || c == '-') {
+            return Err("not in the trash".into());
+        }
+        self.file(rel)?;
+        let from = self.root.join(TRASH).join(sub).join(rel);
+        let (folder, name) = rel.rsplit_once('/').unwrap_or(("", rel));
+        let dir = self.dir(folder)?;
+        private_dirs(&dir)?;
+        let name = free(&dir, name.trim_end_matches(".md"), "md", |to| rename_new(&from, to))?;
+        let _ = std::fs::remove_dir_all(self.root.join(TRASH).join(sub));
+        Ok(if folder.is_empty() { name } else { format!("{folder}/{name}") })
+    }
+
+    /// What is in the trash, the last deleted first: its key and its title.
+    pub fn trashed(&self) -> Vec<(String, String)> {
+        let mut subs: Vec<(u64, String)> = self.trash_entries();
+        subs.sort_by(|a, b| b.cmp(a));
+        let mut out = Vec::new();
+        for (_, sub) in subs {
+            let base = Store::new(self.root.join(TRASH).join(&sub));
+            out.extend(base.notes().into_iter().map(|n| (format!("{sub}/{}", n.path), n.title)));
+        }
+        out
+    }
+
+    fn trash_entries(&self) -> Vec<(u64, String)> {
+        let d = std::fs::read_dir(self.root.join(TRASH)).into_iter().flatten().flatten();
+        d.filter_map(|e| e.file_name().into_string().ok()).filter_map(|n| Some((n.split_once('-')?.0.parse().ok()?, n))).collect()
+    }
+
+    /// Removes for good what was deleted longer than [`KEEP`] before `now`.
+    pub fn sweep(&self, now: SystemTime) {
+        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        for (t, sub) in self.trash_entries() {
+            if now.saturating_sub(t) > KEEP.as_secs() {
+                let _ = std::fs::remove_dir_all(self.root.join(TRASH).join(sub));
+            }
+        }
+    }
+
+    fn places_file(&self) -> PathBuf {
+        self.root.join(OWN).join("places.json")
+    }
+
+    /// Which project or app (key) has which folder.
+    pub fn places(&self) -> Result<BTreeMap<String, String>, String> {
+        let p = self.places_file();
+        match std::fs::read_to_string(&p) {
+            Ok(t) => serde_json::from_str(&t).map_err(|e| fail(&p, e)),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(fail(&p, e)),
+        }
+    }
+
+    /// The folder of `key`'s notes, if it has one: `~/…` a project, `app:…` and `web:…` an app, `` the inbox.
+    pub fn place(&self, key: &str) -> Option<String> {
+        if key.is_empty() { Some(INBOX.into()) } else { self.places().ok()?.remove(key) }
+    }
+
+    /// The same, made when there is none yet. Two projects of one name get two folders.
+    pub fn place_for(&self, key: &str) -> Result<String, String> {
+        if key.is_empty() {
+            return Ok(INBOX.into());
+        }
+        let mut all = self.places()?;
+        if let Some(f) = all.get(key) {
+            return Ok(f.clone());
+        }
+        let project = key.starts_with('~') || key.starts_with('/');
+        let short = key.split_once(':').filter(|_| !project).map_or(key, |(_, k)| k);
+        let name = clean(short.trim_end_matches('/').rsplit('/').next().unwrap_or(short).trim_start_matches('~'));
+        let base = format!("{}/{}", if project { PROJECTS } else { APPS }, if name == "Note" && project { "Home" } else { &name });
+        let folder = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|f| !all.values().any(|v| v == f)).unwrap_or(base);
+        all.insert(key.into(), folder.clone());
+        let p = self.places_file();
+        let dir = self.root.join(OWN);
+        private_dirs(&dir)?;
+        let tmp = write_beside(&dir, &serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?)?;
+        std::fs::rename(&tmp, &p).map_err(|e| fail(&p, e))?;
+        Ok(folder)
+    }
+}
+
+fn sort(n: &mut [Note]) {
+    n.sort_by(|a, b| b.changed.cmp(&a.changed).then_with(|| a.path.cmp(&b.path)));
+}
+
+/// `stem` is `name`, or `name 2` and so on.
+fn numbered(stem: &str, name: &str) -> bool {
+    stem.strip_prefix(name).is_some_and(|r| r.is_empty() || r.strip_prefix(' ').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))
+}
+
+/// Notes are the user's alone.
+fn private_dirs(p: &Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p).map_err(|e| fail(p, e))
+}
+
+/// Writes a hidden file next to where it belongs, on the disk before it gets its name.
+fn write_beside(dir: &Path, text: &str) -> Result<PathBuf, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let p = dir.join(format!(".luneo-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| fail(&p, e))?;
+    match f.write_all(text.as_bytes()).and_then(|()| f.sync_all()) {
+        Ok(()) => Ok(p),
+        Err(e) => {
+            let _ = std::fs::remove_file(&p);
+            Err(fail(&p, e))
+        }
+    }
+}
+
+/// Tries `name`, `name 2`, … until `put` finds one that is free; returns the file name.
+fn free(dir: &Path, name: &str, ext: &str, put: impl Fn(&Path) -> std::io::Result<()>) -> Result<String, String> {
+    for n in 1..10_000 {
+        let f = if n == 1 { format!("{name}.{ext}") } else { format!("{name} {n}.{ext}") };
+        match put(&dir.join(&f)) {
+            Ok(()) => return Ok(f),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(fail(&dir.join(&f), e)),
+        }
+    }
+    Err(format!("{name}: too many notes of this name"))
+}
+
+/// A rename that never replaces a file.
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::from(ErrorKind::InvalidInput));
+    let (f, t) = (c(from)?, c(to)?);
+    // SAFETY: two valid C strings.
+    match unsafe { libc::renameat2(libc::AT_FDCWD, f.as_ptr(), libc::AT_FDCWD, t.as_ptr(), libc::RENAME_NOREPLACE) } {
+        0 => Ok(()),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
