@@ -2315,6 +2315,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "luneo-notes"
+version = "0.8.1"
+dependencies = [
+ "inotify",
+ "luneo-kit",
+ "luneo-notes-store",
+ "luneo-proto",
+ "luneo-render",
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "luneo-notes-store"
 version = "0.8.1"
 dependencies = [

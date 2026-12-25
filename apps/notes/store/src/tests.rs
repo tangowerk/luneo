@@ -149,3 +149,12 @@ fn old_notes_move_once() {
     assert!(!f.exists() && d.0.join("workspace-notes.json.before-notes-app").exists());
     assert_eq!(move_in(&s, &f, "general", "archive").unwrap(), None);
 }
+
+#[test]
+fn the_documents_folder() {
+    let h = Path::new("/home/user");
+    assert_eq!(documents("# x\nXDG_DOCUMENTS_DIR=\"$HOME/Dokumente\"\n", h), Path::new("/home/user/Dokumente"));
+    assert_eq!(documents("XDG_DOCUMENTS_DIR=\"$HOME/\"", h), Path::new("/home/user/Documents"));
+    assert_eq!(documents("XDG_DOCUMENTS_DIR=\"/data/d\"", h), Path::new("/data/d"));
+    assert_eq!(documents("", h), Path::new("/home/user/Documents"));
+}

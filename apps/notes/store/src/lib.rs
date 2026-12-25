@@ -105,6 +105,36 @@ pub fn clean(name: &str) -> String {
     if out.is_empty() { "Note".into() } else { out }
 }
 
+/// Where the notes are: the user's choice (`~/…` or a whole path), else `Notes` in their documents. A test desktop has its
+/// own and never gets near the user's.
+pub fn root(chosen: &str) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME isn't set")?;
+    let chosen = chosen.trim();
+    if std::env::var_os("LUNEO_GUEST").is_some() {
+        return std::env::var_os("XDG_STATE_HOME").map(|d| PathBuf::from(d).join("luneo/notes-folder")).ok_or("a test desktop without a state folder".into());
+    }
+    if chosen.is_empty() {
+        let dirs = std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from).join("user-dirs.dirs");
+        return Ok(documents(&std::fs::read_to_string(dirs).unwrap_or_default(), &home).join("Notes"));
+    }
+    match chosen.strip_prefix("~/") {
+        Some(r) => Ok(home.join(r)),
+        None if chosen.starts_with('/') => Ok(chosen.into()),
+        None => Err(format!("{chosen}: the notes folder needs a whole path or ~/…")),
+    }
+}
+
+/// The documents folder as `user-dirs.dirs` names it.
+fn documents(dirs: &str, home: &Path) -> PathBuf {
+    let v = dirs.lines().find_map(|l| l.trim().strip_prefix("XDG_DOCUMENTS_DIR=")).map(|v| v.trim_matches('"'));
+    match v {
+        Some(v) if v.starts_with('/') => v.into(),
+        // `$HOME/` alone means there is none.
+        Some(v) => v.strip_prefix("$HOME/").filter(|r| !r.is_empty()).map_or_else(|| home.join("Documents"), |r| home.join(r)),
+        None => home.join("Documents"),
+    }
+}
+
 impl Store {
     pub fn new(root: impl Into<PathBuf>) -> Store {
         Store { root: root.into() }

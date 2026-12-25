@@ -1,0 +1,624 @@
+//! luneo-notes: the notes in their own window. The text is in the middle, at the right what belongs to it; everything else
+//! is a switcher away (Ctrl+P). The notes are Markdown files (luneo-notes-store); there is no service: what another
+//! program changes is seen through the folder.
+//!
+//! `luneo-notes [--note ID] [--theme T] [--override K=V]… [--scale120 N]`, `luneo-notes --quick`: the small popup
+
+mod md;
+mod page;
+mod quick;
+mod switch;
+mod view;
+mod watch;
+
+use std::time::{Duration, Instant, SystemTime};
+
+use luneo_kit::desk;
+use luneo_kit::input::Edit;
+use luneo_kit::window::Shape;
+use luneo_kit::window::keyboard::{KeyEvent, Keysym};
+use luneo_kit::{Cx, Hits, Options, Paste, Pointer, ThemeArgs};
+use luneo_notes_store::{INBOX, Note, Saved, Stamp, Store};
+use luneo_render::Canvas;
+use serde_json::json;
+
+use crate::page::{Did, In, Page};
+use crate::switch::{From, Row, Scope, Switch};
+
+pub const APP_ID: &str = "luneo-notes";
+/// How long after the last key the note is written.
+const SAVE: Duration = Duration::from_millis(700);
+
+/// What a click hits.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Hit {
+    Text,
+    In(In),
+    Open(String),
+    /// A task of the note: the byte its line begins at.
+    Task(usize),
+    New,
+    Switch(Option<Scope>),
+    Move,
+    Delete,
+    Help,
+    Row(usize),
+    Field,
+    /// Beside the switcher.
+    Beside,
+    Undelete,
+    ClearNote,
+}
+
+/// The note on the page.
+pub struct Open {
+    /// None: a new one that has no file yet.
+    pub path: Option<String>,
+    /// Where a new one goes.
+    pub folder: String,
+    stamp: Option<Stamp>,
+    /// Its text as it is in the file.
+    saved: String,
+    pub changed: SystemTime,
+}
+
+pub struct Notes {
+    pub store: Store,
+    pub all: Vec<Note>,
+    pub folders: Vec<String>,
+    trash: usize,
+    pub ready: bool,
+    pub open: Open,
+    pub page: Page,
+    pub scroll: f32,
+    pub max: f32,
+    pub side_scroll: f32,
+    pub side_max: f32,
+    /// The cursor moved: it is brought into view.
+    pub follow: bool,
+    /// Which change a timer was set for.
+    typed: u64,
+    pub switch: Option<Switch>,
+    pub hits: Hits<Hit>,
+    pub hover: Option<Hit>,
+    press: Option<(f32, f32, Hit)>,
+    pub note: Option<String>,
+    note_at: Instant,
+    /// The last deleted note, as long as the message about it is there.
+    pub deleted: Option<String>,
+    pub help: bool,
+    pub focused: bool,
+    /// Asked for before the folder was read.
+    want: Option<u64>,
+}
+
+impl Notes {
+    fn new(store: Store, want: Option<u64>) -> Notes {
+        Notes {
+            store, all: Vec::new(), folders: Vec::new(), trash: 0, ready: false, open: fresh(INBOX), page: Page::default(), scroll: 0.0, max: 0.0,
+            side_scroll: 0.0, side_max: 0.0, follow: false, typed: 0, switch: None, hits: Hits::default(), hover: None, press: None, note: None,
+            note_at: Instant::now(), deleted: None, help: false, focused: true, want,
+        }
+    }
+
+    pub fn say(&mut self, cx: &mut Cx<Self>, s: impl Into<String>) {
+        (self.note, self.note_at, self.deleted) = (Some(s.into()), Instant::now(), None);
+        cx.after(Duration::from_millis(8100), |a: &mut Notes, cx| {
+            if a.note_at.elapsed() >= Duration::from_secs(8) {
+                (a.note, a.deleted) = (None, None);
+                cx.redraw();
+            }
+        });
+        cx.redraw();
+    }
+
+    fn dirty(&self) -> bool {
+        self.page.text() != self.open.saved
+    }
+
+    /// The folder was read (again).
+    fn seen(&mut self, cx: &mut Cx<Self>, s: watch::Seen) {
+        (self.all, self.folders, self.trash) = (s.notes, s.folders, s.trash);
+        if !self.ready {
+            self.ready = true;
+            let first = self.want.take().and_then(|id| self.all.iter().find(|n| n.id() == id)).or(self.all.first()).map(|n| n.path.clone());
+            if let Some(p) = first {
+                self.load(cx, &p);
+            }
+            cx.show();
+        } else if let Some(p) = self.open.path.clone() {
+            match self.store.read(&p) {
+                Ok((t, stamp)) if t != self.open.saved => {
+                    // Written elsewhere. What is being typed here is kept apart when it is saved.
+                    if !self.dirty() {
+                        self.page.follow(&t);
+                        (self.open.saved, self.open.stamp) = (t, Some(stamp));
+                    }
+                }
+                Err(_) if !self.store.root().join(&p).exists() && !self.dirty() => self.leave(cx),
+                _ => {}
+            }
+            if let Some(n) = self.all.iter().find(|n| Some(&n.path) == self.open.path.as_ref()) {
+                self.open.changed = n.changed;
+            }
+        }
+        self.fill();
+        cx.redraw();
+    }
+
+    /// The open note is gone: the newest one, or an empty page.
+    fn leave(&mut self, cx: &mut Cx<Self>) {
+        let gone = self.open.path.take();
+        match self.all.iter().find(|n| Some(&n.path) != gone.as_ref()).map(|n| n.path.clone()) {
+            Some(p) => self.load(cx, &p),
+            None => self.blank(cx, INBOX),
+        }
+    }
+
+    fn fill(&mut self) {
+        let trashed = if self.trash > 0 && self.switch.is_some() { self.store.trashed() } else { Vec::new() };
+        if let Some(s) = self.switch.as_mut() {
+            s.fill(&From { notes: &self.all, folders: &self.folders, trashed: &trashed });
+        }
+    }
+
+    pub fn show_id(&mut self, cx: &mut Cx<Self>, id: u64) {
+        // It may be newer than what was read last.
+        if !self.all.iter().any(|n| n.id() == id) {
+            let s = watch::look(&self.store);
+            (self.all, self.folders, self.trash) = (s.notes, s.folders, s.trash);
+        }
+        match self.all.iter().find(|n| n.id() == id).map(|n| n.path.clone()) {
+            Some(p) => self.go(cx, &p),
+            None => self.say(cx, "This note isn't there any more"),
+        }
+    }
+
+    /// Writes the note now. False: it could not, and the page still has what the file lacks.
+    fn save(&mut self, cx: &mut Cx<Self>) -> bool {
+        if !self.dirty() {
+            return true;
+        }
+        let text = self.page.text().to_string();
+        let r = match (&self.open.path, self.open.stamp) {
+            // An empty new note is none.
+            (None, _) if text.trim().is_empty() => return true,
+            (Some(p), Some(st)) => self.store.save(p, &text, st),
+            _ => self.store.create(&self.open.folder, &text),
+        };
+        match r {
+            Ok(Saved { path, stamp, conflict }) => {
+                if conflict {
+                    self.say(cx, "Changed elsewhere meanwhile: both versions are kept, this is yours");
+                }
+                self.open.folder = path.rsplit_once('/').map_or("", |f| f.0).to_string();
+                (self.open.path, self.open.stamp, self.open.saved, self.open.changed) = (Some(path), Some(stamp), text, SystemTime::now());
+                self.title(cx);
+                true
+            }
+            Err(e) => {
+                self.say(cx, format!("Not saved: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Something was typed: written once the keys are quiet.
+    fn changed(&mut self, cx: &mut Cx<Self>) {
+        self.typed += 1;
+        self.follow = true;
+        let n = self.typed;
+        cx.after(SAVE, move |a: &mut Notes, cx| {
+            if a.typed == n {
+                a.save(cx);
+                cx.redraw();
+            }
+        });
+    }
+
+    fn title(&self, cx: &Cx<Self>) {
+        let t = luneo_notes_store::text::title(self.page.text());
+        cx.set_title(&if t.is_empty() { "Notes".to_string() } else { format!("{t} · Notes") });
+    }
+
+    /// Puts a note on the page.
+    fn load(&mut self, cx: &mut Cx<Self>, path: &str) {
+        match self.store.read(path) {
+            Ok((t, stamp)) => {
+                self.page.set(&t);
+                let changed = self.all.iter().find(|n| n.path == path).map_or_else(SystemTime::now, |n| n.changed);
+                let folder = path.rsplit_once('/').map_or("", |f| f.0).to_string();
+                self.open = Open { path: Some(path.into()), folder, stamp: Some(stamp), saved: t, changed };
+                (self.scroll, self.side_scroll, self.follow) = (0.0, 0.0, false);
+                self.title(cx);
+            }
+            Err(e) => self.say(cx, e),
+        }
+    }
+
+    fn go(&mut self, cx: &mut Cx<Self>, path: &str) {
+        self.switch = None;
+        if self.open.path.as_deref() != Some(path) && self.save(cx) {
+            self.load(cx, path);
+        }
+        cx.redraw();
+    }
+
+    fn blank(&mut self, cx: &mut Cx<Self>, folder: &str) {
+        self.open = fresh(folder);
+        self.page.set("");
+        self.scroll = 0.0;
+        self.title(cx);
+    }
+
+    /// A new note beside the one that is open.
+    fn new_note(&mut self, cx: &mut Cx<Self>, title: &str) {
+        let folder = match self.switch.take().and_then(|s| s.scope) {
+            Some(Scope::Folder(f)) => f,
+            _ if self.open.folder.is_empty() => INBOX.into(),
+            _ => self.open.folder.clone(),
+        };
+        if !self.save(cx) {
+            return;
+        }
+        self.blank(cx, &folder);
+        if !title.is_empty() {
+            self.page.insert(&format!("# {title}\n\n"));
+            self.changed(cx);
+        }
+    }
+
+    fn delete(&mut self, cx: &mut Cx<Self>) {
+        // What was typed last goes into the trash with it.
+        if !self.save(cx) {
+            return;
+        }
+        let Some(p) = self.open.path.clone() else { return self.leave(cx) };
+        match self.store.trash(&p) {
+            Ok(key) => {
+                self.all.retain(|n| n.path != p);
+                self.leave(cx);
+                self.say(cx, "Note deleted");
+                self.deleted = Some(key);
+            }
+            Err(e) => self.say(cx, format!("Not deleted: {e}")),
+        }
+    }
+
+    fn restore(&mut self, cx: &mut Cx<Self>, key: &str) {
+        match self.store.restore(key) {
+            Ok(p) => {
+                (self.note, self.deleted) = (None, None);
+                self.go(cx, &p);
+            }
+            Err(e) => self.say(cx, format!("Not brought back: {e}")),
+        }
+    }
+
+    fn move_to(&mut self, cx: &mut Cx<Self>, folder: &str) {
+        self.switch = None;
+        if !self.save(cx) {
+            return;
+        }
+        let Some(p) = &self.open.path else {
+            self.open.folder = folder.into();
+            return;
+        };
+        match self.store.move_to(p, folder) {
+            Ok(p) => (self.open.path, self.open.folder) = (Some(p), folder.into()),
+            Err(e) => self.say(cx, format!("Not moved: {e}")),
+        }
+    }
+
+    fn open_switch(&mut self, moving: bool, scope: Option<Scope>) {
+        self.switch = Some(Switch::new(moving, scope));
+        self.fill();
+    }
+
+    fn pick(&mut self, cx: &mut Cx<Self>, row: Row) {
+        match row {
+            Row::Note(p) => self.go(cx, &p),
+            Row::Into(s, _) => self.open_switch(false, Some(s)),
+            Row::New(t) => self.new_note(cx, &t),
+            Row::Move(f) => self.move_to(cx, &f),
+            Row::Restore(k, _) => {
+                self.switch = None;
+                self.restore(cx, &k);
+            }
+            Row::Label(_) => {}
+        }
+    }
+
+    fn click(&mut self, cx: &mut Cx<Self>, h: Hit) {
+        match h {
+            Hit::Open(p) => self.go(cx, &p),
+            Hit::Task(at) | Hit::In(In::Tick(at)) => {
+                self.page.tick(at);
+                self.changed(cx);
+                self.follow = false;
+            }
+            Hit::In(In::Tag(t)) => self.open_switch(false, Some(Scope::Tag(t))),
+            Hit::In(In::Link(u)) => open_link(&u),
+            Hit::New => self.new_note(cx, ""),
+            Hit::Switch(s) => self.open_switch(false, s),
+            Hit::Move => self.open_switch(true, None),
+            Hit::Delete => self.delete(cx),
+            Hit::Help => self.help = true,
+            Hit::Row(i) => {
+                if let Some(r) = self.switch.as_ref().and_then(|s| s.rows.get(i)).cloned() {
+                    self.pick(cx, r);
+                }
+            }
+            Hit::Beside => self.switch = None,
+            Hit::Undelete => {
+                if let Some(k) = self.deleted.take() {
+                    self.restore(cx, &k);
+                }
+            }
+            Hit::ClearNote => (self.note, self.deleted) = (None, None),
+            Hit::Text | Hit::Field => {}
+        }
+    }
+
+    /// A key while the switcher is open.
+    fn switch_key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent) {
+        let Some(s) = self.switch.as_mut() else { return };
+        match e.keysym {
+            Keysym::Escape => self.switch = None,
+            Keysym::Up | Keysym::Down => s.step(e.keysym == Keysym::Down),
+            Keysym::BackSpace if s.input.text().is_empty() => {
+                if s.scope.take().is_some() {
+                    self.fill();
+                }
+            }
+            Keysym::Return | Keysym::KP_Enter => {
+                if let Some(r) = s.rows.get(s.sel).cloned() {
+                    self.pick(cx, r);
+                }
+            }
+            _ => {
+                let r = s.input.key(e, cx.mods);
+                let changed = matches!(r, Edit::Changed | Edit::Cut(_));
+                match r {
+                    Edit::Copy(t) | Edit::Cut(t) => cx.copy_text(t),
+                    Edit::Paste => cx.paste(),
+                    _ => {}
+                }
+                if changed {
+                    self.search();
+                }
+            }
+        }
+    }
+
+    fn search(&mut self) {
+        if let Some(s) = self.switch.as_mut() {
+            s.typed(&From { notes: &self.all, folders: &self.folders, trashed: &[] });
+        }
+        self.fill();
+    }
+}
+
+fn fresh(folder: &str) -> Open {
+    Open { path: None, folder: folder.into(), stamp: None, saved: String::new(), changed: SystemTime::now() }
+}
+
+fn open_link(u: &str) {
+    if let Err(e) = luneo_proto::spawn::command("xdg-open").arg(u).spawn() {
+        eprintln!("luneo-notes: xdg-open: {e}");
+    }
+}
+
+impl luneo_kit::App for Notes {
+    fn paint(&mut self, cx: &mut Cx<Self>, c: &mut Canvas, w: f32, h: f32) {
+        view::paint(self, cx, c, w, h);
+    }
+
+    fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
+        cx.redraw();
+        if std::mem::take(&mut self.help) {
+            return;
+        }
+        let m = cx.mods;
+        match e.keysym {
+            Keysym::F1 => {
+                self.help = true;
+                return;
+            }
+            Keysym::p | Keysym::k | Keysym::f if m.ctrl => {
+                let open = self.switch.as_ref().is_some_and(|s| !s.moving);
+                if open { self.switch = None } else { self.open_switch(false, None) }
+                return;
+            }
+            Keysym::n if m.ctrl => return self.new_note(cx, ""),
+            Keysym::m if m.ctrl => return self.open_switch(true, None),
+            Keysym::D | Keysym::d if m.ctrl && m.shift => return self.delete(cx),
+            Keysym::s if m.ctrl => {
+                self.save(cx);
+                return;
+            }
+            _ => {}
+        }
+        if self.switch.is_some() {
+            return self.switch_key(cx, e);
+        }
+        match self.page.key(e, m, cx.size().1 - 80.0) {
+            Did::No => {}
+            Did::Moved => self.follow = true,
+            Did::Changed => self.changed(cx),
+            Did::Copy(s) => cx.copy_text(s),
+            Did::Cut(s) => {
+                cx.copy_text(s);
+                self.changed(cx);
+            }
+            Did::Paste => cx.paste(),
+        }
+    }
+
+    fn pointer(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Pointer) {
+        match p {
+            Pointer::Move => {
+                match self.press.as_ref().map(|p| &p.2) {
+                    Some(Hit::Text) => {
+                        self.page.drag(x, y);
+                        self.follow = true;
+                        return cx.redraw();
+                    }
+                    Some(Hit::Field) => {
+                        if let Some(s) = self.switch.as_mut() {
+                            s.input.drag(x, y);
+                        }
+                        return cx.redraw();
+                    }
+                    _ => {}
+                }
+                let h = self.hits.at(x, y).map(|h| h.1.clone());
+                if h != self.hover {
+                    cx.cursor(match h {
+                        None | Some(Hit::Beside) => Shape::Default,
+                        Some(Hit::Text | Hit::Field) => Shape::Text,
+                        Some(_) => Shape::Pointer,
+                    });
+                    self.hover = h;
+                    cx.redraw();
+                }
+            }
+            Pointer::Leave => {
+                self.hover = None;
+                cx.redraw();
+            }
+            Pointer::Press { button: 0x110, clicks } => {
+                self.help = false;
+                let h = self.hits.at(x, y).map(|h| h.1.clone());
+                match &h {
+                    Some(Hit::Text) => self.page.press(x, y, clicks, cx.mods.shift),
+                    Some(Hit::Field) => {
+                        if let Some(s) = self.switch.as_mut() {
+                            s.input.press(x, y, clicks, cx.mods.shift);
+                        }
+                    }
+                    _ => {}
+                }
+                self.press = h.map(|h| (x, y, h));
+                cx.redraw();
+            }
+            Pointer::Release { button: 0x110 } => {
+                cx.redraw();
+                let Some((px, py, h)) = self.press.take() else { return };
+                let moved = (x - px).abs().max((y - py).abs()) > 6.0;
+                if !moved && self.hits.at(x, y).is_some_and(|q| q.1 == h) {
+                    self.click(cx, h);
+                }
+            }
+            Pointer::Scroll { dy, .. } => {
+                if let Some(s) = self.switch.as_mut() {
+                    s.scroll += dy;
+                } else if x > cx.size().0 - view::side_width(cx.size().0) {
+                    self.side_scroll = (self.side_scroll + dy).clamp(0.0, self.side_max);
+                } else {
+                    self.scroll = (self.scroll + dy).clamp(0.0, self.max);
+                }
+                cx.redraw();
+            }
+            _ => {}
+        }
+    }
+
+    fn pasted(&mut self, cx: &mut Cx<Self>, p: Paste) {
+        let text = match p {
+            Paste::Text(t) => t,
+            Paste::Files(f) => f.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"),
+            Paste::Picture(..) => return self.say(cx, "Pictures can't be put into notes yet"),
+        };
+        if let Some(s) = self.switch.as_mut() {
+            s.input.insert(text.trim());
+            self.search();
+        } else {
+            self.page.insert(&text);
+            self.changed(cx);
+        }
+        cx.redraw();
+    }
+
+    fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
+        self.focused = on;
+        if !on {
+            self.save(cx);
+        }
+        cx.redraw();
+    }
+
+    fn themed(&mut self, _: &mut Cx<Self>) {
+        self.page.themed();
+    }
+
+    /// The window stays while it holds what couldn't be written.
+    fn close(&mut self, cx: &mut Cx<Self>) -> bool {
+        self.save(cx)
+    }
+
+    fn first_size(&self, _: f32) -> (u32, u32) {
+        (1180, 820)
+    }
+}
+
+/// The notes folder of the settings; the old notes of luneo come in once, here or in luneod, whoever is first.
+fn store() -> Result<Store, String> {
+    let v = desk::luneod("app.hello", json!({ "app": "notes" }), Some(Duration::from_millis(500))).unwrap_or_default();
+    luneo_notes_store::root(v["settings"]["folder"].as_str().unwrap_or("")).map(Store::new)
+}
+
+fn run() -> Result<(), String> {
+    let mut theme = ThemeArgs::default();
+    let (mut given, mut scale120, mut want, mut small) = (false, 120, None, false);
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        if theme.take(&a, || args.next())? {
+            given = true;
+            continue;
+        }
+        match a.as_str() {
+            "--scale120" => scale120 = args.next().and_then(|s| s.parse().ok()).ok_or("--scale120 needs a number")?,
+            "--note" => want = Some(args.next().and_then(|s| s.parse().ok()).ok_or("--note needs a number")?),
+            "--quick" => small = true,
+            "-h" | "--help" => {
+                println!("usage: luneo-notes [--note ID | --quick] [--theme T] [--override K=V]… [--scale120 N]");
+                return Ok(());
+            }
+            _ => return Err(format!("unknown argument {a}")),
+        }
+    }
+    if want.is_some_and(watch::hand_over) {
+        return Ok(());
+    }
+    if !given {
+        theme = desk::theme().unwrap_or_default();
+    }
+    let store = store()?;
+    let o = Options {
+        app_id: if small { "luneo-notes-quick" } else { APP_ID },
+        title: "Notes".into(),
+        min_size: Some((380, 320)),
+        theme: theme.theme(),
+        scale120,
+        image_budget: 1 << 20,
+    };
+    if small {
+        return quick::run(o, store);
+    }
+    luneo_kit::run(o, |cx| {
+        cx.hold(Duration::from_millis(200));
+        store.make_folder("")?;
+        watch::door(cx);
+        watch::folder(cx, store.clone());
+        Ok(Notes::new(store, want))
+    })
+    .map(|_| ())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("luneo-notes: {e}");
+        std::process::exit(1);
+    }
+}

@@ -1,0 +1,16 @@
+[package]
+name = "luneo-notes"
+description = "luneo's notes: the window they are read and written in"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luneo-render = { path = "../../../crates/render" }
+luneo-kit = { path = "../../../crates/kit" }
+luneo-proto = { path = "../../../crates/proto" }
+luneo-notes-store = { path = "../store" }
+serde_json.workspace = true
+unicode-segmentation = "1.13"
+inotify.workspace = true
