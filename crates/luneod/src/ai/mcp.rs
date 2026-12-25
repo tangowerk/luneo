@@ -238,7 +238,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
-    // The notes of the project the agent works in: reading them and adding one needs no grant.
+    // The notes of the directory the agent works in: reading them and adding one needs no grant.
     if let Some(info) = &action
         && !app.cap.agent.revoked.contains(&client)
     {

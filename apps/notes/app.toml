@@ -3,7 +3,7 @@
 api = 1
 id = "notes"
 name = "Notes"
-about = "Notes of your projects and everything else, as Markdown files"
+about = "Notes of your apps and terminal directories and everything else, as Markdown files"
 words = "note notiz notizen markdown memo checklist"
 glyph = "\U000F039E"
 window = "luneo-notes"
@@ -28,7 +28,7 @@ params.note = "Id of the note, as app.notes tells it"
 
 [[action]]
 name = "quick"
-summary = "Write a quick note: for the project of the app in front, else into the inbox"
+summary = "Write a quick note: for the directory or the app in front, else into the inbox"
 run = ["--quick"]
 
 [[action]]

@@ -136,11 +136,12 @@ fn front(app: &mut App) -> Json {
     let id = app.core.wm.focus.0;
     let w = crate::wmc::window(&app.core.wm, id).filter(|w| !w.app_id.is_empty()).cloned();
     let Some(w) = w else { return json!({ "output": output }) };
-    let key = crate::appinfo::notes::app_key(app, id);
+    let key = crate::appinfo::notes::app_key_now(app, id);
     if key == crate::appinfo::notes::GENERAL {
         return json!({ "output": output });
     }
-    json!({ "key": key, "name": crate::frame::name_of(app, &w), "output": output })
+    let name = if crate::appinfo::notes::is_dir(&key) { key.clone() } else { crate::frame::name_of(app, &w) };
+    json!({ "key": key, "name": name, "output": output })
 }
 
 /// The `app.…` methods. None: answered later.

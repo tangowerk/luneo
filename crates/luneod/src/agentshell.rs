@@ -70,7 +70,7 @@ pub fn may_run(app: &mut App, client: u64, call: &mut Call) -> Result<Option<Str
     }
 }
 
-/// Whether `call` needs no grant because it is about the notes of the project the client's coding agent works in.
+/// Whether `call` needs no grant because it is about the notes of the directory the client's coding agent works in.
 pub fn own_notes(app: &App, client: u64, call: &mut Call) -> bool {
     let agent = crate::ipc::peer_pid(app, client).and_then(crate::events::agent_above);
     agent.is_some_and(|pid| crate::appinfo::notes::own_project(pid, call))

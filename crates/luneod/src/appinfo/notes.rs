@@ -1,15 +1,15 @@
-//! The notes of the Notes feature as the frame, the search and agents have them: the ones of a project folder or an app
-//! (`app.note`, `app.notes`, `app.checklist`), and the general ones. A terminal's belong to its project folder (`~/…`), any
-//! other app's to `app:<app id>`. They are the Markdown files of `luneo-notes-store`, the same ones the Notes window
+//! The notes of the Notes feature as the frame, the search and agents have them: the ones of a directory or an app
+//! (`app.note`, `app.notes`, `app.checklist`), and the general ones. A terminal's belong to the directory it is in (`~/…`),
+//! any other app's to `app:<app id>`. They are the Markdown files of `luneo-notes-store`, the same ones the Notes window
 //! writes; luneod reads only the folders it shows and remembers them until something in them changes.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use calloop::generic::Generic;
 use calloop::{Interest, Mode, PostAction, RegistrationToken};
 use inotify::{Inotify, WatchMask, Watches};
-use luneo_notes_store::{INBOX, Store};
+use luneo_notes_store::Store;
 use luneo_proto::Call;
 use serde_json::{Value as Json, json};
 
@@ -25,8 +25,6 @@ pub const MAX: usize = 20_000;
 #[derive(Default)]
 pub struct State {
     store: Option<Store>,
-    /// Which key has which folder; None: not read yet.
-    places: Option<BTreeMap<String, String>>,
     /// The notes of the folders that were asked for.
     read: HashMap<String, Notes>,
     watch: Option<(RegistrationToken, Watches)>,
@@ -91,6 +89,11 @@ pub fn sync(app: &mut App) {
             Ok(None) => {}
             Err(e) => eprintln!("luneod: notes: the old ones stay where they are: {e}"),
         }
+        match s.settle_places(&state_dir().join("notes-before-terminal-folders")) {
+            Ok(Some(n)) => eprintln!("luneod: notes: {n} moved to the folder of their directory"),
+            Ok(None) => {}
+            Err(e) => eprintln!("luneod: notes: not all are where they belong: {e}"),
+        }
         watch(app);
     }
     super::changed(app);
@@ -132,7 +135,6 @@ fn watch(app: &mut App) {
 /// Something changed: what is shown is read again.
 fn forget(app: &mut App) {
     let st = &mut app.ui.appinfo.notes;
-    st.places = None;
     st.read.clear();
     super::changed(app);
 }
@@ -144,30 +146,30 @@ impl State {
         self.watch.as_ref().is_some_and(|(_, w)| w.clone().add(dir, what).is_ok())
     }
 
-    fn place(&mut self, key: &str) -> Option<String> {
-        if key == GENERAL {
-            return Some(INBOX.into());
+    /// The same for a folder that may not be there yet: then the last one on the way tells of it.
+    fn hears_of(&self, root: &std::path::Path, folder: &str) -> bool {
+        let mut p = root.to_path_buf();
+        let mut ok = self.hears(p.clone());
+        let own = root.join(".luneo");
+        ok &= !own.exists() || self.hears(own);
+        for d in folder.split('/') {
+            p.push(d);
+            // Watched before anybody looks into it, so nothing slips through between.
+            if !p.exists() {
+                break;
+            }
+            ok &= self.hears(p.clone());
         }
-        if let Some(p) = &self.places {
-            return p.get(key).cloned();
-        }
-        let s = self.store.clone()?;
-        // The folder itself too: its own may be made later.
-        let known = self.hears(s.root().to_path_buf()) && self.hears(s.root().join(".luneo"));
-        let all = s.places().unwrap_or_default();
-        let r = all.get(key).cloned();
-        if known {
-            self.places = Some(all);
-        }
-        r
+        ok
     }
 
     fn notes(&mut self, key: &str) -> Notes {
-        let (Some(s), Some(folder)) = (self.store.clone(), self.place(key)) else { return Notes::default() };
+        let Some(s) = self.store.clone() else { return Notes::default() };
+        let folder = place(key);
         if let Some(n) = self.read.get(&folder) {
             return n.clone();
         }
-        let known = self.hears(s.root().join(&folder));
+        let known = self.hears_of(s.root(), &folder);
         let list = s.list(key);
         let mut out = Notes::default();
         for n in s.notes_in(&folder) {
@@ -193,13 +195,17 @@ fn store(app: &App) -> Result<Store, String> {
     app.ui.appinfo.notes.store.clone().ok_or_else(|| "Notes is switched off (Setup → Features)".into())
 }
 
-fn folder_for(s: &Store, key: &str) -> Result<String, String> {
-    s.place_for(if key == GENERAL { "" } else { key })
+fn place(key: &str) -> String {
+    luneo_notes_store::place(if key == GENERAL { "" } else { key })
 }
 
-/// The key an app's notes are kept under (B-199 S4): a terminal's project folder, else
+/// The key an app's notes are kept under (B-199 S4): a terminal's directory, else
 /// `app:<app id>`.
 pub fn app_key(app: &mut App, id: u32) -> String {
+    let term = app.core.wm.windows.iter().find(|w| w.id == id && crate::launch::is_terminal(&w.app_id)).cloned();
+    if let Some(d) = term.and_then(|w| super::folder::here(app, &w)) {
+        return d;
+    }
     match crate::frame::key(app, id) {
         // The Notes window itself has none of its own.
         Some(k) if k == "app:luneo-notes" => GENERAL.into(),
@@ -223,7 +229,7 @@ fn checked(text: &str) -> Result<String, String> {
 /// Adds a note to `key`; returns its id.
 pub fn add_note(app: &mut App, key: &str, text: &str) -> Result<u64, String> {
     let (s, text) = (store(app)?, checked(text)?);
-    let n = s.create(&folder_for(&s, key)?, &text)?;
+    let n = s.create(&place(key), &text)?;
     forget(app);
     Ok(luneo_notes_store::id(&n.path))
 }
@@ -267,7 +273,7 @@ pub fn set_list(app: &mut App, key: &str, title: &str, items: &[String]) -> Resu
     } else {
         let title = if title.trim().is_empty() { "List" } else { title.trim() };
         let body: String = items.iter().take(12).map(line).collect();
-        Some(s.create(&folder_for(&s, key)?, &format!("# {title}\n\n{body}"))?.path)
+        Some(s.create(&place(key), &format!("# {title}\n\n{body}"))?.path)
     };
     let r = s.set_list(key, path.as_deref());
     forget(app);
@@ -278,10 +284,21 @@ pub fn notes_of(app: &mut App, key: &str) -> Notes {
     app.ui.appinfo.notes.notes(key)
 }
 
-/// Whether `call` only reads the notes of the project the coding agent `pid` works in, or adds one there: that needs no
-/// grant. A call that names no app means that project then, never the app in front.
+/// The key as it is now, for a note that is about to be written: a `cd` a moment ago counts.
+pub fn app_key_now(app: &mut App, id: u32) -> String {
+    super::folder::forget(app, id);
+    app_key(app, id)
+}
+
+/// Whether a key is a directory's.
+pub fn is_dir(key: &str) -> bool {
+    key.starts_with('~') || key.starts_with('/')
+}
+
+/// Whether `call` only reads the notes of the directory the coding agent `pid` works in, or adds one there: that needs no
+/// grant. A call that names no app means that directory then, never the app in front.
 pub fn own_project(pid: i32, call: &mut Call) -> bool {
-    let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(|d| super::folder::auto(&d));
+    let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|d| crate::folders::tilde(&d));
     dir.is_some_and(|d| of_project(&d, call))
 }
 

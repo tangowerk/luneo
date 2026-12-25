@@ -86,7 +86,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "app.notes",
         class: Class::Reversible,
-        summary: "Read the notes and the checklist of an app or a project folder (default the focused app; for a coding agent the project it works in)",
+        summary: "Read the notes and the checklist of an app or a directory (default the focused app; for a coding agent the directory it works in)",
         schema: schema::<stage::NotesParams>,
         run: stage::app_notes,
         guest: true,
@@ -94,7 +94,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "app.note",
         class: Class::Reversible,
-        summary: "Pin a note to an app (default the focused one; a terminal's notes belong to its project folder, so every terminal there shows them) or change one (id); the app list shows it",
+        summary: "Pin a note to an app (default the focused one; a terminal's notes belong to the directory it is in, so every terminal there shows them) or change one (id); the app list shows it",
         schema: schema::<stage::NoteParams>,
         run: stage::app_note,
         guest: true,

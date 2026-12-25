@@ -1,13 +1,14 @@
 //! The folder luneo's notes are kept in: Markdown files, one per note, readable and writable by any other program.
 //!
-//! A note's first line is its title, its file is named after it. `Inbox/` holds what has no place yet, `Projects/NAME/`
-//! the notes of a project folder, `Apps/NAME/` those pinned to an app; every other folder is the user's own.
-//! `.luneo/places.json` says which project or app a folder belongs to, `.trash/` keeps deleted notes for 30 days.
+//! A note's first line is its title, its file is named after it. `Inbox/` holds what has no place yet, `Terminal/PATH/`
+//! the notes written at a terminal in the directory `~/PATH`, `Apps/NAME/` those of any other app; every other folder is
+//! the user's own. `.trash/` keeps deleted notes for 30 days.
 //!
 //! Nothing is overwritten unseen: [`Store::save`] takes the [`Stamp`] of the text the change began with. When the file
 //! holds something else by now, both versions stay.
 
 mod old;
+mod places;
 pub mod task;
 pub mod text;
 pub mod watch;
@@ -18,9 +19,13 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use old::{Moved, move_in};
+pub use places::place;
 
 pub const INBOX: &str = "Inbox";
-pub const PROJECTS: &str = "Projects";
+/// Beneath it a directory's notes lie as the directory does beneath the home folder.
+pub const TERMINAL: &str = "Terminal";
+/// Beneath [`TERMINAL`]: what lies outside the home folder.
+pub const SYSTEM: &str = "_system";
 pub const APPS: &str = "Apps";
 /// The note tasks go into that were written without one.
 pub const TASKS: &str = "Tasks";
@@ -31,7 +36,7 @@ pub const KEEP: Duration = Duration::from_secs(30 * 24 * 3600);
 /// A larger file is no note.
 const MAX: u64 = 4 << 20;
 /// Folders in folders, at most.
-const DEPTH: usize = 8;
+const DEPTH: usize = 32;
 
 /// What a file held when it was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -402,44 +407,6 @@ impl Store {
                 let _ = std::fs::remove_dir_all(self.root.join(TRASH).join(sub));
             }
         }
-    }
-
-    fn places_file(&self) -> PathBuf {
-        self.root.join(OWN).join("places.json")
-    }
-
-    /// Which project or app (key) has which folder.
-    pub fn places(&self) -> Result<BTreeMap<String, String>, String> {
-        let p = self.places_file();
-        match std::fs::read_to_string(&p) {
-            Ok(t) => serde_json::from_str(&t).map_err(|e| fail(&p, e)),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(BTreeMap::new()),
-            Err(e) => Err(fail(&p, e)),
-        }
-    }
-
-    /// The folder of `key`'s notes, if it has one: `~/…` a project, `app:…` and `web:…` an app, `` the inbox.
-    pub fn place(&self, key: &str) -> Option<String> {
-        if key.is_empty() { Some(INBOX.into()) } else { self.places().ok()?.remove(key) }
-    }
-
-    /// The same, made when there is none yet. Two projects of one name get two folders.
-    pub fn place_for(&self, key: &str) -> Result<String, String> {
-        if key.is_empty() {
-            return Ok(INBOX.into());
-        }
-        let mut all = self.places()?;
-        if let Some(f) = all.get(key) {
-            return Ok(f.clone());
-        }
-        let project = key.starts_with('~') || key.starts_with('/');
-        let short = key.split_once(':').filter(|_| !project).map_or(key, |(_, k)| k);
-        let name = clean(short.trim_end_matches('/').rsplit('/').next().unwrap_or(short).trim_start_matches('~'));
-        let base = format!("{}/{}", if project { PROJECTS } else { APPS }, if name == "Note" && project { "Home" } else { &name });
-        let folder = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|f| !all.values().any(|v| v == f)).unwrap_or(base);
-        all.insert(key.into(), folder.clone());
-        self.write_own("places.json", &all)?;
-        Ok(folder)
     }
 }
 

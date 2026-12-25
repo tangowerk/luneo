@@ -440,7 +440,7 @@ pub(super) fn app_monitor(app: &mut App, p: Json, dry: bool) -> Result<Outcome, 
     })
 }
 
-/// Notes and the checklist hang on an app's identity (B-199 S4): a terminal's project folder
+/// Notes and the checklist hang on an app's identity (B-199 S4): a terminal's directory
 /// (~/…), else `app:<app id>`; `app` takes an address, a place, a folder or an identity.
 fn note_key(app: &mut App, target: Option<&str>) -> Result<String, Error> {
     let Some(t) = target.map(str::trim).filter(|t| !t.is_empty()) else {
@@ -463,8 +463,8 @@ fn note_key(app: &mut App, target: Option<&str>) -> Result<String, Error> {
 pub(super) struct NoteParams {
     /// The note's text, Markdown; its first line is the title.
     text: String,
-    /// The app: address (0x…), place (1…), project folder (~/…) or identity (app:<id>); default
-    /// the focused app. A terminal's notes belong to its project folder.
+    /// The app: address (0x…), place (1…), directory (~/…) or identity (app:<id>); default
+    /// the focused app. A terminal's notes belong to the directory it is in.
     app: Option<String>,
     /// Replaces the text of this note (app:notes shows the ids) instead of adding one.
     id: Option<u64>,

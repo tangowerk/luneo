@@ -4,7 +4,7 @@ use std::time::SystemTime;
 
 use luneo_kit::draw::{centred, fit, icon, ui};
 use luneo_kit::{Cx, Hits};
-use luneo_notes_store::{task, text};
+use luneo_notes_store::{SYSTEM, TERMINAL, task, text};
 use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba};
 
@@ -44,7 +44,15 @@ fn when(t: SystemTime) -> String {
 }
 
 fn place(folder: &str) -> String {
-    let f = folder.strip_prefix("Projects/").or_else(|| folder.strip_prefix("Apps/")).unwrap_or(folder);
+    // A directory as the terminal says it.
+    if let Some(d) = folder.strip_prefix(TERMINAL).filter(|d| d.is_empty() || d.starts_with('/')) {
+        return match d.strip_prefix('/').and_then(|d| d.strip_prefix(SYSTEM)) {
+            Some("") => "/".into(),
+            Some(d) if d.starts_with('/') => d.into(),
+            _ => format!("~{d}"),
+        };
+    }
+    let f = folder.strip_prefix("Apps/").unwrap_or(folder);
     if f.is_empty() { "Notes".into() } else { f.replace('/', " › ") }
 }
 

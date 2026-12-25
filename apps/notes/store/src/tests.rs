@@ -97,17 +97,38 @@ fn trash_and_back() {
 }
 
 #[test]
-fn places() {
+fn places_follow_the_directory() {
+    for (key, to) in [
+        ("", "Inbox"), ("~", "Terminal"), ("~/projects", "Terminal/projects"), ("~/projects/site/src", "Terminal/projects/site/src"), ("~/.config/x y", "Terminal/_config/x y"),
+        ("/etc/", "Terminal/_system/etc"), ("/", "Terminal/_system"), ("app:firefox", "Apps/firefox"), ("web:a/b", "Apps/a b"),
+    ] {
+        assert_eq!(place(key), to, "{key}");
+    }
     let (_d, s) = Dir::new("places");
-    assert_eq!(s.place("~/a/site"), None);
-    assert_eq!(s.place_for("~/a/site").unwrap(), "Projects/site");
-    assert_eq!(s.place_for("~/b/site").unwrap(), "Projects/site 2");
-    assert_eq!(s.place_for("~").unwrap(), "Projects/Home");
-    assert_eq!(s.place_for("app:firefox").unwrap(), "Apps/firefox");
-    assert_eq!(s.place_for("").unwrap(), INBOX);
-    assert_eq!(s.place("~/a/site").as_deref(), Some("Projects/site"));
-    std::fs::write(s.places_file(), "{").unwrap();
-    assert!(s.place_for("~/c").is_err(), "a damaged file isn't replaced");
+    assert!(s.create(&place("~/../x"), "a").is_err());
+}
+
+#[test]
+fn notes_of_named_projects_move_to_their_directory() {
+    let (d, s) = Dir::new("settle");
+    let backup = d.0.join("backup");
+    assert_eq!(s.settle_places(&backup).unwrap(), None);
+    let one = s.create("Projects/site 2", "Eins").unwrap().path;
+    s.create("Projects/site 2/Mein Ordner", "Zwei").unwrap();
+    s.create("Projects/Home", "Drei").unwrap();
+    s.create("Projects/Eigenes", "Vier").unwrap();
+    s.create("Apps/vidlib", "Fünf").unwrap();
+    s.set_list("~/b/site", Some(&one)).unwrap();
+    let old = [("~/b/site", "Projects/site 2"), ("~", "Projects/Home"), ("app:vidlib", "Apps/vidlib"), ("~/leer", "Projects/leer")];
+    s.write_own("places.json", &old.map(|(a, b)| (a.to_string(), b.to_string())).into()).unwrap();
+    assert_eq!(s.settle_places(&backup).unwrap(), Some(3));
+    let mut now: Vec<String> = s.notes().into_iter().map(|n| n.path).collect();
+    now.sort();
+    assert_eq!(now, ["Apps/vidlib/Fünf.md", "Projects/Eigenes/Vier.md", "Terminal/Drei.md", "Terminal/b/site/Eins.md", "Terminal/b/site/Mein Ordner/Zwei.md"]);
+    assert_eq!(s.list("~/b/site").as_deref(), Some("Terminal/b/site/Eins.md"));
+    assert!(!s.root().join("Projects/site 2").exists());
+    assert_eq!(Store::new(&backup).notes().len(), 5);
+    assert_eq!(s.settle_places(&backup).unwrap(), None, "once");
 }
 
 #[test]
@@ -139,14 +160,14 @@ fn old_notes_move_once() {
         "list":{"title":"Todo","items":["one","two"],"t":3000}},"general":{"notes":[{"id":1,"text":"g","t":1}]},
         "archive":{"notes":[{"id":1,"text":"z","t":1}]},"app:x":{"notes":[]}}"#).unwrap();
     // One that was moved before it was broken off.
-    s.create(&s.place_for("~/p/site").unwrap(), "first").unwrap();
+    s.create(&place("~/p/site"), "first").unwrap();
     assert_eq!(move_in(&s, &f, "general").unwrap(), Some(Moved { notes: 5 }));
     let mut p: Vec<_> = s.notes().into_iter().map(|n| n.path).collect();
     p.sort();
-    assert_eq!(p, ["Inbox/g.md", "Older notes/z.md", "Projects/site/Todo.md", "Projects/site/first.md", "Projects/site/second.md"]);
-    assert_eq!(s.read("Projects/site/Todo.md").unwrap().0, "# Todo\n\n- [ ] one\n- [ ] two\n");
-    assert_eq!(s.list("~/p/site").as_deref(), Some("Projects/site/Todo.md"));
-    assert_eq!(s.note("Projects/site/second.md").unwrap().changed, UNIX_EPOCH + Duration::from_secs(2));
+    assert_eq!(p, ["Inbox/g.md", "Older notes/z.md", "Terminal/p/site/Todo.md", "Terminal/p/site/first.md", "Terminal/p/site/second.md"]);
+    assert_eq!(s.read("Terminal/p/site/Todo.md").unwrap().0, "# Todo\n\n- [ ] one\n- [ ] two\n");
+    assert_eq!(s.list("~/p/site").as_deref(), Some("Terminal/p/site/Todo.md"));
+    assert_eq!(s.note("Terminal/p/site/second.md").unwrap().changed, UNIX_EPOCH + Duration::from_secs(2));
     assert!(!f.exists() && d.0.join("workspace-notes.json.before-notes-app").exists());
     assert_eq!(move_in(&s, &f, "general").unwrap(), None);
 }

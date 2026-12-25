@@ -23,7 +23,7 @@ pub struct State {
 /// The notes key of the focused app (None: no app has the focus).
 pub fn focused_key(app: &mut App) -> Option<String> {
     let id = app.core.wm.focus.0;
-    app.core.wm.windows.iter().any(|w| w.id == id).then(|| notes::app_key(app, id))
+    app.core.wm.windows.iter().any(|w| w.id == id).then(|| notes::app_key_now(app, id))
 }
 
 /// Something the app list shows about an app changed (a folder, git, a note).

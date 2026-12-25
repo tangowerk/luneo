@@ -64,7 +64,7 @@ pub fn move_in(s: &Store, file: &Path, general: &str) -> Result<Option<Moved>, S
         } else if !(key.starts_with('~') || key.starts_with('/') || key.starts_with("app:") || key.starts_with("web:")) {
             "Older notes".to_string()
         } else {
-            s.place_for(&key)?
+            crate::place(&key)
         };
         let there = s.notes_in(&folder);
         for n in texts {

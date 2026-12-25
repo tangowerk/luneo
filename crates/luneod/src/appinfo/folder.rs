@@ -35,6 +35,8 @@ struct Seen {
     pid: i32,
     at: Instant,
     dir: Option<String>,
+    /// The directory a terminal is in, as it is.
+    here: Option<String>,
 }
 
 /// The folder (`~` form) a found working directory stands for, None for none (`/`, ~, ~/projects).
@@ -56,28 +58,54 @@ pub fn of(app: &mut App, w: &Window) -> (Option<String>, bool) {
     {
         return (Some(d), false);
     }
+    let late = refresh(app, w);
+    (app.ui.appinfo.folders.seen.get(&w.id).and_then(|s| s.dir.clone()), late)
+}
+
+/// The directory a terminal is in (`~` form): the one of the program that runs there last, for a coding agent its own.
+pub fn here(app: &mut App, w: &Window) -> Option<String> {
+    // Whoever asks for the folder too hears that a look is due.
+    if refresh(app, w) {
+        app.ui.appinfo.folders.late.remove(&w.id);
+    }
+    app.ui.appinfo.folders.seen.get(&w.id).and_then(|s| s.here.clone())
+}
+
+/// The next question looks again: before something is written by the answer.
+pub fn forget(app: &mut App, id: u32) {
+    app.ui.appinfo.folders.seen.remove(&id);
+}
+
+/// Looks again when it is time to; true when a late look is due.
+fn refresh(app: &mut App, w: &Window) -> bool {
     let f = &mut app.ui.appinfo.folders;
     let now = Instant::now();
     if let Some(s) = f.seen.get(&w.id) {
         let same = s.title == w.title && s.pid == w.pid;
         if same || now.duration_since(s.at) < AGAIN {
             let late = !same && f.late.insert(w.id);
-            return (s.dir.clone(), late);
+            return late;
         }
     }
     f.late.remove(&w.id);
     f.looks += 1;
-    let dir = look(w);
-    f.seen.insert(w.id, Seen { title: w.title.clone(), pid: w.pid, at: now, dir: dir.clone() });
-    (dir, false)
+    let (dir, here) = look(w);
+    f.seen.insert(w.id, Seen { title: w.title.clone(), pid: w.pid, at: now, dir, here });
+    false
 }
 
-/// Looks at a window: terminal processes, title, open files.
-fn look(w: &Window) -> Option<String> {
+/// Looks at a window: terminal processes, title, open files; and the directory a terminal is in.
+fn look(w: &Window) -> (Option<String>, Option<String>) {
+    let mut here = None;
+    (find(w, &mut here), here)
+}
+
+fn find(w: &Window, here: &mut Option<String>) -> Option<String> {
     if w.pid > 0 && crate::launch::is_terminal(&w.app_id) {
         let kids = crate::launch::children();
         if let Some(ident) = crate::launch::identity(&kids, w.pid as i64) {
-            let dir = ident.rsplit(" · ").next().unwrap_or_default();
+            let dir = ident.strip_prefix("Claude Code · ").unwrap_or(&ident);
+            *here = Some(tilde(&expand(dir)));
             // A shell in ~ or ~/projects works on nothing in particular: the title may still say.
             if let Some(d) = auto(&expand(dir)) {
                 return Some(d);

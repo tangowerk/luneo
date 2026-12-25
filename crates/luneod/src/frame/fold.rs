@@ -57,8 +57,9 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
 /// Those of the app in front, then the general ones; all others are in the Notes window.
 fn note_rows(app: &mut App, out: &str) -> Vec<Row> {
     let front = super::front_app(app, out).and_then(|id| crate::wmc::window(&app.core.wm, id).cloned()).map(|w| {
-        let name = super::name_of(app, &w);
-        (crate::appinfo::notes::app_key(app, w.id), name)
+        let key = crate::appinfo::notes::app_key(app, w.id);
+        let name = if crate::appinfo::notes::is_dir(&key) { crate::folders::label(&key) } else { super::name_of(app, &w) };
+        (key, name)
     });
     // A window that doesn't say what it is keeps no notes, and the Notes window has them all.
     let front = front.filter(|(k, _)| k != "app:" && k != GENERAL);

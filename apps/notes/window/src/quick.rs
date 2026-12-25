@@ -1,4 +1,4 @@
-//! The popup of Super+N: type, Enter, gone. It goes to the project of the app in front, else to the inbox; Tab changes that.
+//! The popup of Super+N: type, Enter, gone. It goes to the directory of the terminal in front or to the app in front, else to the inbox; Tab changes that.
 
 use std::time::Duration;
 
@@ -6,7 +6,7 @@ use luneo_kit::draw::{fit, ui};
 use luneo_kit::input::{Edit, Input};
 use luneo_kit::window::keyboard::{KeyEvent, Keysym};
 use luneo_kit::{Cx, Options, Paste, Pointer, desk, inside};
-use luneo_notes_store::Store;
+use luneo_notes_store::{Store, place};
 use luneo_render::{Canvas, Rgba};
 use serde_json::json;
 
@@ -15,7 +15,7 @@ const W: f32 = 560.0;
 struct Quick {
     store: Store,
     input: Input,
-    /// Key and name of the project or app in front, if there is one.
+    /// Key and name of the directory or app in front, if there is one.
     front: Option<(String, String)>,
     /// It goes to the inbox.
     inbox: bool,
@@ -32,7 +32,7 @@ impl Quick {
             return cx.quit();
         }
         let key = self.front.as_ref().filter(|_| !self.inbox).map_or("", |f| f.0.as_str());
-        match self.store.place_for(key).and_then(|f| if task { self.store.add_task(&f, text) } else { self.store.create(&f, &format!("{text}\n")) }) {
+        match if task { self.store.add_task(&place(key), text) } else { self.store.create(&place(key), &format!("{text}\n")) } {
             Ok(_) => cx.quit(),
             // It stays open: nothing typed is lost.
             Err(e) => self.error = Some(format!("Not kept: {e}")),
@@ -64,7 +64,15 @@ impl luneo_kit::App for Quick {
         }
         let to = self.front.as_ref().filter(|_| !self.inbox).map_or("Inbox", |f| f.1.as_str());
         let ax = c.text(x + 20.0, fy, "to ", s, t.muted);
-        let to = fit(c, to, s, (bw - kw - 80.0).max(60.0));
+        let room = (bw - kw - 80.0).max(60.0);
+        // Of a long path the end says more.
+        let mut to = to.to_string();
+        while c.measure(&to, s) > room
+            && let Some((_, end)) = to.trim_start_matches("…/").split_once('/').filter(|e| !e.1.is_empty())
+        {
+            to = format!("…/{end}");
+        }
+        let to = fit(c, &to, s, room);
         c.text(x + 20.0 + ax, fy, &to, s, t.accent);
         if bw > 480.0 {
             c.text(x + bw - 20.0 - kw, fy, keys, s, t.faint);
