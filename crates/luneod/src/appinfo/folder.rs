@@ -72,14 +72,6 @@ pub fn of(app: &mut App, w: &Window) -> (Option<String>, bool) {
     (dir, false)
 }
 
-/// Windows that closed: their folders go.
-pub fn retain(app: &mut App, open: &HashSet<u32>) {
-    let f = &mut app.ui.appinfo.folders;
-    f.seen.retain(|id, _| open.contains(id));
-    f.manual.retain(|id, _| open.contains(id));
-    f.late.retain(|id| open.contains(id));
-}
-
 /// Looks at a window: terminal processes, title, open files.
 fn look(w: &Window) -> Option<String> {
     if w.pid > 0 && crate::launch::is_terminal(&w.app_id) {

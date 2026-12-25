@@ -537,12 +537,6 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_layout_writes_reviewed_keys() {
-        let keys: Vec<String> = KB_FIELDS.iter().map(|f| format!("kb_{f}")).collect();
-        assert_eq!(keys, config::KEYBOARD_LAYOUT_KEYS);
-    }
-
-    #[test]
     fn restore_slots_are_undo_only() {
         // Tools never see them.
         for s in [schema::<ConfigSetParams>(), schema::<KeyboardLayoutParams>()] {

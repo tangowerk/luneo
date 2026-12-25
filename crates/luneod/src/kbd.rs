@@ -6,7 +6,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::json;
 
 pub struct Kbd {
     pub name: String,
@@ -63,7 +62,4 @@ impl Kbd {
             .map_err(|e| format!("logind SetBrightness: {e}"))
     }
 
-    pub fn state(&self) -> serde_json::Value {
-        json!({ "device": self.name, "level": self.level(), "max": self.max })
-    }
 }

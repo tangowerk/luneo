@@ -2484,7 +2484,6 @@ dependencies = [
  "toml",
  "toml_edit",
  "udev",
- "unicode-segmentation",
  "ureq",
  "wayland-backend",
  "wayland-client",
@@ -2493,7 +2492,6 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "xkbcommon",
- "zune-jpeg",
 ]
 
 [[package]]

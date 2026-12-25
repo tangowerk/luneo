@@ -187,16 +187,6 @@ pub fn remove_note(app: &mut App, key: &str, id: u64) -> Result<Note, String> {
     Ok(n)
 }
 
-/// Puts a note back as it was (undo of a removal).
-pub fn restore_note(app: &mut App, ws: &str, n: Note) {
-    let all = notes(app);
-    let e = all.entry(ws.to_string()).or_default();
-    e.notes.retain(|o| o.id != n.id);
-    e.notes.push(n);
-    e.notes.sort_by_key(|n| n.id);
-    save_notes(app);
-}
-
 /// Sets (or with no items clears) an identity's checklist; returns the previous one.
 pub fn set_list(app: &mut App, key: &str, title: &str, items: Vec<String>, by: &str) -> Option<List> {
     let t = crate::journal::now_ms();

@@ -321,7 +321,7 @@ pub enum AccelProfile {
 }
 
 impl Default for Input {
-    /// luneo's former Hyprland defaults (luneod wmmigrate/legacy.rs), libinput's for the
+    /// luneo's former Hyprland defaults (the migration that went 2026-12-25), libinput's for the
     /// pointer, except tap (on, libinput: off).
     fn default() -> Self {
         Input {

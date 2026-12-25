@@ -107,18 +107,6 @@ fn height() -> f32 {
     TOP + LINES as f32 * STEP + 18.0
 }
 
-/// How long ago (unix ms), as the drop-down shows it.
-pub fn ago(ms: u64) -> String {
-    let now = crate::journal::now_ms();
-    let s = now.saturating_sub(ms) / 1000;
-    match s {
-        0..60 => "just now".into(),
-        60..3600 => format!("{} min", s / 60),
-        3600..172800 => format!("{} h {} min", s / 3600, (s % 3600) / 60),
-        _ => format!("{} days", s / 86400),
-    }
-}
-
 pub fn configured(app: &mut App) {
     draw(app);
 }

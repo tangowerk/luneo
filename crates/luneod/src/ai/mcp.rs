@@ -434,9 +434,6 @@ fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::In
 const STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// Second line of the grant question.
-pub const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+Esc stops it)";
-
 /// Actions an external agent may call without the grant: they only read.
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
 /// Actions behind the grant whose answer is their data (app.list's apps and views): the reply carries

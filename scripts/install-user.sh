@@ -175,8 +175,9 @@ if [ -n "$core" ]; then
   # App theme templates (rendered by luneod into ~/.local/state/luneo/theme).
   sync_tree "$repo/assets/templates" "$share/templates"
   [ ! -d "$share/backgrounds" ] || { [ -n "$dry" ] && echo "would remove $share/backgrounds"; } || rm -rf "$share/backgrounds"
-  for d in "$repo"/assets/themes/*/backgrounds; do
-    for f in "$d"/*; do put 644 "$f" "$share/themes/$(basename "$(dirname "$d")")/backgrounds/$(basename "$f")"; done
+  # No pictures any more (the background is the frame's colour): those of older installs go.
+  for d in "$share"/themes/*/backgrounds; do
+    [ ! -d "$d" ] || { [ -n "$dry" ] && echo "would remove $d"; } || rm -rf "$d"
   done
   for f in "$repo"/assets/themes/*/theme.toml; do
     put 644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"

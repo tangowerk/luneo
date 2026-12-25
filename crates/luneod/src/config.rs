@@ -15,7 +15,7 @@ use toml_edit::{DocumentMut, Item};
 use crate::theme::{self, Theme, ThemeName};
 
 mod sections;
-mod edit;
+pub(crate) mod edit;
 
 pub use sections::*;
 pub use edit::*;
@@ -62,8 +62,8 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
-    /// The former Hyprland config (M12a … W9): read only by the migrations (wmmigrate) and the
-    /// legacy `[[hypr.bind]]`/terminal-tag readers until step 19 of W9-1 drops it.
+    /// The former Hyprland config: only `[[hypr.bind]]` (binds.rs) and the terminal tags of `[[hypr.window_rule]]`
+    /// (desktop.rs) are still read. Nothing is taken over from it any more (the migrations went 2026-12-25).
     #[schemars(with = "serde_json::Map<String, Json>")]
     pub hypr: toml::Table,
     /// Key binds (`[[bind]]`, W9-0): the user's deviations from luneo's defaults
@@ -109,9 +109,6 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     // `command`: the CLI the claude-code provider runs.
     "ai.providers",
 ];
-
-/// The keys `keyboard.layout` writes (under `[hypr.input]` or luneo-wm's `[input]`): XKB names only.
-pub const KEYBOARD_LAYOUT_KEYS: &[&str] = &["kb_layout", "kb_variant", "kb_options"];
 
 const NO_WORKSPACES: &str = "luneo-wm has the workspaces 1–9 on every monitor";
 

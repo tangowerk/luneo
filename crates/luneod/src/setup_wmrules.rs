@@ -164,7 +164,7 @@ pub fn set_named(
                         shift_positions(doc.as_table_mut(), p);
                         new.set_position(Some(p));
                     }
-                    None => new.set_position(Some(crate::wmmigrate::last_position(doc.as_table()) + 1)),
+                    None => new.set_position(Some(crate::config::edit::last_position(doc.as_table()) + 1)),
                 }
                 let a = doc.entry(section).or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
                 a.as_array_of_tables_mut().expect("checked").insert(i, new);

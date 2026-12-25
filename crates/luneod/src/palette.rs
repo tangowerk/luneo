@@ -791,17 +791,6 @@ pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
     Err(app.ui.pal.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
 }
 
-pub fn toggle(app: &mut App, output: Option<String>) {
-    if crate::card::wants_keyboard(app) {
-        // Shared mode, a window has the keyboard: the hotkey brings the panel back into focus.
-        crate::card::take_keyboard(app);
-    } else if is_open(app) && !crate::card::elsewhere(app) {
-        close(app)
-    } else {
-        open(app, output)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Running entries
 
@@ -874,22 +863,6 @@ pub(crate) fn url_encode(s: &str) -> String {
         }
     }
     out
-}
-
-/// Whether a sub menu is open.
-pub fn sub_open(app: &App) -> bool {
-    app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_some())
-}
-
-/// Opens a menu of calls in the main area (the overview's window menu).
-pub fn open_sub(app: &mut App, title: &str, items: Vec<(String, Call)>) {
-    let items: Vec<Entry> = items.into_iter().map(|(t, c)| Entry::new(Kind::Sub, "", &t, "", Run::Call(c))).collect();
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.area = Area::Main;
-        p.sub = Some(Sub { title: title.to_string(), items, sel: 0, scroll: 0 });
-        p.confirm = None;
-        p.note = None;
-    }
 }
 
 /// Runs an entry. Returns whether the palette should close.

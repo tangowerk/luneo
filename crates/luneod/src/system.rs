@@ -42,16 +42,6 @@ fn load() -> Saved {
     std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn save(s: &Saved) -> Result<(), String> {
-    let path = state_path();
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(s).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-}
-
 /// Introspection: nightlight and luneo's monitor scales.
 pub fn state(app: &App) -> serde_json::Value {
     serde_json::json!({
@@ -70,10 +60,6 @@ pub fn start(app: &mut App) {
 
 pub fn nightlight_available(app: &App) -> bool {
     crate::ctm::available(app)
-}
-
-pub fn nightlight_on(app: &App) -> bool {
-    app.core.system.ctm_kelvin.is_some()
 }
 
 /// Another client holds the CTM: the nightlight is off until luneod starts again.
@@ -172,10 +158,6 @@ pub fn monitor(app: &App, name: &str) -> Result<Monitor, String> {
     monitors(app).into_iter().find(|m| m.name == name).ok_or_else(|| format!("no monitor {name:?}"))
 }
 
-pub fn is_mirroring(m: &Monitor) -> bool {
-    !m.mirror_of.is_empty() && m.mirror_of != "none"
-}
-
 /// Built-in panels (scale offered in the menu).
 pub fn is_internal(name: &str) -> bool {
     ["eDP-", "LVDS-", "DSI-"].iter().any(|p| name.starts_with(p))
@@ -195,35 +177,6 @@ pub fn set_scale(app: &mut App, name: &str, scale: f64, dry: bool) -> Result<(f6
     let mon = crate::monitors::list(app).into_iter().find(|x| x.name.as_deref() == Some(name)).ok_or_else(|| format!("no monitor {name:?}"))?;
     crate::monitors::update(app, &mon, "scale", Some(serde_json::json!(new)))?;
     Ok((m.scale, new))
-}
-
-/// Monitors re-read: scales kept by luneo before M12c (state file) move once into the monitor
-/// rules in luneo.toml; the state file then holds none.
-pub fn monitors_changed(app: &mut App) {
-    let mut saved = load();
-    if saved.scale.is_empty() {
-        return;
-    }
-    let mons = crate::monitors::list(app);
-    let mut moves = Vec::new();
-    for (name, scale) in std::mem::take(&mut saved.scale) {
-        match mons.iter().find(|m| m.name.as_deref() == Some(name.as_str())) {
-            Some(m) if m.ruled("scale").is_none() => moves.push((m.clone(), scale)),
-            Some(_) => {}
-            // Not connected now: keep it for later.
-            None => {
-                saved.scale.insert(name, scale);
-            }
-        }
-    }
-    for (m, scale) in moves {
-        if let Err(e) = crate::monitors::adopt(app, &m, "scale", serde_json::json!(scale)) {
-            eprintln!("luneod: scale {}: {e}", m.key);
-        }
-    }
-    if let Err(e) = save(&saved) {
-        eprintln!("luneod: {e}");
-    }
 }
 
 /// Starts (`of`: Some) or ends mirroring on `name` (B-156): `[[output]] mirror` of its entry,

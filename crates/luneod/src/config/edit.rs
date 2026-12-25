@@ -3,7 +3,8 @@
 use super::*;
 
 /// Sets (`Some`) or removes (`None`) the dotted `key` in `text`, keeping everything else.
-/// Returns the new text and the value the file had before (None: key was absent).
+/// Returns the new text and the value the file had before (None: key was absent). The tests' short form of [`edit_slot`].
+#[cfg(test)]
 pub fn edit(text: &str, key: &str, value: Option<&Json>) -> Result<(String, Option<Json>), String> {
     edit_slot(text, key, value, None).map(|e| (e.text, e.old))
 }
@@ -469,7 +470,7 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
     } else {
         // New tables go after every existing one (an array of tables split over the file would
         // otherwise take them in between).
-        let mut pos = crate::wmmigrate::last_position(doc.as_table()) + 1;
+        let mut pos = last_position(doc.as_table()) + 1;
         let had = doc.get("bind").is_some();
         let mut tables = tables;
         if !had {
@@ -563,4 +564,21 @@ pub(super) fn to_json(v: &toml_edit::Value) -> Json {
         toml_edit::Value::InlineTable(t) => Json::Object(t.iter().map(|(k, v)| (k.to_string(), to_json(v))).collect()),
         other => Json::String(other.to_string().trim().to_string()),
     }
+}
+
+/// The highest document position of any table in `t` (-1: none).
+pub(crate) fn last_position(t: &toml_edit::Table) -> isize {
+    let mut max = t.position().unwrap_or(-1);
+    for (_, it) in t.iter() {
+        match it {
+            toml_edit::Item::Table(s) => max = max.max(last_position(s)),
+            toml_edit::Item::ArrayOfTables(a) => {
+                for s in a.iter() {
+                    max = max.max(last_position(s));
+                }
+            }
+            _ => {}
+        }
+    }
+    max
 }

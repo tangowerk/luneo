@@ -28,8 +28,6 @@ use crate::app::{App, GlobalData, Role, Spec};
 use crate::wmc::proto::luneo_live_view_v1::{self as lv, LuneoLiveViewV1};
 use crate::panel::Hits;
 
-/// Layer namespace of the small previews.
-pub const APP_ID: &str = "luneo-preview";
 /// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the panel hides
 /// floating apps).
 pub const MIRROR_ID: &str = "luneo-mirror";

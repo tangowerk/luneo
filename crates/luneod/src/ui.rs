@@ -130,7 +130,6 @@ pub fn row_ui(app: &App) -> RowUi {
         menu: app.ui.menu.as_ref().map(|m| (m.id.clone(), m.entries.iter().map(|e| e.0.clone()).collect(), m.sel)),
         reply: app.ui.reply.clone(),
         reply_send: app.ui.reply_send.as_ref().map(|r| r.0),
-        media: crate::media::view(app),
         no_preview: false,
         quiet,
         quiet_open: app.ui.quiet_open,
@@ -500,16 +499,6 @@ pub fn media_progress(app: &mut App) {
 pub fn status_changed(app: &mut App) {
     crate::frame::touch(app);
     card::refresh(app);
-}
-
-/// The window model changed (`structural`: monitors/workspaces re-queried).
-pub fn hypr_changed(app: &mut App, structural: bool) {
-    if structural {
-        crate::corners::sync(app);
-    }
-    if card::is_open(app) {
-        card::refresh(app);
-    }
 }
 
 pub fn theme_changed(app: &mut App) {

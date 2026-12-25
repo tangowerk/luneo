@@ -2014,11 +2014,6 @@ pub fn hint(app: &App) -> &'static str {
     }
 }
 
-/// Esc in setup: closes an editor first. True: handled.
-pub fn escape(app: &mut App) -> bool {
-    app.ui.setup.edit.take().is_some()
-}
-
 /// Introspection.
 pub fn state(app: &App) -> Json {
     let s = &app.ui.setup;

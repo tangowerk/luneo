@@ -105,15 +105,12 @@ package() {
   install -Dm644 contrib/systemd/luneod.service "$pkgdir/usr/lib/systemd/user/luneod.service"
   install -Dm644 contrib/systemd/luneo-stt.service "$pkgdir/usr/lib/systemd/user/luneo-stt.service"
 
-  # Data (found through $XDG_DATA_DIRS): sounds, emoji, app theme templates, theme backgrounds.
+  # Data (found through $XDG_DATA_DIRS): sounds, emoji, app theme templates, themes.
   local share="$pkgdir/usr/share/luneo"
   install -Dm644 -t "$share/sounds" assets/sounds/*.oga
   install -Dm644 -t "$share/emoji" assets/emoji/*
   (cd assets/templates && find . -type f -exec install -Dm644 {} "$share/templates/{}" \;)
   local d
-  for d in assets/themes/*/backgrounds; do
-    install -Dm644 -t "$share/themes/$(basename "$(dirname "$d")")/backgrounds" "$d"/*
-  done
   for f in assets/themes/*/theme.toml; do
     install -Dm644 "$f" "$share/themes/$(basename "$(dirname "$f")")/theme.toml"
   done

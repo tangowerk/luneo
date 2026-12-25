@@ -73,13 +73,8 @@ pub enum Act {
     Lock,
 }
 
-/// What to do now. `outs`: connected outputs (name, on), test monitors left out; `off`: the one
-/// this luneod turned off; `edge`: the lid just closed.
-pub fn decide(closed: bool, edge: bool, locked: bool, policy: &str, outs: &[(String, bool)], off: Option<&str>) -> Act {
-    decide_with(closed, edge, locked, policy, outs, off, crate::system::is_internal)
-}
-
-/// [`decide`] with `internal` naming the laptop panel (the test guest's outputs are no eDP).
+/// What to do now. `outs`: connected outputs (name, on), test monitors left out; `off`: the one this luneod turned off;
+/// `edge`: the lid just closed; `internal` names the laptop panel (the test guest's outputs are no eDP).
 pub fn decide_with(
     closed: bool,
     edge: bool,
@@ -323,6 +318,11 @@ mod tests {
         v.iter().map(|(n, on)| (n.to_string(), *on)).collect()
     }
 
+    /// [`decide_with`] for a real laptop (its panel is the internal output).
+    fn decide(closed: bool, edge: bool, locked: bool, policy: &str, outs: &[(String, bool)], off: Option<&str>) -> Act {
+        decide_with(closed, edge, locked, policy, outs, off, crate::system::is_internal)
+    }
+
     #[test]
     fn docked_lid_turns_the_panel_off_and_on() {
         let both = outs(&[("eDP-1", true), ("DP-2", true)]);
@@ -338,6 +338,7 @@ mod tests {
         // The panel's connector gone.
         assert_eq!(decide(false, false, false, "display-off", &outs(&[("DP-2", true)]), Some("eDP-1")), Act::Forget);
     }
+
 
     #[test]
     fn alone_locked_or_other_policies() {
@@ -356,6 +357,7 @@ mod tests {
         // Opened: nothing to undo.
         assert_eq!(decide(false, false, false, "display-off", &both, None), Act::Nothing);
     }
+
 
     #[test]
     fn displays_off_for_idle_are_not_undocked() {

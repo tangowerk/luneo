@@ -7,11 +7,6 @@ use calloop::timer::{TimeoutAction, Timer};
 
 use crate::app::App;
 
-/// Laptop panels by connector name.
-pub fn internal(name: &str) -> bool {
-    name.starts_with("eDP") || name.starts_with("LVDS") || name.starts_with("DSI")
-}
-
 /// How `output` is zoomed right now: (factor, logical top left of the view on it). luneo-wm (v9)
 /// zooms the pointer's output by the factor luneod sent, the view always attached. `pointer` must
 /// be an answer newer than the image (wmc::pointer::fresh); without one a zoomed output is

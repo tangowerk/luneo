@@ -22,7 +22,6 @@ xkbcommon = { version = "0.8", default-features = false }
 calloop.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-unicode-segmentation = "1.13"
 toml.workspace = true
 toml_edit.workspace = true
 schemars.workspace = true
@@ -34,7 +33,6 @@ libc = "0.2"
 nucleo-matcher = "0.3.1"
 ureq = { version = "3.5.2", default-features = false, features = ["native-tls-no-default"] }
 png = "0.18"
-zune-jpeg = "0.5.15"
 jpeg-encoder = "0.7.1"
 regex-lite = "0.1"
 # agy (Antigravity CLI) keeps its session state in SQLite: read-only (the workspace builds one libsqlite3-sys: SQLCipher, see crates/wa).

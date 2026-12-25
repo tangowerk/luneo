@@ -92,11 +92,6 @@ pub fn draw(app: &mut App) -> bool {
     is_open(app) && crate::card::refresh(app)
 }
 
-/// A sub list (a row's choices) is open.
-pub fn in_sub(p: &Palette) -> bool {
-    p.sub.is_some()
-}
-
 /// The main area shows the dashboard (empty query in the full search).
 pub fn dashboard(p: &Palette) -> bool {
     p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none()

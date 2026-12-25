@@ -474,21 +474,6 @@ fn ocr(app: &mut App, shot: Shot) {
     background(app, "luneo-ocr", move || tesseract(&shot, &langs), ocr_done);
 }
 
-/// Reads the text of an image file (the clipboard card's "Text", B-218) onto the clipboard.
-pub fn ocr_file(app: &mut App, path: PathBuf) {
-    let langs = crate::capture::out::ocr_languages(app);
-    background(
-        app,
-        "luneo-ocr",
-        move || {
-            let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let text = tesseract_run(&data, &langs, None)?;
-            if text.trim().is_empty() { tesseract_run(&data, &langs, Some("11")) } else { Ok(text) }
-        },
-        ocr_done,
-    );
-}
-
 fn ocr_done(app: &mut App, r: Result<String, String>) {
     match r {
         Ok(t) if t.trim().is_empty() => {

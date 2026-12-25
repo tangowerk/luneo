@@ -301,26 +301,6 @@ pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::L
     groups
 }
 
-/// Rows matching `q` (case-insensitive, name or group or key chips), with their group names.
-/// An empty query keeps everything.
-pub fn filter<'a>(groups: &'a [Group], q: &str) -> Vec<(&'static str, &'a Row)> {
-    let q = q.trim().to_lowercase();
-    let mut out = Vec::new();
-    for g in groups {
-        let gm = !q.is_empty() && g.name.to_lowercase().contains(&q);
-        for r in &g.rows {
-            let hit = q.is_empty()
-                || gm
-                || r.name.to_lowercase().contains(&q)
-                || q.split_whitespace().all(|w| r.name.to_lowercase().contains(w) || r.keys.iter().any(|k| k.eq_ignore_ascii_case(w)));
-            if hit {
-                out.push((g.name, r));
-            }
-        }
-    }
-    out
-}
-
 /// Total rows.
 pub fn count(groups: &[Group]) -> usize {
     groups.iter().map(|g| g.rows.len()).sum()
@@ -416,10 +396,6 @@ desc = "Bad mod"
         assert_eq!(cap.rows.len(), 1);
         let win = g.iter().find(|g| g.name == "Windows").unwrap();
         assert_eq!(win.rows[0].combo, None);
-        assert_eq!(filter(&g, "zzz").len(), 0);
-        assert!(filter(&g, "scr").iter().any(|r| r.0 == "Capture overlay"));
-        assert_eq!(filter(&g, "work").len(), 1);
-        assert_eq!(filter(&g, "print").len(), 1);
     }
 
     #[test]

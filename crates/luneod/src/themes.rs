@@ -1,28 +1,23 @@
-//! Theme catalogue: the built-in themes plus user themes, and each theme's backgrounds.
+//! Theme catalogue: the built-in themes plus user themes.
 //!
-//! A theme directory `<root>/<name>/` holds an optional `theme.toml` and `backgrounds/`. Roots,
-//! first wins: `$XDG_CONFIG_HOME/luneo/themes`, then `luneo/themes` in the XDG data dirs (where
-//! the built-in themes' images are installed). `theme.toml`:
+//! A theme directory `<root>/<name>/` holds a `theme.toml`. Roots, first wins: `$XDG_CONFIG_HOME/luneo/themes`,
+//! then `luneo/themes` in the XDG data dirs. `theme.toml`:
 //!
 //! ```toml
 //! base = "ember"            # built-in theme the tokens apply to
-//! background = "city.jpg"   # default background: a file in backgrounds/, or "procedural"
 //! accent = "#ff8800"        # any token of [theme.overrides]
 //!
 //! [palette]                 # app colours (see apptheme.rs), on top of the base's palette
 //! red = "#ff5555"
 //! ```
 //!
-//! A directory named like a built-in theme without `theme.toml` only adds backgrounds to it.
-//! The background last picked per theme lives in `$XDG_STATE_HOME/luneo/backgrounds.json`.
+//! `background = …` of older theme files is accepted and ignored: the background is the frame's colour (2026-12-19).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::theme::{self, Theme, ThemeName, Token};
 
-/// Image files a background may be (what the image worker decodes).
-const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "svg"];
 /// Largest theme.toml read.
 const MAX_TOML: u64 = 64 * 1024;
 
@@ -32,7 +27,7 @@ pub struct Def {
     pub name: String,
     pub base: ThemeName,
     pub tokens: Vec<(String, Token)>,
-    /// Default background from theme.toml (file name in backgrounds/ or "procedural").
+    /// `background` of an older theme.toml: read, shown nowhere.
     pub background: Option<String>,
     /// App palette entries from theme.toml's `[palette]` (on top of the base theme's palette).
     pub palette: Vec<(String, String)>,
@@ -139,96 +134,6 @@ fn parse_toml(file: &Path) -> Result<Def, String> {
     Ok(Def { name: String::new(), base, tokens, background, palette })
 }
 
-/// Background images of a theme, from all roots (first root's file wins per name), by name.
-pub fn backgrounds(name: &str) -> Vec<PathBuf> {
-    if !valid_name(name) {
-        return Vec::new();
-    }
-    let mut seen = std::collections::HashSet::new();
-    let mut v = Vec::new();
-    for root in roots() {
-        let Ok(rd) = std::fs::read_dir(root.join(name).join("backgrounds")) else { continue };
-        let mut files: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().and_then(|x| x.to_str()).is_some_and(|x| IMAGE_EXT.contains(&x.to_ascii_lowercase().as_str())))
-            .collect();
-        files.sort();
-        for f in files {
-            if seen.insert(f.file_name().map(|n| n.to_os_string())) {
-                v.push(f);
-            }
-        }
-    }
-    v.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
-    v
-}
-
-/// What a background choice names: a file or the procedural backdrop.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Pick {
-    File(PathBuf),
-    Procedural,
-}
-
-impl Pick {
-    pub fn parse(s: &str) -> Pick {
-        if s == "procedural" { Pick::Procedural } else { Pick::File(crate::background::expand(s)) }
-    }
-    pub fn as_string(&self) -> String {
-        match self {
-            Pick::File(p) => p.to_string_lossy().into_owned(),
-            Pick::Procedural => "procedural".into(),
-        }
-    }
-}
-
-/// The background a theme shows: last pick (if still there), else theme.toml's, else its first
-/// image, else procedural.
-pub fn background_for(def: &Def) -> Pick {
-    if let Some(p) = picks().get(&def.name).map(|s| Pick::parse(s))
-        && (p == Pick::Procedural || matches!(&p, Pick::File(f) if f.is_file()))
-    {
-        return p;
-    }
-    let files = backgrounds(&def.name);
-    if let Some(b) = &def.background {
-        if b == "procedural" {
-            return Pick::Procedural;
-        }
-        if let Some(f) = files.iter().find(|f| f.file_name().is_some_and(|n| n == b.as_str())) {
-            return Pick::File(f.clone());
-        }
-    }
-    files.into_iter().next().map_or(Pick::Procedural, Pick::File)
-}
-
-fn state_path() -> PathBuf {
-    let base = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    base.join("luneo/backgrounds.json")
-}
-
-/// Last picked background per theme.
-pub fn picks() -> BTreeMap<String, String> {
-    std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-/// Remembers the background picked for a theme.
-pub fn save_pick(theme: &str, pick: &Pick) -> Result<(), String> {
-    let mut m = picks();
-    m.insert(theme.to_string(), pick.as_string());
-    let path = state_path();
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(&m).unwrap_or_default()).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,10 +157,6 @@ mod tests {
         assert_eq!(d.base, ThemeName::Lunar);
         assert_eq!(d.build().unwrap().accent, theme::parse_color("#ff8800").unwrap());
         assert_eq!(d.palette, vec![("red".to_string(), "#ff0000".to_string())]);
-        assert_eq!(backgrounds("dusk").len(), 2);
-        assert_eq!(background_for(&d), Pick::File(t.join("backgrounds/b.png")));
-        save_pick("dusk", &Pick::Procedural).unwrap();
-        assert_eq!(background_for(&d), Pick::Procedural);
         assert!(load("nope").is_err());
         assert!(load("../x").is_err());
         std::fs::write(t.join("theme.toml"), "base = \"lunar\"\naccent = \"red\"\n").unwrap();

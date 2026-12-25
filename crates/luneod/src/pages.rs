@@ -281,11 +281,6 @@ pub fn refresh_later(app: &mut App) {
     }
 }
 
-/// Whether page `mode` is open and shows.
-pub fn visible(app: &App, mode: Mode) -> bool {
-    is_open(app, mode) && on_screen(app, mode)
-}
-
 /// Whether page `mode`'s window shows: on a shown view and not hidden, or as a picture-in-picture.
 fn on_screen(app: &App, mode: Mode) -> bool {
     let own = std::process::id() as i32;
@@ -293,14 +288,6 @@ fn on_screen(app: &App, mode: Mode) -> bool {
     let Some(w) = st.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == own) else { return true };
     let shown = !w.hidden && st.workspaces.iter().any(|v| v.id == w.workspace && v.shown);
     shown || crate::pip::has(app, w.id)
-}
-
-/// The monitor that shows page `mode`.
-pub fn output(app: &App, mode: Mode) -> Option<String> {
-    let own = std::process::id() as i32;
-    let st = &app.core.wm;
-    let w = st.windows.iter().find(|w| w.app_id == app_id(mode) && w.pid == own)?;
-    st.workspaces.iter().find(|v| v.id == w.workspace && v.shown).map(|v| v.output.clone())
 }
 
 /// luneo-wm's views changed: pages that missed a repaint while hidden and show now paint.

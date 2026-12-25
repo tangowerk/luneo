@@ -119,15 +119,6 @@ pub fn harness(s: &Session) -> String {
     if m.is_empty() { a.to_string() } else { format!("{a} · {m}") }
 }
 
-/// "124k of 200k", as far as it is known.
-pub fn context(d: &Detail) -> String {
-    match (d.context, d.limit) {
-        (0, _) => String::new(),
-        (n, 0) => format!("{}k tokens", n / 1000),
-        (n, of) => format!("{}k of {}k tokens", n / 1000, of / 1000),
-    }
-}
-
 /// The session in window `addr` that needs the user most, as the list is sorted.
 pub fn in_window<'a>(app: &'a App, addr: &str) -> Option<&'a Session> {
     app.core.agents.list.iter().find(|s| s.window.as_deref() == Some(addr))

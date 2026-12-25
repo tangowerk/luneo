@@ -798,13 +798,6 @@ pub fn read_context_text(app: &mut App, primary: bool, done: impl FnOnce(&mut Ap
     }
 }
 
-/// What a paste into a chat brings: files (copied in a file manager), an image, or text.
-pub enum Paste {
-    Files(Vec<PathBuf>),
-    Image(String, Vec<u8>),
-    Text(String),
-}
-
 /// Local files of a `text/uri-list` (comments and other schemes skipped).
 pub fn uri_files(list: &str) -> Vec<PathBuf> {
     list.lines()
@@ -851,43 +844,6 @@ pub fn uri_list(paths: &[PathBuf]) -> String {
         out.push_str("\r\n");
     }
     out
-}
-
-/// Reads the clipboard for a paste into a chat: files first, then an image, then text.
-pub fn read_paste(app: &mut App, done: impl FnOnce(&mut App, Paste) + 'static) {
-    let Some(offer) = app.clip.selection.clone() else { return };
-    let mimes = offer_mimes(&offer);
-    let has = |m: &str| mimes.iter().any(|x| x == m);
-    let (mime, limit) = if has("text/uri-list") {
-        ("text/uri-list".to_string(), MAX_TEXT)
-    } else if let Some(m) = IMAGE_MIMES.iter().chain(["image/webp", "image/gif"].iter()).find(|m| has(m)) {
-        (m.to_string(), MAX_IMAGE)
-    } else if let Some(m) = TEXT_MIMES.iter().find(|m| has(m)) {
-        (m.to_string(), MAX_TEXT)
-    } else {
-        return;
-    };
-    cancel_paste_read(app);
-    let m2 = mime.clone();
-    app.clip.paste_read = read_offer(
-        app,
-        &offer,
-        &mime,
-        limit,
-        Box::new(move |app, data| {
-            app.clip.paste_read = None;
-            let Some(d) = data else { return };
-            let p = if m2 == "text/uri-list" {
-                let files = uri_files(&String::from_utf8_lossy(&d));
-                if files.is_empty() { Paste::Text(String::from_utf8_lossy(&d).into_owned()) } else { Paste::Files(files) }
-            } else if m2.starts_with("image/") {
-                Paste::Image(m2, d)
-            } else {
-                Paste::Text(String::from_utf8_lossy(&d).into_owned())
-            };
-            done(app, p);
-        }),
-    );
 }
 
 /// The current clipboard text for an agent (MCP `clipboard_read`): never sensitive offers
@@ -1037,12 +993,6 @@ pub fn put_text(app: &mut App, text: &str, paste: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Text of a text entry (whole, from disk).
-pub fn text_of(app: &mut App, id: u64) -> Option<String> {
-    let e = app.clip.get(id).filter(|e| e.kind == Kind::Text)?;
-    std::fs::read(app.clip.path(&e)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
 fn paste_later(app: &mut App) {
     if let Some(t) = app.clip.paste_timer.take() {
         app.handle().remove(t);
@@ -1159,12 +1109,6 @@ fn keymap_fd() -> Result<OwnedFd, String> {
     let mut f = unsafe { File::from_raw_fd(fd) };
     f.write_all(KEYMAP.as_bytes()).and_then(|_| f.write_all(&[0])).map_err(|e| e.to_string())?;
     Ok(OwnedFd::from(f))
-}
-
-/// Path of an image entry, for thumbnails.
-pub fn image_path(app: &mut App, id: u64) -> Option<PathBuf> {
-    let e = app.clip.get(id).filter(|e| e.kind == Kind::Image)?;
-    Some(app.clip.path(&e))
 }
 
 pub fn state(app: &App) -> serde_json::Value {

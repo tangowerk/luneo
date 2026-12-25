@@ -86,11 +86,6 @@ pub fn alive(app: &App, client: u64) -> bool {
     app.core.ipc.as_ref().is_some_and(|i| i.clients.contains_key(&client))
 }
 
-pub fn peer_program(app: &App, client: u64) -> Option<String> {
-    let c = app.core.ipc.as_ref()?.clients.get(&client)?;
-    program_of(c.stream.as_raw_fd())
-}
-
 /// The process id behind a client, as the kernel reports it.
 pub fn peer_pid(app: &App, client: u64) -> Option<i32> {
     let c = app.core.ipc.as_ref()?.clients.get(&client)?;
@@ -117,11 +112,6 @@ pub(crate) fn cred_pid(fd: std::os::fd::RawFd) -> Option<i32> {
     // SAFETY: getsockopt into a local ucred of the given size.
     let r = unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_PEERCRED, &mut cred as *mut _ as *mut libc::c_void, &mut len) };
     (r == 0 && cred.pid > 0).then_some(cred.pid)
-}
-
-fn program_of(fd: std::os::fd::RawFd) -> Option<String> {
-    let (pid, name) = agent_proc(cred_pid(fd)?)?;
-    Some(format!("{name} (pid {pid})"))
 }
 
 /// The program behind a connection: the first process from `pid` up that isn't the MCP proxy
@@ -655,11 +645,4 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
 
 #[cfg(test)]
 mod peer_tests {
-    #[test]
-    fn names_the_process_behind_a_socket() {
-        use std::os::fd::AsRawFd;
-        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
-        let p = super::program_of(a.as_raw_fd()).unwrap();
-        assert!(p.ends_with(&format!("(pid {})", std::process::id())) || p.contains("(pid "), "{p}");
-    }
 }

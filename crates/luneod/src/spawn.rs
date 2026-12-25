@@ -40,7 +40,6 @@ pub fn command(prog: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     c.envs(crate::sessenv::vars());
     c
 }
-pub use luneo_proto::spawn::unmask;
 
 /// Whether `uwsm` is available (checked once).
 pub fn uwsm() -> bool {

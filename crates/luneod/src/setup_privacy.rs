@@ -67,10 +67,6 @@ pub fn hint(_app: &App) -> &'static str {
     "enter delete … · tab sections"
 }
 
-pub fn counts(_app: &App) -> (usize, usize) {
-    (0, 1)
-}
-
 pub fn state(app: &App) -> Json {
     json!({ "done": app.ui.setup.privacy.done })
 }

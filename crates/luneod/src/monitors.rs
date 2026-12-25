@@ -41,15 +41,9 @@ pub struct Mon {
     pub y: i64,
     pub scale: f64,
     pub transform: i64,
-    pub vrr: bool,
-    pub bitdepth: i64,
     pub mirror: String,
     pub disabled: bool,
     pub modes: Vec<String>,
-    pub hdr: bool,
-    pub cm: String,
-    pub sdr_brightness: f64,
-    pub sdr_saturation: f64,
     pub internal: bool,
     pub focused: bool,
     /// Its rule in luneo.toml, if any (the rule's own `output` may differ from `key`).
@@ -122,7 +116,6 @@ fn list_wm(app: &App) -> Vec<Mon> {
         if let Some(e) = e {
             used.insert(e.name.clone());
         }
-        let vrr = e.map_or(luneo_wmconf::Vrr::Fullscreen, |e| e.vrr);
         // Mirroring (B-156): luneo-wm gives it no wl_output, like an output that is off.
         let mirror = e.filter(|e| e.enabled && !o.enabled).and_then(|e| e.mirror.clone()).unwrap_or_default();
         out.push(Mon {
@@ -136,8 +129,6 @@ fn list_wm(app: &App) -> Vec<Mon> {
             y: o.y + dy,
             scale: o.scale,
             transform: o.transform,
-            vrr: vrr != luneo_wmconf::Vrr::Off,
-            bitdepth: 8,
             disabled: !o.enabled && mirror.is_empty(),
             mirror,
             modes: o.modes.clone(),
@@ -308,13 +299,6 @@ fn describe(field: &str, v: Option<&Json>) -> String {
         "vrr" => format!("variable refresh rate {v}"),
         f => format!("{f} {v}"),
     }
-}
-
-/// Writes one field without asking "Keep?" (taking over an old setting).
-pub fn adopt(app: &mut App, m: &Mon, field: &str, value: Json) -> Result<(), String> {
-    let (k, v) = wm_field(field, Some(&value))?;
-    let Some(call) = wm_call(&[(m, wm_entry(m, &[(k, v)]))]) else { return Ok(()) };
-    crate::actions::run(app, call, false, false, false).map(|_| ()).map_err(|e| e.message)
 }
 
 /// Writes new positions (logical, already docked) for several monitors at once; no "Keep?".

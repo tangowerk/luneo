@@ -23,7 +23,6 @@ const I_WIFI_OFF: &str = "\u{f05aa}";
 const I_ETHERNET: &str = "\u{f0200}";
 /// Offline (md-web_off): neither the cable's nor the Wi-Fi's symbol, either could be the way back.
 const I_OFFLINE: &str = "\u{f0a8e}";
-const I_VPN: &str = "\u{f0483}";
 const I_VPN_OFF: &str = "\u{f099e}";
 const I_CPU: &str = "\u{f061a}";
 const I_MEM: &str = "\u{f035b}";
@@ -140,8 +139,6 @@ pub struct RowUi {
     pub reply: Option<(String, String)>,
     /// Seconds until a dictated reply is sent (any key stops it).
     pub reply_send: Option<u8>,
-    /// Active media player (media row on top).
-    pub media: Option<crate::media::View>,
     /// Leave preview images out (a row that doesn't fit with its image).
     pub no_preview: bool,
     /// Quiet notifications left out of the feed: (count, first apps) for the fold line.
@@ -295,31 +292,6 @@ pub(crate) fn leave(c: &mut Canvas) {
 // ---------------------------------------------------------------------------------------------
 // Status
 
-#[derive(Clone, Debug)]
-pub struct WsView {
-    pub id: i64,
-    pub label: String,
-    pub windows: i64,
-    /// Active on its monitor.
-    pub active: bool,
-    /// Active on the focused monitor.
-    pub focused: bool,
-}
-
-/// Local "Mon 09:00" (with_day) or "09:00" for a Unix time.
-pub fn local_hm(ts: i64, with_day: bool) -> String {
-    // SAFETY: localtime_r with valid pointers; tm is plain data.
-    let tm = unsafe {
-        let t = ts as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-    let hm = format!("{:02}:{:02}", tm.tm_hour, tm.tm_min);
-    if with_day { format!("{} {hm}", DAYS[tm.tm_wday.clamp(0, 6) as usize]) } else { hm }
-}
-
 /// Unix milliseconds of today's local midnight.
 pub fn day_start_ms() -> u64 {
     let now = items::unix_now();
@@ -351,8 +323,6 @@ pub fn net_chip(sys: Option<&SysState>, wifi_off: bool) -> (&'static str, String
         (false, _) => (I_OFFLINE, "Offline".into(), true, false),
     }
 }
-
-pub const VPN_GLYPH: &str = I_VPN;
 
 
 // ---------------------------------------------------------------------------------------------

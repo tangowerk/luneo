@@ -266,11 +266,6 @@ pub fn show_app(app: &mut App, id: u32, output: &str, beside: bool) {
     }
 }
 
-/// The view `output` shows (B-199: one per monitor).
-pub fn view_on<'a>(st: &'a State, output: &str) -> Option<&'a Workspace> {
-    st.workspaces.iter().find(|w| w.shown && w.output == output)
-}
-
 /// A window by id.
 pub fn window(st: &State, id: u32) -> Option<&Window> {
     st.windows.iter().find(|w| w.id == id)
@@ -323,22 +318,10 @@ pub fn show_tab(app: &App, id: u32) {
     }
 }
 
-/// Whether the window with this address (`0x<id>`) is minimized.
-pub fn minimized(st: &State, addr: &str) -> bool {
-    let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
-    st.windows.iter().any(|w| w.id == id && w.minimized)
-}
-
 /// Whether window `addr` is minimized or an app no monitor shows (v28: hidden, its place is only its last one).
 pub fn off_stage(st: &State, addr: &str) -> bool {
     let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).unwrap_or(0);
     st.windows.iter().any(|w| w.id == id && (w.minimized || w.hidden))
-}
-
-/// Whether luneo-wm takes the window requests of luneo_wm_v1 v7 and later (set_minimized,
-/// set_window_geometry, query_pointer, focus_window_quiet): always since v18.
-pub fn v7(app: &App) -> bool {
-    app.core.wm.wm.is_some()
 }
 
 /// Focuses a window for an agent (focus_window_quiet): not the person's move (their
@@ -417,29 +400,9 @@ pub fn config_changed(app: &mut App) {
     crate::sessenv::apply(app);
 }
 
-/// A workspace's dividers back to the default: the master at 55 %, a grid's tiles equal (0: the
-/// active monitor's).
-pub fn reset_layout(app: &App, ws: u32) -> bool {
-    let Some(wm) = app.core.wm.wm.as_ref() else { return false };
-    wm.reset_layout(ws);
-    true
-}
-
-/// The active monitor shows workspace `ws` (its window gets the keyboard).
-pub fn show_workspace(app: &App, ws: u32) -> bool {
-    let Some(wm) = app.core.wm.wm.as_ref() else { return false };
-    wm.show_workspace(ws);
-    true
-}
-
 /// The workspace of slot `slot` (1–9) on the active monitor.
 pub fn slot_ws(st: &State, slot: u32) -> Option<&Workspace> {
     st.workspaces.iter().find(|w| w.active && w.slot == slot && !w.guest)
-}
-
-/// A workspace's key: its slot on its monitor (Super+N there).
-pub fn ws_key(st: &State, id: u32) -> String {
-    st.workspaces.iter().find(|w| w.id == id).map_or_else(|| id.to_string(), |w| w.slot.to_string())
 }
 
 /// The output keys and new windows act on (the active monitor, SPEC 2026-12-15): a workspace's
@@ -631,36 +594,6 @@ pub fn ws_by(st: &State, ws: &str) -> Option<u32> {
         return Some(w.id);
     }
     st.workspaces.iter().find(|w| w.name == ws).map(|w| w.id)
-}
-
-/// The window `id` trades places with when it swaps in direction `d` (l r u d): the one luneo-wm
-/// picks (crates/wm wspaces.rs `toward`, here on the placed rectangles).
-pub fn neighbour(st: &State, id: u32, d: &str) -> Option<u32> {
-    let (dx, dy) = match d {
-        "l" => (-1.0, 0.0),
-        "r" => (1.0, 0.0),
-        "u" => (0.0, -1.0),
-        "d" => (0.0, 1.0),
-        _ => return None,
-    };
-    let center = |w: &Window| (w.place.0 as f64 + w.place.2 as f64 / 2.0, w.place.1 as f64 + w.place.3 as f64 / 2.0);
-    // A fullscreen window's place is the screen, not its tile: neither side of a swap.
-    let me = st.windows.iter().find(|w| w.id == id && w.workspace != 0 && !w.fullscreen)?;
-    let (fx, fy) = center(me);
-    let mut best = None;
-    let mut bs = f64::INFINITY;
-    for w in st.windows.iter().filter(|w| w.id != id && w.workspace == me.workspace && !w.floating) {
-        let (vx, vy) = (center(w).0 - fx, center(w).1 - fy);
-        let along = vx * dx + vy * dy;
-        let across = (vx * dy - vy * dx).abs();
-        if along > 1.0 && along + across * 2.0 < bs {
-            bs = along + across * 2.0;
-            best = Some(w);
-        }
-    }
-    // luneo-wm's toward() would pick a fullscreen window too: then no swap (its place is the
-    // screen, not a tile), rather than a different partner than luneo-wm's.
-    best.filter(|w| !w.fullscreen).map(|w| w.id)
 }
 
 /// The output whose camera shows world point (x, y).
@@ -970,12 +903,9 @@ mod tests {
         apply_flags(&mut w, FLAG_FULLSCREEN);
         assert!(w.fullscreen && !w.maximized);
         let st = State { windows: vec![Window { id: 5, minimized: true, ..Default::default() }, Window { id: 6, ..Default::default() }], ..Default::default() };
-        assert!(minimized(&st, "0x5"));
-        assert!(!minimized(&st, "0x6"));
-        assert!(!minimized(&st, "0x7"));
         let mut st = st;
         apply_flags(&mut st.windows[1], FLAG_HIDDEN);
-        assert!(!minimized(&st, "0x6") && off_stage(&st, "0x6"), "an app no monitor shows isn't on screen");
+        assert!(off_stage(&st, "0x6"), "an app no monitor shows isn't on screen");
         assert!(off_stage(&st, "0x5") && !off_stage(&st, "0x7"));
     }
 
@@ -999,20 +929,6 @@ mod tests {
         assert!(!fullscreen_on(&st, "C"));
         assert_eq!(output_at(&st, 2100, 10).as_deref(), Some("B"));
         assert_eq!(output_at(&st, 1000, 10), None);
-    }
-
-    #[test]
-    fn swap_neighbours() {
-        let w = |id, workspace, x, y| Window { id, workspace, place: (x, y, 100, 100), ..Default::default() };
-        let st = State { windows: vec![w(1, 1, 0, 0), w(2, 1, 200, 0), w(3, 1, 200, 300), w(4, 2, -300, 0)], ..Default::default() };
-        assert_eq!(neighbour(&st, 1, "r"), Some(2));
-        assert_eq!(neighbour(&st, 1, "l"), None, "another workspace's window doesn't count");
-        assert_eq!(neighbour(&st, 2, "d"), Some(3));
-        assert_eq!(neighbour(&st, 1, "u"), None);
-        let mut st = st;
-        st.windows[1].fullscreen = true;
-        assert_eq!(neighbour(&st, 1, "r"), None, "the nearest one is fullscreen: no swap (as luneo-wm picks it)");
-        assert_eq!(neighbour(&st, 2, "d"), None, "a fullscreen window doesn't swap");
     }
 
     #[test]

@@ -25,7 +25,7 @@ pub mod tabs;
 pub mod theme;
 pub mod warm;
 
-pub use tabs::{close_tab, cycle, open_tab, tabs_of, window_of_tab};
+pub use tabs::{close_tab, cycle, open_tab, tabs_of};
 use tabs::{group_of, join, tab_gone};
 
 /// The Native Messaging host's name (the extension asks for it).

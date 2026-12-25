@@ -27,7 +27,7 @@ binaries).
 versions.
 
 ## Screenshots
-`docs/screenshots/` come from the guest (`scripts/guest.sh`) with
+`docs/screenshots/` come from the guest (`scripts/wm-guest.sh`) with
 `GUEST_ENV="LUNEO_GUEST_ANON=1"` (Bluetooth devices under generic names, no addresses) and
 `luneo run panel.snapshot` (take three: images load late). Check every picture for real names,
 SSIDs, paths and notifications before committing.

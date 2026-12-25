@@ -169,7 +169,3 @@ pub fn state(app: &App, monitor: &str) -> Json {
         None => Json::Null,
     }
 }
-
-pub fn summary(app: &App) -> Json {
-    json!({ "sinks": app.cap.testsound.sinks.len(), "moved": app.cap.testsound.moved })
-}
