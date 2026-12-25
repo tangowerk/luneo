@@ -655,7 +655,7 @@ const PAGE_WORDS: [(&str, &str); 13] = [
     ("optional", "features feature apps optional switch on off install podcasts funktionen anwendungen"),
     ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
     ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
-    ("desktop", "desktop workspaces lid hot corners copy paste universal split"),
+    ("desktop", "desktop lid hot corners copy paste universal split"),
     ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
     ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
     ("privacy", "privacy history delete clear browser verlauf löschen datenschutz"),
@@ -663,7 +663,7 @@ const PAGE_WORDS: [(&str, &str); 13] = [
     ("fingerprint", "fingerprint fprint finger enroll"),
     ("updates", "updates update upgrade pacman packages restart reboot aktualisierung"),
     ("wmlook", "luneo-wm gaps gap rounding corners dim modal dialog fade look ultrawide single fullscreen full screen pseudo"),
-    ("wmrules", "luneo-wm window rules app_id title workspace output fullscreen floating size"),
+    ("wmrules", "luneo-wm window rules app_id title output fullscreen floating size"),
     ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
 ];
 

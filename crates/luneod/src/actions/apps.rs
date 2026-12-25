@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "browser.open",
-        class: Class::Reversible,
+        class: Class::Acts,
         summary: "Open an http(s) URL as a browser app: through luneo's Chrome extension, else by starting the browser (`luneo url`, the link handler); nothing to undo",
         schema: schema::<BrowserOpenParams>,
         run: browser_open,
@@ -21,7 +21,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "file.open",
-        class: Class::Reversible,
+        class: Class::Acts,
         summary: "Open a file with its default app, or the folder it is in (folder: true); answers with the window it opened in (address, place); nothing to undo",
         schema: schema::<FileOpenParams>,
         run: file_open,
@@ -109,7 +109,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "app.run",
-        class: Class::Reversible,
+        class: Class::Acts,
         summary: "Run a command (nothing to undo): focus = launch-or-focus by window class regex (restores a minimized match), here = start in the focused terminal's directory; returns at once (to wait for a command to end and get its exit code and output, agents use app:exec with wait_exit)",
         schema: schema::<RunParams>,
         run: app_run,
@@ -117,7 +117,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "app.launch",
-        class: Class::Reversible,
+        class: Class::Acts,
         summary: "Launch an application by desktop id (nothing to undo)",
         schema: schema::<LaunchParams>,
         run: app_launch,

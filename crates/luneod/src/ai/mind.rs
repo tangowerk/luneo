@@ -639,15 +639,15 @@ pub(crate) fn exec(app: &mut App, call: Call, dry: bool, confirm: bool, group: O
     if let Some(g) = group {
         app.core.journal.resume_group(g);
     }
-    let read_only = actions::find(&call.name).is_some_and(|d| d.class == Class::ReadOnly);
+    let answers = actions::find(&call.name).is_some_and(|d| matches!(d.class, Class::ReadOnly | Class::Acts));
     let r = actions::run(app, call, dry, confirm, true);
     app.core.journal.end_group();
     match r {
         Ok(r) => {
             let effect = if dry { format!("would: {}", r.effect) } else { r.effect };
             let step = json!({ "effect": effect, "ok": true });
-            // Read-only actions answer with data (notify.list …), not only a summary line.
-            let text = if read_only && !r.state.is_null() && !dry { format!("{effect}\n{}", r.state) } else { effect };
+            // Actions without undo answer with data (notify.list …), not only a summary line.
+            let text = if answers && !r.state.is_null() && !dry { format!("{effect}\n{}", r.state) } else { effect };
             Did { text, error: false, step }
         }
         Err(e) => Did { text: format!("error: {}", e.message), error: true, step: json!({ "effect": e.message, "ok": false }) },

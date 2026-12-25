@@ -30,7 +30,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "window.focus",
         class: Class::Reversible,
-        summary: "Focus a window (switches to its workspace)",
+        summary: "Focus a window (a hidden app is shown)",
         schema: schema::<WindowAddrParams>,
         run: window_focus,
         guest: true,
@@ -265,7 +265,7 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
     if geometry && !floating {
         return Err(Error::new(
             code::INVALID_PARAMS,
-            "the window is tiled on its workspace: only a floating window takes a position and size (add floating: true to float it)",
+            "the window fills its place in the view: only a floating window takes a position and size (add floating: true to float it)",
         ));
     }
     if geometry && matches!(want_fs, Some("maximized" | "fullscreen" | "pseudo")) {

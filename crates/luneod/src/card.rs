@@ -349,7 +349,7 @@ pub fn load_lookup(app: &mut App) {
     let layout = app.keymap.as_deref().and_then(crate::keymap::Layout::compile);
     let mut groups = crate::lookup::from_binds(&crate::lookup::binds_json(&all), &[], layout.as_ref(), true);
     // luneo-wm's own keys come before the palette prefixes and capture keys.
-    let at = groups.iter().position(|g| g.name == "Palette prefixes").unwrap_or(groups.len());
+    let at = groups.iter().position(|g| g.name == "Search prefixes").unwrap_or(groups.len());
     groups.insert(at, crate::lookup::builtin_group(layout.as_ref()));
     app.ui.card.lookup = groups;
 }
@@ -1002,7 +1002,7 @@ fn card_rows(app: &App) -> Vec<Json> {
 /// A `panel:…` ref (from panel:rows) → the centre of that row now (global logical). A level ref
 /// with `@N` (panel:level:<key>@35) points at N % of its bar.
 /// How long after an agent's input panel refs and panel:rows give the card to settle: a click
-/// that closes the panel and opens it again in another mode (Theme picker), or a mode switch
+/// that closes the panel and opens it again in another mode (Themes), or a mode switch
 /// whose rows appear with the next paint.
 const SETTLE_AFTER_INPUT: Duration = Duration::from_millis(1200);
 

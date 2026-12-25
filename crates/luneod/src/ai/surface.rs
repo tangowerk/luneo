@@ -28,7 +28,7 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("notify_list", "the same as notify:list (internal `notifications`, which hides texts without the grant)"),
     ("display_mirror_toggle", "the key bind's toggle; display:mirror says what to mirror"),
     ("access_forget", "the user's row in Setup: what an agent was remembered with"),
-    ("session_new", "the user starts agent sessions (B-189); agents don't start other agents"),
+    ("session_new", "the user starts agent sessions; agents don't start other agents"),
     ("session_jump", "the user's way into a session; window:focus does the same for agents"),
     ("session_view", "the view opens over the terminal by itself, else the user opens it"),
     ("session_mirror", "the user watches a session's test monitor; agents use screen tools"),
@@ -37,14 +37,21 @@ pub const NOT_OFFERED: &[(&str, &str)] = &[
     ("panel_ask", "the user's Super+I; panel:show opens the same panel, panel:ask asks about the screen"),
 ];
 
-/// Internal tools that only read (MCP `readOnlyHint`): a group is read-only when all its ops are.
-pub const READ_ONLY: &[&str] = &[
+/// Internal tools besides the actions that only read.
+const READ_ONLY: &[&str] = &[
     "desktop_state", "notifications", "find_apps", "ai_wait", "window_wait", "screen_capture", "screen_zoom",
     "screen_ocr", "screen_wait", "screen_contact_sheet", "window_tree", "window_find", "clipboard_read",
-    "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "keys_list",
-    "desktop_agents", "desktop_latency", "network_scan", "bluetooth_discover", "music_search", "panel_rows", "printers_list",
-    "wait", "app_list", "event_wait",
+    "debug_process", "debug_journal", "debug_coredumps", "debug_health", "debug_output", "wait", "event_wait",
 ];
+
+/// Whether an internal tool only reads (MCP `readOnlyHint`: a group is read-only when all its ops are; the
+/// access `read`): an action by its class.
+pub fn reads(tool: &str) -> bool {
+    let of = |name: &str, class| class == luneo_proto::Class::ReadOnly && super::tool_name(name) == tool;
+    READ_ONLY.contains(&tool)
+        || crate::actions::all().any(|d| of(d.name, d.class))
+        || crate::optional::defs().iter().any(|(d, _, _)| of(d.name, d.class))
+}
 
 /// Internal tools that may destroy something besides the actions without undo (MCP `destructiveHint`).
 const DESTRUCTIVE: &[&str] = &["exec", "app_run"];
@@ -62,7 +69,7 @@ fn annotations(group: &str, ops: &[&str]) -> Json {
                     && (a.class == luneo_proto::Class::Irreversible || super::mcp::POWER.contains(&a.name.as_str()))
             })
     };
-    let read_only = ops.iter().all(|t| READ_ONLY.contains(t));
+    let read_only = ops.iter().all(|t| reads(t));
     let mut a = json!({ "readOnlyHint": read_only, "openWorldHint": OPEN_WORLD.contains(&group) });
     if !read_only {
         a["destructiveHint"] = json!(ops.iter().any(destructive));
@@ -113,7 +120,7 @@ pub const GROUPS: &[Group] = &[
     },
     Group {
         name: "app",
-        intro: "Apps (no workspaces): each main window is an app with a fixed place in one list (Super+1–9); a monitor shows one app or two side by side (dual view). Also notes on apps, programs and files.",
+        intro: "Apps: each main window is an app with a fixed place in one list (Super+1–9); a monitor shows one app or two side by side (dual view). Also notes on apps, programs and files.",
         ops: &[
             ("list", "app_list"),
             ("show", "app_show"),

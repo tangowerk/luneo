@@ -28,7 +28,7 @@ const WAIT_MAX: f64 = 60.0;
 /// wait_exit waits longer (a build, a test run).
 const WAIT_EXIT_MAX: f64 = 600.0;
 const POLL: Duration = Duration::from_millis(100);
-/// luneo-wm: how long `exec` with a workspace watches for the program's window to place it.
+/// luneo-wm: how long `exec` with a monitor watches for the program's window to place it.
 const PLACE_WAIT: Duration = Duration::from_secs(30);
 /// Exit codes kept for `exec` replies.
 const KEEP_EXITS: usize = 64;
@@ -64,7 +64,7 @@ pub struct Launch {
     /// pid → exit code (None: killed by a signal) of commands started by `exec`.
     pub(super) exited: HashMap<u32, Option<i32>>,
     next: u64,
-    /// Start scripts of `exec` with a workspace: their windows on the test monitor are closed
+    /// Start scripts of `exec` with a monitor: their windows on the test monitor are closed
     /// (not parked) when it goes.
     pub placed: Vec<u32>,
     /// pid → output log of commands started by `exec` (debug:output).
@@ -81,7 +81,7 @@ pub fn tools() -> Vec<Json> {
                 "args": { "type": "array", "items": { "type": "string" } },
                 "env": { "type": "object", "additionalProperties": { "type": "string" } },
                 "cwd": { "type": "string" },
-                "workspace": { "type": "string", "description": "open its windows on this workspace without switching to it (e.g. the test monitor's workspace from test_monitor)" },
+                "monitor": { "type": "string", "description": "open its windows on this monitor (name), e.g. your test monitor from test_monitor" },
                 "wait_window": { "type": "boolean", "description": "default true" },
                 "wait_exit": { "type": "boolean", "description": "wait until the program ends (instead of its window) and return its exit code and the end of its output; timeout default 60, at most 600" },
                 "timeout": { "type": "number" }
@@ -112,7 +112,9 @@ struct Args {
     #[serde(default)]
     env: HashMap<String, String>,
     cwd: Option<String>,
-    workspace: Option<Json>,
+    /// A monitor's name (`workspace`: the parameter's name up to 0.8).
+    #[serde(alias = "workspace")]
+    monitor: Option<Json>,
     wait_window: Option<bool>,
     wait_exit: Option<bool>,
     timeout: Option<f64>,
@@ -408,17 +410,20 @@ fn exec(app: &mut App, client: u64, a: Args, reply: Reply) {
         Ok(f) => f,
         Err(e) => return reply(app, Err(e.to_string())),
     };
-    if a.wait_exit == Some(true) && a.workspace.is_some() {
-        return reply(app, Err("wait_exit works without workspace (a program placed on a workspace is started by the compositor, luneo can't see its end)".into()));
+    if a.wait_exit == Some(true) && a.monitor.is_some() {
+        return reply(app, Err("wait_exit works without monitor (window:wait or event:wait tell when a program there ends)".into()));
     }
-    if let Some(ws) = &a.workspace {
+    if let Some(ws) = &a.monitor {
         let ws = match ws {
             Json::String(s) => s.trim().to_string(),
             Json::Number(n) => n.to_string(),
             _ => String::new(),
         };
         if ws.is_empty() {
-            return reply(app, Err("workspace: a name or id".into()));
+            return reply(app, Err("monitor: a monitor's name (desktop_state lists them)".into()));
+        }
+        if !super::testmon::is_test(&ws) && crate::wmc::ws_by(&app.core.wm, &ws).is_none() {
+            return reply(app, Err(format!("no monitor {ws:?} (desktop_state lists them)")));
         }
         drop((file, err));
         return exec_on(app, client, a, cmd, cwd, ws, log, reply);
@@ -511,8 +516,8 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// `exec` with a workspace (luneo-wm's, or a test monitor's): a small script records the
-/// program's pid and exit code in files next to the log; its window goes to the workspace once it
+/// `exec` with a monitor (the user's, or a test monitor): a small script records the
+/// program's pid and exit code in files next to the log; its window goes to the monitor once it
 /// comes (place_on).
 #[allow(clippy::too_many_arguments)]
 fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf>, ws: String, log: PathBuf, reply: Reply) {
@@ -578,7 +583,7 @@ fn exec_on(app: &mut App, client: u64, a: Args, cmd: String, cwd: Option<PathBuf
         placed.push(pid);
         save_placed(&app.cap.launch.placed);
         remember_log(app, pid, &log);
-        let head = format!("started {cmd} (pid {pid}) on workspace {ws}; output in {}", log.display());
+        let head = format!("started {cmd} (pid {pid}) on {ws}; output in {}", log.display());
         {
             // No exec rule: the window goes to the workspace whenever it comes (up to PLACE_WAIT),
             // also without wait_window or after the reply's own wait ran out.
@@ -647,7 +652,7 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
         // No such view: the window stays where it is.
         None => return c,
     };
-    eprintln!("luneod: exec: window {} moved to workspace {ws}", c.address);
+    eprintln!("luneod: exec: window {} moved to {ws}", c.address);
     // The move is asynchronous (the workspace changes with luneo-wm's events): take the window as
     // luneod knows it now (position) and name the workspace it is going to.
     let fresh = crate::wmc::clients(app).into_iter().find(|x| x.address == c.address).unwrap_or(c);
@@ -707,7 +712,7 @@ pub fn after_launch(app: &mut App, before: HashSet<String>, state: &Json, effect
                         )
                     } else {
                         format!(
-                            "{effect}\nno new window within {WAIT_DEFAULT:.0} s, the app is still running{} (it may start slowly, open on another workspace or have no window)",
+                            "{effect}\nno new window within {WAIT_DEFAULT:.0} s, the app is still running{} (it may start slowly, open without being shown or have no window)",
                             pid.map_or(String::new(), |p| format!("; window:wait with pid {p} or the app's class waits longer"))
                         )
                     }

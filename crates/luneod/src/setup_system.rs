@@ -190,7 +190,7 @@ fn press(app: &mut App, r: Row) {
                 params: json!({ "key": "ai.providers.claude", "value": { "type": "claude-code", "model": "sonnet" } }),
             };
             match crate::actions::run(app, call, false, false, true) {
-                Ok(_) => note(app, "the panel AI uses Claude Code: type < and a question in the search", false),
+                Ok(_) => note(app, "the AI uses Claude Code: Super+I asks it", false),
                 Err(e) => note(app, &e.message, true),
             }
         }
@@ -369,7 +369,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let w = fit(c, "colours of luneo, GTK and terminals", sf, vx - lx - 50.0);
                 c.text(lx + 36.0, dy, &w, sf, t.faint);
                 c.text(vx, ly, &app.theme_id, vf, vcol);
-                c.text(vx, dy, "enter: the theme picker", sf, t.faint);
+                c.text(vx, dy, "enter: the Themes app", sf, t.faint);
             }
             Row::Ai => {
                 let (v, d) = ai_state(app);
@@ -480,7 +480,7 @@ fn welcome_toast(app: &mut App, missing: usize) {
     let mut body = "Pick the features you want in Setup → Features; the others stay out of the way. Super+Space opens the panel; F1 there lists the keys of each view.".to_string();
     if missing > 0 {
         body.push_str(&format!(
-            " The system check found {missing} missing piece{} (Setup → System installs them).",
+            " The system check found {missing} missing piece{} (Setup → System check installs them).",
             if missing == 1 { "" } else { "s" }
         ));
     }

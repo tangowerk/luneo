@@ -357,7 +357,7 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
         }
     }
     push("pdftoppm", "Programs", "poppler", "PDFs in the chats media viewer", opt(has("pdftoppm") && has("pdfinfo")), String::new(), Some("poppler"));
-    push("claude", "Programs", "Claude Code", "the panel AI and agents", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);
+    push("claude", "Programs", "Claude Code", "the AI and agent sessions", opt(has("claude")), if has("claude") { String::new() } else { "see claude.ai/code".into() }, None);
     if has("claude") {
         let (level, detail) = match crate::claude::mcp_command() {
             Some(c) if Path::new(&c).is_file() => (Level::Ok, c),

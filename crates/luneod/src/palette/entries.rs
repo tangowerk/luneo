@@ -130,7 +130,7 @@ pub(super) fn menu_entries(app: &App) -> Vec<Entry> {
     add("shutdown", "Shut down".into(), String::new(), call("system.shutdown", json!({})), "power off poweroff");
     let windows = app.core.wm.windows.len();
     add("setup", "Setup".into(), "All settings".into(), call("panel.show", json!({ "mode": "setup" })), "settings preferences configure options config");
-    add("closeall", "Close all windows".into(), format!("{windows} open"), call("window.close_all", json!({})), "quit kill everything apps");
+    add("closeall", "Close all apps".into(), format!("{windows} open"), call("window.close_all", json!({})), "quit kill everything apps");
     if app.cap.wl.available() {
         let cap = |mode: &str, target: &str, delay: u32| call("capture.start", json!({ "mode": mode, "target": target, "delay": delay }));
         add("shot", "Screenshot".into(), "select".into(), cap("screenshot", "select", 0), "capture screen region window print");
@@ -169,7 +169,7 @@ pub(super) fn menu_entries(app: &App) -> Vec<Entry> {
             .map(|m| format!("{} shows {}", m.name.as_deref().unwrap_or(""), m.mirror))
             .collect();
         let detail = if now.is_empty() { "off".to_string() } else { now.join(", ") };
-        add("mirror", "Mirror displays".into(), detail, Run::Menu("mirror".into()), "mirror duplicate clone beamer projector presentation spiegeln monitor screen");
+        add("mirror", "Mirror monitors".into(), detail, Run::Menu("mirror".into()), "mirror duplicate clone beamer projector presentation spiegeln monitor screen");
     }
     let mons = crate::system::monitors(app);
     for m in mons.iter().filter(|m| crate::system::is_internal(&m.name)) {

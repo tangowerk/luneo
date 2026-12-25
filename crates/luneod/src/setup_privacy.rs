@@ -15,9 +15,9 @@ const WHAT: &[(&str, &str)] = &[
     ("Chrome", "the whole browsing history (through luneo's extension); bookmarks stay"),
     ("Search", "what luneo's search learned from your use (most used first)"),
     ("Clipboard", "the clipboard history"),
-    ("Notifications", "every notification in the panel"),
-    ("AI", "the panel's AI conversation"),
-    ("Agents", "the ended sessions the Agents app lists (the agents' own transcripts stay)"),
+    ("Notifications", "every notification luneo keeps"),
+    ("AI", "the conversations with the AI"),
+    ("Agents", "the ended sessions the Agents window lists (the agents' own transcripts stay)"),
 ];
 
 #[derive(Default)]

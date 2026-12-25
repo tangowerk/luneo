@@ -331,7 +331,7 @@ pub(super) fn prefix_hint(q: &str) -> Option<&'static str> {
         ">" => "run a command in a terminal",
         "?" => "search the web",
         "@" => "ask an agent session",
-        "+" => "pin a note on this workspace",
+        "+" => "pin a note to this app",
         _ => return None,
     })
 }

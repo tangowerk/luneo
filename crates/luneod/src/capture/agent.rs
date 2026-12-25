@@ -305,7 +305,7 @@ pub fn tools() -> Vec<Json> {
     vec![
         json!({
             "name": CAPTURE,
-            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from desktop_state, also on hidden workspaces, where it may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge `max_px`, default the user's setting, at most 1568: smaller costs fewer tokens) and an image id for screen_zoom / screen_ocr / screen_save / screen_compare. save: true (or `file`, an absolute .png path) also writes the lossless full-resolution PNG (default folder ~/Pictures/Screenshots, name agent-…).",
+            "description": "Take a screenshot and look at it. target: \"monitor\" (default: the focused one, or `output`), \"all\" (one image per monitor), \"window\" (by `window` address from desktop_state, also a hidden one, whose picture may be stale) or \"region\" (x, y, w, h in global layout coordinates). Returns a JPEG (long edge `max_px`, default the user's setting, at most 1568: smaller costs fewer tokens) and an image id for screen_zoom / screen_ocr / screen_save / screen_compare. save: true (or `file`, an absolute .png path) also writes the lossless full-resolution PNG (default folder ~/Pictures/Screenshots, name agent-…).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -542,7 +542,7 @@ fn capture(app: &mut App, a: Args, reply: Reply) {
                 c.at.1,
                 c.size.0,
                 c.size.1,
-                if visible { "" } else { "; on a hidden workspace, the image may be stale" }
+                if visible { "" } else { "; the window is hidden, the image may be stale" }
             );
             let lw = c.size.0 as f64;
             let map = Map { src: Src::Window(c.address.clone()), off: (0.0, 0.0), scale: -lw, zoom: None, edge: a.max_px };

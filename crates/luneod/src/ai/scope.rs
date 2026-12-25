@@ -28,7 +28,7 @@ pub const ACCESS: &str = "access_request";
 
 /// Tools that only look (MCP readOnlyHint), allowed under `read`.
 fn reads(tool: &str) -> bool {
-    super::surface::READ_ONLY.contains(&tool)
+    super::surface::reads(tool)
 }
 
 /// Picture tools that take an image id instead of a place.
@@ -280,14 +280,14 @@ pub fn check(app: &App, client: u64, scope: &Scope, tool: &str, args: &Json) -> 
                 return refuse(app, scope, tool, "works on your test monitor's windows only: pass window=<address> (desktop_state lists them)");
             }
             if tool == "exec" {
-                let ws = match &args["workspace"] {
+                let ws = match args.get("monitor").unwrap_or(&args["workspace"]) {
                     Json::String(s) => Some(s.trim().to_string()),
                     _ => None,
                 };
                 if mine(ws.as_deref()) {
                     return Ok(());
                 }
-                return refuse(app, scope, tool, "starts programs on your test monitor only: pass workspace=<its name>");
+                return refuse(app, scope, tool, "starts programs on your test monitor only: pass monitor=<its name>");
             }
             refuse(app, scope, tool, "reaches beyond your test monitor")
         }
@@ -378,7 +378,7 @@ fn keys(tool: &str) -> bool {
 pub fn tool() -> Json {
     json!({
         "name": ACCESS,
-        "description": "Ask the user for another access for this connection (asked on screen; they may grant less, never more). scope: read (look only: screen, OCR, accessibility, titles, clipboard, notifications), testmonitor (only your test monitor; exec workspace=<its name>), app (app = app id: its windows only), window (window = address: it and its dialogs), desktop (everything). project and reason are required: the user decides knowing what for. Without scope: your current access.",
+        "description": "Ask the user for another access for this connection (asked on screen; they may grant less, never more). scope: read (look only: screen, OCR, accessibility, titles, clipboard, notifications), testmonitor (only your test monitor; exec monitor=<its name>), app (app = app id: its windows only), window (window = address: it and its dialogs), desktop (everything). project and reason are required: the user decides knowing what for. Without scope: your current access.",
         "inputSchema": { "type": "object", "properties": {
             "scope": { "type": "string", "enum": ["read", "testmonitor", "app", "window", "desktop"] },
             "app": { "type": "string" },

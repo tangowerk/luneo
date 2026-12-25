@@ -15,12 +15,14 @@ window = true
 
 [[action]]
 name = "list"
+class = "read_only"
 summary = "Printers through CUPS: added ones and driverless printers found on the network (name, added, state, default, jobs) and the print queue"
 run = ["--do", "list"]
 answers = true
 
 [[action]]
 name = "options"
+class = "read_only"
 summary = "A printer's options luneo sets (PageSize, Duplex, ColorModel, cupsPrintQuality): current value and choices. Network printers take several seconds"
 run = ["--do", "options"]
 answers = true

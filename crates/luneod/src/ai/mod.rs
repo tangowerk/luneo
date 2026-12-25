@@ -116,7 +116,7 @@ fn portable(schema: &Json) -> Json {
     s
 }
 
-pub(crate) const NOTES_DOC: &str = "Read the desktop notifications and the info panel's items (app, title, text, urgency, age, actions; items that need attention such as low battery), newest first.";
+pub(crate) const NOTES_DOC: &str = "Read the desktop notifications and luneo's own items (app, title, text, urgency, age, actions; items that need attention such as low battery), newest first.";
 
 pub fn tools() -> Vec<Tool> {
     let mut v: Vec<Tool> = actions::list()
@@ -137,7 +137,7 @@ pub fn tools() -> Vec<Tool> {
         .collect();
     v.push(Tool {
         name: READ_STATE.into(),
-        description: "Read the current desktop state again (windows with addresses, workspaces, audio, brightness, battery, network, settings).".into(),
+        description: "Read the current desktop state again (windows with addresses, monitors, audio, brightness, battery, network, settings).".into(),
         schema: json!({ "type": "object", "properties": {} }),
     });
     v.push(Tool {

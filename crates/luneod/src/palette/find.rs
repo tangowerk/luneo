@@ -178,7 +178,7 @@ pub(super) fn search(app: &mut App) {
     };
     let prefixed = path
         || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'))));
-    // The AI provider for "Ask luneo" (B-208 step 2), read before the palette is borrowed.
+    // The AI provider for "Ask the AI" (B-208 step 2), read before the palette is borrowed.
     let fr = app.ui.pal.frecency.as_ref();
     let Some(p) = app.ui.pal.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();

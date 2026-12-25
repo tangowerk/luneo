@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "notify.dismiss",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Dismiss notifications: by id, all of an app, or all",
         schema: schema::<NotifyDismissParams>,
         run: notify_dismiss,
@@ -45,7 +45,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "notify.summarize",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Sum up the panel's notifications in one row on top (counts by importance, then a short AI summary)",
         schema: schema::<Empty>,
         run: notify_summarize,
@@ -61,7 +61,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "notify.send",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Show a desktop notification (toast + panel) from luneo or an agent",
         schema: schema::<NotifySendParams>,
         run: notify_send,

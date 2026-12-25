@@ -128,8 +128,10 @@ pub struct Event {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Class {
-    /// Changes nothing (queries, showing UI).
+    /// Only answers: nothing changes, not even what the screen shows.
     ReadOnly,
+    /// Does something that has no undo and needs no question (lock, eject, show the panel).
+    Acts,
     /// Returns its inverse, which goes to the journal.
     Reversible,
     /// Needs `confirm: true`.

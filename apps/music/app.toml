@@ -29,6 +29,7 @@ params.volume = "Start at this volume (percent, 0..100: mpv's own level, from th
 
 [[action]]
 name = "search"
+class = "read_only"
 summary = "Search YouTube for music: returns the results (id, title, channel, duration in s) for play. A hit with duration 0 is a channel (id UC…: play plays its 25 newest videos) or a live stream (runs until stopped)"
 send = "search"
 answers = true

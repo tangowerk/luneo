@@ -640,7 +640,7 @@ fn top_view(app: &App, output: &str) -> TopView {
             34..67 => "\u{f0580}",
             _ => "\u{f057e}",
         };
-        chips.push(chip("audio", "Volume", g, if l.muted { "muted".into() } else { format!("{} %", l.percent) }, l.muted, false));
+        chips.push(chip("audio", "Audio", g, if l.muted { "muted".into() } else { format!("{} %", l.percent) }, l.muted, false));
     }
     {
         let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);

@@ -103,7 +103,7 @@ pub const STARTS_PROGRAMS: &[&str] = &[
     "ai.providers",
 ];
 
-const NO_WORKSPACES: &str = "luneo-wm has the workspaces 1–9 on every monitor";
+const NO_WORKSPACES: &str = "no workspaces any more: every app has a place in one list, Super+1…9";
 
 /// Keys this luneod no longer has (W9, docs/w9-inventory.md 3.2): dotted path and what `luneo
 /// doctor` says when the file sets one. Accepted and ignored for one version (the file still
@@ -112,24 +112,24 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("desktop.workspace_mode", NO_WORKSPACES),
     ("desktop.monitor_workspaces", NO_WORKSPACES),
     ("desktop.workspaces", NO_WORKSPACES),
-    ("desktop.island_flights", "luneo-wm switches workspaces at once (SPEC 2026-12-16)"),
-    ("desktop.islands", "luneo-wm has workspaces, no islands (SPEC 2026-12-16)"),
-    ("desktop.island_size", "workspaces tile their windows (SPEC 2026-12-16)"),
-    ("desktop.island_sky", "no sky behind the workspaces any more (SPEC 2026-12-16)"),
-    ("games.calm", "workspaces switch at once, games or not (SPEC 2026-12-16)"),
+    ("desktop.island_flights", "apps change at once, nothing flies"),
+    ("desktop.islands", "no islands any more: each monitor shows one app or two"),
+    ("desktop.island_size", "no islands any more: an app fills its view"),
+    ("desktop.island_sky", "no sky any more"),
+    ("games.calm", "apps change at once, games or not"),
     ("games.guide_button", "a setting of the Games app now: [app.games] guide_button"),
-    ("workspace", "luneo doesn't place windows by folder any more: window rules place apps (SPEC 2026-12-16 R2)"),
-    ("desktop.window_pill", "the bar above each window replaced the window pill (R3, [desktop] window_header)"),
-    ("updates.aur", "luneo lists no AUR updates any more: pacman only (SPEC 2026-12-18)"),
-    ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes (B-199)"),
+    ("workspace", "luneo doesn't place windows by folder any more: window rules place apps"),
+    ("desktop.window_pill", "no pill on windows any more: the frame's app list names the apps"),
+    ("updates.aur", "luneo lists no AUR updates any more: pacman only"),
+    ("desktop.window_header", "no bars on windows any more: the frame's app list shows folder and notes"),
     ("panel.window_previews", "the panel shows no pictures of open apps any more"),
-    ("background.path", "no wallpaper any more: luneo's surface is the desktop (B-199)"),
-    ("background.enabled", "luneo's surface is always there, no other wallpaper program (B-199)"),
-    ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app (B-199 2c)"),
+    ("background.path", "no wallpaper any more: luneo's surface is the desktop"),
+    ("background.enabled", "luneo's surface is always there, no other wallpaper program"),
+    ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app"),
     ("hypr", "the former Hyprland section is read by nothing any more: remove it (a terminal luneo doesn't know: [[window_rule]] with terminal = true)"),
-    ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it (B-199 2c)"),
-    ("desktop.frame", "luneo's frame is always there: the panel and the app list are luneo's desktop (B-199 2b)"),
-    ("agents.tasks_root", "no agent lanes any more: luneo accompanies sessions, it doesn't run tasks (B-189)"),
+    ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it"),
+    ("desktop.frame", "luneo's frame is always there: the panel and the app list are luneo's desktop"),
+    ("agents.tasks_root", "no agent lanes any more: luneo accompanies sessions, it doesn't run tasks"),
     ("desktop.lid_alone", "luneo-wm leaves the lid to logind when no other monitor is connected (HandleLidSwitch= in logind.conf)"),
 ];
 

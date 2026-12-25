@@ -46,7 +46,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "wm.rules",
         class: Class::Reversible,
-        summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), workspace (a name or 1-9), output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
+        summary: "Set or remove luneo-wm's window rules ([[window_rule]] in luneo.toml, kept by name): rule = { enabled, match: { app_id, title } (regexes over the whole text, at least one), output (an [[output]] name or connector), fullscreen, floating, size \"WxH\" }, null removes it; at = list index for a new rule (rules apply in order; default: the end). luneo-wm reloads the file itself",
         schema: schema::<WmRulesParams>,
         run: wm_rules,
         guest: true,

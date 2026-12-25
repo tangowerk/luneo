@@ -1,7 +1,7 @@
 //! Test monitors on luneo-wm (B-11): virtual outputs of luneo_wm_v1 v10.
 //!
 //! luneo-wm gives virtual outputs to luneod only. An agent's test monitor (`test_monitor`
-//! create) is one; `exec` with its name as workspace starts the program with its pid claimed
+//! create) is one; `exec` with its name as monitor starts the program with its pid claimed
 //! (claim_process) before the program runs, so only that process tree's windows go there.
 //! Windows of other processes (an app that hands its start to an instance already running in the
 //! person's world) stay in the world: the reply says so. luneo-wm reports windows on a virtual
@@ -56,12 +56,12 @@ fn wm(app: &App) -> Result<crate::wmc::Wm, String> {
 pub fn describe(m: &Mon) -> String {
     let (w, h, s) = m.size();
     format!(
-        "test monitor {0} ({w}x{h} px, scale {s}) on luneo-wm — exec with workspace \"{0}\" starts programs there, \
+        "test monitor {0} ({w}x{h} px, scale {s}) on luneo-wm — exec with monitor \"{0}\" starts programs there, \
          screen:capture with output \"{0}\" looks at it. desktop_state lists its windows (window:close, ui and screen:capture target window take their addresses). \
          Mouse tools on its screenshot (or global points on it) click there with its own pointer; key_press and type_text \
          with output \"{0}\" (or window=<a window there>) type into its window that has the keyboard focus (a click gives it). Its input never touches \
          the user's pointer or focus and isn't paused while they work; holding keys or buttons doesn't work there. \
-         The user sees its live picture in luneo's Agents app and can open it in a window (watch it or take it \
+         The user sees its live picture in luneo's Agents window and can open it in a window (watch it or take it \
          over: then your input there is refused until they hand it back; your own pointer never takes it over).",
         m.name
     )

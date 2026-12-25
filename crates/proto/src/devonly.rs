@@ -42,7 +42,7 @@ pub fn is_checkout(dir: &Path) -> bool {
 pub fn refusal(what: &str, agent: &str, dir: &str) -> String {
     format!(
         "{what} is for luneo's own development only, and {agent} works in {dir}. Use your own test monitor instead: \
-         luneo's MCP test_monitor (create), then app:exec with its workspace; coding agents get it without asking"
+         luneo's MCP test_monitor (create), then app:exec with its name as monitor; coding agents get it without asking"
     )
 }
 

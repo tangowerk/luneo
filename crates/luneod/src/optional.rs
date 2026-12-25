@@ -159,7 +159,7 @@ pub struct Finder {
 pub struct Action {
     /// Without the app's id.
     pub name: String,
-    #[serde(default = "read_only")]
+    #[serde(default = "acts")]
     class: Class,
     summary: String,
     /// Opens the window; parameters become `--name value`, or a `show` command when it is open.
@@ -267,8 +267,8 @@ struct AppTimer {
     minutes: String,
 }
 
-fn read_only() -> Class {
-    Class::ReadOnly
+fn acts() -> Class {
+    Class::Acts
 }
 
 fn yes() -> bool {

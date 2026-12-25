@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "ai.ask",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Ask the AI (headless): its actions run with undo per request, irreversible ones are skipped; events ai.step / ai.done (their `session`: the number this returns)",
         schema: schema::<AskParams>,
         run: ai_ask,
@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "ai.cancel",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Cancel the running AI request",
         schema: schema::<Empty>,
         run: ai_cancel,

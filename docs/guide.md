@@ -15,6 +15,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
 - [Clipboard and emoji](#clipboard-and-emoji)
 - [System menu and media keys](#system-menu-and-media-keys)
 - [Lock screen and idle](#lock-screen-and-idle)
+- [Power, games, programs at login](#power-games-programs-at-login)
 - [System updates](#system-updates)
 - [Polkit agent](#polkit-agent)
 - [App theming](#app-theming)
@@ -34,14 +35,21 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   Super+Tab the app used before, Alt+Tab goes through the apps by use, Super+wheel through the
   list. Super+←/→ moves between the halves of a dual view (else to the next monitor's app),
   Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app, Super+W
-  closes it. A terminal's app is its project folder: the Notes symbol under
+  closes it, Super+P keeps its picture in a corner while you use another (picture-in-picture;
+  corner and width: Setup → Desktop). A terminal's app is its project folder: the Notes symbol under
   the clock shows its notes and checklist first, then general ones and those of the other apps; a click on a note edits it
   ([b199-stage.md](b199-stage.md)).
-- **Super alone** opens the panel; the frame (clock, app list, status chips) stays visible.
+- **Super alone** opens the panel, and so does the top left screen corner (hot corners: Setup → Desktop). The frame
+  stays visible: clock, status chips (System menu, audio, network, Bluetooth, battery, notes, copy, paste), agent dots,
+  gauges, the app list, programs that run without a window, music and the notifications.
+- **Audio**, **Network** and **Bluetooth** are apps of luneo: click their status chip, or type their name in the panel.
+- **Files**: every app's open and save dialog is luneo's own ([file-chooser.md](file-chooser.md)).
 - **Setup** (type "setup" in the panel) has the AI provider and every setting; Del on a value
   goes back to luneo's default. Themes have an app of their own ("theme").
 - At the first login luneo runs its system check and says in a toast what is missing;
   `luneo doctor` shows it any time, Setup → System check installs it.
+- After an update of luneo itself `luneo restart-wm` starts the new version without logging out (every app closes).
+- Ctrl+Alt+Delete closes every app; luneo asks first.
 - Shift+Enter always means a new line (chat, AI follow-ups).
 
 ## Browser: tabs as apps
@@ -70,11 +78,12 @@ Then:
 ```
 luneo volume [+|-|+N|-N|N|mute|unmute|toggle]   luneo brightness [+|-|+N|-N|N|max|min]
 luneo theme <name>                              luneo set osd.timeout_ms 900
-luneo panel [toggle|show|hide] [MODE] [QUERY…]  luneo item "Title" body=… kind=needs urgency=urgent
-luneo panel themes                              theme app with preview
+luneo panel [toggle|show|hide] [MODE] [QUERY…]  luneo item "Title" body=… kind=needs urgency=urgent   a notification
+luneo panel setup|themes|audio|network|bluetooth|keys   luneo's apps, also the features' (games, music, chats …)
 luneo panel clipboard|emoji                     clipboard history, emoji picker (popups)
-luneo panel menu                                system menu (power, toggles, audio, displays)
-luneo panel keys                                key bind lookup (F1 in the panel: the view's keys first)
+luneo panel menu                                System menu (power, switches, audio, monitors)
+luneo mic [+|-|N|mute|unmute|toggle]            the microphone
+luneo dictate [start|ai|stop|cancel|last|undo]  speech to text; ai: a spoken command for the AI
 luneo ask [--dry-run] [--new] "mach leiser"
 luneo media play-pause|next|prev                media player that started playing last
 luneo capture [screenshot|edit|text|ask|color] [select|monitor|window] [SECONDS] [OUTPUT]
@@ -89,7 +98,10 @@ luneo agent stop                                kill switch: end all agent scree
 luneo app list | show N|ADDR [MONITOR] [--beside] | dual [on|off] | ratio R | swap
 luneo app place [ADDR] N | monitor [ADDR] MONITOR | note TEXT   the stage: apps, views, notes
 luneo launch [--focus REGEX] [--here] -- CMD    launch-or-focus; --here: focused terminal's directory
-luneo close-all [--yes]                         close every window (menu: asks first)
+luneo url URL…                                  open links as browser apps
+luneo close-all [--yes]                         close every app
+luneo restart-wm [--yes]                        start luneo-wm and luneod anew without logging out (every app closes)
+luneo wait [--timeout S] 'PATH OP VALUE'        for scripts: wait until `luneo introspect` says so
 luneo kbd [cycle|+|-|N]                         keyboard backlight (leds *kbd_backlight*)
 luneo output next|<sink>                        next audio output (OSD)
 ```
@@ -105,16 +117,16 @@ Config: `~/.config/luneo/luneo.toml` (reloaded on save; settings and `luneo set`
 Setup → Features lists the parts of luneo not everybody needs; Enter turns one on or off at once. What is off has no window,
 action, key bind or process. A fresh install starts with that page.
 
-| App | |
+| Feature | |
 |---|---|
-| Games | Retro games through RetroArch |
-| Music | Any player, a queue, YouTube search |
-| Podcasts | Feeds, downloads, playback |
-| Chats | WhatsApp |
+| Games | Retro games through RetroArch, and Steam's ([games.md](games.md)) |
+| Music | Any player, a queue, YouTube search ([b100-music.md](b100-music.md)) |
+| Podcasts | Feeds, downloads, playback ([podcasts.md](podcasts.md)) |
+| Chats | WhatsApp ([b116-whatsapp.md](b116-whatsapp.md)) |
 | Printers | Printers and their queues |
 | Edit | Annotate screenshots |
 | AI | Ask and command luneo (below) |
-| Dictation | Speak instead of typing |
+| Dictation | Speak instead of typing ([b061-dictation.md](b061-dictation.md)) |
 | Agent sessions, Desktop access | Coding agents: who works, who waits; the MCP server ([agents.md](agents.md)) |
 | Recording, Network displays | Screen recording; Moonlight devices as monitors |
 | Beam | A TV set as a screen over the network |
@@ -195,7 +207,7 @@ colours (background layer, crossfade on a theme switch, no commits otherwise). E
 areas show it. `luneo panel themes` (Super+Ctrl+T) opens the Themes app: ↑↓
 previews live, Enter applies, Esc reverts. Open windows of luneo's apps follow at once.
 
-Built in: Ember, Lunar, Glass and Wopr (a terminal of the eighties: phosphor on black, square boxes,
+Built in: Ember, Lunar, Glass, Daylight (light) and Wopr (a terminal of the eighties: phosphor on black, square boxes,
 a chart of the world where no app is, and a screensaver of its own that plays games against itself).
 ```toml
 [background]
@@ -211,16 +223,19 @@ accent = "#ff8800"        # any [theme.overrides] token
 ## Notifications
 Notifications: luneod serves `org.freedesktop.Notifications` when no other daemon holds the
 name (it waits in the bus queue and takes over once the name is released). Toasts last ~4 s,
-critical ones stay, low ones go to the panel only; everything lands in the panel column.
+critical ones stay, low ones show no toast; everything lands in the frame's notifications. Screenshots and recordings
+are kept there too. After an absence with several new ones a digest comes first ("While you were away").
 ```toml
 [notify]
 dnd = false               # also: luneo run notify.dnd (undoable)
 fullscreen_quiet = true   # no toasts while the focused window is fullscreen
 sound = true              # bundled default sounds (Kenney, CC0); apps' own sounds still play
+triage = true             # sort into needs you, later and quiet; quiet ones show no toast
+digest_after = 5          # new notifications after an absence that make a digest (0: never)
 
 [[notify.rule]]           # first match wins; globs on app name and summary
 app = "Spotify"
-mute = true               # panel only; also: hide, urgency = "low|normal|critical", sound = false
+mute = true               # no toast; also: triage = "need|later|quiet", hide, urgency = "low|normal|critical", sound = false
 ```
 Images: app icons come from the GTK icon theme (`[theme] icon_theme = "…"` overrides it);
 notification images (`image-data`, `image-path`, local files only) show as a round avatar when
@@ -244,16 +259,16 @@ same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).
 
 ## System menu and media keys
 System menu: `luneo panel menu` (Super+Esc, power key) lists lock, suspend, hibernate (when
-logind can), log out, restart and shut down (the last three need a second Enter), the toggles
+logind can), log out, restart and shut down (the last three ask in a popup), the switches
 do not disturb, stay awake and nightlight (`[display] nightlight`, a colour matrix in luneo-wm,
 `nightlight_k` default 4000), the audio output (available sinks only; streams move along) and
-the scale of built-in panels (mirroring is not available in luneo-wm yet). The
+the scale of built-in panels and mirroring (Super+Shift+M: on and off). The
 entries are found in the normal search too; agents use the `system.*`, `display.*` and
 `audio.output` actions.
 
 Media keys: `luneo media play-pause|next|prev` (XF86AudioPlay/Next/Prev) go over MPRIS to the
 player that started playing last; the OSD shows title, artist and cover (local `file://` art),
-the info panel a media row with buttons.
+the frame a music row with buttons.
 
 ## Lock screen and idle
 Lock screen: `luneo lock` (also the panel and `loginctl lock-session`) starts `luneo-lock`
@@ -265,7 +280,8 @@ sudo install -m644 pam/luneo /etc/pam.d/luneo   # luneo-lock refuses to lock wit
 ```
 If luneo-lock dies, the session stays locked (luneo-wm lets a new lock client take over) and
 luneod starts a new one.
-The idle chain replaces hypridle (stop it, it holds `org.freedesktop.ScreenSaver`):
+What happens without input (another idle daemon must not run beside it, it would hold
+`org.freedesktop.ScreenSaver`):
 ```toml
 [idle]
 lock_before_sleep = true   # logind delay inhibitor: the lock is up before the system sleeps
@@ -296,22 +312,51 @@ Video in fullscreen (Wayland idle inhibitors), `org.freedesktop.ScreenSaver.Inhi
 `luneo awake` hold lock and suspend; logind `idle` inhibitors (downloads, builds) hold only the
 suspend.
 
+## Power, games, programs at login
+```toml
+[power]                       # power-profiles-daemon; "": leave it alone (Setup → Power & lid)
+profile_ac = "balanced"
+profile_battery = "power-saver"
+
+[games]                       # while a game fills a monitor and has the focus (Setup → Games)
+mode = true
+quiet = true                  # no toasts, no sounds of luneo
+power_profile = "performance"
+gamemode = false              # also ask Feral's gamemoded (package gamemode)
+tearing = true                # a game that asks for tearing gets its frames at once
+
+[[autostart]]                 # once per login (Setup → Autostart)
+cmd = "nextcloud --background"
+
+[env]                         # for every program luneo starts (Setup → Environment)
+EDITOR = "nvim"
+GTK_USE_PORTAL = false        # turns one of luneo's defaults off
+
+[panel]                       # when luneo warns (0: never)
+battery_low = 15
+battery_critical = 5
+psi_cpu_pct = 80              # programs waiting for the CPU, share of 10 s
+psi_memory_pct = 10
+```
+Setup → Privacy deletes what luneo keeps: the search's memory, clipboard history, notifications,
+conversations with the AI, ended agent sessions, and Chrome's history. Each asks first.
+
 ## System updates
 System updates (Setup → System updates): `checkupdates` (packages `pacman-contrib` and `fakeroot`,
 the page offers them) looks for updates without root, every 6 h, a minute after a resume, never on the
-power-saver profile. A new set of updates puts one quiet entry into the panel's feed (no
+power-saver profile. A new set of updates puts one quiet entry into the notifications (no
 toast). "Update the system" opens a terminal with `pkexec pacman -Syu`: pacman's questions stay
 yours, nothing runs with `--noconfirm`. AUR packages are not listed: update them with your AUR
 helper.
 ```toml
 [updates]
 interval_hours = 6   # 0: only when the page opens
-notify = true        # the feed entry
+notify = true        # the entry in the notifications
 ```
 
 ## Polkit agent
 Polkit agent: luneod registers as the session's authentication agent (`[polkit] enabled = true`,
-the default; it fails harmlessly while another agent such as Omarchy's shell plugin holds the
+the default; it fails harmlessly while another polkit agent holds the
 session, or while luneod was started by hand from another login session such as ssh or a TTY;
 `luneo doctor` names the cause). Each request opens `luneo-lock --polkit`, a centred dialog on
 the focused monitor that relays the PAM conversation of polkit's own helper (fingerprint first,
@@ -393,10 +438,10 @@ An iPad, a TV, a phone or another PC becomes a monitor of this desktop: luneo is
 [Moonlight](https://moonlight-stream.org) app (`luneo-stream`, the GameStream protocol).
 
 - Turn on Network displays in Setup → Features (off by default, it opens ports). Moonlight finds this computer by
-  itself when `avahi` runs, otherwise add the address shown there. Pairing asks for the device's PIN in the
-  panel; paired devices are listed below the app (Enter twice forgets one).
-- Moonlight lists **Extend** (a new monitor in the device's resolution and refresh rate, with its
-  own workspaces 1–9 and a remembered position), **Mirror** (the monitor you work on) and your
+  itself when `avahi` runs, otherwise add the address shown there. Pairing asks for the device's PIN in a
+  popup; paired devices are listed there too (Forget asks first).
+- Moonlight lists **Extend** (a new monitor in the device's resolution and refresh rate, at
+  a remembered position), **Mirror** (the monitor you work on) and your
   **games**: installed Steam games with their box art and desktop entries of category Game. A game
   gets a monitor of its own in fullscreen; the stream ends with the game, "Quit app" on the
   device closes it.
@@ -405,7 +450,7 @@ An iPad, a TV, a phone or another PC becomes a monitor of this desktop: luneo is
   the device. Gamepads need write access to `/dev/uinput` (package `steam-devices`).
 - Video is H.264 or HEVC from the GPU (Vulkan Video). The host answers only the local network and
   Tailscale; open TCP 47984, 47989, 48010 and UDP 47998–48000 if a firewall runs. Disconnecting is
-  like unplugging a monitor: the windows move back.
+  like unplugging a monitor: the apps move to your other monitors.
 
 ## NVIDIA
 The proprietary NVIDIA driver is untested so far, reports are welcome (an issue with the output
@@ -436,8 +481,6 @@ gone too.
 Uninstall: `luneo uninstall` (also from a TTY; `--dry-run` shows the plan, `--yes` skips the
 question) stops and disables luneod and undoes what luneo changed in your home (theme includes,
 GTK, the Claude Code hook, the browser extension's files and host files, the clipboard history).
-Only if you once ran an older luneo inside Hyprland: your own `hyprland.lua` comes back too, and the desktop plugins
-(notifications, polkit, lock) that luneo had switched off there.
 luneo.toml, backups and your data (`~/.local/state/luneo`: AI conversations, chats, podcasts, notes, paired devices) stay;
 `luneo uninstall --delete-data` deletes the data too. Not undone: packages that came along (`seatd`, the font) and, if you set
 up printing, the `hosts` line in `/etc/nsswitch.conf` (the old file is `/etc/nsswitch.conf.pre-luneo`).

@@ -407,7 +407,6 @@ pub struct Palette {
     scroll: usize,
     sub: Option<Sub>,
     /// Frecency key of the entry waiting for its confirming Enter, and the effect.
-    confirm: Option<(String, String)>,
     /// Footer message (text, is error).
     note: Option<(String, bool)>,
     /// Theme (and its name) shown before a theme preview started.
@@ -454,7 +453,6 @@ impl Palette {
             sel: 0,
             scroll: 0,
             sub: None,
-            confirm: None,
             note: None,
             preview_from: None,
             mode: Mode::All,
@@ -545,11 +543,6 @@ impl ui::Ui {
 
 pub fn is_open(app: &App) -> bool {
     app.ui.pal.open.is_some()
-}
-
-/// Whether the panel waits for "Enter again to confirm" (agent and remote input may not answer).
-pub fn confirming(app: &App) -> bool {
-    app.ui.pal.open.as_ref().is_some_and(|p| p.confirm.is_some())
 }
 
 pub fn open(app: &mut App, output: Option<String>) {
@@ -679,7 +672,6 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
         p.query.clear();
         p.cursor = 0;
         p.sub = None;
-        p.confirm = None;
         p.note = None;
         p.all = false;
         p.area = Area::Main;
@@ -882,7 +874,6 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
                     p.note = Some(("nothing to choose".into(), true));
                 } else {
                     p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
-                    p.confirm = None;
                     p.note = None;
                 }
             }
@@ -965,8 +956,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::Call(c) => {
             let class = actions::find(&c.name).map(|d| d.class);
             let ckey = format!("{}:{}", e.key, c.params);
-            let confirmed = app.ui.pal.open.as_ref().and_then(|p| p.confirm.as_ref()).is_some_and(|(k, _)| *k == ckey);
-            if class == Some(Class::Irreversible) && !confirmed {
+            if class == Some(Class::Irreversible) {
                 // B-215 step 2: the approval popup asks (power, luneo-wm restart, what can't be undone).
                 let effect = actions::run(app, c.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
                 let from = match app.ui.pal.open.as_ref().map(|p| p.mode) {
@@ -1076,7 +1066,6 @@ fn move_sel(app: &mut App, d: i64) {
     }
     *sel = ((*sel as i64 + d).rem_euclid(n as i64)) as usize;
     follow(sel, scroll, rows);
-    p.confirm = None;
     p.note = None;
 }
 
@@ -1108,8 +1097,7 @@ pub fn key(app: &mut App, k: KeyIn) {
     let rows = p.rows.get().max(1) as i64;
     match k.sym {
         Keysym::Escape => {
-            if p.confirm.is_some() || p.note.is_some() {
-                p.confirm = None;
+            if p.note.is_some() {
                 p.note = None;
             } else if in_sub {
                 p.sub = None;
@@ -1183,7 +1171,6 @@ pub fn key(app: &mut App, k: KeyIn) {
                     && !items.is_empty()
                 {
                     p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
-                    p.confirm = None;
                     p.note = None;
                 }
             }
@@ -1211,7 +1198,6 @@ pub fn key(app: &mut App, k: KeyIn) {
                 if live {
                     if let Some(p) = app.ui.pal.open.as_mut() {
                         p.sub = None;
-                        p.confirm = None;
                         p.note = None;
                     }
                     mode_changed(app);
@@ -1325,7 +1311,6 @@ pub fn run_action(app: &mut App, i: usize) {
     if let Some(p) = app.ui.pal.open.as_mut() {
         p.area = Area::Main;
         p.sub = Some(Sub { title: e.title, items, sel: i, scroll: 0 });
-        p.confirm = None;
         p.note = None;
     }
     key(app, KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 });

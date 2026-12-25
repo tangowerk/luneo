@@ -67,7 +67,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": ASK,
-            "description": "Ask luneo's palette AI about the screen, visibly, like the user's \"Ask AI\" capture: grabs a monitor (`output`, default: the focused one), a `window` or a region (x, y, w, h), opens the palette with the picture and sends `prompt`. With wait (default true) it returns the AI's answer when it is done (at most `timeout` seconds, default 60); otherwise call ai_wait later.",
+            "description": "Ask luneo's AI about the screen, visibly, like the user's \"Ask AI\" capture: grabs a monitor (`output`, default: the focused one), a `window` or a region (x, y, w, h), opens the AI's window with the picture and sends `prompt`. With wait (default true) it returns the AI's answer when it is done (at most `timeout` seconds, default 60); otherwise call ai_wait later.",
             "inputSchema": { "type": "object", "properties": with(json!({
                 "prompt": { "type": "string" },
                 "wait": { "type": "boolean" },
@@ -792,13 +792,13 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
     if let Area::Output(n) | Area::Region(n, _) = &t.area
         && super::testwm::is_virtual(app, n)
     {
-        return reply(app, Err(format!("{n} is a luneo-wm test monitor: the palette can't show there (use screen:capture)")));
+        return reply(app, Err(format!("{n} is a luneo-wm test monitor: the AI's window can't show there (use screen:capture)")));
     }
     if let Err(e) = crate::ai::provider_label(app) {
         return reply(app, Err(e));
     }
     if crate::ai::is_busy(app) {
-        return reply(app, Err("the palette AI is busy with another request; panel:ai_wait waits for it".into()));
+        return reply(app, Err("the AI is busy with another request; panel:ai_wait waits for it".into()));
     }
     let wait = a.wait.unwrap_or(true);
     let timeout = Duration::from_secs_f64(a.timeout.unwrap_or(60.0).clamp(1.0, 300.0));
@@ -819,7 +819,7 @@ fn ask(app: &mut App, a: Args, t: Tgt, reply: Reply) {
                 if let Err(e) = crate::ai::window::ask(app, prompt.trim()) {
                     return reply(app, Err(e));
                 }
-                let head = format!("asked the palette AI about {what} ({w}x{h} px)");
+                let head = format!("asked the AI about {what} ({w}x{h} px)");
                 if !wait {
                     return reply(app, Ok((format!("{head}; panel:ai_wait returns the answer"), Vec::new())));
                 }

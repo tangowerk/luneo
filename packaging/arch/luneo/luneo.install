@@ -11,8 +11,6 @@ MSG
 
 post_upgrade() {
   echo 'luneo: the new version runs after the next login, or at once with  luneo restart-wm  (closes every window: save first)'
-  echo 'luneo: luneo runs in its own session now; in a Hyprland session luneod does nothing. Log in to "luneo";'
-  echo '       `luneo uninstall` puts back a hyprland.lua an older luneo replaced.'
 }
 
 pre_remove() {

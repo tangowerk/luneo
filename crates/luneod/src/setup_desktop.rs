@@ -289,7 +289,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Pip(0) => s("Picture-in-picture corner", "where a new one starts (Super+P)"),
         Row::Pip(_) => s("Picture-in-picture width", "how wide a new one starts"),
-        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly limits in the Agents app"),
+        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly limits in the Agents window"),
         Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
@@ -759,14 +759,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 meaning(c, match c_.lid_docked.as_str() {
                     "lock" => "the screen locks, the laptop display stays on",
                     "nothing" => "nothing happens",
-                    _ => "its workspaces move to the external monitor; opening turns it on again",
+                    _ => "its apps move to the external monitor; opening turns it on again",
                 });
             }
             Row::ZoomStep => {
                 c.text(lx + 36.0, ly, "Step", label_f, t.text);
                 what(c, "how much one press zooms in or out");
                 chooser(c, &format!("×{}", c_.zoom_step).replace('.', ","));
-                meaning(c, "Super+Ctrl+´ zooms in, Super+Ctrl+ß out, Super+Ctrl+0 back to normal");
+                // The binds name key codes (assets/binds.toml): say what those keys are here.
+                meaning(c, &match crate::setup_keys::labels(app, ["code:21", "code:20", "code:19"]) {
+                    Some([i, o, r]) => format!("Super+Ctrl+{i} zooms in, Super+Ctrl+{o} out, Super+Ctrl+{r} back to normal"),
+                    None => "Super+Ctrl with 0 and the two keys right of it".into(),
+                });
             }
             Row::Pip(0) => {
                 c.text(lx + 36.0, ly, "Corner", label_f, t.text);
@@ -782,7 +786,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
-                what_wide(c, "5-hour and weekly limits in the Agents app, from Claude Code's status line");
+                what_wide(c, "5-hour and weekly limits in the Agents window, from Claude Code's status line");
                 toggle(c, t, vx, ly, crate::agents::claude::statusline_on());
             }
             Row::Corner(i) => {
@@ -791,7 +795,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 what(c, "what this corner opens");
                 chooser(c, corner_label(v));
                 meaning(c, match v {
-                    "panel" => "search, overview, agents and notifications",
+                    "panel" => "search, often used apps, recent files, agents and notifications",
                     "off" | "" => "the corner stays quiet",
                     _ => "the panel in this mode",
                 });

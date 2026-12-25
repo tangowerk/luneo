@@ -258,7 +258,7 @@ def ph_pointer():
 
 
 def ph_test_monitor():
-    mcp('test_monitor:create {"action": "create"}', 'app:exec {"cmd": "kitty", "args": ["sh", "-c", "while :; do date +%T.%N; sleep 0.016; done"], "workspace": "LUNEO-TEST-1"}',
+    mcp('test_monitor:create {"action": "create"}', 'app:exec {"cmd": "kitty", "args": ["sh", "-c", "while :; do date +%T.%N; sleep 0.016; done"], "monitor": "LUNEO-TEST-1"}',
         'screen:wait {"seconds": 8}')
 
 

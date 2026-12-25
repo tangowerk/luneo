@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "desktop.zoom",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Zoom the screen around the pointer: step in, out ([desktop] zoom_step) or reset",
         schema: schema::<ZoomParams>,
         run: desktop_zoom,
@@ -14,14 +14,14 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "desktop.latency",
         class: Class::ReadOnly,
-        summary: "What the person waited for (B-197): luneo-wm's latency counters, input to screen per second (last 60 s) and per minute (last hour), late frames, hold timeouts, bind round trips, the worst apps of the hour. Each call also asks luneo-wm for fresh numbers: `age_ms` says how old these are (call again for fresh ones)",
+        summary: "What the person waited for: luneo-wm's latency counters, input to screen per second (last 60 s) and per minute (last hour), late frames, hold timeouts, bind round trips, the worst apps of the hour. Each call also asks luneo-wm for fresh numbers: `age_ms` says how old these are (call again for fresh ones)",
         schema: schema::<Empty>,
         run: desktop_latency,
         guest: true,
     },
     Def {
         name: "desktop.undo",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Undo the newest undoable step, like the user's Super+Ctrl+Z (`luneo undo`); an agent may only undo its own steps: refused when the newest step is the user's or another agent's",
         schema: schema::<Empty>,
         run: desktop_undo,
@@ -29,7 +29,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "drive.eject",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Unmount a removable drive and power it off (drive = device, label or mount point; default: the last mounted)",
         schema: schema::<DriveParams>,
         run: drive_eject,
@@ -37,7 +37,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "desktop.key",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Universal copy/paste: send Ctrl+C/V/X/A to the focused window (Ctrl+Shift+C/V in terminals); what = copy, paste, cut or all",
         schema: schema::<UniversalParams>,
         run: desktop_key,
@@ -45,7 +45,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "lock",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Lock the screen (unlock with password or fingerprint)",
         schema: schema::<Empty>,
         run: lock_screen,
@@ -61,7 +61,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "screensaver.show",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Show the screensaver now; the next input ends it, or `seconds` (default: until input)",
         schema: schema::<SaverParams>,
         run: screensaver_show,
@@ -77,7 +77,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "system.suspend",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Suspend (sleep); the screen locks first",
         schema: schema::<Empty>,
         run: sys_suspend,
@@ -85,7 +85,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "system.hibernate",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Hibernate (save the session to disk and power off)",
         schema: schema::<Empty>,
         run: sys_hibernate,

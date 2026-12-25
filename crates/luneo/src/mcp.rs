@@ -33,7 +33,7 @@ const BACK: Duration = Duration::from_secs(180);
 
 const INSTRUCTIONS: &str = "luneo controls the user's Linux desktop (luneo-wm, luneo's own compositor). Tools are grouped: each takes `op` \
 plus that op's parameters (listed in the tool description; `group:op` names one op). desktop_state reads windows \
-(address, geometry, pid), workspaces, monitors, audio, network, luneo's panel and its AI. Reversible changes can be \
+(address, geometry, pid), monitors and what they show, audio, network, luneo's panel and its AI. Reversible changes can be \
 undone by the user (`luneo undo`). Without a grant desktop_state shows the structure (no titles); anything more needs \
 the user's grant once per connection (asked on screen; logout, reboot and shutdown ask each time), and the user can stop \
 it any time. A grant may be limited (read, testmonitor, app, window): desktop_state's first line says yours, \
@@ -48,7 +48,7 @@ follows them in the background (one JSON line each). \
 view:ask shows the user a small window with a choice (also between pictures), a list to tick, a question or a picture (before and after, a mockup to open in the browser) and view:answer fetches what they \
 said: free, for a coding agent that needs a decision better made by looking than by reading. The user may answer hours later: always leave a view:answer \
 waiting in the background (timeout 86400, or the command `luneo view answer N --wait`), their Send ends it and wakes you. \
-test_monitor creates a virtual monitor the user doesn't see: app:exec with its workspace starts programs there. \
+test_monitor creates a virtual monitor the user doesn't see: app:exec with its name as monitor starts programs there. \
 sequence runs several calls with pauses inside luneo (no model round trip between them: smooth flows and demos). \
 While the user is using mouse or keyboard, input on their screens is refused for a few seconds: look again before retrying. Input on your test monitor isn't paused by the user's work.";
 
@@ -66,7 +66,7 @@ const RESOURCES: &[Resource] = &[
     Resource {
         uri: "luneo://desktop",
         name: "Desktop state",
-        description: "Windows, workspaces, monitors, audio, network, luneo's UI and its AI (as desktop_state)",
+        description: "Windows, monitors, audio, network, luneo's UI and its AI (as desktop_state)",
         tool: "desktop_state",
         args: "{}",
     },

@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "osd.show",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Show the OSD with a value (no system change)",
         schema: schema::<OsdParams>,
         run: osd_show,
@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "osd.hide",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Hide the OSD",
         schema: schema::<Empty>,
         run: osd_hide,
@@ -21,8 +21,8 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "panel.toggle",
-        class: Class::ReadOnly,
-        summary: "Open or close the panel (search + dashboard) on the focused monitor; mode opens it in a mode (an open panel in another mode switches)",
+        class: Class::Acts,
+        summary: "Open or close the panel on the focused monitor; mode opens it in a mode (an open panel in another mode switches)",
         schema: schema::<PanelParams>,
         run: panel_toggle,
         guest: true,
@@ -30,22 +30,22 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "panel.rows",
         class: Class::ReadOnly,
-        summary: "luneo's clickable spots now, for mouse tools' ref: the panel or the luneo app with the keyboard (Audio, Agents, Setup …): list rows (panel:row:…; in the Agents app a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; each named with its monitor, panel:frame:clock/eDP-1; without /OUTPUT the active monitor's). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
+        summary: "luneo's clickable spots now, for mouse tools' ref: the panel or the luneo app with the keyboard (Audio, Agents, Setup …): list rows (panel:row:…; in the Agents window a session row's click jumps into its terminal), agent sessions and their buttons (panel:agent:<name>[:jump|:test-monitor]; buttons show while the pointer is over the session: mouse:move ref=panel:agent:<name> first), apps on stage (panel:window:<address>), the search field (panel:search), quick buttons (panel:quick:<name>; a chip such as audio opens its view), volume bars (panel:level:<key>, @N for N %), notifications and their buttons, power buttons (panel:power:…), setup pages (panel:setup:<page>); and the frame around the apps on every monitor (panel:frame:…: app:<place> in the app list, agents (the dots), music, music:play, chip:<name>, clock, web:back|forward|reload|address|star for a browser app; each named with its monitor, panel:frame:clock/eDP-1; without /OUTPUT the active monitor's). Each: ref, title, group, global logical rect [x, y, w, h], sometimes what a click does. A ref is resolved when the click runs (lists re-sort). Right after a click this waits up to 1.2 s for a panel that closes and reopens in another mode",
         schema: schema::<Empty>,
         run: panel_rows,
         guest: true,
     },
     Def {
         name: "panel.show",
-        class: Class::ReadOnly,
-        summary: "Open the panel; mode: all (default), themes, clipboard, emoji, menu, keys, setup or folder (pick the folder of a workspace, workspace = id, or the folder a window moves to, window = 0x…); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
+        class: Class::Acts,
+        summary: "Open the panel; mode: all (default), themes, clipboard, emoji, menu, keys, setup or folder (pick the project folder of an app, window = 0x…, default the focused one); query puts text into its search (\"< …\" asks the AI), submit: true runs such an AI request right away (then ai_wait waits for the answer) or a shell command \"> …\" (in a terminal, background: true without; needs the agent grant)",
         schema: schema::<PanelParams>,
         run: panel_show,
         guest: true,
     },
     Def {
         name: "panel.ask",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Open the AI's window (Super+I); over a focused app its picture is set to go along with the question",
         schema: schema::<Empty>,
         run: panel_ask,
@@ -53,7 +53,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "panel.hide",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Close the panel",
         schema: schema::<Empty>,
         run: panel_hide,
@@ -61,7 +61,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "panel.type",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Feed keys to the open panel: text plus <down> <up> <left> <right> <home> <end> <tab> <enter> <esc> <bs> <del> <f1>…<f24> <C-u> <S-enter>, modifiers C S A and M (Super) (tests)",
         schema: schema::<TypeParams>,
         run: panel_type,
@@ -69,7 +69,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "panel.snapshot",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Render the panel in every mode, toasts and the media OSD offscreen into PAM files (visual checks)",
         schema: schema::<SnapshotParams>,
         run: panel_snapshot,
@@ -77,15 +77,15 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "item.add",
-        class: Class::ReadOnly,
-        summary: "Add or replace (same id) an item in the info panel's column; new ones show as toast",
+        class: Class::Acts,
+        summary: "Add or replace (same id) an item in the notifications; new ones show as toast",
         schema: schema::<ItemParams>,
         run: item_add,
         guest: true,
     },
     Def {
         name: "item.remove",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Remove items by id or by source",
         schema: schema::<ItemRemoveParams>,
         run: item_remove,
@@ -93,7 +93,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "item.clear",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Dismiss all dismissable items (\"Clear all\")",
         schema: schema::<Empty>,
         run: item_clear,

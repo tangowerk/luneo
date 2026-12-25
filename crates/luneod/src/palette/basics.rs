@@ -49,7 +49,6 @@ pub(super) fn field_key(app: &mut App, k: &KeyIn) -> bool {
             }
             if let Some(p) = app.ui.pal.open.as_mut() {
                 p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
-                p.confirm = None;
                 p.note = None;
             }
             true

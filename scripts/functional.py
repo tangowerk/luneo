@@ -448,7 +448,7 @@ def ar_misc():
 
 
 def ar_test_monitor():
-    r = mcp('test_monitor:create {"action": "create"}', 'app:exec {"cmd": "kitty", "args": ["--class", "fntm"], "workspace": "LUNEO-TEST-1"}', 'desktop_state {}')
+    r = mcp('test_monitor:create {"action": "create"}', 'app:exec {"cmd": "kitty", "args": ["--class", "fntm"], "monitor": "LUNEO-TEST-1"}', 'desktop_state {}')
     check("test monitor with an app", "LUNEO-TEST-1" in r and "fntm" in r, r[-600:])
 
 

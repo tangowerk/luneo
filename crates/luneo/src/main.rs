@@ -21,8 +21,8 @@ usage: luneo [--json] <command>   (luneo --version)
   app place [ADDRESS] N                     move an app (default the focused) to place N
   app monitor [ADDRESS] MONITOR             move an app to MONITOR (name, left, right, up, down)
   app note TEXT                             pin a note to the focused app
-  close [--yes]                             close the active window (irreversible)
-  close-all [--yes]                         close every window
+  close [--yes]                             close the focused app or dialog (no undo)
+  close-all [--yes]                         close every app
   restart-wm [--yes]                        restart luneo-wm and luneod without logging out
                                             (every app closes)
   launch [--focus REGEX] [--here] [--] CMD  run CMD; --focus: focus (or restore) the newest
@@ -36,15 +36,15 @@ usage: luneo [--json] <command>   (luneo --version)
   agent stop                                kill switch: end every agent's screen and input access
   media <play-pause|next|prev>              media player that started playing last (MPRIS)
   awake [on|off]                            stay awake: no idle lock/suspend (default: toggle)
-  theme <name>                              config.set theme.name (ember, lunar, glass, wopr, user themes)
+  theme <name>                              config.set theme.name (ember, lunar, glass, wopr, daylight, own ones)
   set <key> <value> | unset <key>           edit luneo.toml (dotted keys)
   osd <volume|brightness|mic|kbd> <value>   show the OSD only
-  panel [toggle|show|hide] [MODE] [QUERY]   the panel (default: toggle); MODE: themes |
-                                            backgrounds (pickers), clipboard (history) |
-                                            emoji | menu (system) | keys (key binds) |
-                                            setup | audio | network | bluetooth | music |
-                                            chats | agents | folder | history | models;
-                                            QUERY goes into its search (opens it)
+  panel [toggle|show|hide] [MODE] [QUERY]   the panel (default: toggle); MODE: clipboard |
+                                            emoji | menu (System menu) | folder, or a luneo
+                                            app: setup | themes | keys | audio | network |
+                                            bluetooth and the features' (music, chats, games,
+                                            podcasts, printers, agents, ai …);
+                                            other words are searched for
   capture [MODE] [TARGET] [SECONDS] [[--output] OUTPUT]
                                             MODE: screenshot | edit | text | ask | explain |
                                             translate | color | record,
@@ -53,20 +53,26 @@ usage: luneo [--json] <command>   (luneo --version)
                                             focused monitor
   record [toggle|stop|pause|TARGET [OUTPUT]] screen recording: toggle = overlay in record
                                             mode, or stop the running one; pause toggles
+  dictate [start|ai|toggle|stop|cancel|last|undo]
+                                            speech to text (default: toggle); ai: a spoken
+                                            command for the AI; last: type the last text again
   edit [FILE|clipboard]                     annotation editor for an image (default: the
                                             latest screenshot)
-  item <title> [key=value …]                add a panel feed item (source=cli, kind=notice;
+  item <title> [key=value …]                add a notification of luneo (source=cli, kind=notice;
                                             kind=needs urgency=urgent body=… id=…
                                             target='{\"command\":\"…\"}' action=…)
-  item rm <id> | item rm source=<s>         remove items
-  items | items clear                       list items / dismiss all dismissable
+  item rm <id> | item rm source=<s>         remove them
+  items | items clear                       list them / dismiss all that may be
 
   ask [--dry-run] [--new] <text …>         ask the AI (headless; --dry-run: calls are
                                             dry runs; --new: new conversation)
-  mcp [--profile full|core] [--guest]       MCP server on stdin/stdout (for agents, e.g.
+  mcp [--profile full|core] [--scope S] [--guest]
+                                            MCP server on stdin/stdout (for agents, e.g.
                                             claude mcp add -s user luneo -- luneo mcp);
-                                            core: the panel AI's smaller tool set; --guest:
-                                            the guest desktop of scripts/wm-guest.sh (tests)
+                                            core: the smaller tool set of luneo's own AI;
+                                            --scope read|testmonitor|app:ID|desktop: the
+                                            access it asks for; --guest: the guest desktop
+                                            of scripts/wm-guest.sh (tests)
 
   run <action> [key=value …] [--dry-run] [--yes]
   undo [--dry-run]       revert the newest journal entry
@@ -88,10 +94,10 @@ usage: luneo [--json] <command>   (luneo --version)
   doctor [--all] [--json]  system check: what luneo needs outside your home, what's missing
   uninstall [--dry-run] [--yes] [--delete-data]
                          undo what luneo changed outside its own files (theme includes, GTK,
-                         Claude Code hook, an old Hyprland loader …); TTY-safe
-  claude-statusline      Claude Code's status line command (keeps the subscription limits for the panel)
+                         Claude Code hook …); TTY-safe
+  claude-statusline      Claude Code's status line command (keeps the limits for the Agents window)
   test-output create NAME WxH [--app-id A] [--ready F] [--pid P]… [--exec CMD…] | shot NAME FILE
-                         luneo-wm: hold a virtual test output while this runs / capture one
+                         luneo-wm: hold a test monitor while this runs / capture one
   ping
   raw <method> [json]    send any request";
 
@@ -428,6 +434,20 @@ fn app_cmd(args: &[String]) -> Result<(&'static str, Json), String> {
     }
 }
 
+/// `luneo panel [toggle|show] WORDS`: the call, and the one to make when luneod answers that the first word is no
+/// mode (then everything is search text). Which modes there are only luneod knows (features bring their own).
+fn panel_calls(verb: &str, words: &[&str]) -> ((&'static str, Json), Option<(&'static str, Json)>) {
+    let Some((mode, query)) = words.split_first() else {
+        return ((if verb == "show" { "panel.show" } else { "panel.toggle" }, json!({})), None);
+    };
+    let first = match query {
+        [] if verb == "toggle" => ("panel.toggle", json!({ "mode": mode })),
+        [] => ("panel.show", json!({ "mode": mode })),
+        _ => ("panel.show", json!({ "mode": mode, "query": query.join(" ") })),
+    };
+    (first, Some(("panel.show", json!({ "query": words.join(" ") }))))
+}
+
 fn run_action(name: &str, params: Json, dry_run: bool, confirm: bool) -> (String, Json) {
     (method::RUN.into(), json!({ "name": name, "params": params, "dry_run": dry_run, "confirm": confirm }))
 }
@@ -513,6 +533,8 @@ fn main() -> ExitCode {
         return ask(&args[1..].join(" "), dry_run, new, raw_json);
     }
     let a = |i: usize| args.get(i).map(String::as_str);
+    // What to ask when luneod finds the first request's parameters wrong.
+    let mut otherwise = None;
     let act = |r: Result<(&str, Json), String>| r.map(|(n, p)| run_action(n, p, dry_run, yes));
 
     let req: Result<(String, Json), String> = match args[0].as_str() {
@@ -658,30 +680,18 @@ fn main() -> ExitCode {
         },
         "panel" => {
             // panel [toggle|show|hide] [MODE] [QUERY …]
-            let mut rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-            let verb = match rest.first().copied() {
-                Some(v @ ("toggle" | "show" | "hide")) => {
-                    rest.remove(0);
-                    v
-                }
-                _ => "toggle",
+            let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+            let (verb, rest) = match rest.split_first() {
+                Some((v @ (&"toggle" | &"show" | &"hide"), r)) => (*v, r),
+                _ => ("toggle", &rest[..]),
             };
-            let mut p = serde_json::Map::new();
-            const MODES: &[&str] = &["all", "themes", "backgrounds", "clipboard", "emoji", "menu", "keys", "setup", "settings", "bluetooth", "audio", "network", "music", "chats", "agents", "folder"];
-            if let Some(m) = rest.first().copied().filter(|m| MODES.contains(m)) {
-                p.insert("mode".into(), json!(m));
-                rest.remove(0);
-            }
-            let query = rest.join(" ");
             match verb {
-                "hide" if p.is_empty() && query.is_empty() => act(Ok(("panel.hide", json!({})))),
+                "hide" if rest.is_empty() => act(Ok(("panel.hide", json!({})))),
                 "hide" => Err("panel hide takes no mode or query".into()),
-                "toggle" if query.is_empty() => act(Ok(("panel.toggle", Json::Object(p)))),
                 _ => {
-                    if !query.is_empty() {
-                        p.insert("query".into(), json!(query));
-                    }
-                    act(Ok(("panel.show", Json::Object(p))))
+                    let (first, text) = panel_calls(verb, rest);
+                    otherwise = text.map(|(name, p)| run_action(name, p, dry_run, yes));
+                    act(Ok(first))
                 }
             }
         }
@@ -729,7 +739,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let resp = match Conn::open().and_then(|mut c| c.call(&m, params).map(|r| (c, r))) {
+    let call = |mut c: Conn| {
+        let mut r = c.call(&m, params)?;
+        let no_mode = !r.ok && r.error.as_ref().is_some_and(|e| e.code == luneo_proto::code::INVALID_PARAMS);
+        if no_mode && let Some((m, params)) = otherwise {
+            r = c.call(&m, params)?;
+        }
+        Ok((c, r))
+    };
+    let resp = match Conn::open().and_then(call) {
         Ok((conn, r)) => {
             if r.ok && m == method::SUBSCRIBE {
                 return follow(conn);
@@ -876,5 +894,20 @@ fn follow(mut conn: Conn) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_words_are_a_mode_first_and_search_text_otherwise() {
+        assert_eq!(panel_calls("toggle", &[]), (("panel.toggle", json!({})), None));
+        let text = |q: &str| Some(("panel.show", json!({ "query": q })));
+        assert_eq!(panel_calls("toggle", &["games"]), (("panel.toggle", json!({ "mode": "games" })), text("games")));
+        assert_eq!(panel_calls("show", &["games"]), (("panel.show", json!({ "mode": "games" })), text("games")));
+        let both = ("panel.show", json!({ "mode": "setup", "query": "screen saver" }));
+        assert_eq!(panel_calls("toggle", &["setup", "screen", "saver"]), (both, text("setup screen saver")));
     }
 }

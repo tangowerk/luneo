@@ -22,7 +22,6 @@ pub(super) fn edit_at(app: &mut App, f: impl FnOnce(&mut String, &mut usize)) {
     p.cursor = cur.min(p.query.len());
     if p.query != before {
         p.sub = None;
-        p.confirm = None;
         p.note = None;
         search(app);
     }

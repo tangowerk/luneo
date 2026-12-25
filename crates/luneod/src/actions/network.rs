@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "network.reset_adapter",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Reset a hung USB network adapter (like replugging it; asks for the password); interface default: the wired one",
         schema: schema::<ResetAdapterParams>,
         run: network_reset_adapter,

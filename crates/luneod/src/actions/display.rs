@@ -46,15 +46,15 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "display.mirror_toggle",
         class: Class::Reversible,
-        summary: "Mirror on or off (Super+Shift+M): stops every mirror; otherwise with two monitors the other one shows the focused one, with more it opens the palette's \"Mirror displays\"",
+        summary: "Mirror on or off (Super+Shift+M): stops every mirror; otherwise with two monitors the other one shows the focused one, with more it opens the System menu's \"Mirror monitors\"",
         schema: schema::<Empty>,
         run: display_mirror_toggle,
         guest: true,
     },
     Def {
         name: "display.network_test",
-        class: Class::ReadOnly,
-        summary: "Guest only (tests, B-183): add or remove a network display without a device",
+        class: Class::Acts,
+        summary: "Guest only (tests): add or remove a network display without a device",
         schema: schema::<NetTestParams>,
         run: display_network_test,
         guest: true,
@@ -243,9 +243,9 @@ pub(super) fn display_mirror_toggle(app: &mut App, p: Json, dry: bool) -> Result
             })
         }
         _ => {
-            run(app, call("panel.show", json!({ "mode": "menu", "query": "Mirror displays" })), dry, false, true)?;
+            run(app, call("panel.show", json!({ "mode": "menu", "query": "Mirror monitors" })), dry, false, true)?;
             Ok(Outcome {
-                effect: "more than two monitors: pick the pair in the palette".into(),
+                effect: "more than two monitors: pick the pair in the System menu".into(),
                 inverse: None,
                 key: None,
                 state: json!({ "menu": true }),

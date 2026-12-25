@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "media.control",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Play/pause, next or previous track, or cycle repeat (off → list → track) on the active media player",
         schema: schema::<MediaParams>,
         run: media_control,
@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "media.seek",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Seek the active player: `to` 0–1 of the track or `by` seconds",
         schema: schema::<MediaSeekParams>,
         run: media_seek,
@@ -21,7 +21,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "media.volume",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Set the active media player's own volume (percent; system volume: audio.volume)",
         schema: schema::<MediaVolumeParams>,
         run: media_volume,

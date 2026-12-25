@@ -145,6 +145,13 @@ fn is_unbind(b: &Table) -> bool {
     b.get("unbind").and_then(Value::as_bool) == Some(true)
 }
 
+/// What the keys (`code:N`) are called on the user's keyboard, when the layout is known.
+pub fn labels<const N: usize>(app: &App, keys: [&str; N]) -> Option<[String; N]> {
+    let layout = app.ui.setup.keys.layout.as_ref()?;
+    let v = keys.map(|k| keymap::key_label(Some(layout), k));
+    v.iter().all(|l| !l.starts_with("code:")).then_some(v)
+}
+
 /// Rebuilds the rows from luneo's defaults and the user's `[[bind]]`.
 pub fn load(app: &mut App) {
     if app.ui.setup.keys.layout.is_none()

@@ -129,11 +129,6 @@ fn camera_zoomed(app: &App, o: &Out) -> bool {
     camera(app, &o.name).is_some_and(|(_, _, cw, ch)| (cw as f64 - o.w).abs() > 1.0 || (ch as f64 - o.h).abs() > 1.0)
 }
 
-/// Whether any output's camera shows another size than its output.
-pub fn zoomed(app: &App) -> bool {
-    outputs(app).iter().any(|o| camera_zoomed(app, o))
-}
-
 /// The part of a window input can reach, in layout coordinates (x, y, w, h): its rect clipped
 /// to the output that shows it (beyond the camera edge a point would land on the neighbour
 /// output). Errors instead of guessing: window-relative positions mean nothing while the

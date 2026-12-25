@@ -28,7 +28,8 @@ and with a kill switch.
 - **Optional features**, each switched on and off in Setup → Features: Games (RetroArch), Music, Podcasts, Chats (WhatsApp),
   Printers, an AI you can ask and command, dictation, a TV set as a screen.
 - **Light and undoable.** The whole layer stays well below 50 MB of memory and does no work
-  while idle. Every change luneo makes can be undone with Super+Ctrl+Z.
+  while idle. Super+Ctrl+Z takes back what luneo changed; what can't be taken back (closing apps, deleting,
+  logging out) asks first.
 
 | Themes | Setup |
 |---|---|

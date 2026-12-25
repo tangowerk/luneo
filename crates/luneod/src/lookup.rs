@@ -278,7 +278,7 @@ pub fn from_binds(json: &str, focus: &[String], layout: Option<&crate::keymap::L
             .collect()
     };
     groups.push(Group {
-        name: "Palette prefixes",
+        name: "Search prefixes",
         rows: fixed(&[
             ("Calculator", &["="]),
             ("Run command (Ctrl+Enter: background)", &[">"]),

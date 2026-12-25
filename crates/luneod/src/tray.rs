@@ -750,7 +750,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: 
         return;
     }
     let lf = panel::ui(t, t.fs_label, false);
-    c.text(x + 8.0, y + HEAD / 2.0, "Background", lf, t.muted);
+    c.text(x + 8.0, y + HEAD / 2.0, "Background apps", lf, t.muted);
     let n = v.rows.len().to_string();
     let nw = c.measure(&n, lf);
     c.text(x + w - 8.0 - nw, y + HEAD / 2.0, &n, lf, t.faint);

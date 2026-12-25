@@ -2,7 +2,7 @@
 //! v10 (`testwm`).
 //!
 //! Each agent connection with a grant may have one (`LUNEO-TEST-1` … `-4`). Agents start programs
-//! there (`exec` with its workspace), look at it (`screen_*` with `output`) and type into its
+//! there (`exec` with its name as monitor), look at it (`screen_*` with `output`) and type into its
 //! windows; each has its own seat, so its input never touches the user's pointer or focus and
 //! isn't paused while the user works. Only windows of processes `exec` started there go to it,
 //! and scripts can hold one too (`luneo test-output`).
@@ -74,7 +74,7 @@ pub fn is_test(name: &str) -> bool {
 pub fn tools() -> Vec<Json> {
     vec![json!({
         "name": TOOL,
-        "description": "A virtual monitor of your own for testing apps without disturbing the user (they see its live picture small at the bottom right and in the Agents app, and can open it larger). action \"create\" (width, height in pixels, default 1920x1080; scale default 1) returns its name (LUNEO-TEST-n), position and workspace: start programs there with exec workspace=<its name>, look with screen_capture/screen_wait output=<its name>; key and mouse tools work there with its own pointer and keyboard (not paused while the user works, never touching the user's pointer or focus). action \"remove\" closes it (programs started there with exec are ended); it also goes when the user ends your permission, and 60 s after your connection closes (a new connection of the same agent takes it over). action \"status\" tells whether you have one.",
+        "description": "A virtual monitor of your own for testing apps without disturbing the user (they see its live picture small at the bottom right and in the Agents window, and can open it larger). action \"create\" (width, height in pixels, default 1920x1080; scale default 1) returns its name (LUNEO-TEST-n), and position: start programs there with exec monitor=<its name>, look with screen_capture/screen_wait output=<its name>; key and mouse tools work there with its own pointer and keyboard (not paused while the user works, never touching the user's pointer or focus). action \"remove\" closes it (programs started there with exec are ended); it also goes when the user ends your permission, and 60 s after your connection closes (a new connection of the same agent takes it over). action \"status\" tells whether you have one.",
         "inputSchema": { "type": "object", "properties": {
             "action": { "type": "string", "enum": ["create", "remove", "status"] },
             "width": { "type": "integer" },

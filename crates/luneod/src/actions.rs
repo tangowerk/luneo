@@ -497,6 +497,19 @@ mod tests {
     use super::window::leaves_fullscreen;
     use super::*;
 
+    /// An action that only answers is free of every question and event: a new one is added here on purpose.
+    #[test]
+    fn only_these_change_nothing() {
+        let mut v: Vec<&str> = all().filter(|d| d.class == Class::ReadOnly).map(|d| d.name).collect();
+        v.extend(crate::optional::defs().iter().filter(|(d, _, _)| d.class == Class::ReadOnly).map(|(d, _, _)| d.name));
+        v.sort();
+        let want = [
+            "app.list", "bluetooth.discover", "desktop.agents", "desktop.latency", "keys.list", "music.search", "network.scan",
+            "notify.list", "panel.rows", "printers.list", "printers.options",
+        ];
+        assert_eq!(v, want);
+    }
+
     #[test]
     fn names_are_unique() {
         let mut seen = std::collections::HashSet::new();

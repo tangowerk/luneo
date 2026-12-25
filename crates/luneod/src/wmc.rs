@@ -561,7 +561,7 @@ pub fn focused_address(app: &App) -> Option<String> {
 }
 
 /// A workspace named by its id → its id; by monitor and number as desktop_state shows it
-/// ("DP-2 3" or "DP-2:3") → that one; else by its name → that workspace's id, or None (moving a
+/// ("DP-2 3" or "DP-2:3") → that one; else by its name, or what the monitor of that name shows, or None (moving a
 /// window to a name no workspace has takes the lowest free one, which takes the name).
 pub fn ws_by(st: &State, ws: &str) -> Option<u32> {
     if let Ok(n) = ws.parse::<u32>() {
@@ -573,7 +573,8 @@ pub fn ws_by(st: &State, ws: &str) -> Option<u32> {
     {
         return Some(w.id);
     }
-    st.workspaces.iter().find(|w| w.name == ws).map(|w| w.id)
+    let named = st.workspaces.iter().find(|w| w.name == ws);
+    named.or_else(|| st.workspaces.iter().find(|w| w.shown && w.output == ws)).map(|w| w.id)
 }
 
 /// The output whose camera shows world point (x, y).

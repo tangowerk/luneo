@@ -54,14 +54,14 @@ pub fn internal_tools() -> Vec<Json> {
                 _ if POWER.contains(&a.name.as_str()) => description.push_str(". The user confirms it before it runs."),
                 Class::Irreversible => description.push_str(". Can't be undone."),
                 Class::Reversible => description.push_str(". The user can undo it."),
-                Class::ReadOnly => {}
+                Class::ReadOnly | Class::Acts => {}
             }
             json!({ "name": tool_name(&a.name), "description": description, "inputSchema": portable(&a.params) })
         })
         .collect();
     v.push(json!({
         "name": READ_STATE,
-        "description": "Read the current desktop state: windows (address, class, title, workspace, monitor, pid, position, size, floating/tiled, fullscreen), workspaces, monitors, audio, brightness, battery, network, settings, notification count, luneo's own UI (palette open + input, info panel, toasts on screen, recording) and the palette AI (provider, idle / working / waiting for a confirmation, last request and answer). Looks: luneo may grey or darken inactive windows (settings focus.gray / focus.dark), so only the focused window shows its full colours in screenshots.",
+        "description": "Read the current desktop state: apps and windows (address, class, title, place, monitor, pid, position, size, fullscreen), what each monitor shows, audio, brightness, battery, network, settings, notification count, luneo's own UI (panel open + input, notifications, toasts on screen, recording) and the AI (provider, idle / working / waiting for a confirmation, last request and answer). Looks: luneo may grey or darken inactive windows (settings focus.gray / focus.dark), so only the focused window shows its full colours in screenshots.",
         "inputSchema": { "type": "object", "properties": {
             "settings": { "type": "boolean", "description": "all of luneo's settings (default: only those changed from the defaults)" },
         } },
@@ -69,7 +69,7 @@ pub fn internal_tools() -> Vec<Json> {
     v.push(json!({ "name": READ_NOTES, "description": NOTES_DOC, "inputSchema": { "type": "object", "properties": {} } }));
     v.push(json!({
         "name": AI_WAIT,
-        "description": "Wait until the palette AI (luneo's own assistant, started with panel_show submit or capture_ask) has finished its request or waits for the user's confirmation; returns its state, the steps it took and its answer. timeout in seconds (default 60, at most 300).",
+        "description": "Wait until the AI (luneo's own assistant, started with panel_show submit or capture_ask) has finished its request or waits for the user's confirmation; returns its state, the steps it took and its answer. timeout in seconds (default 60, at most 300).",
         "inputSchema": { "type": "object", "properties": { "timeout": { "type": "number" } } },
     }));
     v.extend(crate::capture::agent::tools());
@@ -202,7 +202,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     }
     if p.tool == AI_WAIT {
         if panel.is_some() {
-            return text("not available to the palette's AI", true);
+            return text("not available to luneo's own AI", true);
         }
         let secs = args["timeout"].as_f64().unwrap_or(AI_WAIT_DEFAULT).clamp(0.0, AI_WAIT_MAX);
         let turns0 = palette_turns(app);
@@ -220,7 +220,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // A view only asks the user something; who may is checked there (B-222).
     if crate::agents::views::is_tool(&p.tool) {
         if panel.is_some() {
-            return text("not available to the palette's AI", true);
+            return text("not available to luneo's own AI", true);
         }
         return crate::agents::views::call(app, client, req, &p.tool, args);
     }
@@ -238,11 +238,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
-    // Actions that only read (notify.list …) need no grant. Class ReadOnly alone isn't enough:
-    // it also covers actions without undo that do change something (lock, suspend, eject …).
+    // Actions that only read need no grant when what they tell isn't private (READS).
     if let Some(info) = &action
-        && info.class == Class::ReadOnly
-        && READS.contains(&info.name.as_str())
+        && free_read(&info.name)
     {
         // Right after an agent's click the panel may be reopening or repainting: wait for it.
         if info.name == "panel.rows" {
@@ -419,7 +417,7 @@ fn ai_wait(app: &mut App, client: u64, req: u64, secs: f64, start: std::time::In
                 format!("the last request had finished before the wait ({:.0} s ago): its answer is below\n", ago.as_secs_f64())
             } else if !ran {
                 // Nothing was asked: the panel was closed, or the text went somewhere else.
-                "no AI request ran while waiting (nothing reached the palette's AI; anything below is older)\n".to_string()
+                "no AI request ran while waiting (nothing reached the AI; anything below is older)\n".to_string()
             } else {
                 format!("settled after {:.1} s\n", start.elapsed().as_secs_f64())
             };
@@ -766,13 +764,13 @@ fn session_tool(
         && args["submit"].as_bool() == Some(true)
         && args["query"].as_str().is_some_and(|q| q.trim_start().starts_with('>'));
     if launch::is_tool(tool) || clip::is_tool(tool) || tool == testmon::TOOL || tool == super::seq::TOOL || shell_submit {
-        return text("not available to the palette's AI", true);
+        return text("not available to luneo's own AI", true);
     }
     if tool == watch::ASK {
-        return text("not available to the palette's AI: it would replace its own conversation", true);
+        return text("not available to luneo's own AI: it would replace its own conversation", true);
     }
     if !live {
-        return text("the palette's request has ended", true);
+        return text("the AI's request has ended", true);
     }
     if control::is_tool(tool) || crate::a11y::is_tool(tool) {
         return session_input(app, client, req, tool, args);
@@ -790,7 +788,7 @@ fn session_tool(
     let call = Call { name: info.name.clone(), params: args };
     let running = app.core.ai.session.as_ref().is_some_and(|s| s.busy);
     if !running {
-        return text("the palette's request has ended", true);
+        return text("the AI's request has ended", true);
     }
     super::session_call(app, client, req, call);
     None
@@ -801,9 +799,9 @@ fn session_tool(
 /// agent named [`super::INPUT_NAME`] (pointer chip, pause while the user gives input, kill
 /// switch), and the panel steps aside so the input reaches the windows.
 fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Json) -> Option<Result<Json, Error>> {
-    let Some(s) = app.core.ai.session.as_ref() else { return text("the palette's request has ended", true) };
+    let Some(s) = app.core.ai.session.as_ref() else { return text("the AI's request has ended", true) };
     if !s.busy {
-        return text("the palette's request has ended", true);
+        return text("the AI's request has ended", true);
     }
     let reads = matches!(tool, crate::capture::control::WAIT) || crate::a11y::reads(tool);
     if s.dry_run && !reads {
@@ -1055,6 +1053,13 @@ mod confirm_tests {
 
     fn c(name: &str, params: serde_json::Value) -> Call {
         Call { name: name.into(), params }
+    }
+
+    #[test]
+    fn free_reads_change_nothing() {
+        for n in super::READS {
+            assert!(crate::actions::find(n).is_some_and(|d| d.class == luneo_proto::Class::ReadOnly), "{n}");
+        }
     }
 
     #[test]

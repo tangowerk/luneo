@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "capture.start",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Screenshot, text recognition, ask the AI about the screen, colour picker, or screen recording (target select opens the selection overlay; record while recording stops it)",
         schema: schema::<CaptureParams>,
         run: capture_start,
@@ -13,7 +13,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "capture.edit",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Open the annotation editor (arrows, boxes, text, numbers, pixelate, crop) for an image: a file, the clipboard image, or by default the latest screenshot",
         schema: schema::<EditParams>,
         run: capture_edit,
@@ -21,7 +21,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "capture.stop",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Stop the running screen recording (the file is kept)",
         schema: schema::<Empty>,
         run: capture_stop,
@@ -29,7 +29,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "capture.pause",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Pause or resume the running screen recording",
         schema: schema::<Empty>,
         run: capture_pause,

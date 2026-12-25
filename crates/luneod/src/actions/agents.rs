@@ -6,7 +6,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "desktop.agents",
         class: Class::ReadOnly,
-        summary: "The coding-agent sessions luneo follows (Claude Code, Antigravity, opencode … as in the Agents app): name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
+        summary: "The coding-agent sessions luneo follows (Claude Code, Antigravity, opencode … as in the Agents window): name, project dir, state (working, waiting for an answer, done), their terminal window address, what each is doing, its open question and last text; plus what agents did on this desktop lately (their clicks, keys and other tool calls, newest first) and the newest undoable changes with who made them",
         schema: schema::<AgentsParams>,
         run: desktop_agents,
         guest: true,
@@ -21,7 +21,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "session.jump",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Bring a coding-agent session's terminal to the front (pid from desktop:agents); the user answers it there",
         schema: schema::<AgentPidParams>,
         run: session_jump,
@@ -29,7 +29,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "session.view",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Open what a coding agent shows the user (a view: introspect .agents.views[].view)",
         schema: schema::<ViewParams>,
         run: session_view,
@@ -37,7 +37,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "session.mirror",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Open the mirror of the test monitor a coding-agent session made (watch it, take over)",
         schema: schema::<AgentPidParams>,
         run: session_mirror,
@@ -45,7 +45,7 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "session.new",
-        class: Class::ReadOnly,
+        class: Class::Acts,
         summary: "Open a new coding-agent session (agent: claude, opencode, agy, codex or pi) in the user's terminal in folder dir; luneo then only watches it",
         schema: schema::<SessionNewParams>,
         run: session_new,
@@ -61,8 +61,8 @@ pub(super) const ACTIONS: &[Def] = &[
     },
     Def {
         name: "agent.stop",
-        class: Class::ReadOnly,
-        summary: "Kill switch: end every agent's access (those connections can't ask again) and stop a running palette AI request",
+        class: Class::Acts,
+        summary: "Kill switch: end every agent's access (those connections can't ask again) and stop a running request of the AI",
         schema: schema::<Empty>,
         run: agent_stop,
         guest: true,
@@ -172,6 +172,6 @@ pub(super) fn agent_stop(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     let _: Empty = params(p)?;
     let ai = crate::ai::is_busy(app);
     let n = if dry { app.cap.agent.grants.len() } else { crate::capture::control::stop(app) };
-    let also = if ai { " and the palette AI request" } else { "" };
+    let also = if ai { " and the AI's request" } else { "" };
     Ok(Outcome { effect: format!("agent control stopped ({n} agent(s)){also}"), inverse: None, key: None, state: Json::Null })
 }

@@ -8,10 +8,10 @@ provider: [guide.md](guide.md#providers).
 ## The MCP server
 MCP server for agents: about 20 grouped tools (`audio`, `window`, `screen`, `mouse` …), each with
 an `op` field (`group:op` names one, e.g. `window:focus`), covering all actions except `ai.*`, plus
-`desktop_state` and `test_monitor`. `luneo mcp --profile core` offers the smaller set the panel AI
+`desktop_state` and `test_monitor`. `luneo mcp --profile core` offers the smaller set luneo's own AI
 uses (no input, test or panel tools). Without a grant an agent reads the desktop's structure
-(`desktop_state`: monitors, workspaces, app names, window places; no titles); the first call that
-needs more asks in the panel for one grant per connection (declined after 60 s), after that only
+(`desktop_state`: monitors, app names, window places; no titles); the first call that
+needs more asks in a popup for one grant per connection (declined after 60 s), after that only
 logout, reboot and shutdown ask again. Reversible changes go to the undo journal:
 ```
 claude mcp add -s user luneo -- luneo mcp
@@ -55,7 +55,7 @@ A grant covers one scope:
 - `read`: look only (screenshots, OCR, waits, accessibility, window titles, clipboard,
   notifications); no input, no changes.
 - `testmonitor`: only the agent's own invisible test monitor: `test_monitor`, `screen` with
-  `output=<its name>`, `app:exec` with `workspace=<its name>`, mouse and keys there (keys with
+  `output=<its name>`, `app:exec` with `monitor=<its name>`, mouse and keys there (keys with
   `output`). Nothing of the user's screens, settings, devices, clipboard or notifications.
 - `app:<app id>`: the windows of one app (new windows and dialogs of its process tree too):
   screenshots of them (`window=`), clicks inside them, keys while one of them has the focus or is
@@ -104,8 +104,8 @@ Protocol details (MCP 2025-11-25, older versions negotiated):
   there), so an agent often needs no screenshot to see what its click did.
 
 ## Seeing the screen
-Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also on
-hidden workspaces – or a region), `screen:zoom` (a part of an earlier image at full resolution)
+Agents see the screen through MCP: `screen:capture` (monitor, all, a window by address – also a
+hidden one – or a region), `screen:zoom` (a part of an earlier image at full resolution)
 and `screen:ocr`. Images go out as JPEG with the long edge `[app.access] image_px` (default 1568,
 Setup → Features → Desktop access; `max_px` per capture), the check picture of input calls with
 `screenshot: true` with `action_image_px` (default 1024: ~870 instead of ~2050 tokens at 16:10);
@@ -125,15 +125,15 @@ Agents also act like a person at the desk: `mouse:click`, `mouse:move`, `mouse:d
 `keyboard:press` and `keyboard:type` (to the focused window through a virtual keyboard, any character, or
 to a window by address, which gets the focus first) and `keyboard:wait`;
 each can return a screenshot afterwards. An external agent's first call that needs a grant asks
-in the panel ("… wants to control the desktop", or the scope it asked for, see Limited access);
+in a popup ("… wants to control the desktop", or the scope it asked for, see Limited access);
 a `desktop` grant covers everything (also closing windows, notification actions and reading the
 clipboard). A grant ends with the connection or after 30 minutes unused. While a grant on the user's monitors exists (not
 `testmonitor`, see Limited access), a pill on every monitor names
 the agent and shows each action for ~2 s on the monitor it touches (click: stop), agent clicks
 show a short ring, and real mouse/keyboard input pauses the agent until 3 s after the user's last
 input. Super+Ctrl+Esc (`luneo agent stop`) ends every grant (those connections can't ask again)
-and a running panel AI request. No access at all while the screen is locked, a polkit dialog
-or a luneo confirmation is open. The panel's own AI runs without confirmations once the
+and a running request of luneo's AI. No access at all while the screen is locked, a polkit dialog
+or a luneo confirmation is open. luneo's own AI runs without confirmations once the
 request is submitted (except logout, reboot, shutdown); it gets the screen tools but not the
 input tools (the panel holds the keyboard).
 
@@ -157,10 +157,10 @@ fullscreen requests there are granted at the test monitor's size; X11 programs s
 own X display (an Xwayland of its own, started by the first of them and ended with the test monitor), so they show
 there too and never on the person's screens. Typing on a test monitor uses a keymap that stays the same for ASCII,
 Latin-1 and € (X apps apply a new keymap a moment late and lost the keys right after it). Programs started there
-with `exec workspace=…` can be typed into by window address while the user keeps working; after a mouse action
+with `exec monitor=…` can be typed into by window address while the user keeps working; after a mouse action
 there the pointer and focus go back to the user. It goes when the user ends the grant, or 60 s after the connection
 closed (a new connection of the same agent takes it over); windows the agent didn't start come to the user's
-workspace. `desktop_state` also shows luneo's own panel and toasts and the panel AI's state; `panel:ask` and
+monitor. `desktop_state` also shows luneo's own panel and toasts and the AI's state; `panel:ask` and
 `panel:show` (`query`, `submit`; a `>` command only with the grant) drive the panel visibly, `panel:ai_wait`
 returns its answer.
 

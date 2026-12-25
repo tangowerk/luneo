@@ -44,7 +44,7 @@ keys = "SUPER + code:94"
 desc = "Dictate (laptop keyboards without a Menu key)"
 luneo = "dictate start less"
 
-# Ctrl + the dictation key: a spoken command for luneo's AI ("move this window to workspace 2"),
+# Ctrl + the dictation key: a spoken command for luneo's AI ("show the browser beside this app"),
 # also with the panel closed; progress and short answers show in the OSD.
 [[bind]]
 keys = "CTRL + code:135"
@@ -239,7 +239,7 @@ luneo = "panel"
 
 [[bind]]
 keys = "SUPER + I"
-desc = "Ask luneo"
+desc = "Ask the AI"
 luneo = "run panel.ask"
 
 [[bind]]
@@ -249,12 +249,12 @@ luneo = "run window.pip"
 
 [[bind]]
 keys = "SUPER + SHIFT + M"
-desc = "Mirror displays on or off"
+desc = "Mirror monitors on or off"
 luneo = "run display.mirror_toggle"
 
 [[bind]]
 keys = "CTRL + ALT + DELETE"
-desc = "Close all windows"
+desc = "Close all apps"
 luneo = "run panel.show mode=menu 'query=\"Close all\"'"
 
 [[bind]]
@@ -269,7 +269,7 @@ luneo = "lock"
 
 [[bind]]
 keys = "SUPER + CTRL + T"
-desc = "Theme picker"
+desc = "Themes"
 luneo = "panel themes"
 
 [[bind]]
@@ -335,7 +335,6 @@ desc = "Browser"
 exec = "google-chrome-stable"
 
 # --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
-# Per-monitor workspaces run in luneod.
 [[bind]]
 keys = "SUPER + C"
 desc = "Universal copy"

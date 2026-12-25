@@ -288,7 +288,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": KEY,
-            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) to that window: one on a visible workspace or the test monitor gets the focus first (the user sees it framed; a test-monitor window gives the focus back afterwards), one on a hidden workspace gets the keys without focus (some apps ignore those). hold_ms (≤ 30000): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
+            "description": "Press keys: one or more combos separated by spaces, e.g. \"ctrl+l\", \"Return\", \"ctrl+shift+t\", \"super+2\", \"Down Down Return\" (xkb key names; ctrl, shift, alt, super). Goes to the focused window, or with `window` (address) to that window: one that is shown or on the test monitor gets the focus first (the user sees it framed; a test-monitor window gives the focus back afterwards), a hidden one gets the keys without focus (some apps ignore those). hold_ms (≤ 30000): hold all keys of `keys` down together that long, e.g. keys \"w\" hold_ms 2000 walks forward in a game.",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "keys": { "type": "string" },
                 "hold_ms": { "type": "number" },
@@ -298,7 +298,7 @@ pub fn tools() -> Vec<Json> {
         }),
         json!({
             "name": TYPE,
-            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is on a visible workspace or the test monitor (the test monitor gives the focus back afterwards); on a hidden workspace without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
+            "description": "Type text (any characters, \\n = Enter) into the focused window, or with `window` (address) into that window: focused first when it is shown or on the test monitor (the test monitor gives the focus back afterwards); a hidden one gets the text without focus (then only characters of the user's keyboard layout, and some apps ignore such keys).",
             "inputSchema": { "type": "object", "properties": with(shot.clone(), json!({
                 "text": { "type": "string" },
                 "window": { "type": "string" },
@@ -625,11 +625,11 @@ fn hold_names(spec: &str) -> Result<(Vec<usize>, Vec<xkb::Keysym>), String> {
 
 fn key_down(app: &mut App, a: &In) -> Result<(String, After), String> {
     let (mods, syms) = hold_names(a.keys.as_deref().unwrap_or(""))?;
-    // Held keys go to the focused window: one on a hidden workspace can't take them.
+    // Held keys go to the focused window: a hidden one can't take them.
     if let Some(w) = &a.window
         && !focus_for_keys(app, w)?
     {
-        return Err(format!("window {w} is on a hidden workspace: held keys need a visible window (or one on the test monitor)"));
+        return Err(format!("window {w} is hidden: held keys need a window that is shown (or one on the test monitor)"));
     }
     let new: Vec<xkb::Keysym> = syms.into_iter().filter(|s| !app.cap.ctl.held_keys.iter().any(|(h, _)| *h == s.raw())).collect();
     let fixed = app.cap.ctl.held_keys.clone();
@@ -931,9 +931,6 @@ pub fn blocked(app: &App, input: bool) -> Option<&'static str> {
     }
     if input && app.cap.sel.is_some() {
         return Some("the user is selecting a screen area");
-    }
-    if crate::palette::confirming(app) {
-        return Some("the panel asks the user to confirm");
     }
     None
 }
@@ -1976,10 +1973,6 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
     if crate::card::is_open(app) {
         return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
     }
-    // Focusing flies the camera and would close the map: refuse rather than move the user's view.
-    if super::wmlayout::zoomed(app) {
-        return Err("not done: the map or overview is open and focusing the window would close it; close it first or focus the window yourself".into());
-    }
     let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
     if app.core.wm.wm.is_none() {
         return Err("luneo-wm is not connected".into());
@@ -2400,7 +2393,7 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
         super::clip::READ => "reads the clipboard".into(),
         super::clip::SET => "sets the clipboard".into(),
         super::watch::RECORD => "records the screen".into(),
-        super::watch::ASK => "asks the palette AI".into(),
+        super::watch::ASK => "asks the AI".into(),
         super::testmon::TOOL => "uses its test monitor".into(),
         t if t.starts_with("screen_") => "looks at the screen".into(),
         crate::a11y::TREE | crate::a11y::FIND => in_win("reads"),
