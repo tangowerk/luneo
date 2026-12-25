@@ -274,7 +274,7 @@ struct Head<S: Stack> {
     mirrors: Option<Output>,
 }
 
-fn stats_log() -> bool {
+pub fn stats_log() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *S.get_or_init(|| std::env::var_os("LUNEO_WM_STATS").is_some())
 }
@@ -1311,9 +1311,11 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
     // LUNEO_WM_STATS=1: every 10 s with frames, what each output did (measurements).
     if stats_log() && h.stats_since.elapsed() >= Duration::from_secs(10) {
         let s = std::mem::take(&mut h.stats);
+        // Commits with an acquire point / without and unfinished / without and finished (all outputs together).
+        let sync = crate::syncobj::take_commits();
         eprintln!(
             "luneo-wm: stats {} frames={} max_gap_ms={:.1} late={} slow={} slow_max_ms={:.1} refresh_ms={:.2} vrr={} scanout={} composed={} \
-             tear={} render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}]",
+             tear={} render_avg_ms={:.2} render_max_ms={:.1} fs_composed_why=format:{}/failed:{}/none:{} fs_buf={} fs_above={} above=[{}] sync={}/{}/{}",
             output.name(),
             s.frames,
             s.max_gap.as_secs_f64() * 1000.0,
@@ -1336,7 +1338,10 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
                 None => "-".into(),
             },
             s.fs_above,
-            s.fs_above_what.iter().flatten().map(|(k, w, h, st)| format!("{k}:{w}x{h}:{st}")).collect::<Vec<_>>().join(",")
+            s.fs_above_what.iter().flatten().map(|(k, w, h, st)| format!("{k}:{w}x{h}:{st}")).collect::<Vec<_>>().join(","),
+            sync[0],
+            sync[1],
+            sync[2]
         );
         h.stats_since = now;
     }

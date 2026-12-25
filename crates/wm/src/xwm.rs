@@ -354,6 +354,21 @@ pub fn shown(wm: &mut Wm, window: &Window) {
     }
 }
 
+// ---- Wine's own system tray ----
+
+/// Wine finds no X system tray and shows its programs' icons in a bar of its own: an untitled window of its
+/// `explorer.exe` that never takes the keyboard (`WS_EX_NOACTIVATE`).
+fn wine_tray(exstyle: Option<u32>, cmdline: &[u8]) -> bool {
+    const NOACTIVATE: u32 = 0x0800_0000;
+    let program = cmdline.split(|b| *b == 0).next().unwrap_or_default().to_ascii_lowercase();
+    let name = program.rsplit(|b| matches!(b, b'\\' | b'/')).next().unwrap_or_default();
+    exstyle.is_some_and(|s| s & NOACTIVATE != 0) && name.starts_with(b"explorer.exe")
+}
+
+fn cmdline(pid: i32) -> Vec<u8> {
+    std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default()
+}
+
 // ---- focus ----
 
 /// The thread that moves the X focus on display `n`. It lives as long as the server and starts before the first window:
@@ -406,6 +421,16 @@ impl Keeper {
         let Some(atom) = atom.map(|r| r.atom) else { return };
         let _ = self.conn.change_property32(PropMode::REPLACE, window, atom, atom, &[state, 0]);
         let _ = self.conn.flush();
+    }
+
+    /// The Windows style bits Wine notes on its windows.
+    fn wine_exstyle(&self, window: u32) -> Option<u32> {
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+        let atom = self.conn.intern_atom(true, b"_WINE_HWND_EXSTYLE").ok()?.reply().ok()?.atom;
+        if atom == x11rb::NONE {
+            return None;
+        }
+        self.conn.get_property(false, window, atom, AtomEnum::CARDINAL, 0, 1).ok()?.reply().ok()?.value32()?.next()
     }
 
     /// Asks the server only when a window has gone.
@@ -800,6 +825,11 @@ impl XwmHandler for Wm {
         if !live(self, xwm) {
             return;
         }
+        let pid = window.get_client_pid().ok().or_else(|| window.pid()).map_or(0, |p| p as i32);
+        // Never shown: a bar with nothing but the icons of programs that run beside a game (the EA app).
+        if window.title().is_empty() && self.xw.keeper.as_ref().is_some_and(|k| wine_tray(k.wine_exstyle(window.window_id()), &cmdline(pid))) {
+            return;
+        }
         self.xw.keeper.iter().for_each(|k| k.watch(window.window_id()));
         if let Err(e) = window.set_mapped(true) {
             eprintln!("luneo-wm: X window {}: map: {e}", window.window_id());
@@ -808,7 +838,6 @@ impl XwmHandler for Wm {
         if win_of(self, &window).is_some() {
             return;
         }
-        let pid = window.get_client_pid().ok().or_else(|| window.pid()).map_or(0, |p| p as i32);
         let client_pid = self
             .xwayland
             .client
@@ -1127,3 +1156,19 @@ impl XWaylandShellHandler for Wm {
 }
 
 smithay::delegate_xwayland_shell!(Wm);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_wines_tray_bar_is_left_out() {
+        let explorer = b"C:\\windows\\system32\\explorer.exe\0/desktop\0";
+        let bar = Some(0x0800_0100);
+        assert!(wine_tray(bar, explorer));
+        assert!(!wine_tray(Some(0x100), explorer), "a file window or a desktop of Wine");
+        assert!(!wine_tray(bar, b"S:\\game\\TS4_x64.exe\0"));
+        assert!(!wine_tray(None, explorer));
+        assert!(!wine_tray(bar, b""));
+    }
+}
