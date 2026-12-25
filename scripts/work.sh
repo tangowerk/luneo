@@ -41,7 +41,7 @@ ours() { git -C "$MAIN" worktree list --porcelain | grep -qxF "worktree $dir"; }
 
 # Paths git must ignore in every checkout (info/exclude is shared by all of them).
 exclude() {
-    for p in /worktrees/ .luneo-guest-name notes CLAUDE.md SPEC.md PROGRESS.md .mcp.json .claude/settings.local.json; do
+    for p in /worktrees/ .luneo-guest-name /notes CLAUDE.md SPEC.md PROGRESS.md .mcp.json .claude/settings.local.json; do
         grep -qxF "$p" "$GITDIR/info/exclude" || echo "$p" >> "$GITDIR/info/exclude"
     done
 }
