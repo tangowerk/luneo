@@ -2318,7 +2318,6 @@ dependencies = [
 name = "luneo-notes"
 version = "0.8.1"
 dependencies = [
- "inotify",
  "luneo-kit",
  "luneo-notes-store",
  "luneo-proto",
@@ -2331,6 +2330,7 @@ dependencies = [
 name = "luneo-notes-store"
 version = "0.8.1"
 dependencies = [
+ "inotify",
  "libc",
  "serde",
  "serde_json",
@@ -2393,6 +2393,17 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "zune-jpeg",
+]
+
+[[package]]
+name = "luneo-remind"
+version = "0.8.1"
+dependencies = [
+ "libc",
+ "luneo-notes-store",
+ "luneo-proto",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

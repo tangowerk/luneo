@@ -806,19 +806,11 @@ fn open(app: &mut App, m: &'static Manifest, params: &Params) {
     }
     // A window that is there hears it through the service; a new one gets numbers as arguments. Texts (a chat's id)
     // never go into a command line: the service keeps them for the window that comes.
-    let there = crate::wmc::recent_window(&app.core.wm, |a| a == window).is_some();
+    let there = crate::wmc::own_window(&app.core.wm, window).is_some();
     if !params.is_empty() && m.service.is_some() && (there || !params.values().all(Json::is_i64)) {
         tell(app, m, command("show", params));
     }
     let args: Vec<String> = params.iter().filter(|(_, v)| v.is_i64()).map(|(k, n)| format!("--{k} {n}")).collect();
-    // A window without a service hears it from its own program, started once more.
-    if there && !args.is_empty() && m.service.is_none() {
-        let mut argv = vec![shared::program(window).to_string_lossy().into_owned()];
-        argv.extend(params.iter().filter(|(_, v)| v.is_i64()).flat_map(|(k, n)| [format!("--{k}"), n.to_string()]));
-        if let Err(e) = crate::spawn::spawn(app, &argv, None) {
-            eprintln!("luneod: {}: {e}", m.id);
-        }
-    }
     crate::wmc::open_own(app, window, &args.join(" "));
 }
 

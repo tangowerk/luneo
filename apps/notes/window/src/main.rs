@@ -2,28 +2,31 @@
 //! is a switcher away (Ctrl+P). The notes are Markdown files (luneo-notes-store); there is no service: what another
 //! program changes is seen through the folder.
 //!
-//! `luneo-notes [--note ID] [--theme T] [--override K=V]… [--scale120 N]`, `luneo-notes --quick`: the small popup
+//! `luneo-notes [--note ID | --tasks 1] [--theme T] [--override K=V]… [--scale120 N]`, `luneo-notes --quick`: the small popup
 
 mod md;
 mod page;
 mod quick;
 mod switch;
+mod tasks;
 mod view;
 mod watch;
 
 use std::time::{Duration, Instant, SystemTime};
 
 use luneo_kit::desk;
-use luneo_kit::input::Edit;
+use luneo_kit::input::{Edit, Input};
 use luneo_kit::window::Shape;
 use luneo_kit::window::keyboard::{KeyEvent, Keysym};
 use luneo_kit::{Cx, Hits, Options, Paste, Pointer, ThemeArgs};
-use luneo_notes_store::{INBOX, Note, Saved, Stamp, Store};
+use luneo_notes_store::{INBOX, Note, Saved, Stamp, Store, task};
 use luneo_render::Canvas;
 use serde_json::json;
 
 use crate::page::{Did, In, Page};
 use crate::switch::{From, Row, Scope, Switch};
+use crate::tasks::Tasks;
+use crate::watch::Want;
 
 pub const APP_ID: &str = "luneo-notes";
 /// How long after the last key the note is written.
@@ -46,7 +49,12 @@ pub enum Hit {
     Field,
     /// Beside the switcher.
     Beside,
-    Undelete,
+    Undo,
+    /// The tasks of all notes; a row of them, its box, the field for a new one.
+    Tasks,
+    TaskRow(usize),
+    TaskBox(usize),
+    TaskField,
     ClearNote,
 }
 
@@ -84,28 +92,38 @@ pub struct Notes {
     press: Option<(f32, f32, Hit)>,
     pub note: Option<String>,
     note_at: Instant,
-    /// The last deleted note, as long as the message about it is there.
-    pub deleted: Option<String>,
+    /// What the message offers to take back.
+    pub undo: Option<Undo>,
     pub help: bool,
     pub focused: bool,
     /// Asked for before the folder was read.
-    want: Option<u64>,
+    want: Option<Want>,
+    /// Shown instead of the note.
+    pub tasks: Option<Tasks>,
+}
+
+/// What a message offers to take back.
+pub enum Undo {
+    /// A deleted note, by its key in the trash.
+    Delete(String),
+    /// A ticked task: note, byte, line.
+    Tick(String, usize, String),
 }
 
 impl Notes {
-    fn new(store: Store, want: Option<u64>) -> Notes {
+    fn new(store: Store, want: Option<Want>) -> Notes {
         Notes {
             store, all: Vec::new(), folders: Vec::new(), trash: 0, ready: false, open: fresh(INBOX), page: Page::default(), scroll: 0.0, max: 0.0,
             side_scroll: 0.0, side_max: 0.0, follow: false, typed: 0, switch: None, hits: Hits::default(), hover: None, press: None, note: None,
-            note_at: Instant::now(), deleted: None, help: false, focused: true, want,
+            note_at: Instant::now(), undo: None, help: false, focused: true, want, tasks: None,
         }
     }
 
     pub fn say(&mut self, cx: &mut Cx<Self>, s: impl Into<String>) {
-        (self.note, self.note_at, self.deleted) = (Some(s.into()), Instant::now(), None);
+        (self.note, self.note_at, self.undo) = (Some(s.into()), Instant::now(), None);
         cx.after(Duration::from_millis(8100), |a: &mut Notes, cx| {
             if a.note_at.elapsed() >= Duration::from_secs(8) {
-                (a.note, a.deleted) = (None, None);
+                (a.note, a.undo) = (None, None);
                 cx.redraw();
             }
         });
@@ -121,7 +139,11 @@ impl Notes {
         (self.all, self.folders, self.trash) = (s.notes, s.folders, s.trash);
         if !self.ready {
             self.ready = true;
-            let first = self.want.take().and_then(|id| self.all.iter().find(|n| n.id() == id)).or(self.all.first()).map(|n| n.path.clone());
+            let want = self.want.take();
+            let first = self.all.iter().find(|n| want == Some(Want::Note(n.id()))).or(self.all.first()).map(|n| n.path.clone());
+            if want == Some(Want::Tasks) {
+                self.tasks = Some(Tasks::new(&self.all));
+            }
             if let Some(p) = first {
                 self.load(cx, &p);
             }
@@ -143,6 +165,10 @@ impl Notes {
             }
         }
         self.fill();
+        if let Some(t) = self.tasks.as_mut() {
+            t.fill(&self.all);
+        }
+        self.title(cx);
         cx.redraw();
     }
 
@@ -158,7 +184,135 @@ impl Notes {
     fn fill(&mut self) {
         let trashed = if self.trash > 0 && self.switch.is_some() { self.store.trashed() } else { Vec::new() };
         if let Some(s) = self.switch.as_mut() {
-            s.fill(&From { notes: &self.all, folders: &self.folders, trashed: &trashed });
+            s.fill(&From { notes: &self.all, folders: &self.folders, trashed: &trashed, tasks: tasks::count(&self.all, task::now()).0 });
+        }
+    }
+
+    /// Another start or the service asks for it.
+    pub fn want(&mut self, cx: &mut Cx<Self>, w: Want) {
+        match w {
+            _ if !self.ready => self.want = Some(w),
+            Want::Note(id) => self.show_id(cx, id),
+            Want::Tasks => self.show_tasks(cx),
+        }
+    }
+
+    fn show_tasks(&mut self, cx: &mut Cx<Self>) {
+        self.switch = None;
+        // What was typed last counts too.
+        self.page.settle();
+        if !self.save(cx) {
+            return;
+        }
+        self.reread();
+        self.tasks = Some(Tasks::new(&self.all));
+        self.title(cx);
+        cx.redraw();
+    }
+
+    /// The open note as it is in the file now, without waiting for the folder's news.
+    fn reread(&mut self) {
+        let Some(p) = self.open.path.clone() else { return };
+        self.again(&p);
+    }
+
+    fn again(&mut self, path: &str) {
+        if let Ok(n) = self.store.note(path) {
+            match self.all.iter_mut().find(|x| x.path == path) {
+                Some(x) => *x = n,
+                None => self.all.insert(0, n),
+            }
+        }
+        if let Some(t) = self.tasks.as_mut() {
+            t.fill(&self.all);
+        }
+    }
+
+    /// Writes a task's line; the open note follows it.
+    fn change(&mut self, cx: &mut Cx<Self>, path: &str, at: usize, old: &str, new: &str) -> bool {
+        match self.store.change_line(path, at, old, new) {
+            Ok(_) => {
+                if self.open.path.as_deref() == Some(path)
+                    && let Ok((t, stamp)) = self.store.read(path)
+                {
+                    self.page.follow(&t);
+                    (self.open.saved, self.open.stamp) = (t, Some(stamp));
+                }
+                self.again(path);
+                true
+            }
+            Err(e) => {
+                self.say(cx, format!("Not changed: {e}"));
+                false
+            }
+        }
+    }
+
+    fn tick_row(&mut self, cx: &mut Cx<Self>, i: usize) {
+        let Some(tasks::Row::Task { path, task: t, .. }) = self.tasks.as_ref().and_then(|t| t.rows.get(i)).cloned() else { return };
+        let new = task::ticked(&t.line, true);
+        if self.change(cx, &path, t.at, &t.line, &new) {
+            self.say(cx, format!("Done: {}", t.text));
+            self.undo = Some(Undo::Tick(path, t.at, new));
+        }
+    }
+
+    /// Shows a task in its note.
+    fn open_row(&mut self, cx: &mut Cx<Self>, i: usize) {
+        let Some(tasks::Row::Task { path, task: t, .. }) = self.tasks.as_ref().and_then(|t| t.rows.get(i)).cloned() else { return };
+        self.go(cx, &path);
+        if self.open.path.as_deref() == Some(&path) {
+            self.page.go(t.at + t.line.len());
+            self.follow = true;
+        }
+    }
+
+    fn add_task(&mut self, cx: &mut Cx<Self>) {
+        let Some(t) = self.tasks.as_mut() else { return };
+        let text = t.input.text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        match self.store.add_task(INBOX, &text) {
+            Ok(s) => {
+                t.input = Input::new(1);
+                // It may be the note that is open.
+                if self.open.path.as_ref() == Some(&s.path)
+                    && let Ok((t, stamp)) = self.store.read(&s.path)
+                {
+                    self.page.follow(&t);
+                    (self.open.saved, self.open.stamp) = (t, Some(stamp));
+                }
+                self.again(&s.path);
+            }
+            Err(e) => self.say(cx, format!("Not kept: {e}")),
+        }
+    }
+
+    /// A key while the tasks are shown.
+    fn task_key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent) {
+        let Some(t) = self.tasks.as_mut() else { return };
+        match (e.keysym, t.sel) {
+            (Keysym::Escape, _) => {
+                self.tasks = None;
+                self.title(cx);
+            }
+            (Keysym::Up | Keysym::Down, _) => t.step(e.keysym == Keysym::Down),
+            (Keysym::Return | Keysym::KP_Enter, None) => self.add_task(cx),
+            (Keysym::Return | Keysym::KP_Enter, Some(i)) if cx.mods.ctrl => self.tick_row(cx, i),
+            (Keysym::Return | Keysym::KP_Enter, Some(i)) => self.open_row(cx, i),
+            (Keysym::space, Some(i)) => self.tick_row(cx, i),
+            _ => {
+                // Typing goes into the field.
+                if e.utf8.as_deref().is_some_and(|s| !s.is_empty() && !s.chars().any(char::is_control)) || t.sel.is_none() {
+                    t.sel = None;
+                    match t.input.key(e, cx.mods) {
+                        Edit::Copy(s) | Edit::Cut(s) => cx.copy_text(s),
+                        Edit::Paste => cx.paste(),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -217,6 +371,9 @@ impl Notes {
     }
 
     fn title(&self, cx: &Cx<Self>) {
+        if self.tasks.is_some() {
+            return cx.set_title("Tasks · Notes");
+        }
         let t = luneo_notes_store::text::title(self.page.text());
         cx.set_title(&if t.is_empty() { "Notes".to_string() } else { format!("{t} · Notes") });
     }
@@ -237,10 +394,12 @@ impl Notes {
     }
 
     fn go(&mut self, cx: &mut Cx<Self>, path: &str) {
-        self.switch = None;
+        (self.switch, self.tasks) = (None, None);
+        self.page.settle();
         if self.open.path.as_deref() != Some(path) && self.save(cx) {
             self.load(cx, path);
         }
+        self.title(cx);
         cx.redraw();
     }
 
@@ -261,6 +420,7 @@ impl Notes {
         if !self.save(cx) {
             return;
         }
+        self.tasks = None;
         self.blank(cx, &folder);
         if !title.is_empty() {
             self.page.insert(&format!("# {title}\n\n"));
@@ -279,7 +439,7 @@ impl Notes {
                 self.all.retain(|n| n.path != p);
                 self.leave(cx);
                 self.say(cx, "Note deleted");
-                self.deleted = Some(key);
+                self.undo = Some(Undo::Delete(key));
             }
             Err(e) => self.say(cx, format!("Not deleted: {e}")),
         }
@@ -288,7 +448,7 @@ impl Notes {
     fn restore(&mut self, cx: &mut Cx<Self>, key: &str) {
         match self.store.restore(key) {
             Ok(p) => {
-                (self.note, self.deleted) = (None, None);
+                (self.note, self.undo) = (None, None);
                 self.go(cx, &p);
             }
             Err(e) => self.say(cx, format!("Not brought back: {e}")),
@@ -325,6 +485,7 @@ impl Notes {
                 self.switch = None;
                 self.restore(cx, &k);
             }
+            Row::Tasks(_) => self.show_tasks(cx),
             Row::Label(_) => {}
         }
     }
@@ -350,13 +511,20 @@ impl Notes {
                 }
             }
             Hit::Beside => self.switch = None,
-            Hit::Undelete => {
-                if let Some(k) = self.deleted.take() {
-                    self.restore(cx, &k);
+            Hit::Undo => match self.undo.take() {
+                Some(Undo::Delete(k)) => self.restore(cx, &k),
+                Some(Undo::Tick(p, at, l)) => {
+                    if self.change(cx, &p, at, &l, &task::ticked(&l, false)) {
+                        self.note = None;
+                    }
                 }
-            }
-            Hit::ClearNote => (self.note, self.deleted) = (None, None),
-            Hit::Text | Hit::Field => {}
+                None => {}
+            },
+            Hit::ClearNote => (self.note, self.undo) = (None, None),
+            Hit::Tasks => self.show_tasks(cx),
+            Hit::TaskRow(i) => self.open_row(cx, i),
+            Hit::TaskBox(i) => self.tick_row(cx, i),
+            Hit::Text | Hit::Field | Hit::TaskField => {}
         }
     }
 
@@ -393,7 +561,7 @@ impl Notes {
 
     fn search(&mut self) {
         if let Some(s) = self.switch.as_mut() {
-            s.typed(&From { notes: &self.all, folders: &self.folders, trashed: &[] });
+            s.typed(&From { notes: &self.all, folders: &self.folders, trashed: &[], tasks: 0 });
         }
         self.fill();
     }
@@ -431,8 +599,12 @@ impl luneo_kit::App for Notes {
                 return;
             }
             Keysym::n if m.ctrl => return self.new_note(cx, ""),
-            Keysym::m if m.ctrl => return self.open_switch(true, None),
-            Keysym::D | Keysym::d if m.ctrl && m.shift => return self.delete(cx),
+            Keysym::t if m.ctrl => {
+                if self.tasks.take().is_none() { self.show_tasks(cx) } else { self.title(cx) }
+                return;
+            }
+            Keysym::m if m.ctrl && self.tasks.is_none() => return self.open_switch(true, None),
+            Keysym::D | Keysym::d if m.ctrl && m.shift && self.tasks.is_none() => return self.delete(cx),
             Keysym::s if m.ctrl => {
                 self.save(cx);
                 return;
@@ -441,6 +613,9 @@ impl luneo_kit::App for Notes {
         }
         if self.switch.is_some() {
             return self.switch_key(cx, e);
+        }
+        if self.tasks.is_some() {
+            return self.task_key(cx, e);
         }
         match self.page.key(e, m, cx.size().1 - 80.0) {
             Did::No => {}
@@ -464,6 +639,12 @@ impl luneo_kit::App for Notes {
                         self.follow = true;
                         return cx.redraw();
                     }
+                    Some(Hit::TaskField) => {
+                        if let Some(t) = self.tasks.as_mut() {
+                            t.input.drag(x, y);
+                        }
+                        return cx.redraw();
+                    }
                     Some(Hit::Field) => {
                         if let Some(s) = self.switch.as_mut() {
                             s.input.drag(x, y);
@@ -476,7 +657,7 @@ impl luneo_kit::App for Notes {
                 if h != self.hover {
                     cx.cursor(match h {
                         None | Some(Hit::Beside) => Shape::Default,
-                        Some(Hit::Text | Hit::Field) => Shape::Text,
+                        Some(Hit::Text | Hit::Field | Hit::TaskField) => Shape::Text,
                         Some(_) => Shape::Pointer,
                     });
                     self.hover = h;
@@ -491,7 +672,18 @@ impl luneo_kit::App for Notes {
                 self.help = false;
                 let h = self.hits.at(x, y).map(|h| h.1.clone());
                 match &h {
-                    Some(Hit::Text) => self.page.press(x, y, clicks, cx.mods.shift),
+                    Some(Hit::Text) => {
+                        if self.page.settle() {
+                            self.changed(cx);
+                        }
+                        self.page.press(x, y, clicks, cx.mods.shift);
+                    }
+                    Some(Hit::TaskField) => {
+                        if let Some(t) = self.tasks.as_mut() {
+                            t.sel = None;
+                            t.input.press(x, y, clicks, cx.mods.shift);
+                        }
+                    }
                     Some(Hit::Field) => {
                         if let Some(s) = self.switch.as_mut() {
                             s.input.press(x, y, clicks, cx.mods.shift);
@@ -513,6 +705,8 @@ impl luneo_kit::App for Notes {
             Pointer::Scroll { dy, .. } => {
                 if let Some(s) = self.switch.as_mut() {
                     s.scroll += dy;
+                } else if let Some(t) = self.tasks.as_mut().filter(|_| x <= cx.size().0 - view::side_width(cx.size().0)) {
+                    t.scroll += dy;
                 } else if x > cx.size().0 - view::side_width(cx.size().0) {
                     self.side_scroll = (self.side_scroll + dy).clamp(0.0, self.side_max);
                 } else {
@@ -533,6 +727,9 @@ impl luneo_kit::App for Notes {
         if let Some(s) = self.switch.as_mut() {
             s.input.insert(text.trim());
             self.search();
+        } else if let Some(t) = self.tasks.as_mut() {
+            t.sel = None;
+            t.input.insert(text.trim());
         } else {
             self.page.insert(&text);
             self.changed(cx);
@@ -543,6 +740,7 @@ impl luneo_kit::App for Notes {
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
         self.focused = on;
         if !on {
+            self.page.settle();
             self.save(cx);
         }
         cx.redraw();
@@ -554,6 +752,7 @@ impl luneo_kit::App for Notes {
 
     /// The window stays while it holds what couldn't be written.
     fn close(&mut self, cx: &mut Cx<Self>) -> bool {
+        self.page.settle();
         self.save(cx)
     }
 
@@ -579,10 +778,12 @@ fn run() -> Result<(), String> {
         }
         match a.as_str() {
             "--scale120" => scale120 = args.next().and_then(|s| s.parse().ok()).ok_or("--scale120 needs a number")?,
-            "--note" => want = Some(args.next().and_then(|s| s.parse().ok()).ok_or("--note needs a number")?),
+            "--note" => want = Some(Want::Note(args.next().and_then(|s| s.parse().ok()).ok_or("--note needs a number")?)),
+            // The number is luneod's: it says nothing.
+            "--tasks" => (_, want) = (args.next(), Some(Want::Tasks)),
             "--quick" => small = true,
             "-h" | "--help" => {
-                println!("usage: luneo-notes [--note ID | --quick] [--theme T] [--override K=V]… [--scale120 N]");
+                println!("usage: luneo-notes [--note ID | --tasks 1 | --quick] [--theme T] [--override K=V]… [--scale120 N]");
                 return Ok(());
             }
             _ => return Err(format!("unknown argument {a}")),

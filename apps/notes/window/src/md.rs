@@ -1,6 +1,7 @@
 //! One line of Markdown as the editor shows it: what kind of line it is, and its pieces with their looks. The text
 //! itself never changes; marks are pieces that can be hidden.
 
+use luneo_notes_store::task::due_in;
 use luneo_notes_store::text::tag_ranges;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +28,8 @@ pub enum Look {
     Struck,
     Tag,
     Link,
+    /// The date of a task.
+    Due,
     /// Marks: only shown on the line the cursor is in.
     Mark,
 }
@@ -66,7 +69,8 @@ pub fn parse(l: &str, code: bool) -> Line {
     if body > 0 {
         runs.push(Run { from: 0, to: body, look: Look::Mark });
     }
-    inline(l, body, &mut runs);
+    let due = matches!(kind, Kind::Box(_)).then(|| due_in(l)).flatten().filter(|d| d.0 >= body).map(|d| (d.0, d.1));
+    inline(l, body, due, &mut runs);
     Line { kind, indent: if matches!(kind, Kind::Plain) { 0 } else { indent }, body, runs }
 }
 
@@ -94,8 +98,8 @@ fn mark(r: &str, indent: usize) -> (Kind, usize) {
     (Kind::Plain, 0)
 }
 
-/// The pieces of `l` from `at` on.
-fn inline(l: &str, at: usize, out: &mut Vec<Run>) {
+/// The pieces of `l` from `at` on; `due`: where a date is.
+fn inline(l: &str, at: usize, due: Option<(usize, usize)>, out: &mut Vec<Run>) {
     let tags = tag_ranges(l);
     let mut push = |from: usize, to: usize, look| {
         if to > from {
@@ -105,7 +109,9 @@ fn inline(l: &str, at: usize, out: &mut Vec<Run>) {
     let (mut i, mut plain) = (at, at);
     while i < l.len() {
         let r = &l[i..];
-        let found = if let Some(t) = tags.iter().find(|t| t.0 == i) {
+        let found = if let Some(d) = due.filter(|d| d.0 == i) {
+            Some((0, d.1 - i, 0, Look::Due))
+        } else if let Some(t) = tags.iter().find(|t| t.0 == i) {
             Some((0, t.1 - i, 0, Look::Tag))
         } else if r.starts_with("http://") || r.starts_with("https://") {
             let n = r.find(|c: char| c.is_whitespace() || "<>\"".contains(c)).unwrap_or(r.len());
@@ -209,6 +215,8 @@ mod tests {
         use Look::*;
         assert_eq!(looks("ein **fettes** ü"), [("ein ", Text), ("**", Mark), ("fettes", Bold), ("**", Mark), (" ü", Text)]);
         assert_eq!(looks("- *a* `b*c*`"), [("- ", Mark), ("*", Mark), ("a", Italic), ("*", Mark), (" ", Text), ("`", Mark), ("b*c*", Code), ("`", Mark)]);
+        assert_eq!(looks("- [ ] a @2026-12-28 9:0"), [("- [ ] ", Mark), ("a ", Text), ("@2026-12-28", Due), (" 9:0", Text)]);
+        assert_eq!(looks("a @2026-12-28"), [("a @2026-12-28", Text)]);
         assert_eq!(looks("snake_case_x 2*3*4 ** a"), [("snake_case_x 2*3*4 ** a", Text)]);
         assert_eq!(looks("~~weg~~ #tag, https://a.de/x."), [("~~", Mark), ("weg", Struck), ("~~", Mark), (" ", Text), ("#tag", Tag), (", ", Text), ("https://a.de/x", Link), (".", Text)]);
         for l in ["**", "****", "*", "``", "**ü", "_ü_", "#", "a*ü* b", "🎉*🎉*"] {

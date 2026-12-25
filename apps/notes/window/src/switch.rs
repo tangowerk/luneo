@@ -19,6 +19,8 @@ pub enum Row {
     /// Move the note there.
     Move(String),
     Restore(String, String),
+    /// The tasks of all notes: how many are open.
+    Tasks(usize),
     Label(&'static str),
 }
 
@@ -39,6 +41,8 @@ pub struct From<'a> {
     pub notes: &'a [Note],
     pub folders: &'a [String],
     pub trashed: &'a [(String, String)],
+    /// Open ones.
+    pub tasks: usize,
 }
 
 impl Switch {
@@ -115,6 +119,7 @@ fn rows(q: &str, scope: Option<&Scope>, f: &From) -> Vec<Row> {
             out.push(Row::Label("Recent"));
             out.extend(notes.take(6));
             out.push(Row::Label("Folders"));
+            out.push(Row::Tasks(f.tasks));
             out.extend(folders);
             let tags: Vec<Row> = tags.take(12).collect();
             if !tags.is_empty() {
@@ -127,6 +132,9 @@ fn rows(q: &str, scope: Option<&Scope>, f: &From) -> Vec<Row> {
             }
         } else {
             out.extend(notes);
+            if ["tasks", "aufgaben", "todo"].iter().any(|w| w.starts_with(&l)) {
+                out.push(Row::Tasks(f.tasks));
+            }
             out.extend(folders.take(5));
             out.extend(tags.take(5));
         }
@@ -162,7 +170,7 @@ mod tests {
     fn finds_notes_folders_and_tags() {
         let notes = [note("Haus/a.md", "Balkon #garten"), note("Haus/Keller/b.md", "Regal"), note("Inbox/c.md", "Haus kaufen")];
         let folders = ["Haus".to_string(), "Haus/Keller".into(), "Inbox".into(), "Leer".into()];
-        let f = From { notes: &notes, folders: &folders, trashed: &[] };
+        let f = From { notes: &notes, folders: &folders, trashed: &[], tasks: 0 };
         let n = |p: &str| Row::Note(p.into());
         assert_eq!(rows("haus", None, &f), [
             n("Inbox/c.md"), n("Haus/a.md"), n("Haus/Keller/b.md"), Row::Into(Scope::Folder("Haus".into()), 2),

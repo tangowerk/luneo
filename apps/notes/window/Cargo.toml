@@ -13,4 +13,3 @@ luneo-proto = { path = "../../../crates/proto" }
 luneo-notes-store = { path = "../store" }
 serde_json.workspace = true
 unicode-segmentation = "1.13"
-inotify.workspace = true

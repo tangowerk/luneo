@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["apps/ai/service", "apps/ai/window", "apps/agents/service", "apps/agents/window", "crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/wm", "crates/cast", "crates/wmconf", "apps/stream/host", "apps/beam/crates/intro", "apps/beam/crates/proto", "apps/beam/crates/tool", "apps/beam/crates/update", "apps/chats/service", "apps/chats/window", "apps/dictation/service", "apps/edit", "apps/games", "apps/music/service", "apps/music/window", "apps/notes/store", "apps/notes/window", "apps/podcasts/service", "apps/podcasts/window", "apps/printers"]
+members = ["apps/ai/service", "apps/ai/window", "apps/agents/service", "apps/agents/window", "crates/render", "crates/proto", "crates/luneod", "crates/luneo", "crates/lock", "crates/rec", "crates/kit", "crates/wm", "crates/cast", "crates/wmconf", "apps/stream/host", "apps/beam/crates/intro", "apps/beam/crates/proto", "apps/beam/crates/tool", "apps/beam/crates/update", "apps/chats/service", "apps/chats/window", "apps/dictation/service", "apps/edit", "apps/games", "apps/music/service", "apps/music/window", "apps/notes/service", "apps/notes/store", "apps/notes/window", "apps/podcasts/service", "apps/podcasts/window", "apps/printers"]
 exclude = ["spike", "apps/beam/crates/kernel"]
 
 [workspace.package]

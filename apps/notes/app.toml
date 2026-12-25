@@ -7,6 +7,8 @@ about = "Notes of your projects and everything else, as Markdown files"
 words = "note notiz notizen markdown memo checklist"
 glyph = "\U000F039E"
 window = "luneo-notes"
+service = "luneo-remind"
+always = true
 core = true
 private = true
 
@@ -28,6 +30,25 @@ params.note = "Id of the note, as app.notes tells it"
 name = "quick"
 summary = "Write a quick note: for the project of the app in front, else into the inbox"
 run = ["--quick"]
+
+[[action]]
+name = "tasks"
+summary = "Open the tasks of all notes in the Notes window"
+window = true
+fixed.tasks = 1
+
+[[setting]]
+key = "notify"
+label = "Reminders"
+about = "a notification when a task with a time is due, and one in the morning for the rest"
+default = true
+
+[[setting]]
+key = "morning"
+label = "Tasks of the day"
+about = "when the morning's notification comes: what is for today and what is overdue"
+default = 8
+choices = [[0, "never"], [6, "6:00"], [7, "7:00"], [8, "8:00"], [9, "9:00"], [10, "10:00"], [12, "12:00"]]
 
 [[setting]]
 key = "folder"

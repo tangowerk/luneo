@@ -12,6 +12,8 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **gauges** | Half circles under the clock: CPU, RAM, GPU |
 | **limits** | What an agent's subscription has left (5 hours, week), at the top of the Agents window |
 | **notes** | Markdown texts of a project, an app or neither; the Notes window has all, the Notes status chip those of the app in front |
+| **task** | A box in a note that isn't ticked, with or without a date (`@2026-12-28 10:00`); the Notes window shows those of all notes together |
+| **reminder** | The notification for a task: at its time, or once in the morning for all of the day |
 | **inbox** | The folder of notes that belong to no project or app yet |
 | **quick note** | The small popup of Super+N |
 | **browser controls** | The symbols in the entry of the website app in front: back, forward, reload, bookmark, address, tabs |

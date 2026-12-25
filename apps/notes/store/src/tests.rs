@@ -159,3 +159,19 @@ fn the_documents_folder() {
     assert_eq!(documents("XDG_DOCUMENTS_DIR=\"/data/d\"", h), Path::new("/data/d"));
     assert_eq!(documents("", h), Path::new("/home/user/Documents"));
 }
+
+#[test]
+fn tasks_are_changed_in_their_line() {
+    let (_d, s) = Dir::new("tasks");
+    let p = s.add_task("Projects/x", "Eins\n @2026-12-28").unwrap().path;
+    assert_eq!(p, "Projects/x/Tasks.md");
+    s.add_task("Projects/x", "Zwei").unwrap();
+    s.add_task("Projects/x", "Eins").unwrap();
+    let t = s.read(&p).unwrap().0;
+    assert_eq!(t, "# Tasks\n\n- [ ] Eins @2026-12-28\n- [ ] Zwei\n- [ ] Eins\n");
+    // The place is old: the line is found by what it says, and only a whole one.
+    s.change_line(&p, 2, "- [ ] Eins", "- [x] Eins").unwrap();
+    assert_eq!(s.read(&p).unwrap().0, "# Tasks\n\n- [ ] Eins @2026-12-28\n- [ ] Zwei\n- [x] Eins\n");
+    assert!(s.change_line(&p, 0, "- [ ] Drei", "").is_err());
+    assert!(s.add_task("", " ").is_err());
+}

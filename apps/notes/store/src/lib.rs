@@ -8,7 +8,9 @@
 //! holds something else by now, both versions stay.
 
 mod old;
+pub mod task;
 pub mod text;
+pub mod watch;
 
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
@@ -20,6 +22,8 @@ pub use old::{Moved, move_in};
 pub const INBOX: &str = "Inbox";
 pub const PROJECTS: &str = "Projects";
 pub const APPS: &str = "Apps";
+/// The note tasks go into that were written without one.
+pub const TASKS: &str = "Tasks";
 const OWN: &str = ".luneo";
 const TRASH: &str = ".trash";
 /// How long a deleted note can be brought back.
@@ -284,6 +288,32 @@ impl Store {
             return Ok(Saved { path: self.move_file(rel, folder, &after)?, stamp, conflict: false });
         }
         Ok(Saved { path: rel.into(), stamp, conflict: false })
+    }
+
+    /// Puts `new` in the place of a line of a note: the one at byte `at` when it still says `old`, else the first that does.
+    pub fn change_line(&self, rel: &str, at: usize, old: &str, new: &str) -> Result<Saved, String> {
+        let (t, stamp) = self.read(rel)?;
+        let is = |i: usize| (i == 0 || t.as_bytes()[i - 1] == b'\n') && t.get(i..).is_some_and(|r| r.strip_prefix(old).is_some_and(|r| r.is_empty() || r.starts_with(['\n', '\r'])));
+        let at = Some(at).filter(|i| *i <= t.len() && is(*i)).or_else(|| t.match_indices(old).map(|m| m.0).find(|i| is(*i)));
+        let at = at.ok_or("this task isn't there any more")?;
+        self.save(rel, &format!("{}{new}{}", &t[..at], &t[at + old.len()..]), stamp)
+    }
+
+    /// Adds a task to the note `Tasks` of a folder, which is made when there is none.
+    pub fn add_task(&self, folder: &str, text: &str) -> Result<Saved, String> {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if text.is_empty() {
+            return Err("the task is empty".into());
+        }
+        let line = format!("- [ ] {text}");
+        let line = task::settle(&line, task::now()).unwrap_or(line);
+        let rel = if folder.is_empty() { format!("{TASKS}.md") } else { format!("{folder}/{TASKS}.md") };
+        if !self.file(&rel)?.exists() {
+            return self.put_new(folder, TASKS, &format!("# {TASKS}\n\n{line}\n"), false);
+        }
+        let (t, stamp) = self.read(&rel)?;
+        let gap = if t.is_empty() || t.ends_with('\n') { "" } else { "\n" };
+        self.save(&rel, &format!("{t}{gap}{line}\n"), stamp)
     }
 
     /// Puts a note into another folder; returns its new path.

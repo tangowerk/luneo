@@ -110,6 +110,7 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
 | `apps/music/service` | `luneo-tunes` | Music service: YouTube search and playback with yt-dlp and mpv; runs only while needed |
 | `apps/notes/window` | `luneo-notes` | The Notes window and the quick note (Super+N) |
+| `apps/notes/service` | `luneo-remind` | Reminders for tasks in the notes |
 | `apps/notes/store` | | The notes folder: Markdown files, trash, search |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |
 | `apps/podcasts/service` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |

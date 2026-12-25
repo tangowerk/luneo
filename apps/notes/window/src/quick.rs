@@ -25,13 +25,14 @@ struct Quick {
 }
 
 impl Quick {
-    fn keep(&mut self, cx: &mut Cx<Self>) {
+    /// `task`: into the note `Tasks` there.
+    fn keep(&mut self, cx: &mut Cx<Self>, task: bool) {
         let text = self.input.text().trim();
         if text.is_empty() {
             return cx.quit();
         }
         let key = self.front.as_ref().filter(|_| !self.inbox).map_or("", |f| f.0.as_str());
-        match self.store.place_for(key).and_then(|f| self.store.create(&f, &format!("{text}\n"))) {
+        match self.store.place_for(key).and_then(|f| if task { self.store.add_task(&f, text) } else { self.store.create(&f, &format!("{text}\n")) }) {
             Ok(_) => cx.quit(),
             // It stays open: nothing typed is lost.
             Err(e) => self.error = Some(format!("Not kept: {e}")),
@@ -54,7 +55,7 @@ impl luneo_kit::App for Quick {
         self.input.paint(c, &t, f, x + 20.0, y + 18.0, bw - 40.0, true, "Note…", t.text);
         let fy = y + bh - 24.0;
         let s = ui(&t, t.fs_small, false);
-        let keys = if self.front.is_some() { "Tab changes it  ·  Shift+Enter new line  ·  Enter keeps" } else { "Shift+Enter new line  ·  Enter keeps" };
+        let keys = if self.front.is_some() { "Tab changes it  ·  Enter note  ·  Ctrl+Enter task" } else { "Enter note  ·  Ctrl+Enter task" };
         let kw = c.measure(keys, s);
         if let Some(e) = &self.error {
             let e = fit(c, e, s, bw - 40.0);
@@ -77,7 +78,7 @@ impl luneo_kit::App for Quick {
             Keysym::Escape => cx.quit(),
             // Super+N again closes it, but not with something in it.
             Keysym::n if m.logo && self.input.text().trim().is_empty() => cx.quit(),
-            Keysym::Return | Keysym::KP_Enter if !m.shift => self.keep(cx),
+            Keysym::Return | Keysym::KP_Enter if !m.shift => self.keep(cx, m.ctrl),
             Keysym::Tab | Keysym::ISO_Left_Tab => self.inbox = !self.inbox || self.front.is_none(),
             _ => match self.input.key(e, m) {
                 Edit::Copy(s) | Edit::Cut(s) => cx.copy_text(s),

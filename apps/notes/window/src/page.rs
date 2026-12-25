@@ -7,6 +7,7 @@ use luneo_kit::Hits;
 use luneo_kit::draw::{icon, ui};
 use luneo_kit::textedit::{Field, Layout, lines};
 use luneo_kit::window::keyboard::{KeyEvent, Keysym, Modifiers};
+use luneo_notes_store::task;
 use luneo_render::theme::{ICON_FONT, Theme};
 use luneo_render::{Canvas, Font, Rgba, SpanStyle};
 use unicode_segmentation::UnicodeSegmentation;
@@ -83,6 +84,8 @@ pub struct Page {
     undo: Vec<Field>,
     redo: Vec<Field>,
     typing: bool,
+    /// Something was typed since the cursor came into its line.
+    fresh: bool,
     lay: Layout,
     /// Top and height of each row of `lay`.
     rows: Vec<(f32, f32)>,
@@ -216,7 +219,40 @@ impl Page {
         self.typing = typing;
     }
 
+    fn line_no(&self) -> usize {
+        self.field.text[..self.field.cur].matches('\n').count()
+    }
+
+    /// Writes a date out that was typed in words into line `n`. True: there was one.
+    fn settle_line(&mut self, n: usize) -> bool {
+        self.fresh = false;
+        let Some(l) = self.field.text.split('\n').nth(n) else { return false };
+        if !matches!(md::parse(l, false).kind, Kind::Box(_)) {
+            return false;
+        }
+        let Some(new) = task::settle(l, task::now()) else { return false };
+        let a = l.as_ptr() as usize - self.field.text.as_ptr() as usize;
+        self.replace(a, a + l.len(), &new);
+        true
+    }
+
+    /// The same for the line the cursor is in, when nothing more is typed there. True: the text changed.
+    pub fn settle(&mut self) -> bool {
+        self.fresh && self.settle_line(self.line_no())
+    }
+
+    /// Puts the cursor at a byte of the text.
+    pub fn go(&mut self, at: usize) {
+        let mut at = at.min(self.field.text.len());
+        while !self.field.text.is_char_boundary(at) {
+            at -= 1;
+        }
+        self.field.set_cursor(at, false);
+        self.stale = true;
+    }
+
     pub fn insert(&mut self, s: &str) {
+        self.fresh = true;
         self.remember(false);
         self.field.insert(&lines(s), MAX);
         self.stale = true;
@@ -300,6 +336,18 @@ impl Page {
     }
 
     pub fn key(&mut self, e: &KeyEvent, m: Modifiers, view: f32) -> Did {
+        let n = self.line_no();
+        let did = self.act(e, m, view);
+        let typed = matches!(did, Did::Changed | Did::Cut(_));
+        self.fresh |= typed && !matches!(e.keysym, Keysym::z | Keysym::Z | Keysym::y);
+        // The line is done: its date is written out.
+        if self.fresh && self.line_no() != n && self.settle_line(n) && did == Did::Moved {
+            return Did::Changed;
+        }
+        did
+    }
+
+    fn act(&mut self, e: &KeyEvent, m: Modifiers, view: f32) -> Did {
         let (ctrl, shift) = (m.ctrl, m.shift);
         let len = self.field.text.len();
         let f = &mut self.field;
@@ -458,6 +506,8 @@ impl Page {
             }
         }
         let text = &self.field.text;
+        let now = task::now();
+        let late = |s: &str| task::due_in(s).is_some_and(|d| d.2.over(now));
         for q in &self.paras {
             let p = &q.p;
             let h = p.row_h * p.rows.len() as f32;
@@ -488,7 +538,9 @@ impl Page {
                     let s = &text[q.at + a..q.at + b];
                     let f = font(t, p.kind, look);
                     let col = match look {
-                        Look::Tag | Look::Link => t.accent,
+                        Look::Due if p.kind == Kind::Box(false) && late(s) => t.warn,
+                        Look::Due if p.kind == Kind::Box(true) => t.faint,
+                        Look::Tag | Look::Link | Look::Due => t.accent,
                         Look::Mark => t.faint,
                         Look::Struck => t.muted,
                         _ if p.kind == Kind::Box(true) => t.faint,
@@ -620,6 +672,19 @@ mod tests {
             n += 1;
         }
         assert!(n > 60);
+    }
+
+    #[test]
+    fn dates_are_written_out_when_the_line_is_done() {
+        let mut p = laid("- [ ] a @+0\nplain @+0", 11, 500.0);
+        assert!(!p.settle(), "nothing was typed");
+        p.fresh = true;
+        assert!(p.settle());
+        let l = format!("- [ ] a {}", task::Due { day: task::now().day, min: None }.written());
+        assert_eq!((p.text(), p.field.cur), (format!("{l}\nplain @+0").as_str(), l.len()));
+        p.fresh = true;
+        assert!(!p.settle_line(1), "only in a box");
+        assert!(!p.settle_line(7));
     }
 
     #[test]

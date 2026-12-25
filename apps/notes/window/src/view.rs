@@ -4,11 +4,10 @@ use std::time::SystemTime;
 
 use luneo_kit::draw::{centred, fit, icon, ui};
 use luneo_kit::{Cx, Hits};
-use luneo_notes_store::text;
+use luneo_notes_store::{task, text};
 use luneo_render::theme::Theme;
 use luneo_render::{Canvas, Rgba};
 
-use crate::md::{self, Kind};
 use crate::page::In;
 use crate::switch::{Row, Scope};
 use crate::{Hit, Notes};
@@ -24,6 +23,7 @@ const LINE: f32 = 32.0;
 const I_NEW: &str = "\u{f067}";
 const I_FIND: &str = "\u{f002}";
 const I_MOVE: &str = "\u{f07b}";
+const I_TASKS: &str = "\u{f046}";
 const I_DELETE: &str = "\u{f1f8}";
 
 pub fn side_width(w: f32) -> f32 {
@@ -57,8 +57,12 @@ pub fn paint(a: &mut Notes, cx: &mut Cx<Notes>, c: &mut Canvas, w: f32, h: f32) 
     let pad = if pw < 560.0 { 22.0 } else { 48.0 };
     let tw = (pw - 2.0 * pad).min(TEXT);
     let x = (pw - tw) / 2.0;
-    text_page(a, cx, c, &t, [x, tw, pw, h]);
-    head(a, c, &t, [x, tw, pw], side > 0.0);
+    if a.tasks.is_some() {
+        crate::tasks::paint(a, cx, c, &t, [x, tw, pw, h]);
+    } else {
+        text_page(a, cx, c, &t, [x, tw, pw, h]);
+        head(a, c, &t, [x, tw, pw], side > 0.0);
+    }
     if side > 0.0 {
         side_column(a, c, &t, [pw, 0.0, side, h]);
     }
@@ -110,7 +114,7 @@ fn head(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, tw, pw]: [f32; 3], wide: b
     let mut bx = x + tw;
     let mut buttons = vec![(I_DELETE, Hit::Delete), (I_MOVE, Hit::Move)];
     if !wide {
-        buttons.extend([(I_NEW, Hit::New), (I_FIND, Hit::Switch(None))]);
+        buttons.extend([(I_NEW, Hit::New), (I_TASKS, Hit::Tasks), (I_FIND, Hit::Switch(None))]);
     }
     for (g, hit) in buttons {
         bx -= 30.0;
@@ -140,7 +144,7 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
     let (f, small) = (ui(t, t.fs_body, false), ui(t, t.fs_label, false));
     let (ix, iw) = (x + 12.0, w - 24.0);
     // Fixed at the bottom: the way to every other note.
-    let foot = 96.0;
+    let foot = 138.0;
     let start = a.hits.len();
     c.clip(x + 1.0, y, w - 1.0, h - foot);
     let mut cy = y + 14.0 - a.side_scroll;
@@ -162,7 +166,10 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
         a.hits.push([ix, *cy, iw, LINE - 2.0], hit);
         *cy += LINE;
     };
-    let tasks = open_tasks(a.page.text());
+    // Beside the tasks of all notes only the way to the notes.
+    let whole = a.tasks.is_some();
+    let today = task::now().day;
+    let tasks: Vec<(usize, String)> = if whole { Vec::new() } else { task::open(a.page.text()).into_iter().map(|t| (t.at, t.due.map_or(t.text.clone(), |d| format!("{} · {}", d.label(today), t.text)))).collect() };
     if !tasks.is_empty() {
         label(c, &mut cy, "Open in this note");
         for (at, s) in tasks {
@@ -170,7 +177,7 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
         }
         cy += 12.0;
     }
-    let tags = text::tags(a.page.text());
+    let tags = if whole { Vec::new() } else { text::tags(a.page.text()) };
     if !tags.is_empty() {
         label(c, &mut cy, "Tags");
         for g in tags {
@@ -178,7 +185,7 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
         }
         cy += 12.0;
     }
-    let recent: Vec<(String, String)> = a.all.iter().filter(|n| Some(&n.path) != a.open.path.as_ref()).take(12).map(|n| (n.title.clone(), n.path.clone())).collect();
+    let recent: Vec<(String, String)> = a.all.iter().filter(|n| whole || Some(&n.path) != a.open.path.as_ref()).take(12).map(|n| (n.title.clone(), n.path.clone())).collect();
     if !recent.is_empty() {
         label(c, &mut cy, "Recent");
         for (s, p) in recent {
@@ -189,7 +196,7 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
     a.hits.clip_since(start, [x, y, w, h - foot]);
     a.side_max = (cy + a.side_scroll - y - (h - foot)).max(0.0);
     a.side_scroll = a.side_scroll.min(a.side_max);
-    for (i, (g, s, k, hit)) in [(I_FIND, "Find or switch", "Ctrl+P", Hit::Switch(None)), (I_NEW, "New note", "Ctrl+N", Hit::New)].into_iter().enumerate() {
+    for (i, (g, s, k, hit)) in [(I_FIND, "Find or switch", "Ctrl+P", Hit::Switch(None)), (I_TASKS, "Tasks", "Ctrl+T", Hit::Tasks), (I_NEW, "New note", "Ctrl+N", Hit::New)].into_iter().enumerate() {
         let r = [ix, h - foot + 6.0 + i as f32 * 42.0, iw, 36.0];
         let on = a.hover.as_ref() == Some(&hit);
         c.rrect(r[0], r[1], r[2], r[3], 8.0, if on { t.surface_hi } else { t.surface_2 });
@@ -203,29 +210,9 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
     }
 }
 
-/// The boxes of a note that aren't ticked: where their line begins, and their text without marks.
-fn open_tasks(t: &str) -> Vec<(usize, String)> {
-    let mut at = 0;
-    let mut code = false;
-    let mut out = Vec::new();
-    for l in t.split('\n') {
-        let fence = l.trim_start().starts_with("```");
-        let p = md::parse(l, code || fence);
-        code ^= fence;
-        if p.kind == Kind::Box(false) {
-            let s: String = p.runs.iter().filter(|r| r.look != md::Look::Mark).map(|r| &l[r.from..r.to]).collect();
-            if !s.trim().is_empty() {
-                out.push((at, s.trim().to_string()));
-            }
-        }
-        at += l.len() + 1;
-    }
-    out
-}
-
 fn message(a: &mut Notes, c: &mut Canvas, t: &Theme, n: &str, pw: f32, h: f32) {
     let f = ui(t, t.fs_body, false);
-    let undo = if a.deleted.is_some() { 70.0 } else { 0.0 };
+    let undo = if a.undo.is_some() { 70.0 } else { 0.0 };
     let s = fit(c, n, f, pw - 90.0 - undo);
     let w = c.measure(&s, f) + 32.0 + undo;
     let r = [(pw - w) / 2.0, h - 58.0, w, 40.0];
@@ -235,7 +222,7 @@ fn message(a: &mut Notes, c: &mut Canvas, t: &Theme, n: &str, pw: f32, h: f32) {
     a.hits.push(r, Hit::ClearNote);
     if undo > 0.0 {
         c.text(r[0] + w - undo, r[1] + 20.0, "Undo", ui(t, t.fs_body, true), t.accent);
-        a.hits.push([r[0] + w - undo - 8.0, r[1], undo + 8.0, 40.0], Hit::Undelete);
+        a.hits.push([r[0] + w - undo - 8.0, r[1], undo + 8.0, 40.0], Hit::Undo);
     }
 }
 
@@ -308,6 +295,7 @@ fn switcher(a: &mut Notes, cx: &mut Cx<Notes>, c: &mut Canvas, t: &Theme, w: f32
                 Row::Into(Scope::Trash, n) => (I_DELETE, "Deleted notes".into(), format!("{n}, kept for 30 days")),
                 Row::New(k) => (I_NEW, format!("New note “{k}”"), String::new()),
                 Row::Move(d) => (I_MOVE, place(d), if a.folders.contains(d) || d == luneo_notes_store::INBOX { String::new() } else { "new folder".into() }),
+                Row::Tasks(n) => (I_TASKS, "Tasks".into(), format!("{n} open")),
                 Row::Restore(_, k) => (I_DELETE, k.clone(), "bring back".into()),
             };
             if i == s.sel || a.hover == Some(Hit::Row(i)) {
@@ -333,10 +321,12 @@ fn switcher(a: &mut Notes, cx: &mut Cx<Notes>, c: &mut Canvas, t: &Theme, w: f32
 }
 
 fn help(c: &mut Canvas, t: &Theme, w: f32, h: f32) {
-    const KEYS: [(&str, &str); 11] = [
+    const KEYS: [(&str, &str); 13] = [
         ("Ctrl+P", "find or switch: notes, folders, #tags"),
+        ("Ctrl+T", "tasks of all notes"),
         ("Ctrl+N", "new note beside this one"),
         ("Ctrl+Enter", "tick the box, or make one"),
+        ("@mon 10:00", "behind a box: its date (@tomorrow, @28.12.)"),
         ("Tab · Shift+Tab", "list item deeper, or back"),
         ("Ctrl+B · Ctrl+I", "selection bold, italic"),
         ("Ctrl+Z · Ctrl+Y", "undo, redo"),
