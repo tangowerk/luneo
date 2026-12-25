@@ -193,10 +193,17 @@ fn already_starting(st: &mut State, id: &'static str) -> bool {
     false
 }
 
+/// The open window of luneo's program `id`. One whose program has ended is still listed for a moment (longer when the
+/// graphics card is busy): it doesn't count, else opening it again right away did nothing.
+pub fn own_window(st: &State, id: &str) -> Option<u32> {
+    let lives = |w: &&Window| w.pid <= 0 || std::path::Path::new(&format!("/proc/{}", w.pid)).exists();
+    recent_window(st, |a| a == id).filter(lives).map(|w| w.id)
+}
+
 /// Shows a window of luneo's own (the binary next to luneod, `id` = its name and app id): the open one,
 /// else a new one with `args`. Asked twice while it starts, there is still only one.
 pub fn open_own(app: &mut App, id: &'static str, args: &str) {
-    if let Some(w) = recent_window(&app.core.wm, |a| a == id).map(|w| w.id) {
+    if let Some(w) = own_window(&app.core.wm, id) {
         return focus_window(app, w);
     }
     if already_starting(&mut app.core.wm, id) {
@@ -920,6 +927,14 @@ mod tests {
         assert_eq!(ws_by(&st, "eDP-1 3"), Some(12), "monitor and number as desktop_state shows them");
         assert_eq!(ws_by(&st, "eDP-1:1"), Some(10));
         assert_eq!(ws_by(&st, "DP-2 4"), None, "a number that monitor doesn't have in the list");
+    }
+
+    #[test]
+    fn a_window_whose_program_ended_is_not_open() {
+        let w = |pid| State { windows: vec![Window { id: 1, app_id: "luneo-notes".into(), pid, ..Default::default() }], ..Default::default() };
+        assert_eq!(own_window(&w(std::process::id() as _), "luneo-notes"), Some(1));
+        assert_eq!(own_window(&w(0), "luneo-notes"), Some(1), "not known");
+        assert_eq!(own_window(&w(i32::MAX as _), "luneo-notes"), None);
     }
 
     #[test]
