@@ -716,10 +716,8 @@ mod tests {
     /// run a command (must be covered by STARTS_PROGRAMS), `false` = data, with why not.
     const REVIEWED: &[(&str, bool, &str)] = &[
         ("app.*", false, "the features' settings: only on/off and numbers pass Manifest::check_table; tables of apps not installed are never read"),
-        ("look.layout", false, "a layout name (wmconf checks it)"),
         ("look.fullscreen", false, "pseudo or real (wmconf checks it)"),
         ("look.single", false, "an aspect ratio or off (wmconf checks it)"),
-        ("look.header", false, "unfocused, hidden or always (wmconf checks it)"),
         ("render.backend", false, "auto, gles or pixman (checked)"),
         ("ai.chats", false, "a mode name; ai is sensitive in ai::mcp anyway"),
         ("ai.digest", false, "a mode name"),
@@ -781,7 +779,6 @@ mod tests {
         ("beam[].name", false, "letters, digits, - _ . (wmconf checks it)"),
         ("beam[].address", false, "host or IP: gets a screen and sound (sensitive in ai::mcp)"),
         ("beam[].mode", false, "a mode's name (luneo-wm checks it)"),
-        ("window_rule[].workspace", false, "a workspace name or 1-9"),
         ("window_rule[].match.app_id", false, "a regex"),
         ("window_rule[].match.title", false, "a regex"),
         ("window_rule[].name", false, "the rule's name"),

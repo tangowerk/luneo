@@ -136,11 +136,7 @@ fn start_from(wm: &mut Wm, id: u32, kind: Kind, edges: Option<(i32, i32)>, clien
 pub fn start_binding(wm: &mut Wm, kind: Kind) -> bool {
     let pos = pointer_world(wm);
     let Some((surface, _)) = wm.surface_under(pos) else { return false };
-    let Some((window, loc, header)) = wm.window_under(pos) else { return false };
-    // A header (R3) takes its own clicks: with Super held it shows buttons.
-    if header.is_some() {
-        return false;
-    }
+    let Some((window, loc)) = wm.window_under(pos) else { return false };
     let hit = window.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, _)| s);
     if hit.as_ref() != Some(&surface) {
         return false;

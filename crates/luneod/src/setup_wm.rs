@@ -330,9 +330,9 @@ pub fn state(app: &App) -> Json {
     let l = look(app);
     json!({
         "selected": LABELS[app.ui.setup.wm.sel.min(ROWS - 1)],
-        "look": { "layout": l.layout, "single": l.single, "single_min_aspect": l.single_min_aspect,
+        "look": { "single": l.single, "single_min_aspect": l.single_min_aspect,
                   "single_margin": l.single_margin, "gap": l.gap, "gap_out": l.gap_out, "rounding": l.rounding, "dim_modal": l.dim_modal,
-                  "dim_strength": l.dim_strength, "header": l.header,
+                  "dim_strength": l.dim_strength,
                   "fullscreen": l.fullscreen, "fade": l.fade, "fade_ms": l.fade_ms },
         "rules": crate::setup_wmrules::state(app),
         "input": crate::setup_wminput::state(app),

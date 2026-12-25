@@ -94,8 +94,6 @@ pub struct Wm {
     pub rescue: crate::rescue::Rescue,
     /// What the person waits for, always counted (latency.rs, B-197).
     pub lat: crate::latency::Latency,
-    /// Headers shown on demand and the grips (headers.rs).
-    pub hdr: crate::headers::Headers,
     pub div: crate::divider::Divider,
     /// Work area at the last arrangement (layer commits re-arrange only when it changed).
     /// Every output's non-exclusive zone at the last arrange (see `zones`).
@@ -145,8 +143,6 @@ pub struct Wm {
     /// luneo_wm_v1 clients and what changed since the last batch they got.
     pub proto: crate::proto::Proto,
     pub windows_dirty: std::collections::BTreeSet<u32>,
-    /// Super is held (luneod was told, v19 super_held).
-    pub super_held: bool,
     /// The modifiers held as bind's mods (luneod was told, v23 mods_held).
     pub mods_held: u32,
     pub places_dirty: std::collections::BTreeSet<u32>,
@@ -162,8 +158,6 @@ pub struct Wm {
     pub held: Option<u32>,
     /// Modifiers held for pointer bindings by a test (luneo_wm_v1.test_mods).
     pub test_mods: u32,
-    /// luneod's surfaces in the world (W3).
-    pub world: crate::worldsurf::World,
     /// Live pictures of test monitors under luneod's layer surfaces (live.rs, v31).
     pub live: crate::live::Live,
     /// Screen capture sessions and toplevel handles (W7).
@@ -282,7 +276,6 @@ impl Wm {
             redraw_scheduled: false,
             rescue: Default::default(),
             lat: Default::default(),
-            hdr: Default::default(),
             div: Default::default(),
             last_area: Vec::new(),
             focusable_layers: Vec::new(),
@@ -309,7 +302,6 @@ impl Wm {
             frame_start: None,
             proto: crate::proto::Proto::new::<Wm>(&dh),
             windows_dirty: Default::default(),
-            super_held: false,
             mods_held: 0,
             places_dirty: Default::default(),
             closed: Vec::new(),
@@ -329,7 +321,6 @@ impl Wm {
             drag: None,
             held: None,
             test_mods: 0,
-            world: Default::default(),
             live: Default::default(),
             capture: Default::default(),
             compositor_state: CompositorState::new::<Wm>(&dh),
@@ -982,7 +973,6 @@ impl Wm {
         let window = self.wins[pos].window.clone();
         crate::look::closing(self, &window);
         let w = self.wins.remove(pos);
-        crate::headers::forget(self, w.id);
         crate::look::closed(self, w.id);
         if self.held == Some(w.id) || self.drag.as_ref().is_some_and(|d| d.win == w.id) {
             self.drag = None;
@@ -1364,7 +1354,6 @@ impl Wm {
         for s in &self.screens {
             surfaces.extend(layer_map_for_output(&s.output).layers().map(|l| l.wl_surface().clone()));
         }
-        surfaces.extend(crate::worldsurf::surfaces(self));
         for s in &surfaces {
             self.send_scale(s);
         }

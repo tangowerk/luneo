@@ -130,13 +130,10 @@ struct Ghost {
 pub fn config_changed(wm: &mut Wm, old: &luneo_wmconf::Look) {
     let new = wm.conf.cur.look.clone();
     let shape = |l: &luneo_wmconf::Look| {
-        (l.gap, l.gap_out, l.layout.clone(), l.single.clone(), l.single_min_aspect.to_bits(), l.single_margin, l.header.clone())
+        (l.gap, l.gap_out, l.layout.clone(), l.single.clone(), l.single_min_aspect.to_bits(), l.single_margin)
     };
     if shape(old) != shape(&new) {
         wm.relayout();
-    }
-    if old.header != new.header {
-        crate::headers::mode_changed(wm);
     }
     if fade_time(wm).is_none() {
         // No fade-out any more: let go of the kept textures.
@@ -330,24 +327,8 @@ pub fn window_elements<R: Gfx>(
         })
         .map(Clip::plain)
         .collect::<Vec<_>>();
-    let mut elems: Vec<WaylandSurfaceRenderElement<R>> =
+    let elems: Vec<WaylandSurfaceRenderElement<R>> =
         render_elements_from_surface_tree(renderer, surface, at, os, alpha, Kind::Unspecified);
-    // Its header (R3) right above the window geometry, in the same frame: one clip for both, so
-    // the header's top corners are rounded and the content's top ones square.
-    let header = (id != 0).then(|| wm.header_of(id)).flatten();
-    let hh = header.as_ref().map_or(0, |(_, r)| r.size.h.max(0)).min(wm.win(id).map_or(0, |w| wm.header_h(w)));
-    if let Some((hs, _)) = header.as_ref().filter(|_| hh > 0) {
-        let hat = at + Point::<i32, Logical>::from((geo.loc.x, geo.loc.y + wm.header_dy(hh))).to_physical_precise_round(os);
-        let bar = render_elements_from_surface_tree(renderer, hs, hat, os, alpha, Kind::Unspecified);
-        // Over the window's top (hidden mode) it must lie in front of the content.
-        if wm.header_over() {
-            elems.splice(0..0, bar);
-        } else {
-            elems.extend(bar);
-        }
-    }
-    // The frame (clip, rounding) takes in the header only when it sits above the window.
-    let hh = if wm.header_over() { 0 } else { hh };
     if id != 0 {
         R::remember(wm, renderer, id, window);
     }
@@ -359,9 +340,7 @@ pub fn window_elements<R: Gfx>(
     }
     // Without the shader (Pixman, or it failed to compile): corners as a staircase, dimming as a veil.
     let program = R::shade_program(wm, renderer);
-    let frame_loc = Point::<i32, Logical>::from((geo.loc.x, geo.loc.y - hh));
-    let frame_size = Size::<i32, Logical>::from((geo.size.w, geo.size.h + hh));
-    let geo_phys = Rectangle::new(at + frame_loc.to_physical_precise_round(os), frame_size.to_physical_precise_round(os));
+    let geo_phys = Rectangle::new(at + geo.loc.to_physical_precise_round(os), geo.size.to_physical_precise_round(os));
     // Logical radius: a window drawn on outputs of different scales keeps its ids.
     let key = ((radius / os * 16.0).round() as u32, (dim * 1000.0) as u32, (tone.gray * 1000.0) as u32, (tone.light * 1000.0) as u32);
     let before = wm.look.ids.remove(&id).unwrap_or_default();
@@ -447,15 +426,14 @@ pub fn focus_changed(wm: &mut Wm, id: u32, prev: Option<u32>) {
     });
 }
 
-/// Where a window's shadow goes: its id, its frame (window geometry, with the header when that
-/// sits above it) relative to the geometry's top left, and its fade-in alpha. None: fullscreen
+/// Where a window's shadow goes: its id, its frame (window geometry) relative to the geometry's top left, and its
+/// fade-in alpha. None: fullscreen
 /// or not one of luneo-wm's windows.
 pub fn shadow_frame(wm: &Wm, window: &Window) -> Option<(u32, Rectangle<i32, Logical>, f32)> {
     // Held (world.rs `Held`): the frame as before the fullscreen change.
     let w = wm.win_by_window(window).filter(|w| w.held().map_or(!w.fullscreen, |h| h.framed))?;
     let geo = window.geometry();
-    let hh = if wm.header_over() { 0 } else { wm.header_of(w.id).map_or(0, |(_, r)| r.size.h.max(0)).min(wm.header_h(w)) };
-    Some((w.id, Rectangle::new((0, -hh).into(), (geo.size.w, geo.size.h + hh).into()), alpha_in(wm, w.id)))
+    Some((w.id, Rectangle::new((0, 0).into(), geo.size), alpha_in(wm, w.id)))
 }
 
 /// Forgets a closed window's ids and fade.

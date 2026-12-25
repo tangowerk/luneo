@@ -71,7 +71,7 @@ const WS_ACTIVE: u32 = 4;
 
 /// The luneo_wm_v1 version luneod speaks (v18 started over without islands, v19 headers, v28
 /// the stage: B-199, v31 live views: PiP, v32 window live views, v33 live views in luneod's windows).
-pub const VERSION: u32 = 35;
+pub const VERSION: u32 = 36;
 
 #[derive(Debug, Clone, Default)]
 pub struct Window {
@@ -93,8 +93,6 @@ pub struct Window {
     pub handles: Vec<String>,
     /// Its content type says game (window_flags bit 16, W10b).
     pub game: bool,
-    /// luneo-wm shows its header above it (window_flags bit 32, v19, R3).
-    pub header: bool,
     /// Pseudo fullscreen: the app is fullscreen, the window at its place (window_flags bit 64, v21, P1).
     pub pseudo: bool,
     /// Not shown by the stage (window_flags bit 128, v28): a hidden app or a dialog of one.
@@ -136,13 +134,6 @@ pub struct State {
     /// Windows by when they last had the focus, most recent first (launch-or-focus picks the
     /// most recent of an app's windows).
     pub recent: Vec<u32>,
-    pub map: bool,
-    /// map_state or map_card came in this batch.
-    map_changed: bool,
-    /// luneo-wm sends no camera event while the camera flies (the map's zoom in and out): until the
-    /// next one (landing) or this time (cap), cameras are stale. A workspace switch is instant: its
-    /// camera event comes in the same batch as the focus.
-    pub fly_until: Option<std::time::Instant>,
     /// app.dual asked luneo-wm for a dual view on this output (on/off), not yet answered: a
     /// second toggle right after goes by this, not by the old view (Take 9 #74).
     pub dual_asked: Option<(String, bool, std::time::Instant)>,
@@ -173,15 +164,6 @@ pub struct State {
     pub dropped: Vec<String>,
     /// Entries of `dropped` already written to the log (once per bind, not at every re-sync).
     dropped_logged: std::collections::HashSet<String>,
-}
-
-/// The longest a camera flight is assumed to take after the map opened or closed (0.36 s) when no
-/// camera event ends it sooner.
-const FLIGHT_CAP: std::time::Duration = std::time::Duration::from_millis(1000);
-
-/// Whether the camera may be flying: cameras are stale, window places on screen not reliable yet.
-pub fn flying(st: &State) -> bool {
-    st.fly_until.is_some_and(|t| std::time::Instant::now() < t)
 }
 
 /// luneo-wm's focus event.
@@ -242,7 +224,6 @@ const FLAG_FULLSCREEN: u32 = 2;
 const FLAG_MAXIMIZED: u32 = 4;
 const FLAG_MINIMIZED: u32 = 8;
 const FLAG_GAME: u32 = 16;
-const FLAG_HEADER: u32 = 32;
 const FLAG_PSEUDO: u32 = 64;
 const FLAG_HIDDEN: u32 = 128;
 
@@ -253,7 +234,6 @@ fn apply_flags(w: &mut Window, flags: u32) {
     w.maximized = flags & FLAG_MAXIMIZED != 0;
     w.minimized = flags & FLAG_MINIMIZED != 0;
     w.game = flags & FLAG_GAME != 0;
-    w.header = flags & FLAG_HEADER != 0;
     w.pseudo = flags & FLAG_PSEUDO != 0;
     w.hidden = flags & FLAG_HIDDEN != 0;
 }
@@ -653,7 +633,6 @@ pub fn state(app: &App) -> Json {
             "maximized": w.maximized, "minimized": w.minimized, "pseudo_fullscreen": w.pseudo,
         })).collect::<Vec<_>>(),
         "focus": {"window": st.focus.0, "workspace": st.focus.1},
-        "map": st.map,
         "zoom": zoom(st),
         "output": app.output,
         "binds": st.binds.len(),
@@ -670,7 +649,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::TestSeat { .. }
                 | ev::Event::TestDisplay { .. }
                 | ev::Event::KeyboardRouted { .. }
-                | ev::Event::SuperHeld { .. }
                 | ev::Event::ModsHeld { .. }
                 | ev::Event::Latency { .. }
                 // Test monitors' windows: nothing the person's panel shows.
@@ -747,14 +725,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                     crate::tray::close_menu(app);
                 }
             }
-            ev::Event::MapState { open } => {
-                if st.map != (open != 0) {
-                    st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
-                }
-                st.map = open != 0;
-                st.map_changed = true;
-            }
-            ev::Event::MapCard { .. } => {}
             ev::Event::BindPressed { id } => {
                 if !crate::browser::keys::pressed(app, id) {
                     binds::run_bind(app, id, true);
@@ -765,7 +735,6 @@ impl Dispatch2<Wm, App> for GlobalData {
             // Matched against the bind the recording was started by (dictate keeps its id).
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
-                st.map_changed = false;
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
                 if std::mem::take(&mut st.batch_events) == 0 {
                     return;
@@ -798,7 +767,6 @@ impl Dispatch2<Wm, App> for GlobalData {
                 }
             }
             ev::Event::Camera { output, x, y, width, height } => {
-                st.fly_until = None;
                 st.cameras.retain(|c| c.0 != output);
                 st.cameras.push((output.clone(), x, y, width, height));
                 // luneo-wm sends the active output's camera last: OSD, toasts, panel, polkit and
@@ -823,7 +791,6 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::Apps { windows } => {
                 st.apps = windows.chunks_exact(4).map(|c| u32::from_ne_bytes([c[0], c[1], c[2], c[3]])).collect();
             }
-            ev::Event::SuperHeld { .. } => {}
             ev::Event::ModsHeld { mods } => app.core.wm.mods = mods,
             ev::Event::Latency { section, data } => {
                 if let Some(s) = app.core.wm.latency.get_mut(section as usize) {
@@ -907,16 +874,6 @@ mod tests {
         apply_flags(&mut st.windows[1], FLAG_HIDDEN);
         assert!(off_stage(&st, "0x6"), "an app no monitor shows isn't on screen");
         assert!(off_stage(&st, "0x5") && !off_stage(&st, "0x7"));
-    }
-
-    #[test]
-    fn flight_ends_at_the_cap() {
-        let mut st = State::default();
-        assert!(!flying(&st));
-        st.fly_until = Some(std::time::Instant::now() + FLIGHT_CAP);
-        assert!(flying(&st));
-        st.fly_until = Some(std::time::Instant::now() - std::time::Duration::from_millis(1));
-        assert!(!flying(&st), "past the cap the cameras count again");
     }
 
     #[test]

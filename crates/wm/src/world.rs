@@ -144,6 +144,17 @@ impl Win {
 }
 
 impl Wm {
+    /// The window at a world point, front to back as stacked, and where its surface tree's origin lies.
+    pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(smithay::desktop::Window, Point<i32, Logical>)> {
+        use smithay::desktop::space::SpaceElement;
+        self.space.elements().rev().find_map(|e| {
+            let loc = self.space.element_location(e)? - e.geometry().loc;
+            let bbox = e.bbox();
+            let inside = Rectangle::new(bbox.loc + loc, bbox.size).to_f64().contains(pos);
+            (inside && e.is_in_input_region(&(pos - loc.to_f64()))).then(|| (e.clone(), loc))
+        })
+    }
+
     pub fn win(&self, id: u32) -> Option<&Win> {
         self.wins.iter().find(|w| w.id == id)
     }
@@ -521,10 +532,8 @@ impl Wm {
         // Every camera on its own monitor's view (a monitor came or went).
         if let Some(v) = crate::screens::refit_parked(self) {
             self.jump(v);
-        } else if !self.camera.flying() {
-            if let Some(v) = self.focus_view() {
-                self.jump(v);
-            }
+        } else if let Some(v) = self.focus_view() {
+            self.jump(v);
         }
         if self.stage.apps.iter().map(|a| (a.win, a.view)).ne(self.apps_sig.iter().copied()) {
             // A shown app moving to another view stays visible (sync_hidden doesn't mark it): its
@@ -602,8 +611,7 @@ impl Wm {
             return None;
         }
         let r = if w.maximized { self.stage.max_rect(w.id) } else { None }.or_else(|| self.stage.rect(w.id))?;
-        let h = self.header_space(w).min(r.h as i32 - 1).max(0);
-        Some(Rectangle::new((r.x as i32, r.y as i32 + h).into(), (r.w as i32, r.h as i32 - h).into()))
+        Some(Rectangle::new((r.x as i32, r.y as i32).into(), (r.w as i32, r.h as i32).into()))
     }
 
     /// Where relayout puts a window: top-left, size (None: its own), tiled.
@@ -617,9 +625,7 @@ impl Wm {
         } else {
             let maxed = if w.maximized { self.stage.max_rect(w.id) } else { None };
             let r = maxed.or_else(|| self.stage.rect(w.id))?;
-            // A header (R3) takes the top of the tile.
-            let h = self.header_space(w).min(r.h as i32 - 1).max(0);
-            let place = Rectangle::new((r.x as i32, r.y as i32 + h).into(), (r.w as i32, r.h as i32 - h).into());
+            let place = Rectangle::new((r.x as i32, r.y as i32).into(), (r.w as i32, r.h as i32).into());
             let r = w.own.map_or(place, |own| own_rect(place, own));
             Some((r.loc, Some((r.size.w, r.size.h)), maxed.is_none()))
         }
@@ -721,11 +727,8 @@ impl Wm {
 
     /// The view on the stage view the active output shows.
     pub fn focus_view(&self) -> Option<View> {
-        if self.camera.target().zoom < 1.0 {
-            return None;
-        }
         let w = self.stage.view(self.ws_now?)?;
-        Some(View { x: w.origin.0, y: w.origin.1, zoom: 1.0 })
+        Some(View { x: w.origin.0, y: w.origin.1 })
     }
 
     /// The view that shows a window: its app's (a dialog's parent's).
@@ -768,9 +771,6 @@ impl Wm {
     /// no map): drawn alone over everything but overlay layers. A single opaque surface here is
     /// what direct scanout (W5) can put on the primary plane.
     pub fn fullscreen_shown(&self) -> Option<&Win> {
-        if self.camera.flying() || (self.camera.view.zoom - 1.0).abs() > 1e-6 {
-            return None;
-        }
         let w = self.focused.and_then(|id| self.win(id)).filter(|w| w.fullscreen && w.placed && w.held().is_none())?;
         let out = self.space.output_geometry(self.output.as_ref()?)?;
         let at = self.space.element_location(&w.window)?;
@@ -1109,7 +1109,7 @@ impl Wm {
 
     /// The camera goes to `to` at once (no animation).
     pub fn jump(&mut self, to: View) {
-        let moved = self.camera.flying() || self.camera.view != to;
+        let moved = self.camera.view != to;
         self.camera.set(to);
         self.apply_camera();
         if moved {
@@ -1127,7 +1127,7 @@ impl Wm {
         }
     }
 
-    /// Puts the output where the camera looks (zoom 1: the output's place in the space).
+    /// Puts the output where the camera looks (the output's place in the space).
     pub fn apply_camera(&mut self) {
         let Some(output) = self.output.clone() else { return };
         let z = self.zone();
@@ -1139,27 +1139,8 @@ impl Wm {
         if self.space.output_geometry(&output).map(|g| g.loc) != Some(loc) {
             self.space.map_output(&output, loc);
         }
-        // X windows hear where they show now (not during a flight: W10a, xwm.rs).
-        if !self.camera.flying() {
-            crate::xwm::sync(self);
-        }
-    }
-
-    /// Advances a flight by one frame; at the landing the pointer finds what lies under it now.
-    pub fn camera_frame(&mut self) {
-        let Some(output) = self.output.clone() else { return };
-        let landed = self.camera.tick(std::time::Instant::now());
-        self.apply_camera();
-        if landed.is_some() {
-            // Other windows are on screen now: on mixed scales they hear this output's.
-            if crate::screens::mixed_scales(self) {
-                self.send_scale_all();
-            }
-            let after = self.space.output_geometry(&output).map(|g| g.loc).unwrap_or_default();
-            self.pointer_follows(self.pointer_screen, after);
-            self.camera_dirty = true;
-            crate::proto::changed(self);
-        }
+        // X windows hear where they show now.
+        crate::xwm::sync(self);
     }
 
     /// The pointer stays where it is on the screen when the world moves under it.
@@ -1474,7 +1455,7 @@ impl Wm {
         let dialog = parent.is_some();
         // Fixed-size windows and X dialogs without a parent float as apps of their own.
         let floating = fx.floating.unwrap_or(dialog || helper || fixed || crate::xwm::x_dialog(&window));
-        let shown = crate::rules::output_applies(&fx, !dialog)
+        let shown = fx.output.is_some()
             && crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default());
         if !shown && !dialog {
             crate::screens::to_active(self);
@@ -1572,7 +1553,7 @@ impl Wm {
         }
         // An app goes to the monitor an output rule names now (a dialog stays with its parent).
         let app = self.is_app(id);
-        if crate::rules::late_output(&old, &new, app) {
+        if app && crate::rules::late_output(&old, &new) {
             let output = new.output.clone().unwrap_or_default();
             let i = self.screens.iter().position(|s| crate::screens::output_named(&s.output, &output));
             let view = i.and_then(|i| self.stage.view_on(&crate::screens::key_of(&self.screens[i].output))).map(|v| v.id);

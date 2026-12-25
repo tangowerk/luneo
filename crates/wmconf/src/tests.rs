@@ -79,7 +79,7 @@ fn parses_all_sections_and_ignores_others() {
     let r = &c.window_rules[1];
     assert!(!r.enabled);
     assert_eq!(r.size, Some(Size { w: 400, h: 600 }));
-    assert_eq!(r.workspace.as_deref(), Some("tools"));
+    assert!(r.workspace.is_some(), "an older rule's workspace is read and ignored");
 }
 
 #[test]
@@ -127,7 +127,6 @@ fn bad_values() {
         ("[input]\ntap = \"yes\"\n", "tap"),
         ("[look]\ngap = 201\n", "gap 201"),
         ("[look]\ngap_out = 5000\n", "gap_out 5000"),
-        ("[look]\nheader = \"top\"\n", "hidden, always"),
         ("[[window_rule]]\nname = \"x\"\nmatch = { app_id = \"(\" }\n", "regex"),
         ("[[window_rule]]\nname = \"x\"\nmatch = {}\n", "app_id or title"),
         ("[[window_rule]]\nname = \"x\"\n", "match"),
@@ -178,8 +177,11 @@ fn monitors_by_connector_or_description() {
 
 #[test]
 fn round_trips_through_toml() {
-    let c = parse(FULL).unwrap();
+    let mut c = parse(FULL).unwrap();
     let text = toml::to_string(&c).unwrap();
+    // What is read and ignored (an older rule's workspace) isn't written again.
+    assert!(!text.contains("workspace"), "{text}");
+    c.window_rules.iter_mut().for_each(|r| r.workspace = None);
     assert_eq!(parse(&text).unwrap(), c, "{text}");
     assert!(text.contains("mode = \"1920x1200@60\""), "{text}");
 }
@@ -204,12 +206,12 @@ fn focus_reads_its_keys_and_leaves_luneods() {
 }
 
 #[test]
-fn header_hover_reads_as_hidden() {
-    let c = parse("[look]\nheader = \"hover\"\nheader_hold_ms = 3000\nheader_zone = 6\n").unwrap();
-    assert_eq!(c.look.header, "hidden");
-    assert_eq!(parse("").unwrap().look.header, "unfocused");
-    assert_eq!(parse("[look]\nheader = \"unfocused\"\n").unwrap().look.header, "unfocused");
-    assert_eq!(parse("[look]\nheader = \"always\"\n").unwrap().look.header, "always");
+fn settings_of_things_that_are_gone_still_load() {
+    let c = parse("[look]\nheader = \"hover\"\nheader_hold_ms = 3000\nheader_zone = 6\nlayout = \"grid\"\n").unwrap();
+    assert_eq!(c.look.gap, parse("").unwrap().look.gap);
+    // Nothing of them is written back.
+    let out = toml::to_string(&c.look).unwrap();
+    assert!(!out.contains("header") && !out.contains("layout"), "{out}");
 }
 
 #[test]

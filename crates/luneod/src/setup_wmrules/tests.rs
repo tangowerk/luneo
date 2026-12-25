@@ -33,8 +33,8 @@ fn rule_of(name: &str, app_id: &str) -> WindowRule {
         name: name.into(),
         enabled: true,
         matches: Match { app_id: Some(Pattern::new(app_id).unwrap()), title: None },
-        workspace: Some("games".into()),
-        output: None,
+        workspace: None,
+        output: Some("DP-2".into()),
         fullscreen: None,
         floating: Some(true),
         size: Some(Size { w: 1280, h: 800 }),
@@ -69,7 +69,7 @@ fn append_writes_wmconf_rule_and_keeps_the_rest() {
     assert_eq!(names(&t), ["wow", "term", "float-mpv"]);
     let c = luneo_wmconf::parse(&t).unwrap();
     assert_eq!(c.window_rules[2], rule_of("float-mpv", "^mpv$"));
-    assert!(t.contains("name = \"float-mpv\"\nenabled = true\nmatch = { app_id = \"^mpv$\" }\nworkspace = \"games\"\nfloating = true\nsize = \"1280x800\""), "{t}");
+    assert!(t.contains("name = \"float-mpv\"\nenabled = true\nmatch = { app_id = \"^mpv$\" }\noutput = \"DP-2\"\nfloating = true\nsize = \"1280x800\""), "{t}");
     crate::config::Config::parse(&t).expect("luneod accepts it");
     assert_eq!(undo(&t, &ch, &olds), FILE);
 }
@@ -143,7 +143,7 @@ const COMMENTED: &str = r#"[[window_rule]]
 # the terminal
 name = "term"   # short
 match = { app_id = "^kitty$" }
-workspace = "work" # my workspace
+output = "DP-1" # my output
 floating = true
 "#;
 
@@ -168,14 +168,14 @@ fn edits_keep_comments_key_order_and_spacing() {
     let ch = vec![(
         "term".to_string(),
         Some(as_setup_sends(COMMENTED, |r| {
-            r.workspace = Some("games".into());
+            r.output = Some("DP-2".into());
             r.floating = None;
             r.fullscreen = Some(true);
         })),
         None,
     )];
     let (t, olds) = set_rules(COMMENTED, &ch).unwrap();
-    assert_eq!(t, "[[window_rule]]\n# the terminal\nname = \"term\"   # short\nmatch = { app_id = \"^kitty$\" }\nworkspace = \"games\" # my workspace\nfullscreen = true\n");
+    assert_eq!(t, "[[window_rule]]\n# the terminal\nname = \"term\"   # short\nmatch = { app_id = \"^kitty$\" }\noutput = \"DP-2\" # my output\nfullscreen = true\n");
     assert_eq!(luneo_wmconf::parse(&undo(&t, &ch, &olds)).unwrap(), luneo_wmconf::parse(COMMENTED).unwrap());
 }
 
@@ -231,12 +231,10 @@ fn form_errors_name_the_field() {
 fn form_builds_the_rule() {
     let mut f = form();
     f.title = "^World of Warcraft$".into();
-    f.workspace = " games ".into();
     f.output = "desc:Example Corp".into();
     f.fullscreen = Some(true);
     f.size = "800x600".into();
     let r = form_rule(&f, &["other"]).unwrap();
-    assert_eq!(r.workspace.as_deref(), Some("games"));
     assert_eq!(r.output.as_deref(), Some("desc:Example Corp"));
     assert_eq!(r.size, Some(Size { w: 800, h: 600 }));
     assert!(r.applies("kitty", "World of Warcraft"));
@@ -257,13 +255,13 @@ fn escaped_window_names_match_exactly() {
 #[test]
 fn cycling_choices() {
     let mut f = form();
-    f.workspaces = vec!["a".into(), "b".into()];
-    cycle(&mut f, F::Workspace, 1);
-    assert_eq!(f.workspace, "a");
-    cycle(&mut f, F::Workspace, -1);
-    assert_eq!(f.workspace, "");
-    cycle(&mut f, F::Workspace, -1);
-    assert_eq!(f.workspace, "b");
+    f.outputs = vec!["a".into(), "b".into()];
+    cycle(&mut f, F::Output, 1);
+    assert_eq!(f.output, "a");
+    cycle(&mut f, F::Output, -1);
+    assert_eq!(f.output, "");
+    cycle(&mut f, F::Output, -1);
+    assert_eq!(f.output, "b");
     cycle(&mut f, F::Fullscreen, 1);
     assert_eq!(f.fullscreen, Some(true));
     cycle(&mut f, F::Fullscreen, 1);

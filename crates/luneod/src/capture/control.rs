@@ -1992,19 +1992,9 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
 /// A short frame around the window keyboard input goes to (show_pointer), not again for the
 /// same window within [`KEY_FRAME_AGAIN`]; none while a luneo surface has the keyboard.
 fn frame_for_keys(app: &mut App, addr: Option<&str>) {
-    // The focus change may fly the camera: the window's place is only known after the landing
-    // camera event (looked at every 60 ms, for up to 1.5 s).
-    wait_frame(app, addr.map(str::to_string), 25);
-}
-
-fn wait_frame(app: &mut App, addr: Option<String>, tries: u32) {
-    later(app, Duration::from_millis(60), move |app| {
-        if crate::wmc::flying(&app.core.wm) && tries > 0 {
-            wait_frame(app, addr, tries - 1);
-        } else {
-            frame_for_keys_now(app, addr.as_deref());
-        }
-    });
+    // After the focus change's events (the window's place may be new): one beat later.
+    let addr = addr.map(str::to_string);
+    later(app, Duration::from_millis(60), move |app| frame_for_keys_now(app, addr.as_deref()));
 }
 
 fn frame_for_keys_now(app: &mut App, addr: Option<&str>) {

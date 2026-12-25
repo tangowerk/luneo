@@ -59,8 +59,6 @@ act "move window to ws 2" m move-to "$C" 2
 act "show ws 2" m show 2
 act "show ws 1" m show 1
 act "move back to ws 1" m move-to "$C" 1
-act "map open" m map 1
-act "map close" m map 0
 act "focus change" m focus "$B"
 act "close window" m close "$C"
 sleep 1

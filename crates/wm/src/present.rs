@@ -67,9 +67,8 @@ pub fn take(wm: &Wm, output: &Output, states: &RenderElementStates) -> OutputPre
     for layer in layer_map_for_output(output).layers() {
         layer.take_presentation_feedback(&mut fb, on, flags);
     }
-    // Surfaces outside the space: the lock surface, luneod's world surfaces, a client's cursor.
-    let mut others: Vec<WlSurface> = crate::worldsurf::surfaces(wm);
-    others.extend(wm.lock.surface_for(output).cloned());
+    // Surfaces outside the space: the lock surface, a client's cursor.
+    let mut others: Vec<WlSurface> = wm.lock.surface_for(output).cloned().into_iter().collect();
     if let smithay::input::pointer::CursorImageStatus::Surface(c) = &wm.cursor {
         others.push(c.clone());
     }

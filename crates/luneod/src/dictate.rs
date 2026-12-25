@@ -684,9 +684,9 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         app.core.dictate.panel_rec = rec;
         return;
     }
-    // luneo-wm: the map or the panel holds the keyboard; keys would land there.
-    if wm_keys && (app.core.wm.map || crate::card::is_open(app)) {
-        return refused(app, "Not typed: the map or the panel is open");
+    // luneo-wm: the panel holds the keyboard; keys would land there.
+    if wm_keys && crate::card::is_open(app) {
+        return refused(app, "Not typed: the panel is open");
     }
     let r = match &done.dest {
         Dest::Session(pid, _) if session => crate::agents::send_input(app, *pid, &done.typed, &[], false).map(|_| ()),
@@ -764,8 +764,8 @@ fn type_when_focused(app: &mut App, id: u32, d: Typed, until: Instant) {
             flush_step(app);
         }
     };
-    if app.core.wm.map || crate::card::is_open(app) {
-        refused(app, "Not typed: the map or the panel is open");
+    if crate::card::is_open(app) {
+        refused(app, "Not typed: the panel is open");
         return done(app);
     }
     if app.core.wm.focus.0 == id {

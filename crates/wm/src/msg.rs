@@ -145,9 +145,6 @@ struct State {
     camera: Option<(String, i32, i32, i32, i32)>,
     /// Every output's camera (W5), in the order they came (the active one is `camera`).
     all_cameras: Vec<(String, i32, i32, i32, i32)>,
-    map: bool,
-    /// The open map's cards (map_card): output, workspace, x, y, w, h, flags.
-    cards: Vec<(String, u32, i32, i32, i32, i32, u32)>,
     /// Events since the last `done` (watch prints them).
     batch: Vec<String>,
     watch: bool,
@@ -243,23 +240,14 @@ impl State {
                 format!("{{\"name\":{},\"description\":{},\"modes\":{},\"enabled\":{e}}}", esc(n), esc(d), esc(m))
             })
             .collect();
-        let cards: Vec<String> = self
-            .cards
-            .iter()
-            .map(|(o, ws, x, y, w, h, f)| {
-                format!("{{\"output\":{},\"workspace\":{ws},\"x\":{x},\"y\":{y},\"w\":{w},\"h\":{h},\"flags\":{f}}}", esc(o))
-            })
-            .collect();
         format!(
-            "{{\"workspaces\":[{}],\"apps\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"map\":{},\"cards\":[{}],\"outputs\":[{}]}}",
+            "{{\"workspaces\":[{}],\"apps\":[{}],\"windows\":[{}],\"focus\":{{\"window\":{},\"workspace\":{}}},\"camera\":{camera},\"cameras\":[{}],\"outputs\":[{}]}}",
             spaces.join(","),
             self.apps.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(","),
             windows.join(","),
             self.focus.0,
             self.focus.1,
             cameras.join(","),
-            self.map,
-            cards.join(","),
             outputs.join(",")
         )
     }
@@ -349,11 +337,6 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 "{{\"event\":\"camera\",\"output\":{},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height}}}",
                 esc(output)
             ),
-            E::MapState { open } => format!("{{\"event\":\"map_state\",\"open\":{}}}", *open != 0),
-            E::MapCard { output, workspace, x, y, width, height, flags } => format!(
-                "{{\"event\":\"map_card\",\"output\":{},\"workspace\":{workspace},\"x\":{x},\"y\":{y},\"w\":{width},\"h\":{height},\"flags\":{flags}}}",
-                esc(output)
-            ),
             E::BindPressed { id } => format!("{{\"event\":\"bind_pressed\",\"id\":{id}}}"),
             E::BindReleased { id } => format!("{{\"event\":\"bind_released\",\"id\":{id}}}"),
             E::WindowUrgent { id, urgent } => {
@@ -388,7 +371,6 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 format!("{{\"event\":\"keyboard_routed\",\"keyboard\":{keyboard},\"name\":{},\"ok\":{}}}", esc(name), *ok != 0)
             }
             E::WindowHandle { id, handle } => format!("{{\"event\":\"window_handle\",\"id\":{id},\"handle\":{}}}", esc(handle)),
-            E::SuperHeld { held } => format!("{{\"event\":\"super_held\",\"held\":{held}}}"),
             E::ModsHeld { mods } => format!("{{\"event\":\"mods_held\",\"mods\":{mods}}}"),
             E::Latency { section, data } => format!("{{\"event\":\"latency\",\"section\":{section},\"data\":{data}}}"),
             E::TestWindow { id, output, app_id, title, pid } => format!(
@@ -441,7 +423,7 @@ impl Dispatch<LuneoWmV1, ()> for State {
                     w.urgent = urgent != 0;
                 }
             }
-            E::SuperHeld { .. } | E::ModsHeld { .. } => {}
+            E::ModsHeld { .. } => {}
             E::WindowHandle { id, handle } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id).filter(|w| !w.handles.contains(&handle)) {
                     w.handles.push(handle);
@@ -456,16 +438,6 @@ impl Dispatch<LuneoWmV1, ()> for State {
                 }
                 st.camera = Some((output, x, y, width, height));
                 st.cameras += 1;
-            }
-            E::MapState { open } => {
-                st.map = open != 0;
-                if !st.map {
-                    st.cards.clear();
-                }
-            }
-            E::MapCard { output, workspace, x, y, width, height, flags } => {
-                st.cards.retain(|c| c.1 != workspace);
-                st.cards.push((output, workspace, x, y, width, height, flags));
             }
             E::BindPressed { .. } | E::BindReleased { .. } => st.bind_events.push(line.clone()),
             E::TestWindow { .. } | E::TestWindowClosed { .. } => {}
@@ -671,7 +643,6 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         "reset-layout" => wm.reset_layout(num(a(1))?),
         "go" => wm.go(a(1).ok_or("missing target")?.clone()),
         "swap" => wm.swap(a(1).ok_or("missing direction")?.clone()),
-        "map" => wm.map(num(a(1))?),
         "show-app" => wm.show_app(num(a(1))?, a(2).cloned().unwrap_or_default(), a(3).is_some_and(|b| b == "beside") as u32),
         "dual" => wm.set_dual(num(a(1))?),
         "start" => wm.set_start(a(2).cloned().unwrap_or_default(), num(a(1))?),
@@ -696,7 +667,6 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
         }
         "maximize" => wm.set_maximized(num(a(1))?, num(a(2))?),
         "pseudo" => wm.set_pseudo_fullscreen(num(a(1))?, num(a(2))?),
-        "headers" => wm.show_headers(num(a(1))?, num(a(2))?),
         "minimize" => wm.set_minimized(num(a(1))?, num(a(2))?),
         "geometry" => wm.set_window_geometry(num(a(1))?, num(a(2))?, num(a(3))?, num(a(4))?, num(a(5))?),
         "focus-quiet" => wm.focus_window_quiet(num(a(1))?),
@@ -972,7 +942,6 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                             match mid {
                                 Some("float") => wm.set_floating(0, 2),
                                 Some("fullscreen") => wm.set_fullscreen(0, 2),
-                                Some("map") => wm.map(1),
                                 _ => {}
                             }
                         }

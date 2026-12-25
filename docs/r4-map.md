@@ -1,5 +1,7 @@
 # R4: the map (2026-12-16, B-177)
 
+> History: the map was removed from luneo-wm and luneod on 2026-12-25 (luneo_wm_v1 v36). This page describes what was built then.
+
 Super+^ (`workspace.map`, `luneo-wm msg map 0|1|2`) opens the map at once on every monitor: each
 shows its nine workspaces as a 3×3 grid of cards (1 2 3 / 4 5 6 / 7 8 9), empty ones too, every
 window drawn live in its card. No zoom, no flight, no panning: the cameras stay where they were.

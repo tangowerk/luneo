@@ -1234,10 +1234,8 @@ fn resume_s<S: Stack>(wm: &mut Wm) {
 }
 
 /// A frame reached the screen: clients may draw the next one; the output renders again when
-/// something changed meanwhile (or a flight goes on).
+/// something changed meanwhile.
 fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMetadata>) {
-    let active_output = wm.output.clone();
-    let flying = wm.camera.flying();
     // Asked before the tick: a fade that ends here needs one more frame, without it (else its last faint
     // step stayed on screen until something else drew, os-tester 0.8.0 G1).
     let fading = crate::look::animating(wm);
@@ -1307,7 +1305,7 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
     h.last_vblank = Some(now);
     h.queued = false;
     let output = h.output.clone();
-    let again = h.dirty || (flying && active_output.as_ref() == Some(&output)) || fading;
+    let again = h.dirty || fading;
     h.dirty = false;
     h.chained = again;
     // LUNEO_WM_STATS=1: every 10 s with frames, what each output did (measurements).
@@ -1398,9 +1396,6 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
     // same split as backend::render).
     let renderer = unsafe { &mut *renderer };
     let is_active = wm.output.as_ref() == Some(output);
-    if is_active && wm.camera.flying() {
-        wm.camera_frame();
-    }
     let locked = wm.lock.locked;
     let started = Instant::now();
     let mut elements = if locked {
@@ -1576,7 +1571,7 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         return;
     }
     // Nothing new on screen: clients still get their frame callbacks, once per refresh. A
-    // flight or fade whose frame moved nothing (its first frame, a pixel-rounded step) has no
+    // fade whose frame moved nothing (its first frame, a pixel-rounded step) has no
     // vblank to go on from: it renders again after one refresh, else it stood still until the
     // next commit or input (a kitty cursor blink: ~0.5 s stalls when Super+Tab was spammed).
     if h.frames_timer {
@@ -1591,8 +1586,7 @@ fn render_output_s<S: Stack>(wm: &mut Wm, output: &Output) {
         }
         crate::screens::send_frames(wm, &output);
         crate::lock::send_frames(wm, &output);
-        let moving = (wm.camera.flying() && wm.output.as_ref() == Some(&output)) || crate::look::animating(wm);
-        if moving {
+        if crate::look::animating(wm) {
             render_output_s::<S>(wm, &output);
         }
         TimeoutAction::Drop
@@ -1869,7 +1863,7 @@ pub fn elements<R: crate::gfx::Gfx>(
     let shown = if active && wm.fullscreen_shown().is_some() {
         crate::backend::fullscreen_elements(wm, renderer, fs_bg)
     } else {
-        // Windows through look.rs (corners, dimming, fades), world surfaces when luneod has some.
+        // Windows through look.rs (corners, dimming, fades).
         crate::backend::world_elements(wm, renderer, output)
     };
     // Desktop zoom (set_zoom, A-12): everything but the pointer, scaled around the pointer.

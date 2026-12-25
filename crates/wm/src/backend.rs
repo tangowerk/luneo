@@ -217,7 +217,6 @@ smithay::backend::renderer::element::render_elements! {
     Surface=WaylandSurfaceRenderElement<R>,
     Scaled=RescaleRenderElement<WaylandSurfaceRenderElement<R>>,
     Solid=SolidColorRenderElement,
-    Tiled=crate::worldsurf::Tile<R>,
     Win=crate::look::Clip<WaylandSurfaceRenderElement<R>>,
     ScaledWin=RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>,
     CutWin=CropRenderElement<RescaleRenderElement<crate::look::Clip<WaylandSurfaceRenderElement<R>>>>,
@@ -228,14 +227,13 @@ smithay::backend::renderer::element::render_elements! {
     Live=crate::live::LiveElement<R>,
 }
 
-/// Renders the output if anything changed, then lets the clients draw their next frame. During a
-/// flight every frame moves the camera and asks for the next one.
 /// LUNEO_WM_DEBUG=1: log every frame and host event (idle hunting).
 pub fn debug() -> bool {
     static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *D.get_or_init(|| std::env::var_os("LUNEO_WM_DEBUG").is_some())
 }
 
+/// Renders the output if anything changed, then lets the clients draw their next frame.
 pub fn render(wm: &mut Wm) {
     crate::look::tick(wm);
     crate::look::update_dimmed(wm);
@@ -251,15 +249,7 @@ pub fn render(wm: &mut Wm) {
     if debug() {
         eprintln!("luneo-wm: render +{} ms", wm.start.elapsed().as_millis());
     }
-    if wm.camera.flying() {
-        if !wm.anim_timer && wm.frame_start.is_none_or(|t| t.elapsed() > REFRESH * 2) {
-            // A flight starts: its beat starts now.
-            wm.frame_start = Some(std::time::Instant::now());
-        }
-        wm.camera_frame();
-    } else {
-        wm.frame_start = None;
-    }
+    wm.frame_start = None;
     let split_elems = if wm.backend.as_ref().is_some_and(|b| b.split.is_some()) {
         let Some(b) = wm.backend.as_mut() else { return };
         let renderer: *mut GlesRenderer = b.gfx.renderer();
@@ -359,8 +349,8 @@ pub fn render(wm: &mut Wm) {
         // One picture holds every output here.
         crate::lock::frame(wm, None, outcome);
     }
-    if (wm.camera.flying() || crate::look::animating(wm)) && !wm.anim_timer {
-        // The next flight frame one refresh after this one started (a fixed beat: render time
+    if crate::look::animating(wm) && !wm.anim_timer {
+        // The next animation frame one refresh after this one started (a fixed beat: render time
         // doesn't add up into late frames).
         wm.anim_timer = true;
         let now = std::time::Instant::now();
@@ -533,17 +523,13 @@ fn layer_elements<R: Gfx>(
     (top, bottom, bg)
 }
 
-/// The desktop with world surfaces (W3), front to back: top layers, world surfaces above the
-/// windows, the windows, those below, the sky, bottom layers. Windows and world surfaces share
-/// the output's integer place in the world, so they move together pixel-exact. Every output at
-/// rest (udev, the split test bed) draws this way while world surfaces exist.
+/// The desktop, front to back: top layers, the windows, bottom layers. Every output (udev, the split
+/// test bed) draws this way.
 pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) -> Vec<MapElement<R>> {
     let os = output.current_scale().fractional_scale();
     let Some(out_geo) = wm.space.output_geometry(output) else { return Vec::new() };
     let (top, bottom, bg) = layer_elements(wm, output, renderer, os, crate::blur::any_window_rule(wm));
-    let (above, below, sky) = crate::worldsurf::elements(wm, renderer, output, crate::worldsurf::Proj::Rest(out_geo.loc));
     let mut out = top;
-    out.extend(above);
     out.extend(R::ghost_elements(wm, renderer, out_geo.loc, os).into_iter().map(|(e, mid, k)| {
         if k < 1.0 { MapElement::ScaledGhost(RescaleRenderElement::from_element(e, mid, k)) } else { MapElement::Ghost(e) }
     }));
@@ -559,11 +545,7 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         let at = (loc - window.geometry().loc - out_geo.loc).to_physical_precise_round(os);
         // Out of view: nothing to draw (as Smithay's space leaves them out). With popups: a menu
         // reaching onto the next output is drawn there too.
-        let mut bbox = window.bbox_with_popups();
-        // Its header (R3) lies above it.
-        let hh = wm.win_by_window(window).map_or(0, |w| wm.header_space(w));
-        bbox.loc.y -= hh;
-        bbox.size.h += hh;
+        let bbox = window.bbox_with_popups();
         if !Rectangle::new(loc - window.geometry().loc + bbox.loc, bbox.size).overlaps(out_geo) {
             continue;
         }
@@ -571,11 +553,7 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
         let id = wm.win_by_window(window).map_or(0, |w| w.id);
         let (off, k) = if R::EFFECTS && id != 0 { crate::look::motion(wm, id) } else { (Point::default(), 1.0) };
         let at = at + off.to_physical_precise_round(os);
-        // Its grip (headers.rs) in front of it (not while it moves or is held).
-        if off == Point::default() && k == 1.0 && held.is_none() {
-            out.extend(crate::headers::grip_elements(wm, window, out_geo.loc, os).into_iter().map(MapElement::from));
-        }
-        // Its frame (window geometry with the header above it), output-relative, where it moves
+        // Its frame (window geometry), output-relative, where it moves
         // and grows: the focus frame in front of it, the shadow behind it.
         let frame = if R::EFFECTS { crate::look::shadow_frame(wm, window) } else { None }.map(|(id, frame, alpha)| {
             let mut frame = Rectangle::new(loc - out_geo.loc + frame.loc, frame.size).to_f64();
@@ -620,8 +598,6 @@ pub fn world_elements<R: Gfx>(wm: &mut Wm, renderer: &mut R, output: &Output) ->
             out.push(MapElement::from(SolidColorRenderElement::new(band, r, CommitCounter::default(), [0.0, 0.0, 0.0, 1.0], Kind::Unspecified)));
         }
     }
-    out.extend(below);
-    out.extend(sky);
     out.extend(bottom);
     out
 }
@@ -652,7 +628,6 @@ fn send_frames(wm: &mut Wm) {
     let throttle = Some(Duration::from_millis(995));
     // Windows out of view draw about once a second.
     let view = wm.space.output_geometry(&output).unwrap_or_default();
-    let all = wm.camera.view.zoom < 1.0;
     // Under a fullscreen window nothing else is seen.
     let fs = wm.fullscreen_shown().map(|w| w.window.clone());
     let ors: Vec<_> = fs.iter().flat_map(|f| crate::xwm::ors_over(wm, f)).map(|(w, _)| w).collect();
@@ -660,14 +635,13 @@ fn send_frames(wm: &mut Wm) {
     for window in wm.space.elements() {
         let seen = match &fs {
             Some(f) => f == window || ors.contains(window),
-            None => all || wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view)),
+            None => wm.space.element_bbox(window).is_some_and(|b| b.overlaps(view)),
         };
         window.send_frame(&output, now, throttle, |_, _| seen.then(|| output.clone()));
         if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
             released.tree(&s, now, seen);
         }
     }
-    crate::worldsurf::send_frames(wm, &output, now, view, all, &mut released);
     crate::live::send_frames(wm, &output, now);
     let map = layer_map_for_output(&output);
     for layer in map.layers() {

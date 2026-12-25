@@ -190,7 +190,6 @@ fn soon_pass(wm: &mut Wm) {
         });
         roots.push((s, seen));
     }
-    roots.extend(crate::worldsurf::surfaces(wm).into_iter().map(|s| (s, false)));
     roots.extend(crate::vout::window_surfaces(wm).into_iter().map(|s| (s, true)));
     for (r, seen) in &roots {
         // A frame pass reached it lately: its output paces it.
@@ -234,13 +233,12 @@ fn waits(surface: &WlSurface) -> bool {
     })
 }
 
-/// No frame callbacks went out for a second: every window and world surface is released as a
+/// No frame callbacks went out for a second: every window is released as a
 /// hidden one (at most once per `HIDDEN` each).
 fn idle_pass(wm: &mut Wm) {
     let now = wm.start.elapsed();
     let mut released = Released::new(HIDDEN);
-    let mut roots: Vec<WlSurface> = wm.wins.iter().filter_map(|w| w.surface()).collect();
-    roots.extend(crate::worldsurf::surfaces(wm));
+    let roots: Vec<WlSurface> = wm.wins.iter().filter_map(|w| w.surface()).collect();
     for r in &roots {
         released.tree(r, now, false);
     }

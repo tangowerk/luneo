@@ -35,7 +35,6 @@ pub(crate) mod saver;
 pub(crate) mod shmbuf;
 pub(crate) mod wsdir;
 pub(crate) mod appinfo;
-pub(crate) mod worldsurf;
 pub(crate) mod filechooser;
 pub(crate) use luneo_kit::textedit;
 pub(crate) mod files;

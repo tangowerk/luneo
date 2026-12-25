@@ -1,5 +1,7 @@
 # R3: window headers (2026-12-16, B-176)
 
+> History: window headers were removed from luneo-wm and luneod on 2026-12-25 (luneo_wm_v1 v36). This page describes what was built then.
+
 A 22 px bar above every tiled or floating window: the folder the window works in, git, the notes
 of that folder and the window's agent. Variant A of `mockups/r3-header` ("bar in the frame").
 

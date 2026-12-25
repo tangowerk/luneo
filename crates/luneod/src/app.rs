@@ -112,8 +112,6 @@ pub enum Role {
     Corner(String, u8),
     /// Screensaver of an output (B-059).
     Saver(String),
-    /// A surface luneo-wm places in the world (W3, crate::worldsurf).
-    World(String),
     /// luneo's file chooser on an output, over the asking window (B-173, crate::filechooser).
     FileChooser(String),
     /// A note being written, on an output (crate::appinfo::note).
@@ -134,7 +132,6 @@ pub enum Role {
 enum Shell {
     Layer(LayerSurface),
     Window(Window),
-    World(crate::worldsurf::Shell),
 }
 
 impl Shell {
@@ -142,7 +139,6 @@ impl Shell {
         match self {
             Shell::Layer(l) => l.wl_surface(),
             Shell::Window(w) => w.wl_surface(),
-            Shell::World(w) => &w.surface,
         }
     }
 
@@ -153,7 +149,7 @@ impl Shell {
     fn layer(&self) -> Option<&LayerSurface> {
         match self {
             Shell::Layer(l) => Some(l),
-            Shell::Window(_) | Shell::World(_) => None,
+            Shell::Window(_) => None,
         }
     }
 }
@@ -201,8 +197,7 @@ struct Surf {
     input_rects: Option<Vec<[i32; 4]>>,
     free_timer: Option<RegistrationToken>,
     scale_timer: Option<RegistrationToken>,
-    /// Buffer resolution against the output's (world surfaces: soft glows and nebulae draw
-    /// smaller and the compositor scales them up).
+    /// Buffer resolution against the output's (below 1: drawn smaller, the compositor scales it up).
     res: f32,
     /// The committed frame's fingerprint (content, sizes, scale): an equal frame isn't committed.
     last_fp: u64,
@@ -648,14 +643,6 @@ impl App {
         }
     }
 
-    /// A world surface's role object (W3).
-    pub fn world_shell(&self, role: &Role) -> Option<&crate::worldsurf::Shell> {
-        match &self.surfs[self.idx(role)?].shell {
-            Shell::World(w) => Some(w),
-            _ => None,
-        }
-    }
-
     /// Draws a surface's buffer at `res` times the output's resolution (takes effect with its
     /// next frame).
     pub fn set_resolution(&mut self, role: &Role, res: f32) {
@@ -938,7 +925,7 @@ impl App {
     /// width (rounded to 1/120 as wp_fractional_scale does), else the fractional scale our
     /// surfaces got there (None: unknown; the wl_output's integer scale is no answer on a
     /// fractional output). The output's own numbers come first: on luneo-wm a surface's preferred
-    /// scale can be another output's (world surfaces show on several; 2026-12-14 the MCP tools
+    /// scale can be another output's (2026-12-14 the MCP tools
     /// saw DP-2 at 1.5 and eDP-1 at 1, and clicks missed).
     pub fn known_output_scale(&self, name: &str) -> Option<f32> {
         let xdg = self.output_state.outputs().find_map(|o| {
@@ -970,11 +957,6 @@ impl App {
                 }
                 let s = &mut self.surfs[i];
                 s.want = true;
-                if matches!(s.shell, Shell::World(_)) {
-                    s.logical = spec.size;
-                    s.spec = spec;
-                    return;
-                }
                 let changed = s.spec != spec;
                 if changed {
                     if let Some(l) = s.shell.layer() {
@@ -1015,10 +997,7 @@ impl App {
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData));
-        let shell = if matches!(role, Role::World(_)) {
-            let Some(w) = crate::worldsurf::shell(self, surface, qh) else { return };
-            Shell::World(w)
-        } else if matches!(role, Role::Preview(_) | Role::Page(_)) {
+        let shell = if matches!(role, Role::Preview(_) | Role::Page(_)) {
             let Some(xdg) = self.xdg_shell.as_ref() else {
                 eprintln!("luneod: no xdg-shell for {role:?}");
                 return;
@@ -1072,11 +1051,6 @@ impl App {
             deferred: false,
             exclusive: -1,
         });
-        if let Some(s) = self.surfs.last_mut().filter(|s| matches!(s.shell, Shell::World(_))) {
-            // A world surface has no configure: its size is the client's.
-            s.configured = true;
-            s.logical = s.spec.size;
-        }
     }
 
     /// Paints and commits one frame of `role` (if configured). Returns whether it drew.
@@ -1766,10 +1740,7 @@ impl App {
 
     fn on_scale(&mut self, frac: &wp_fractional_scale_v1::WpFractionalScaleV1, scale120: u32) {
         let Some(i) = self.surfs.iter().position(|s| s.frac.as_ref().map(|f| f.id()) == Some(frac.id())) else { return };
-        // A world surface (luneo-wm) can show on several outputs at once: its preferred scale is
-        // the largest of them, not its output's (a card mirrored onto eDP-1 at 1.5 made DP-2 1.5).
-        let world = matches!(self.surfs[i].shell, Shell::World(_));
-        if let Some(name) = self.surfs[i].spec.output.clone().filter(|_| !world) {
+        if let Some(name) = self.surfs[i].spec.output.clone() {
             self.scales.insert(name, scale120);
         }
         let s = &mut self.surfs[i];

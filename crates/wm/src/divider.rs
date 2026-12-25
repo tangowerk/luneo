@@ -98,7 +98,7 @@ fn at(wm: &Wm, pos: Point<f64, Logical>) -> Option<Line> {
     let line = lines(wm).into_iter().find(|l| l.hit.contains(pos))?;
     let tiles = wm.stage.view(line.vid).map(|v| v.tiles.clone()).unwrap_or_default();
     let above = wm.space.element_under(pos).and_then(|(e, _)| wm.win_by_window(e)).is_some_and(|w| !tiles.contains(&w.id));
-    if above || crate::headers::on_top_layer(wm, pos) {
+    if above || on_top_layer(wm, pos) {
         return None;
     }
     Some(line)
@@ -111,10 +111,20 @@ fn x_box(l: &Line) -> Rectangle<f64, Logical> {
     Rectangle::new((l.x - s / 2.0, y).into(), (s, s).into())
 }
 
+/// The pointer is on a top or overlay layer surface (luneod's drop-down, a menu).
+fn on_top_layer(wm: &Wm, pos: Point<f64, Logical>) -> bool {
+    let Some(output) = wm.output.as_ref() else { return false };
+    let Some(out) = wm.space.output_geometry(output) else { return false };
+    let map = smithay::desktop::layer_map_for_output(output);
+    [smithay::wayland::shell::wlr_layer::Layer::Top, smithay::wayland::shell::wlr_layer::Layer::Overlay]
+        .into_iter()
+        .any(|l| crate::layers::under(&map, l, pos - out.loc.to_f64(), &wm.mapped_layers).is_some())
+}
+
 /// Whether `pos` is on the × of view `vid`'s divider (shown while that divider is hot), with
 /// nothing on a top layer above it.
 fn on_x(wm: &Wm, vid: u32, pos: Point<f64, Logical>) -> bool {
-    lines(wm).iter().find(|l| l.vid == vid).is_some_and(|l| x_box(l).contains(pos)) && !crate::headers::on_top_layer(wm, pos)
+    lines(wm).iter().find(|l| l.vid == vid).is_some_and(|l| x_box(l).contains(pos)) && !on_top_layer(wm, pos)
 }
 
 /// The app that stays when view `vid`'s dual view ends by its ×: the one focused there last.

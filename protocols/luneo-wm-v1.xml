@@ -19,15 +19,15 @@
     Version 28 (B-199, luneo is the desktop): no workspaces any more. Every main window is an app
     in one list (apps event); every monitor shows one app, or two in a dual view. The workspace
     events now describe each monitor's view (slot 1, layout "stage"); a window's workspace is the
-    view that shows it (0: hidden, or a dialog of a hidden app). Requests about workspace names
-    and layouts do nothing.
+    view that shows it (0: hidden, or a dialog of a hidden app).
 
-    Version 18 started over without the island messages: clients bind version 18 (luneod refuses
-    an older luneo-wm). From here on new requests and events go at the end of the interface:
+    Version 36 started over without the header, map and world surface messages (as version 18 did
+    without the island messages): clients bind exactly the version luneo-wm offers (luneod refuses
+    another luneo-wm). From here on new requests and events go at the end of the interface:
     clients decode by opcode (proto.rs pins the opcodes).
   </description>
 
-  <interface name="luneo_wm_v1" version="35">
+  <interface name="luneo_wm_v1" version="36">
     <request name="destroy" type="destructor"/>
 
     <request name="focus_window">
@@ -38,24 +38,6 @@
     <request name="close_window">
       <description summary="ask a window to close"/>
       <arg name="window" type="uint"/>
-    </request>
-
-    <request name="move_window">
-      <description summary="put a window on the workspace of that name">
-        The workspace that has the name, else the lowest free workspace of the active monitor,
-        which takes the name. With none free the window stays. A focused window takes the focus
-        along. A workspace that empties loses its name.
-      </description>
-      <arg name="window" type="uint"/>
-      <arg name="workspace" type="string"/>
-    </request>
-
-    <request name="name_workspace">
-      <description summary="name a workspace (refused when another workspace has the name)">
-        An empty name takes the name away.
-      </description>
-      <arg name="workspace" type="uint"/>
-      <arg name="name" type="string"/>
     </request>
 
     <request name="go">
@@ -74,11 +56,6 @@
         places with the master (the master itself with the top of the stack).
       </description>
       <arg name="dir" type="string"/>
-    </request>
-
-    <request name="map">
-      <description summary="the map of the workspaces: 0 close, 1 open, 2 toggle"/>
-      <arg name="state" type="uint"/>
     </request>
 
     <request name="bind">
@@ -125,16 +102,6 @@
       <arg name="state" type="uint"/>
     </request>
 
-    <request name="set_layout" since="2">
-      <description summary="a workspace's layout">
-        layout: master (master and stack), grid, dwindle, columns (scrolling) or next (the next
-        of these; toggle too). A workspace starts with [look] layout and goes back to it when
-        it empties. Unknown names are ignored (newer layouts on an older luneo-wm). workspace 0: the one the active monitor shows.
-      </description>
-      <arg name="workspace" type="uint"/>
-      <arg name="layout" type="string"/>
-    </request>
-
     <request name="bind_button" since="2">
       <description summary="a pointer binding luneo-wm runs itself while the button is held">
         mods as in bind; button: a linux input button code (BTN_LEFT 0x110). action: move (drag
@@ -155,16 +122,6 @@
         see bind) run pointer bindings as with the keys down. 0 lets go.
       </description>
       <arg name="mods" type="uint"/>
-    </request>
-
-    <request name="get_world_surface" since="3">
-      <description summary="give a surface the world surface role (W3)">
-        luneod's things in the world are its own surfaces that luneo-wm places in world
-        coordinates: they move with the camera exactly as the windows do, on the map too, with no
-        work in the client. The surface must have no other role.
-      </description>
-      <arg name="id" type="new_id" interface="luneo_world_surface_v1"/>
-      <arg name="surface" type="object" interface="wl_surface"/>
     </request>
 
     <request name="set_bind_flags" since="4">
@@ -471,24 +428,6 @@
       <arg name="workspace" type="uint"/>
     </request>
 
-    <request name="set_header" since="19">
-      <description summary="a world surface becomes a window's header (R3)">
-        The surface becomes the header bar of the window: luneo-wm keeps height logical px free
-        above the window's content and draws the surface there, with the window (its stacking,
-        its corners: the header's top corners are rounded, the content's top ones square, on the
-        map too). A tiled or maximized window's content gets that much less height; a floating
-        window (put afloat by the user) keeps its size and the header sits above it. Not shown
-        while the window is fullscreen, minimized, a game (content type) or a dialog floating
-        without a workspace; window_flags tells (bit 32). The client draws the surface as wide as
-        the window (window_place) and height high. Pointer input goes to the surface inside its
-        input region; a place, anchor or z set on it is ignored. height 0 or destroying the world
-        surface takes the header away. A window has at most one header (a later one replaces it).
-      </description>
-      <arg name="surface" type="object" interface="luneo_world_surface_v1"/>
-      <arg name="window" type="uint"/>
-      <arg name="height" type="uint"/>
-    </request>
-
     <request name="set_pseudo_fullscreen" since="21">
       <description summary="the app hears fullscreen, the window keeps its place (P1)">
         state: 0 off, 1 on, 2 toggle. window 0: the focused one. The window keeps the place its
@@ -498,18 +437,6 @@
         on a pseudo one makes it real. Apps' own fullscreen requests get it by [look] fullscreen =
         "pseudo" (games, X windows and rules with fullscreen = true get real fullscreen). X windows
         ignore it. window_flags tells (bit 64).
-      </description>
-      <arg name="window" type="uint"/>
-      <arg name="state" type="uint"/>
-    </request>
-
-    <request name="show_headers" since="22">
-      <description summary="show or hide window headers on demand (H1)">
-        With [look] header = "hidden" a window's header (set_header) lies over its top and shows
-        only on demand: a click on the window's grip (a small pill at the middle of its top), or
-        this request. window 0: every window; state: 0 hide, 1 show, 2 toggle. Hiding one window's
-        header while every header shows hides them all. Shown headers stay until hidden here, Esc,
-        or a click anywhere but on a header or a top layer. Ignored with header = "always".
       </description>
       <arg name="window" type="uint"/>
       <arg name="state" type="uint"/>
@@ -639,10 +566,6 @@
       <arg name="height" type="int"/>
     </event>
 
-    <event name="map_state">
-      <arg name="open" type="uint"/>
-    </event>
-
     <event name="bind_pressed">
       <arg name="id" type="uint"/>
     </event>
@@ -701,7 +624,7 @@
     <event name="window_flags" since="7">
       <description summary="a window's states as bits, sent after its window event (A-10)">
         flags: 1 floating, 2 fullscreen, 4 maximized, 8 minimized, 16 its content type says game
-        (wp-content-type, W10b), 32 a header is shown above it (set_header, v19), 64 pseudo
+        (wp-content-type, W10b), 32 unused (window headers until v35), 64 pseudo
         fullscreen (set_pseudo_fullscreen, v21); later versions
         may add bits.
         Comes with every window event to v7 clients (window_state and window_urgent still come
@@ -786,15 +709,6 @@
       <arg name="handle" type="string"/>
     </event>
 
-    <event name="super_held" since="19">
-      <description summary="the Super key went down or up (R3)">
-        held 1: Super is held on the person's keyboard, 0: released (also when the session
-        locks). Sent to luneod only, without done, when it changes: headers show their buttons
-        while it is held. No other key or modifier is told.
-      </description>
-      <arg name="held" type="uint"/>
-    </event>
-
     <event name="mods_held" since="23">
       <description summary="the modifiers held on the person's keyboard changed (B-155)">
         mods as bind's (1 shift, 4 ctrl, 8 alt, 64 super); 0 also when the session locks. Sent
@@ -802,25 +716,6 @@
         before it types). Test modifiers (test_mods) count as held.
       </description>
       <arg name="mods" type="uint"/>
-    </event>
-
-    <event name="map_card" since="20">
-      <description summary="a workspace's card on the open map (R4)">
-        Sent for every card while the map is open, when it opens and whenever a card changes
-        (selection, drop target), then done. The map shows each monitor's workspaces as a 3×3 grid
-        (guests after them); x, y, width, height are the card in the output's logical px (the
-        workspace's picture; its label goes in the room above). flags: 1 selected (pointer or
-        keys), 2 shown on its monitor now, 4 a carried window would drop here. luneo-wm draws the
-        windows into the cards above the bottom layers; the client draws plates and labels on a
-        bottom layer. map_state 0 ends the map.
-      </description>
-      <arg name="output" type="string"/>
-      <arg name="workspace" type="uint"/>
-      <arg name="x" type="int"/>
-      <arg name="y" type="int"/>
-      <arg name="width" type="int"/>
-      <arg name="height" type="int"/>
-      <arg name="flags" type="uint"/>
     </event>
 
     <request name="get_latency" since="26">
@@ -1009,78 +904,6 @@
       <arg name="y" type="int"/>
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
-    </request>
-  </interface>
-  <interface name="luneo_world_surface_v1" version="3">
-    <description summary="a client surface placed in the world (W3)">
-      A world surface shows its buffer (its size: the buffer's, or the viewport's destination)
-      at a place in the world. Nothing is shown until it has a place (place or anchor) and a
-      buffer. Its place, z, tiling and alpha apply at once, without a commit: a client moves or
-      fades a surface without drawing it again.
-
-      It takes pointer input inside its input region (wl_surface.set_input_region; empty: none),
-      never the keyboard. Frame callbacks run while it is in view. luneo-wm sends the output's
-      preferred scale (fractional-scale, wl_surface.preferred_buffer_scale) when the role is
-      given and when the scale changes.
-
-      On a fullscreen window at rest no world surface is drawn. On the map, surfaces in the world
-      are drawn scaled with the windows; tiled ones keep their size.
-    </description>
-
-    <enum name="error">
-      <entry name="role" value="0" summary="the wl_surface already has another role"/>
-    </enum>
-
-    <enum name="corner">
-      <entry name="top_left" value="0"/>
-      <entry name="top_right" value="1"/>
-      <entry name="bottom_left" value="2"/>
-      <entry name="bottom_right" value="3"/>
-    </enum>
-
-    <request name="destroy" type="destructor">
-      <description summary="the surface leaves the world (and loses the role)"/>
-    </request>
-
-    <request name="place">
-      <description summary="put the surface's top-left at a world point (logical px)"/>
-      <arg name="x" type="int"/>
-      <arg name="y" type="int"/>
-    </request>
-
-    <request name="anchor">
-      <description summary="keep the surface beside a window">
-        The surface's top-left sits at that corner of the window's rectangle (its place in the
-        world as window_place tells it) plus (dx, dy), and follows the window when it moves
-        (relayout, drags, the map). Hidden while the window is unknown or closed.
-      </description>
-      <arg name="window" type="uint"/>
-      <arg name="corner" type="uint" enum="corner"/>
-      <arg name="dx" type="int"/>
-      <arg name="dy" type="int"/>
-    </request>
-
-    <request name="set_z">
-      <description summary="stacking: below the windows (z &lt; 0) or above them (z &gt;= 0)">
-        Lower z lies further down; equal z: the later surface lies above. Default -1 (just
-        below the windows). Every world surface lies above the bottom and background layers and
-        below the top and overlay layers.
-      </description>
-      <arg name="z" type="int"/>
-    </request>
-
-    <request name="set_tile">
-      <description summary="repeat the surface over the whole output (the sky's stars)">
-        depth in thousandths, 0 off. A tiled surface repeats from its place in both directions
-        and moves depth/1000 times as far as the windows when the camera moves (parallax: 1000
-        moves with the world). The map doesn't scale it. Takes no input.
-      </description>
-      <arg name="depth" type="uint"/>
-    </request>
-
-    <request name="set_alpha">
-      <description summary="opacity in thousandths (default 1000), e.g. a breathing glow"/>
-      <arg name="alpha" type="uint"/>
     </request>
   </interface>
 </protocol>

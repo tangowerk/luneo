@@ -13,7 +13,6 @@ mod audit;
 mod backend;
 mod cursor;
 mod grab;
-mod headers;
 mod divider;
 mod headless;
 mod rescue;
@@ -69,7 +68,6 @@ mod netout;
 mod beam;
 mod beam_sound;
 mod world;
-mod worldsurf;
 mod zoom;
 
 use std::io::Write;

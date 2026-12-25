@@ -70,7 +70,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "keys.bind",
         class: Class::Reversible,
-        summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action: window.close, window.fullscreen with mode fullscreen|maximized|pseudo, window.float, window.headers, window.swap, window.resize relative), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
+        summary: "Set the user's key binds on key combinations ([[bind]] in luneo.toml; keys like \"SUPER + SHIFT + W\" or \"SUPER + code:20\"; each entry: desc plus one of luneo (luneo CLI command), exec (shell command) or dsp (+ args, a window action: window.close, window.fullscreen with mode fullscreen|maximized|pseudo, window.float, window.swap, window.resize relative), options repeating/locked/release; {unbind: true} switches luneo's default off; entries null goes back to luneo's defaults); the compositor picks them up at once",
         schema: schema::<KeysBindParams>,
         run: keys_bind,
         guest: true,

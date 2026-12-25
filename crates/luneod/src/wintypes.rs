@@ -117,8 +117,6 @@ pub enum Place {
     Ws(u32),
     /// luneo-wm: on no workspace (a dialog floating over the world).
     Floating,
-    /// luneo-wm: a workspace that has no such name yet (a move to it is under way), by name.
-    Pending(String),
     #[default]
     Unknown,
 }
@@ -147,7 +145,6 @@ pub fn place_name(app: &crate::app::App, c: &Client) -> String {
 fn place_name_in(place: &Place, spaces: &[crate::wmc::Workspace]) -> String {
     match place {
         Place::Ws(id) => spaces.iter().find(|i| i.id == *id).map(|i| i.name.clone()).unwrap_or_default(),
-        Place::Pending(n) => n.clone(),
         Place::Floating | Place::Unknown => String::new(),
     }
 }
@@ -177,7 +174,6 @@ mod tests {
         assert_eq!(place_name_in(&Place::Ws(4), &spaces), "games");
         assert_eq!(place_name_in(&Place::Ws(9), &spaces), "");
         assert_eq!(place_name_in(&Place::Floating, &spaces), "");
-        assert_eq!(place_name_in(&Place::Pending("new".into()), &spaces), "new");
     }
 
     #[test]

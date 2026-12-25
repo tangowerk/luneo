@@ -129,9 +129,9 @@ fn camera_zoomed(app: &App, o: &Out) -> bool {
     camera(app, &o.name).is_some_and(|(_, _, cw, ch)| (cw as f64 - o.w).abs() > 1.0 || (ch as f64 - o.h).abs() > 1.0)
 }
 
-/// Whether the map is open or any output's camera is zoomed (overview).
+/// Whether any output's camera shows another size than its output.
 pub fn zoomed(app: &App) -> bool {
-    app.core.wm.map || outputs(app).iter().any(|o| camera_zoomed(app, o))
+    outputs(app).iter().any(|o| camera_zoomed(app, o))
 }
 
 /// The part of a window input can reach, in layout coordinates (x, y, w, h): its rect clipped
@@ -142,14 +142,11 @@ pub fn visible_rect(app: &App, c: &Client) -> Result<(i64, i64, i64, i64), Strin
     if c.hidden {
         return Err(format!("window {} is outside every screen's view: focus it first (window_focus)", c.address));
     }
-    if crate::wmc::flying(&app.core.wm) {
-        return Err("not done: the view is moving (camera flight after a focus change or the map); try again in a second".into());
-    }
     let outs = outputs(app);
     let o = outs.get(c.monitor as usize).ok_or_else(|| format!("window {} has no output", c.address))?;
-    if app.core.wm.map || camera_zoomed(app, o) {
+    if camera_zoomed(app, o) {
         return Err(format!(
-            "not done: {} shows a zoomed view (map or overview): close it first, window-relative positions don't apply there",
+            "not done: {} shows a zoomed view: end it first, window-relative positions don't apply there",
             o.name
         ));
     }

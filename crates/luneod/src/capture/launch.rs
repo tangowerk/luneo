@@ -204,12 +204,8 @@ pub fn open_windows(app: &App) -> HashSet<String> {
     clients(app).into_iter().map(|c| c.address).collect()
 }
 
-/// luneo-wm: the output whose camera shows the window's middle; None while the cameras may be
-/// flying (they are stale then) or when no camera shows it.
+/// luneo-wm: the output whose camera shows the window's middle; None when no camera shows it.
 fn wm_monitor(st: &crate::wmc::State, c: &Client) -> Option<String> {
-    if crate::wmc::flying(st) {
-        return None;
-    }
     crate::wmc::output_at(st, c.at.0 + c.size.0 / 2, c.at.1 + c.size.1 / 2)
 }
 
@@ -256,10 +252,9 @@ fn poll(
     done: Found,
 ) {
     let found = clients(app).into_iter().find(|c| want.matches(c));
-    // luneo-wm announces a window before its first configure (0x0, on no screen yet) and the
-    // camera then flies to it (positions are stale meanwhile): the reply waits for its place and
-    // the landing, and gives it as it is only when the wait ends.
-    let placed = |c: &Client| c.size != (0, 0) && !crate::wmc::flying(&app.core.wm);
+    // luneo-wm announces a window before its first configure (0x0, on no screen yet): the reply waits for
+    // its place, and gives it as it is only when the wait ends.
+    let placed = |c: &Client| c.size != (0, 0);
     if let Some(c) = found.as_ref().filter(|c| placed(c)) {
         return done(app, Some(c.clone()), start.elapsed());
     }
@@ -649,10 +644,8 @@ fn place_on(app: &mut App, c: Client, ws: &str) -> Client {
             wm.move_window_to(id, to, 0);
             crate::wintypes::Place::of_ws(to)
         }
-        None => {
-            wm.move_window(id, ws.to_string());
-            crate::wintypes::Place::Pending(ws.to_string())
-        }
+        // No such view: the window stays where it is.
+        None => return c,
     };
     eprintln!("luneod: exec: window {} moved to workspace {ws}", c.address);
     // The move is asynchronous (the workspace changes with luneo-wm's events): take the window as
@@ -825,14 +818,10 @@ mod tests {
     }
 
     #[test]
-    fn monitor_is_unknown_while_the_camera_flies() {
+    fn monitor_by_the_camera_that_shows_it() {
         let mut st = crate::wmc::State::default();
         st.cameras.push(("DP-1".into(), 0, 0, 1600, 900));
         let c = client_at((100, 100), (400, 300));
-        assert_eq!(wm_monitor(&st, &c).as_deref(), Some("DP-1"));
-        st.fly_until = Some(Instant::now() + Duration::from_secs(1));
-        assert_eq!(wm_monitor(&st, &c), None);
-        st.fly_until = Some(Instant::now() - Duration::from_millis(1));
         assert_eq!(wm_monitor(&st, &c).as_deref(), Some("DP-1"));
         let off = client_at((5000, 100), (400, 300));
         assert_eq!(wm_monitor(&st, &off), None);

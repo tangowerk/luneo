@@ -93,8 +93,6 @@ pub(super) struct WindowSetParams {
     floating: Option<bool>,
     /// off, maximized, fullscreen, or pseudo (app fullscreen in its tile).
     fullscreen: Option<String>,
-    /// Show or hide its header.
-    header: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -294,9 +292,6 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
     if want_fs == Some("pseudo") || (leave_fs && old_fs == "pseudo") {
         need(21, "set pseudo fullscreen")?;
     }
-    if p.header.is_some() {
-        need(22, "show headers on demand")?;
-    }
     // Where the window is on screen now (layout coordinates) and the world point of a layout one.
     let now = crate::capture::wmlayout::client(app, &addr).filter(|c| !c.hidden);
     let world = |app: &App, x: i64, y: i64| -> Result<(i32, i32), Error> {
@@ -305,11 +300,8 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
             .find(|o| o.contains(x as f64, y as f64))
             .ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("{x},{y} is on no screen")))?;
         let c = app.core.wm.cameras.iter().find(|c| c.0 == o.name).ok_or_else(|| failed(format!("no camera for {}", o.name)))?;
-        if app.core.wm.map {
-            return Err(failed("the map is open: close it first (workspace.map)".to_string()));
-        }
         if (c.3 as f64 - o.w).abs() > 1.0 {
-            return Err(failed(format!("{} shows a zoomed view (map or overview): close it first", o.name)));
+            return Err(failed(format!("{} shows a zoomed view: end it first", o.name)));
         }
         Ok((c.1 + (x as f64 - o.x) as i32, c.2 + (y as f64 - o.y) as i32))
     };
@@ -351,9 +343,6 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
             Some("pseudo") if old_fs != "pseudo" => wm.set_pseudo_fullscreen(id, 1),
             _ => {}
         }
-        if let Some(h) = p.header {
-            wm.show_headers(id, h as u32);
-        }
         app.flush_wayland();
     }
     if let Some(f) = p.floating.filter(|f| *f != w.floating) {
@@ -375,10 +364,6 @@ pub(super) fn wm_window_set(app: &mut App, p: WindowSetParams, dry: bool) -> Res
         // Left for the floating change or geometry: said, and undone with the rest.
         parts.push("fullscreen off".into());
         changed = true;
-    }
-    if let Some(h) = p.header {
-        // On demand only: hidden again by Esc or a click elsewhere, so nothing to undo.
-        parts.push(if h { "header shown".to_string() } else { "header hidden".to_string() });
     }
     // The way back: the old floating state, its place on screen (floating only) and fullscreen mode.
     let mut back = json!({ "address": addr, "floating": w.floating, "fullscreen": old_fs });

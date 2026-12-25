@@ -1,5 +1,7 @@
 # W3: world surfaces and the island canvas in luneo-wm
 
+> History: world surfaces were removed from luneo-wm and luneod on 2026-12-25 (luneo_wm_v1 v36). This page describes what was built then.
+
 W3 of B-133 (B-135) brings luneod's island canvas (info columns, notes, agent halos, lines, the
 sky) to luneo-wm. On Hyprland the canvas was one layer surface per output that luneod repainted
 whenever the picture moved, plus a flight overlay painting every frame. On luneo-wm each thing is

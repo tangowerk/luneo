@@ -305,15 +305,13 @@ fn place(wm: &mut Wm, i: usize) {
     }
 }
 
-/// Makes output `i` the active one: the active camera lands where it was going and parks, the
-/// new output's camera takes over.
+/// Makes output `i` the active one: the active camera parks, the new output's camera takes over.
 pub fn activate(wm: &mut Wm, i: usize) {
     let Some(cur) = wm.active_screen() else { return };
     if cur == i || i >= wm.screens.len() {
         return;
     }
-    let target = wm.camera.target();
-    wm.camera.set(target);
+    let target = wm.camera.view;
     wm.apply_camera();
     wm.screens[cur].camera.set(target);
     wm.screens[cur].ws = wm.ws_now;
@@ -376,7 +374,7 @@ fn parked_ws(wm: &Wm, i: usize) -> Option<u32> {
 /// The view a camera on view `id` rests at: the middle of its work area.
 fn ws_view(wm: &Wm, id: u32) -> Option<View> {
     let w = wm.stage.view(id)?;
-    Some(View { x: w.origin.0, y: w.origin.1, zoom: 1.0 })
+    Some(View { x: w.origin.0, y: w.origin.1 })
 }
 
 /// After a relayout: every parked camera rests on its monitor's view. Returns the view the
@@ -420,7 +418,7 @@ pub fn add(wm: &mut Wm, output: Output) {
     wm.arrange();
     let i = wm.screens.len() - 1;
     let ws = ws_of_screen(wm, i);
-    let v = ws.and_then(|id| ws_view(wm, id)).unwrap_or(View { x: 0.0, y: 0.0, zoom: 1.0 });
+    let v = ws.and_then(|id| ws_view(wm, id)).unwrap_or(View { x: 0.0, y: 0.0 });
     if Some(i) == wm.active_screen() {
         wm.ws_now = ws;
         wm.camera.set(v);
@@ -639,7 +637,6 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
     let throttle = Some(Duration::from_millis(995));
     let active = wm.output.as_ref() == Some(output);
     let view = wm.space.output_geometry(output).unwrap_or_default();
-    let all = active && wm.camera.view.zoom < 1.0;
     let fs = if active { wm.fullscreen_shown().map(|w| w.window.clone()) } else { None };
     let ors: Vec<_> = fs.iter().flat_map(|f| crate::xwm::ors_over(wm, f)).map(|(w, _)| w).collect();
     let mut released = crate::games::Released::for_output(output);
@@ -649,7 +646,7 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
         let bbox = wm.space.element_bbox(window);
         let seen = match &fs {
             Some(f) => f == window || ors.contains(window),
-            None => all || bbox.is_some_and(|b| b.overlaps(view)),
+            None => bbox.is_some_and(|b| b.overlaps(view)),
         };
         // A window another output shows gets its frames there; one no output shows, here (when
         // active), throttled.
@@ -665,9 +662,6 @@ pub fn send_frames(wm: &mut Wm, output: &Output) {
         if let Some(s) = smithay::wayland::seat::WaylandFocus::wl_surface(window) {
             released.tree(&s, now, seen);
         }
-    }
-    if fs.is_none() {
-        crate::worldsurf::send_frames(wm, output, now, view, all, &mut released);
     }
     crate::live::send_frames(wm, output, now);
     let map = layer_map_for_output(output);
@@ -712,15 +706,12 @@ fn frame_rank(wm: &Wm, i: usize) -> FrameRank {
 fn paced_elsewhere(wm: &Wm, here: &Output, window: &smithay::desktop::Window, bbox: Rectangle<i32, Logical>) -> bool {
     let Some(me) = wm.screens.iter().position(|s| &s.output == here) else { return false };
     let mine = frame_rank(wm, me);
-    // The active output shows every window in the map (or zoomed out), only the fullscreen one
-    // under a fullscreen window.
-    let all = wm.camera.view.zoom < 1.0;
+    // The active output shows only the fullscreen one under a fullscreen window.
     let fs_other = wm.fullscreen_shown().is_some_and(|f| &f.window != window && !crate::xwm::ors_over(wm, &f.window).iter().any(|(o, _)| o == window));
     (0..wm.screens.len()).filter(|&i| i != me).any(|i| {
         let o = &wm.screens[i].output;
         let active = wm.output.as_ref() == Some(o);
-        let shows = (active && all)
-            || (!(active && fs_other) && wm.space.output_geometry(o).is_some_and(|g| g.overlaps(bbox)));
+        let shows = !(active && fs_other) && wm.space.output_geometry(o).is_some_and(|g| g.overlaps(bbox));
         shows && frame_rank(wm, i) > mine
     })
 }

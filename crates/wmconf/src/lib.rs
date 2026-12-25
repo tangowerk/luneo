@@ -378,9 +378,11 @@ pub struct Look {
     /// Blur behind luneo's translucent surfaces (panel, OSD, toasts) and windows with a `blur`
     /// rule (GPU only): how many halving passes (each doubles the reach), 0: none.
     pub blur: u32,
-    /// The layout a workspace starts with: master, grid, dwindle or columns (Super+L steps
-    /// through them per workspace).
-    pub layout: String,
+    /// Settings of things that are gone (workspace layouts, window headers): read and ignored, so an older
+    /// luneo.toml still loads.
+    #[serde(default, skip_serializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub layout: Option<toml::Value>,
     /// A window alone on a workspace of a very wide monitor: centred in this aspect ratio
     /// ("16:10"), as high as the screen allows; "off": it fills the screen.
     pub single: String,
@@ -390,16 +392,13 @@ pub struct Look {
     pub single_min_aspect: f64,
     /// Pixels above and below such a window.
     pub single_margin: u32,
-    /// Window headers (luneod draws them): "unfocused" (default) lies over the top of every window
-    /// but the focused one; "hidden" lies over the window's top and shows on demand (a click on the
-    /// window's grip, show_headers / Super+H; in "unfocused" too for the focused window); "always"
-    /// sits above the window, taking its room. "hover" (until 2026-12-17) reads as "hidden".
-    pub header: String,
-    /// Settings of the old hover mode: read and ignored, so an older luneo.toml still loads.
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub header: Option<toml::Value>,
+    #[serde(default, skip_serializing)]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub header_hold_ms: Option<toml::Value>,
-    #[serde(skip_serializing)]
+    #[serde(default, skip_serializing)]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub header_zone: Option<toml::Value>,
     /// What an app's fullscreen request does: "pseudo" tells the app it is fullscreen while the
@@ -408,9 +407,6 @@ pub struct Look {
     /// fullscreen = true always get real fullscreen.
     pub fullscreen: String,
 }
-
-/// `[look] header` values.
-pub const HEADER_MODES: &[&str] = &["unfocused", "hidden", "always"];
 
 /// `[look] fullscreen` values.
 pub const FULLSCREEN_MODES: &[&str] = &["pseudo", "real"];
@@ -432,9 +428,6 @@ pub fn ratio(s: &str) -> Option<f64> {
     (r.is_finite() && r > 0.1 && r <= 10.0).then_some(r)
 }
 
-/// The workspace layouts (`[look] layout`, Super+L in this order).
-pub const LAYOUTS: &[&str] = &["master", "grid", "dwindle", "columns"];
-
 impl Default for Look {
     /// luneo's Hyprland look (gaps 0, rounding 6, Hyprland's dim_modal, fadeIn 1.73 ds).
     fn default() -> Self {
@@ -452,11 +445,11 @@ impl Default for Look {
             shadow: 18,
             shadow_strength: 0.35,
             blur: 3,
-            layout: "master".into(),
+            layout: None,
             single: "16:10".into(),
             single_min_aspect: 2.0,
             single_margin: 8,
-            header: "unfocused".into(),
+            header: None,
             header_hold_ms: None,
             header_zone: None,
             fullscreen: "pseudo".into(),
@@ -475,11 +468,10 @@ pub struct WindowRule {
     pub enabled: bool,
     #[serde(rename = "match")]
     pub matches: Match,
-    /// The workspace the window goes to: 1–9 (the active monitor's), else a name (the workspace
-    /// of that name, else the lowest free one, named so). `island` is the key before 2026-12-16
-    /// (luneod rewrites it).
-    #[serde(default, alias = "island", skip_serializing_if = "Option::is_none")]
-    pub workspace: Option<String>,
+    /// The workspace of older rules (`island` before that): read and ignored, there are no workspaces any more.
+    #[serde(default, alias = "island", skip_serializing)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub workspace: Option<toml::Value>,
     /// An `[[output]]` name (connector or desc:…).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<String>,
@@ -772,9 +764,6 @@ impl std::error::Error for Error {}
 /// a rule without a pattern). Other sections are ignored, but the file must be valid TOML.
 pub fn parse(text: &str) -> Result<WmConfig, Error> {
     let mut c: WmConfig = toml::from_str(text).map_err(|e| Error(format!("luneo.toml: {e}")))?;
-    if c.look.header == "hover" {
-        c.look.header = "hidden".into();
-    }
     c.validate()?;
     if beam_off(text) {
         c.beams.clear();
@@ -865,18 +854,11 @@ impl WmConfig {
         if !(self.input.scroll_factor.is_finite() && (0.1..=10.0).contains(&self.input.scroll_factor)) {
             return err(format!("[input]: scroll_factor {} is outside 0.1 … 10", self.input.scroll_factor));
         }
-        if !LAYOUTS.contains(&self.look.layout.as_str()) {
-            return err(format!("[look]: layout {:?} is none of {}", self.look.layout, LAYOUTS.join(", ")));
-        }
         if self.look.single.trim() != "off" && self.look.single_ratio().is_none() {
             return err(format!("[look]: single {:?} is no aspect ratio like \"16:10\" (or \"off\")", self.look.single));
         }
         if !(self.look.single_min_aspect.is_finite() && (1.0..=10.0).contains(&self.look.single_min_aspect)) {
             return err(format!("[look]: single_min_aspect {} is outside 1 … 10", self.look.single_min_aspect));
-        }
-        // "hover" is the old name of "hidden" (until 2026-12-17): still read.
-        if !HEADER_MODES.contains(&self.look.header.as_str()) && self.look.header != "hover" {
-            return err(format!("[look]: header {:?} is none of {}", self.look.header, HEADER_MODES.join(", ")));
         }
         if !FULLSCREEN_MODES.contains(&self.look.fullscreen.as_str()) {
             return err(format!("[look]: fullscreen {:?} is none of {}", self.look.fullscreen, FULLSCREEN_MODES.join(", ")));
@@ -916,8 +898,8 @@ impl WmConfig {
             if r.matches.app_id.is_none() && r.matches.title.is_none() {
                 return err(format!("{at}: match needs app_id or title"));
             }
-            if r.workspace.as_deref().is_some_and(|s| s.trim().is_empty()) || r.output.as_deref().is_some_and(|s| s.trim().is_empty()) {
-                return err(format!("{at}: workspace and output must not be empty"));
+            if r.output.as_deref().is_some_and(|s| s.trim().is_empty()) {
+                return err(format!("{at}: output must not be empty"));
             }
         }
         Ok(())

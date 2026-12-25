@@ -103,17 +103,8 @@ impl Wm {
             });
         }
         in_layer(Layer::Overlay).or_else(|| in_layer(Layer::Top)).or_else(|| {
-            crate::worldsurf::under(self, pos, true)
-                .or_else(|| match self.window_under(pos)? {
-                    (_, _, Some((header, at))) => {
-                        smithay::desktop::utils::under_from_surface_tree(&header, pos, at, WindowSurfaceType::ALL)
-                            .map(|(s, l)| (s, l.to_f64()))
-                    }
-                    (w, loc, None) => {
-                        w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64()))
-                    }
-                })
-                .or_else(|| crate::worldsurf::under(self, pos, false))
+            self.window_under(pos)
+                .and_then(|(w, loc)| w.surface_under(pos - loc.to_f64(), WindowSurfaceType::ALL).map(|(s, l)| (s, (l + loc).to_f64())))
                 .or_else(|| in_layer(Layer::Bottom))
                 .or_else(|| in_layer(Layer::Background))
         })
@@ -215,8 +206,6 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
     let binds: Vec<(usize, Bind)> =
         wm.proto.clients.iter().enumerate().flat_map(|(i, c)| c.binds.iter().map(move |b| (i, *b))).collect();
     let locked = wm.lock.locked;
-    // Read before the filter runs (it holds the keyboard).
-    let on_layer = wm.keyboard_on_layer();
     let inhibit = crate::constraints::inhibit(wm);
     let mut tapped = None;
     let action = keyboard.input::<Action, _>(wm, code.into(), state, serial, time, |wm, mods, sym| {
@@ -259,12 +248,6 @@ pub fn key(wm: &mut Wm, code: u32, state: KeyState, time: u32, device: Option<St
         if !locked && crate::keycap::key(wm, m, base, code) {
             wm.suppressed.push(code);
             return FilterResult::Intercept(Action::None);
-        }
-        // Esc hides headers shown on demand (headers.rs) and goes no further; a layer that holds
-        // the keyboard (the panel) keeps its Esc.
-        if !locked && m == 0 && raw == keysyms::KEY_Escape && crate::headers::open(wm) && !on_layer {
-            wm.suppressed.push(code);
-            return FilterResult::Intercept(Action::HideHeaders);
         }
         let action = if locked {
             // Only volume, brightness and media keys reach their bindings (binds marked `locked`);
@@ -428,11 +411,6 @@ pub fn test_key(wm: &mut Wm, mods: u32, keysym: u32, keycode: u32, capture: bool
     if capture && !wm.lock.locked && crate::keycap::key(wm, mods, sym, keycode) {
         return;
     }
-    // As key(): Esc hides headers shown on demand unless a layer holds the keyboard.
-    if !wm.lock.locked && mods == 0 && sym == keysyms::KEY_Escape && crate::headers::open(wm) && !wm.keyboard_on_layer() {
-        crate::headers::set(wm, 0, 0);
-        return;
-    }
     let action = if wm.lock.locked {
         lookup_locked(&binds, mods, sym, sym, keycode)
     } else if held_back(crate::constraints::inhibit(wm), mods) {
@@ -487,7 +465,6 @@ fn run(wm: &mut Wm, action: Option<Action>) {
         Some(Action::Vt(n)) => crate::udev::change_vt(wm, n),
         Some(Action::SplitToggle) => crate::split::toggle(wm),
         Some(Action::Bind(c, id)) => crate::proto::bind_pressed(wm, c, id),
-        Some(Action::HideHeaders) => crate::headers::set(wm, 0, 0),
         Some(Action::None) | None => {}
     }
 }
@@ -571,8 +548,6 @@ pub fn pointer_to(wm: &mut Wm, screen: Point<f64, Logical>, time: u32) {
     }
     if wm.drag.is_some() {
         crate::grab::motion(wm, pos);
-    } else {
-        crate::headers::pointer(wm, pos);
     }
     // On a dual view's divider (or dragging it) no client has the pointer.
     let on_divider = wm.drag.is_none() && crate::divider::pointer(wm, pos);
@@ -643,7 +618,7 @@ pub fn hover_focus(wm: &mut Wm) {
         [Layer::Overlay, Layer::Top].into_iter().any(|l| crate::layers::under(&map, l, pos - geo.loc.to_f64(), &wm.mapped_layers).is_some())
     };
     let hovered = (!above)
-        .then(|| wm.window_under(pos).map(|(w, _, _)| w))
+        .then(|| wm.window_under(pos).map(|(w, _)| w))
         .flatten()
         .filter(|w| wm.win_by_window(w).is_some() && wm.space.element_geometry(w).is_some_and(|r| geo.contains_rect(r)));
     match hovered {
@@ -714,14 +689,6 @@ pub fn pointer_button(wm: &mut Wm, button: u32, state: ButtonState, time: u32) {
         // A dual view's divider: dragged, or back to 50:50 on a double click; the apps hear nothing.
         if state == ButtonState::Pressed {
             crate::screens::clicked(wm);
-        }
-        return;
-    }
-    if wm.drag.is_none() && !pointer.is_grabbed() && crate::headers::button(wm, button, state, pointer.current_location()) {
-        // A window's grip: it gets the keyboard and shows its header; the app hears nothing.
-        if state == ButtonState::Pressed {
-            crate::screens::clicked(wm);
-            click_focus(wm, pointer.current_location(), serial);
         }
         return;
     }
@@ -798,7 +765,6 @@ enum Action {
     Vt(i32),
     SplitToggle,
     Bind(usize, u32),
-    HideHeaders,
 }
 
 /// A click gives the keyboard to what it hits: a layer surface that takes the keyboard, or a
@@ -833,7 +799,7 @@ fn click_focus(wm: &mut Wm, pos: Point<f64, Logical>, serial: smithay::utils::Se
         }
         return;
     }
-    if let Some((window, _, _)) = wm.window_under(pos) {
+    if let Some((window, _)) = wm.window_under(pos) {
         if wm.exclusive_layer() {
             return;
         }

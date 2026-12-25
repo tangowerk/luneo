@@ -75,8 +75,9 @@ pub struct Bound {
 /// The version luneo-wm offers; clients bind exactly this one (v18 started over, SPEC 2026-12-16;
 /// v19 window headers, R3; v21 pseudo fullscreen, P1; v22 headers on demand, H1; v25 network touch;
 /// v26 latency counters, B-197; v27 grow_window and test windows, B-194; v28 the stage, B-199;
-/// v31 live views, PiP; v32 window live views, PiP step 2; v33 live views in luneod's windows, PiP step 3).
-pub const VERSION: u32 = 35;
+/// v31 live views, PiP; v32 window live views, PiP step 2; v33 live views in luneod's windows, PiP step 3;
+/// v36 started over without headers, map and world surfaces: the opcodes moved).
+pub const VERSION: u32 = 36;
 
 pub struct Proto {
     #[allow(dead_code)] // owns the global
@@ -209,7 +210,7 @@ fn send_window(wm: &Wm, res: &LuneoWmV1, id: u32) {
     res.window(id, w.app_id.clone(), w.title.clone(), w.pid, ws);
     res.window_state(id, w.floating as u32, w.fullscreen as u32);
     res.window_urgent(id, w.urgent as u32);
-    res.window_flags(id, window_flags(wm, w));
+    res.window_flags(id, window_flags(w));
     for h in handles(wm, w) {
         res.window_handle(id, h);
     }
@@ -223,20 +224,14 @@ fn handles(wm: &Wm, w: &crate::world::Win) -> Vec<String> {
     }
 }
 
-/// The modifiers held changed, as bind's mods (v23, B-155; Super alone since v19, R3): luneod
-/// hears it (headers show their buttons while Super is held, dictation waits for a release).
+/// The modifiers held changed, as bind's mods (v23, B-155): luneod hears it (dictation waits for a release).
 pub fn mods_held(wm: &mut Wm, mods: u32) {
     let mods = if wm.lock.locked { 0 } else { mods & (MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_SUPER) };
     if wm.mods_held == mods {
         return;
     }
-    let sup = mods & MOD_SUPER != 0;
-    let sup_changed = wm.super_held != sup;
-    (wm.mods_held, wm.super_held) = (mods, sup);
+    wm.mods_held = mods;
     for c in wm.proto.clients.iter().filter(|c| c.luneod) {
-        if sup_changed {
-            c.res.super_held(sup as u32);
-        }
         c.res.mods_held(mods);
     }
 }
@@ -247,14 +242,12 @@ pub const FLAG_FULLSCREEN: u32 = 2;
 pub const FLAG_MAXIMIZED: u32 = 4;
 /// The window's content type says "game" (wp-content-type, W10b).
 pub const FLAG_GAME: u32 = 16;
-/// A header is shown above it (set_header, v19, R3).
-pub const FLAG_HEADER: u32 = 32;
 /// Pseudo fullscreen (set_pseudo_fullscreen, v21, P1).
 pub const FLAG_PSEUDO_FULLSCREEN: u32 = 64;
 /// Not shown (v28, B-199): a hidden app or a dialog of one (FLAG_MINIMIZED is no longer sent).
 pub const FLAG_HIDDEN: u32 = 128;
 
-fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
+fn window_flags(w: &crate::world::Win) -> u32 {
     let mut f = 0;
     for (on, bit) in [
         (w.floating, FLAG_FLOATING),
@@ -262,7 +255,6 @@ fn window_flags(wm: &Wm, w: &crate::world::Win) -> u32 {
         (w.maximized, FLAG_MAXIMIZED),
         (w.hidden, FLAG_HIDDEN),
         (w.game, FLAG_GAME),
-        (wm.header_space(w) > 0, FLAG_HEADER),
         (w.pseudo_fs, FLAG_PSEUDO_FULLSCREEN),
     ] {
         if on {
@@ -321,7 +313,7 @@ fn flush(wm: &mut Wm) {
     let spaces: Vec<WsSig> = sig.iter().filter(|n| !wm.ws_sig.contains(n)).cloned().collect();
     wm.ws_sig = sig;
     let focus = std::mem::take(&mut wm.focus_dirty);
-    let camera = std::mem::take(&mut wm.camera_dirty) && !wm.camera.flying();
+    let camera = std::mem::take(&mut wm.camera_dirty);
     let outs = std::mem::take(&mut wm.outputs.dirty);
     let outs_gone = std::mem::take(&mut wm.outputs.removed);
     let apps = std::mem::take(&mut wm.apps_dirty);
@@ -393,7 +385,6 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         send_apps(wm, &res);
         send_focus(wm, &res);
         send_camera(wm, &res);
-        res.map_state(0);
         for k in &wm.outputs.known {
             send_output(&res, k);
         }
@@ -417,7 +408,7 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         _init: &mut DataInit<'_, Wm>,
     ) {
         use luneo_wm_v1::Request as R;
-        // A client built against the island messages (before v18) means other requests by the
+        // A client built against an older interface (before v36) means other requests by the
         // same opcodes: nothing it sends is done.
         if resource.version() < VERSION {
             return;
@@ -426,15 +417,12 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             let what = match &request {
                 R::FocusWindow { .. } => Some("focus_window"),
                 R::CloseWindow { .. } => Some("close_window"),
-                R::MoveWindow { .. } => Some("move_window"),
                 R::MoveWindowTo { .. } => Some("move_window_to"),
                 R::Go { .. } => Some("go"),
                 R::SetFloating { .. } => Some("set_floating"),
                 R::SetFullscreen { .. } => Some("set_fullscreen"),
                 R::SetMaximized { .. } => Some("set_maximized"),
                 R::SetPseudoFullscreen { .. } => Some("set_pseudo_fullscreen"),
-                R::SetLayout { .. } => Some("set_layout"),
-                R::ShowHeaders { .. } => Some("show_headers"),
                 _ => None,
             };
             if let Some(w) = what {
@@ -443,7 +431,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
         }
         match request {
             R::Destroy => {}
-            R::GetWorldSurface { id, surface } => crate::worldsurf::create(wm, id, surface, _init),
             R::GetLiveView { id, surface, output } => {
                 let luneod = wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod);
                 crate::live::create(wm, id, surface, output, luneod, _init);
@@ -467,13 +454,10 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.grow_window(id, dx, dy);
             }
-            // Workspaces by name are gone (v28): nothing to do.
-            R::MoveWindow { .. } => {}
             R::MoveWindowTo { window, workspace, follow } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.move_to_ws(id, workspace, follow != 0);
             }
-            R::SetHeader { surface, window, height } => crate::worldsurf::set_header(wm, &surface, window, height),
             R::ShowWorkspace { workspace } => crate::activation::by_user(wm, |wm| wm.show_ws(workspace)),
             R::ResetLayout { workspace } => {
                 let id = if workspace == 0 { wm.ws_now.unwrap_or(0) } else { workspace };
@@ -481,7 +465,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
             }
             R::Go { target } => wm.go(&target),
             R::Swap { dir } => wm.swap(&dir),
-            R::Map { .. } => {}
             R::ShowApp { window, output, beside } => {
                 crate::activation::by_user(wm, |wm| wm.show_app(window, Some(&output), beside != 0));
             }
@@ -503,7 +486,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                     c.binds.push(Bind { id, mods, keysym, keycode, locked, always, lock, release });
                 }
             }
-            R::NameWorkspace { .. } => {}
             R::SetFloating { window, state } => {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_floating(id, state);
@@ -512,10 +494,9 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_fullscreen(id, state);
             }
-            R::SetLayout { .. } => {}
             R::TestMods { mods } => {
                 wm.test_mods = mods;
-                // Tests hold modifiers this way too (headers show their buttons while Super is held).
+                // Tests hold modifiers this way too.
                 let held = wm.seat.get_keyboard().map_or(0, |k| {
                     let m = k.modifier_state();
                     (m.shift as u32 * MOD_SHIFT) | (m.ctrl as u32 * MOD_CTRL) | (m.alt as u32 * MOD_ALT) | (m.logo as u32 * MOD_SUPER)
@@ -530,7 +511,6 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
                 let id = if window == 0 { wm.focused.unwrap_or(0) } else { window };
                 wm.set_pseudo_fullscreen(id, state);
             }
-            R::ShowHeaders { window, state } => crate::headers::set(wm, window, state),
             R::DisableOutput { name, state } => {
                 if wm.proto.clients.iter().any(|c| c.res == *resource && c.luneod) || crate::privileged::outputs_any() {
                     crate::outputs::disable(wm, resource.id(), &name, state);
@@ -713,48 +693,59 @@ impl Dispatch<LuneoWmV1, ()> for Wm {
 mod tests {
     use super::server::luneo_wm_v1 as w;
 
-    /// Clients built against an older v18 XML decode messages by opcode: a new request or event
-    /// goes at the end of the interface, never between (A-10 review). v18 started over.
+    /// Clients decode messages by opcode: a new request or event goes at the end of the interface, never
+    /// between (A-10 review). v36 started over (the header, map and world surface messages went), as v18 did.
     #[test]
     fn opcodes_of_released_messages_stay() {
         let req = [
             (w::REQ_DESTROY_OPCODE, 0),
             (w::REQ_FOCUS_WINDOW_OPCODE, 1),
             (w::REQ_CLOSE_WINDOW_OPCODE, 2),
-            (w::REQ_MOVE_WINDOW_OPCODE, 3),
-            (w::REQ_NAME_WORKSPACE_OPCODE, 4),
-            (w::REQ_GO_OPCODE, 5),
-            (w::REQ_SWAP_OPCODE, 6),
-            (w::REQ_MAP_OPCODE, 7),
-            (w::REQ_BIND_OPCODE, 8),
-            (w::REQ_TEST_KEY_OPCODE, 9),
-            (w::REQ_UNBIND_OPCODE, 10),
-            (w::REQ_SET_FLOATING_OPCODE, 11),
-            (w::REQ_SET_FULLSCREEN_OPCODE, 12),
-            (w::REQ_SET_LAYOUT_OPCODE, 13),
-            (w::REQ_BIND_BUTTON_OPCODE, 14),
-            (w::REQ_TEST_MODS_OPCODE, 15),
-            (w::REQ_GET_WORLD_SURFACE_OPCODE, 16),
-            (w::REQ_SET_BIND_FLAGS_OPCODE, 17),
-            (w::REQ_EXPECT_LOCKER_OPCODE, 18),
-            (w::REQ_SET_MAXIMIZED_OPCODE, 19),
-            (w::REQ_DISABLE_OUTPUT_OPCODE, 20),
-            (w::REQ_SET_MINIMIZED_OPCODE, 21),
-            (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 22),
-            (w::REQ_QUERY_POINTER_OPCODE, 23),
-            (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 24),
-            (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 25),
-            (w::REQ_CANCEL_CAPTURE_OPCODE, 26),
-            (w::REQ_SET_ZOOM_OPCODE, 27),
-            (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 28),
-            (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 29),
-            (w::REQ_CLAIM_PROCESS_OPCODE, 30),
-            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 31),
-            (w::REQ_SHOW_TEST_SEATS_OPCODE, 32),
-            (w::REQ_MOVE_WINDOW_TO_OPCODE, 33),
-            (w::REQ_SHOW_WORKSPACE_OPCODE, 34),
-            (w::REQ_RESET_LAYOUT_OPCODE, 35),
-            (w::REQ_SET_HEADER_OPCODE, 36),
+            (w::REQ_GO_OPCODE, 3),
+            (w::REQ_SWAP_OPCODE, 4),
+            (w::REQ_BIND_OPCODE, 5),
+            (w::REQ_TEST_KEY_OPCODE, 6),
+            (w::REQ_UNBIND_OPCODE, 7),
+            (w::REQ_SET_FLOATING_OPCODE, 8),
+            (w::REQ_SET_FULLSCREEN_OPCODE, 9),
+            (w::REQ_BIND_BUTTON_OPCODE, 10),
+            (w::REQ_TEST_MODS_OPCODE, 11),
+            (w::REQ_SET_BIND_FLAGS_OPCODE, 12),
+            (w::REQ_EXPECT_LOCKER_OPCODE, 13),
+            (w::REQ_SET_MAXIMIZED_OPCODE, 14),
+            (w::REQ_DISABLE_OUTPUT_OPCODE, 15),
+            (w::REQ_SET_MINIMIZED_OPCODE, 16),
+            (w::REQ_SET_WINDOW_GEOMETRY_OPCODE, 17),
+            (w::REQ_QUERY_POINTER_OPCODE, 18),
+            (w::REQ_FOCUS_WINDOW_QUIET_OPCODE, 19),
+            (w::REQ_CAPTURE_NEXT_KEY_OPCODE, 20),
+            (w::REQ_CANCEL_CAPTURE_OPCODE, 21),
+            (w::REQ_SET_ZOOM_OPCODE, 22),
+            (w::REQ_CREATE_VIRTUAL_OUTPUT_OPCODE, 23),
+            (w::REQ_REMOVE_VIRTUAL_OUTPUT_OPCODE, 24),
+            (w::REQ_CLAIM_PROCESS_OPCODE, 25),
+            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_OPCODE, 26),
+            (w::REQ_SHOW_TEST_SEATS_OPCODE, 27),
+            (w::REQ_MOVE_WINDOW_TO_OPCODE, 28),
+            (w::REQ_SHOW_WORKSPACE_OPCODE, 29),
+            (w::REQ_RESET_LAYOUT_OPCODE, 30),
+            (w::REQ_SET_PSEUDO_FULLSCREEN_OPCODE, 31),
+            (w::REQ_ROUTE_VIRTUAL_KEYBOARD_WINDOW_OPCODE, 32),
+            (w::REQ_CREATE_NETWORK_OUTPUT_OPCODE, 33),
+            (w::REQ_REMOVE_NETWORK_OUTPUT_OPCODE, 34),
+            (w::REQ_NETWORK_TOUCH_OPCODE, 35),
+            (w::REQ_GET_LATENCY_OPCODE, 36),
+            (w::REQ_GROW_WINDOW_OPCODE, 37),
+            (w::REQ_SHOW_APP_OPCODE, 38),
+            (w::REQ_SET_DUAL_OPCODE, 39),
+            (w::REQ_SET_START_OPCODE, 40),
+            (w::REQ_SET_APP_KEY_OPCODE, 41),
+            (w::REQ_MOVE_PLACE_OPCODE, 42),
+            (w::REQ_SET_PARENT_OPCODE, 43),
+            (w::REQ_GET_LIVE_VIEW_OPCODE, 44),
+            (w::REQ_GET_WINDOW_LIVE_VIEW_OPCODE, 45),
+            (w::REQ_SET_TAB_OPCODE, 46),
+            (w::REQ_SHOW_TAB_OPCODE, 47),
         ];
         let evt = [
             (w::EVT_WORKSPACE_OPCODE, 0),
@@ -764,22 +755,26 @@ mod tests {
             (w::EVT_WINDOW_CLOSED_OPCODE, 4),
             (w::EVT_FOCUS_OPCODE, 5),
             (w::EVT_CAMERA_OPCODE, 6),
-            (w::EVT_MAP_STATE_OPCODE, 7),
-            (w::EVT_BIND_PRESSED_OPCODE, 8),
-            (w::EVT_WINDOW_STATE_OPCODE, 9),
-            (w::EVT_BIND_RELEASED_OPCODE, 10),
-            (w::EVT_WINDOW_URGENT_OPCODE, 11),
-            (w::EVT_OUTPUT_OPCODE, 12),
-            (w::EVT_OUTPUT_REMOVED_OPCODE, 13),
-            (w::EVT_DONE_OPCODE, 14),
-            (w::EVT_WINDOW_FLAGS_OPCODE, 15),
-            (w::EVT_POINTER_OPCODE, 16),
-            (w::EVT_KEY_CAPTURED_OPCODE, 17),
-            (w::EVT_CLAIM_DONE_OPCODE, 18),
-            (w::EVT_TEST_SEAT_OPCODE, 19),
-            (w::EVT_KEYBOARD_ROUTED_OPCODE, 20),
-            (w::EVT_WINDOW_HANDLE_OPCODE, 21),
-            (w::EVT_SUPER_HELD_OPCODE, 22),
+            (w::EVT_BIND_PRESSED_OPCODE, 7),
+            (w::EVT_WINDOW_STATE_OPCODE, 8),
+            (w::EVT_BIND_RELEASED_OPCODE, 9),
+            (w::EVT_WINDOW_URGENT_OPCODE, 10),
+            (w::EVT_OUTPUT_OPCODE, 11),
+            (w::EVT_OUTPUT_REMOVED_OPCODE, 12),
+            (w::EVT_DONE_OPCODE, 13),
+            (w::EVT_WINDOW_FLAGS_OPCODE, 14),
+            (w::EVT_POINTER_OPCODE, 15),
+            (w::EVT_KEY_CAPTURED_OPCODE, 16),
+            (w::EVT_CLAIM_DONE_OPCODE, 17),
+            (w::EVT_TEST_SEAT_OPCODE, 18),
+            (w::EVT_KEYBOARD_ROUTED_OPCODE, 19),
+            (w::EVT_WINDOW_HANDLE_OPCODE, 20),
+            (w::EVT_MODS_HELD_OPCODE, 21),
+            (w::EVT_LATENCY_OPCODE, 22),
+            (w::EVT_TEST_WINDOW_OPCODE, 23),
+            (w::EVT_TEST_WINDOW_CLOSED_OPCODE, 24),
+            (w::EVT_APPS_OPCODE, 25),
+            (w::EVT_TEST_DISPLAY_OPCODE, 26),
         ];
         for (i, (got, want)) in req.iter().chain(evt.iter()).enumerate() {
             assert_eq!(*got, *want, "message {i}: opcode moved");
