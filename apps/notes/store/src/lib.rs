@@ -2,12 +2,13 @@
 //!
 //! A note's first line is its title, its file is named after it. `Inbox/` holds what has no place yet, `Terminal/PATH/`
 //! the notes written at a terminal in the directory `~/PATH`, `Apps/NAME/` those of any other app; every other folder is
-//! the user's own. `.trash/` keeps deleted notes for 30 days.
+//! the user's own. `Pictures/` has the pictures shown in notes. `.trash/` keeps deleted notes for 30 days.
 //!
 //! Nothing is overwritten unseen: [`Store::save`] takes the [`Stamp`] of the text the change began with. When the file
 //! holds something else by now, both versions stay.
 
 mod old;
+mod pictures;
 mod places;
 pub mod task;
 pub mod text;
@@ -19,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub use old::{Moved, move_in};
+pub use pictures::PICTURES;
 pub use places::place;
 
 pub const INBOX: &str = "Inbox";
@@ -114,6 +116,11 @@ pub fn clean(name: &str) -> String {
     if out.is_empty() { "Note".into() } else { out }
 }
 
+/// The file name of a note, after its title.
+fn named(text: &str) -> String {
+    clean(&text::plain(text::title(text)))
+}
+
 /// Where the notes are: the user's choice (`~/…` or a whole path), else `Notes` in their documents. A test desktop has its
 /// own and never gets near the user's.
 pub fn root(chosen: &str) -> Result<PathBuf, String> {
@@ -196,6 +203,8 @@ impl Store {
     pub fn folders(&self) -> Vec<String> {
         let mut out = Vec::new();
         self.walk("", DEPTH, &mut |d| out.push(d.to_string()), &mut |_| {});
+        // The pictures' own folder is none for notes, unless the user has some there.
+        out.retain(|f| f != PICTURES || !self.notes_in(f).is_empty());
         out.sort_by_key(|f| f.to_lowercase());
         out
     }
@@ -226,7 +235,7 @@ impl Store {
         let changed = p.metadata().and_then(|m| m.modified()).map_err(|e| fail(&p, e))?;
         let title = match text::title(&text) {
             "" => p.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            t => t.to_string(),
+            t => text::plain(t),
         };
         Ok(Note { path: rel.into(), title, preview: text::preview(&text), tags: text::tags(&text), changed, text })
     }
@@ -247,13 +256,13 @@ impl Store {
         if text.trim().is_empty() {
             return Err("the note is empty".into());
         }
-        self.put_new(folder, &clean(text::title(text)), text, false)
+        self.put_new(folder, &named(text), text, false)
     }
 
     fn put_new(&self, folder: &str, name: &str, text: &str, conflict: bool) -> Result<Saved, String> {
         let dir = self.dir(folder)?;
         private_dirs(&dir)?;
-        let tmp = write_beside(&dir, text)?;
+        let tmp = write_beside(&dir, text.as_bytes())?;
         let r = free(&dir, name, "md", |to| std::fs::hard_link(&tmp, to));
         let _ = std::fs::remove_file(&tmp);
         let name = r?;
@@ -281,14 +290,14 @@ impl Store {
             return self.put_new(folder, &format!("{stem} (other version {})", text::day(SystemTime::now())), text, true);
         }
         let dir = p.parent().unwrap_or(&self.root);
-        let tmp = write_beside(dir, text)?;
+        let tmp = write_beside(dir, text.as_bytes())?;
         if let Err(e) = std::fs::rename(&tmp, &p) {
             let _ = std::fs::remove_file(&tmp);
             return Err(fail(&p, e));
         }
         // Only a file luneo named follows its title: one the user named keeps its name.
-        let before = String::from_utf8(old).map(|t| clean(text::title(&t))).unwrap_or_default();
-        let after = clean(text::title(text));
+        let before = String::from_utf8(old).map(|t| named(&t)).unwrap_or_default();
+        let after = named(text);
         if !text::title(text).is_empty() && before != after && numbered(&stem, &before) {
             return Ok(Saved { path: self.move_file(rel, folder, &after)?, stamp, conflict: false });
         }
@@ -324,10 +333,17 @@ impl Store {
     /// Puts a note into another folder; returns its new path.
     pub fn move_to(&self, rel: &str, folder: &str) -> Result<String, String> {
         let p = self.file(rel)?;
-        if rel.rsplit_once('/').map_or("", |(f, _)| f) == folder {
+        let from = rel.rsplit_once('/').map_or("", |(f, _)| f);
+        if from == folder {
             return Ok(rel.into());
         }
-        self.move_file(rel, folder, &p.file_stem().unwrap_or_default().to_string_lossy())
+        let to = self.move_file(rel, folder, &p.file_stem().unwrap_or_default().to_string_lossy())?;
+        if let Ok((t, stamp)) = self.read(&to)
+            && let Some(t) = self.relinked(&t, from, folder)
+        {
+            return self.save(&to, &t, stamp).map(|s| s.path);
+        }
+        Ok(to)
     }
 
     fn move_file(&self, rel: &str, folder: &str, name: &str) -> Result<String, String> {
@@ -388,10 +404,14 @@ impl Store {
         subs.sort_by(|a, b| b.cmp(a));
         let mut out = Vec::new();
         for (_, sub) in subs {
-            let base = Store::new(self.root.join(TRASH).join(&sub));
+            let base = self.trash_entry(&sub);
             out.extend(base.notes().into_iter().map(|n| (format!("{sub}/{}", n.path), n.title)));
         }
         out
+    }
+
+    fn trash_entry(&self, sub: &str) -> Store {
+        Store::new(self.root.join(TRASH).join(sub))
     }
 
     fn trash_entries(&self) -> Vec<(u64, String)> {
@@ -402,11 +422,29 @@ impl Store {
     /// Removes for good what was deleted longer than [`KEEP`] before `now`.
     pub fn sweep(&self, now: SystemTime) {
         let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        for (t, sub) in self.trash_entries() {
-            if now.saturating_sub(t) > KEEP.as_secs() {
-                let _ = std::fs::remove_dir_all(self.root.join(TRASH).join(sub));
+        let old = self.trash_entries().into_iter().filter(|e| now.saturating_sub(e.0) > KEEP.as_secs()).map(|e| e.1).collect();
+        let _ = self.purge(old);
+    }
+
+    /// Removes for good all that is in the trash.
+    pub fn empty_trash(&self) -> Result<(), String> {
+        self.purge(self.trash_entries().into_iter().map(|e| e.1).collect())
+    }
+
+    /// Removes entries of the trash, and the pictures only their notes showed.
+    fn purge(&self, subs: Vec<String>) -> Result<(), String> {
+        let (mut gone, mut r) = (Vec::new(), Ok(()));
+        for sub in subs {
+            let base = self.trash_entry(&sub);
+            let texts: Vec<(String, String)> = base.notes().into_iter().map(|n| (n.folder().to_string(), n.text)).collect();
+            match std::fs::remove_dir_all(base.root()) {
+                Ok(()) => gone.extend(texts),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => r = Err(fail(base.root(), e)),
             }
         }
+        self.drop_pictures(&gone);
+        r
     }
 }
 
@@ -433,7 +471,7 @@ impl Store {
     fn write_own(&self, name: &str, all: &BTreeMap<String, String>) -> Result<(), String> {
         let dir = self.root.join(OWN);
         private_dirs(&dir)?;
-        let tmp = write_beside(&dir, &serde_json::to_string_pretty(all).map_err(|e| e.to_string())?)?;
+        let tmp = write_beside(&dir, serde_json::to_string_pretty(all).map_err(|e| e.to_string())?.as_bytes())?;
         std::fs::rename(&tmp, dir.join(name)).map_err(|e| fail(&dir, e))
     }
 }
@@ -454,13 +492,13 @@ fn private_dirs(p: &Path) -> Result<(), String> {
 }
 
 /// Writes a hidden file next to where it belongs, on the disk before it gets its name.
-fn write_beside(dir: &Path, text: &str) -> Result<PathBuf, String> {
+fn write_beside(dir: &Path, data: &[u8]) -> Result<PathBuf, String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let p = dir.join(format!(".luneo-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&p).map_err(|e| fail(&p, e))?;
-    match f.write_all(text.as_bytes()).and_then(|()| f.sync_all()) {
+    match f.write_all(data).and_then(|()| f.sync_all()) {
         Ok(()) => Ok(p),
         Err(e) => {
             let _ = std::fs::remove_file(&p);
@@ -471,15 +509,17 @@ fn write_beside(dir: &Path, text: &str) -> Result<PathBuf, String> {
 
 /// Tries `name`, `name 2`, … until `put` finds one that is free; returns the file name.
 fn free(dir: &Path, name: &str, ext: &str, put: impl Fn(&Path) -> std::io::Result<()>) -> Result<String, String> {
+    // A picture's name stands in links: no blank.
+    let gap = if ext == "md" { ' ' } else { '-' };
     for n in 1..10_000 {
-        let f = if n == 1 { format!("{name}.{ext}") } else { format!("{name} {n}.{ext}") };
+        let f = if n == 1 { format!("{name}.{ext}") } else { format!("{name}{gap}{n}.{ext}") };
         match put(&dir.join(&f)) {
             Ok(()) => return Ok(f),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(fail(&dir.join(&f), e)),
         }
     }
-    Err(format!("{name}: too many notes of this name"))
+    Err(format!("{name}: too many files of this name"))
 }
 
 /// A rename that never replaces a file.

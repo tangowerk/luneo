@@ -121,7 +121,7 @@ action, key bind or process. A fresh install starts with that page.
 |---|---|
 | Games | Retro games through RetroArch, and Steam's ([games.md](games.md)) |
 | Music | Any player, a queue, YouTube search ([b100-music.md](b100-music.md)) |
-| Notes | Notes of your apps, terminal directories and everything else, as Markdown files; tasks with reminders; Super+N ([notes.md](notes.md)) |
+| Notes | Notes of your apps, terminal directories and everything else, as Markdown files; formatting by button, pictures, tasks with reminders; Super+N ([notes.md](notes.md)) |
 | Podcasts | Feeds, downloads, playback ([podcasts.md](podcasts.md)) |
 | Chats | WhatsApp ([b116-whatsapp.md](b116-whatsapp.md)) |
 | Printers | Printers and their queues |

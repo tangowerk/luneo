@@ -1,22 +1,27 @@
 //! The note being written: Markdown, styled while typing. The text stays plain; each line is laid out with the looks of
-//! [`crate::md`], its marks only shown while the cursor is in it.
+//! [`crate::md`], its marks only shown while the cursor is in it. A picture alone in its line is shown there.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use luneo_kit::Hits;
 use luneo_kit::draw::{icon, ui};
 use luneo_kit::textedit::{Field, Layout, lines};
 use luneo_kit::window::keyboard::{KeyEvent, Keysym, Modifiers};
-use luneo_notes_store::task;
+use luneo_kit::images::{Fit, Images, probe};
+use luneo_notes_store::{Store, task, text};
 use luneo_render::theme::{ICON_FONT, Theme};
 use luneo_render::{Canvas, Font, Rgba, SpanStyle};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::md::{self, Kind, Look};
+use crate::format::{self, Format};
+use crate::md::{self, BOLD, ITALIC, Kind, Look, STRUCK};
 
 /// The most undo steps kept.
 const UNDO: usize = 200;
 const SIZE: f32 = 15.0;
+/// The highest a picture is shown.
+const TALL: f32 = 460.0;
 /// The longest note in characters.
 pub const MAX: usize = 400_000;
 
@@ -53,6 +58,38 @@ struct Para {
     row_h: f32,
     above: f32,
     rows: Vec<Row>,
+    links: Vec<(usize, usize, String)>,
+    /// The picture under its rows, with its size.
+    pic: Option<(PathBuf, f32, f32)>,
+}
+
+impl Para {
+    /// The room the picture takes.
+    fn below(&self) -> f32 {
+        self.pic.as_ref().map_or(0.0, |p| p.2 + 16.0)
+    }
+}
+
+/// Finds the pictures of the note.
+#[derive(Default)]
+pub struct Pictures {
+    pub store: Option<Store>,
+    /// Where the note is.
+    pub folder: String,
+    /// File and size in pixels by link; None: there is none.
+    #[allow(clippy::type_complexity)]
+    known: HashMap<String, Option<(PathBuf, u32, u32)>>,
+}
+
+impl Pictures {
+    fn get(&mut self, link: &str) -> Option<(PathBuf, u32, u32)> {
+        if let Some(p) = self.known.get(link) {
+            return p.clone();
+        }
+        let p = self.store.as_ref().and_then(|s| s.picture(&self.folder, link)).and_then(|p| probe(&p).map(|(w, h)| (p, w, h)));
+        self.known.insert(link.into(), p.clone());
+        p
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -76,6 +113,8 @@ pub enum In {
     Tick(usize),
     Link(String),
     Tag(String),
+    /// Two clicks open it.
+    Picture(PathBuf),
 }
 
 #[derive(Default)]
@@ -97,6 +136,7 @@ pub struct Page {
     /// Text box of the last frame, unscrolled.
     at: (f32, f32),
     pub hits: Hits<In>,
+    pub pics: Pictures,
 }
 
 fn heading(n: u8) -> f32 {
@@ -107,8 +147,39 @@ fn font(t: &Theme, kind: Kind, look: Look) -> Font {
     match (kind, look) {
         (Kind::Code, _) | (_, Look::Code) => Font { family: ICON_FONT, size: SIZE - 2.0, weight: 400 },
         (Kind::Heading(n), _) => ui(t, heading(n), true),
-        _ => ui(t, SIZE, look == Look::Bold),
+        _ => ui(t, SIZE, matches!(look, Look::Text(s) if s & BOLD != 0)),
     }
+}
+
+/// Where a place of `old` is in `new`: after the same text, before the same text, or in the same line.
+fn moved(old: &str, new: &str, at: usize) -> usize {
+    if new.starts_with(&old[..at]) {
+        return at;
+    }
+    if new.ends_with(&old[at..]) {
+        return new.len() - (old.len() - at);
+    }
+    if old.matches('\n').count() != new.matches('\n').count() {
+        return new.floor_char_boundary(at);
+    }
+    let (n, col) = (old[..at].matches('\n').count(), at - old[..at].rfind('\n').map_or(0, |i| i + 1));
+    let l = new.split('\n').nth(n).unwrap_or("");
+    l.as_ptr() as usize - new.as_ptr() as usize + l.floor_char_boundary(col)
+}
+
+/// The formats that have a key, with Ctrl.
+fn by_key(k: Keysym, shift: bool) -> Option<Format> {
+    Some(match k {
+        Keysym::b => Format::Bold,
+        Keysym::i => Format::Italic,
+        Keysym::X | Keysym::x if shift => Format::Struck,
+        Keysym::e => Format::Code,
+        Keysym::l => Format::Link,
+        Keysym::_1 => Format::Heading(1),
+        Keysym::_2 => Format::Heading(2),
+        Keysym::_3 => Format::Heading(3),
+        _ => return None,
+    })
 }
 
 /// Lays one line out at width `w`. `measure`: the width of a text in a look.
@@ -180,18 +251,20 @@ fn para(l: &str, code: bool, marks: bool, w: f32, mut measure: impl FnMut(&str, 
             }
         }
     }
-    Para { kind: p.kind, left, row_h, above, rows }
+    Para { kind: p.kind, left, row_h, above, rows, links: p.links, pic: None }
 }
 
 impl Page {
     pub fn set(&mut self, text: &str) {
         let field = Field { text: text.to_string(), cur: 0, anchor: 0 };
-        *self = Page { field, stale: true, ..Page::default() };
+        let mut pics = std::mem::take(&mut self.pics);
+        pics.known.clear();
+        *self = Page { field, stale: true, pics, ..Page::default() };
     }
 
     /// The text changed outside: the cursor stays about where it was.
     pub fn follow(&mut self, text: &str) {
-        let at = self.field.cur;
+        let at = moved(&self.field.text, text, self.field.cur);
         self.remember(false);
         self.field.text = text.to_string();
         self.field.set_cursor(at, false);
@@ -202,6 +275,75 @@ impl Page {
     pub fn themed(&mut self) {
         self.kept.clear();
         self.stale = true;
+    }
+
+    /// The note lies in `folder` now, or files changed: its pictures are looked for again.
+    pub fn look_again(&mut self, folder: &str) {
+        self.pics.folder = folder.into();
+        self.pics.known.clear();
+        self.themed();
+    }
+
+    /// Looks again for pictures that weren't there.
+    pub fn retry(&mut self) {
+        if self.pics.known.values().any(Option::is_none) {
+            self.pics.known.clear();
+            self.themed();
+        }
+    }
+
+    /// What a button over the text does. False: nothing here it could be done to.
+    pub fn format(&mut self, f: Format) -> bool {
+        let (a, b) = self.span();
+        let Some((t, a, b)) = format::apply(&self.field.text, a, b, f).filter(|r| r.0.len() <= MAX) else { return false };
+        self.remember(false);
+        self.field.text = t;
+        self.field.set_cursor(a, false);
+        self.field.set_cursor(b, true);
+        (self.stale, self.fresh) = (true, true);
+        true
+    }
+
+    pub fn active(&self, f: Format) -> bool {
+        let (a, b) = self.span();
+        format::active(&self.field.text, a, b, f)
+    }
+
+    fn span(&self) -> (usize, usize) {
+        self.field.sel().unwrap_or((self.field.cur, self.field.cur))
+    }
+
+    /// Puts a line of its own under the cursor's, or into it when it is empty; `apart`: with an empty one before it.
+    pub fn put_line(&mut self, s: &str, apart: bool) {
+        self.field.set_cursor(self.span().1, false);
+        let (a, b) = self.line();
+        let t = &self.field.text;
+        let empty = t[a..b].trim().is_empty();
+        let from = if empty { a } else { b };
+        let bare = if empty { t[..a].strip_suffix('\n').is_none_or(|t| t.is_empty() || t.ends_with('\n')) } else { false };
+        let lead = match (empty, apart && !bare) {
+            (true, false) => "",
+            (true, true) | (false, false) => "\n",
+            (false, true) => "\n\n",
+        };
+        // Writing goes on in the line after it.
+        let next = t[b..].starts_with('\n');
+        self.replace(from, b, &format!("{lead}{s}{}", if next { "" } else { "\n" }));
+        let at = from + lead.len() + s.len() + 1;
+        self.field.set_cursor(at.min(self.field.text.len()), false);
+    }
+
+    /// The selection as the text of a link to `url`. False: nothing in one line is selected.
+    pub fn link_to(&mut self, url: &str) -> bool {
+        let Some((a, b)) = self.field.sel() else { return false };
+        let s = &self.field.text[a..b];
+        if s.contains(['\n', '[', ']']) || s.trim().is_empty() || !md::parse(s, false).links.is_empty() {
+            return false;
+        }
+        let new = format!("[{s}]({url})");
+        self.replace(a, b, &new);
+        self.field.set_cursor(a + new.len(), false);
+        true
     }
 
     pub fn text(&self) -> &str {
@@ -314,27 +456,6 @@ impl Page {
         }
     }
 
-    /// Puts `m` around the selection, or takes it away again.
-    fn around(&mut self, m: &str) {
-        let Some((a, b)) = self.field.sel() else { return };
-        let t = &self.field.text;
-        let has = t[..a].ends_with(m) && t[b..].starts_with(m);
-        self.remember(false);
-        let n = m.len();
-        let (a, b) = if has {
-            self.field.text.replace_range(b..b + n, "");
-            self.field.text.replace_range(a - n..a, "");
-            (a - n, b - n)
-        } else {
-            self.field.text.insert_str(b, m);
-            self.field.text.insert_str(a, m);
-            (a + n, b + n)
-        };
-        self.field.set_cursor(a, false);
-        self.field.set_cursor(b, true);
-        self.stale = true;
-    }
-
     pub fn key(&mut self, e: &KeyEvent, m: Modifiers, view: f32) -> Did {
         let n = self.line_no();
         let did = self.act(e, m, view);
@@ -406,18 +527,15 @@ impl Page {
     fn command(&mut self, k: Keysym, shift: bool) -> Did {
         match k {
             Keysym::a => self.field.select_all(),
-            Keysym::c | Keysym::x if self.field.sel().is_none() => return Did::No,
+            Keysym::c | Keysym::x if !shift && self.field.sel().is_none() => return Did::No,
             Keysym::c => return Did::Copy(self.field.selected().to_string()),
-            Keysym::x => {
+            Keysym::x if !shift => {
                 let s = self.field.selected().to_string();
                 self.insert("");
                 return Did::Cut(s);
             }
             Keysym::v => return Did::Paste,
-            Keysym::b | Keysym::i if self.field.sel().is_some() => {
-                self.around(if k == Keysym::b { "**" } else { "*" });
-                return Did::Changed;
-            }
+            _ if by_key(k, shift).is_some_and(|f| self.format(f)) => return Did::Changed,
             Keysym::z | Keysym::Z | Keysym::y => {
                 let back = k != Keysym::y && !shift;
                 let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
@@ -454,7 +572,19 @@ impl Page {
             code ^= fence;
             let end = at + l.len();
             let k = Key { text: l.to_string(), code: in_code, marks: ca <= end && cb >= at };
-            let p = self.kept.remove(&k).or_else(|| kept.get(&k).cloned()).unwrap_or_else(|| para(l, in_code, k.marks, w, &mut measure));
+            let p = self.kept.remove(&k).or_else(|| kept.get(&k).cloned()).unwrap_or_else(|| {
+                let pic = if in_code { None } else { text::picture(l).and_then(|u| self.pics.get(u)) };
+                // One that can't be shown is its text.
+                let mut p = para(l, in_code, k.marks || pic.is_none() && text::picture(l).is_some(), w, &mut measure);
+                if let Some((f, pw, ph)) = pic {
+                    let z = (w / pw as f32).min(TALL / ph as f32).min(1.0);
+                    p.pic = Some((f, (pw as f32 * z).max(1.0), (ph as f32 * z).max(1.0)));
+                    if !k.marks {
+                        p.row_h = 0.0;
+                    }
+                }
+                p
+            });
             if y > 0.0 {
                 y += p.above;
             }
@@ -466,6 +596,7 @@ impl Page {
                 self.rows.push((y, p.row_h));
                 y += p.row_h;
             }
+            y += p.below();
             self.paras.push(Placed { at, y: top, p: p.clone() });
             kept.insert(k, p);
             at = end + 1;
@@ -486,7 +617,7 @@ impl Page {
 
     /// Draws what of the text lies in `view` (y, height); (`x`, `y`) is where its first row goes.
     #[allow(clippy::too_many_arguments)]
-    pub fn paint(&mut self, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, view: (f32, f32), focused: bool, hint: &str) {
+    pub fn paint(&mut self, c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, view: (f32, f32), focused: bool, hint: &str, images: &Images) {
         self.measure(c, t, w);
         self.at = (x, y);
         self.hits = Hits::default();
@@ -511,8 +642,23 @@ impl Page {
         for q in &self.paras {
             let p = &q.p;
             let h = p.row_h * p.rows.len() as f32;
-            if !seen(q.y, h) {
+            if !seen(q.y, h + p.below()) {
                 continue;
+            }
+            if let Some((f, w, h2)) = &p.pic {
+                let r = [x, y + q.y + h + 6.0, *w, *h2];
+                let key = images.file_fit(f, Fit::Contain);
+                if !c.image(r[0], r[1], r[2], r[3], 6.0, key) {
+                    c.rrect(r[0], r[1], r[2], r[3], 6.0, t.surface_2);
+                    let (iw, ih) = c.image_px(r[2], r[3]);
+                    if images.is_failed((key, iw, ih)) {
+                        luneo_kit::draw::centred(c, x + w / 2.0, r[1] + h2 / 2.0, "Can't be shown", ui(t, SIZE, false), t.muted);
+                    }
+                }
+                if focused && p.row_h > 0.0 {
+                    c.border(r[0], r[1], r[2], r[3], 6.0, 1.5, t.accent);
+                }
+                self.hits.push(r, In::Picture(f.clone()));
             }
             let (top, mid) = (y + q.y, y + q.y + p.row_h / 2.0);
             match p.kind {
@@ -542,7 +688,7 @@ impl Page {
                         Look::Due if p.kind == Kind::Box(true) => t.faint,
                         Look::Tag | Look::Link | Look::Due => t.accent,
                         Look::Mark => t.faint,
-                        Look::Struck => t.muted,
+                        Look::Text(s) if s & STRUCK != 0 => t.muted,
                         _ if p.kind == Kind::Box(true) => t.faint,
                         _ if p.kind == Kind::Quote => t.muted,
                         _ => t.text,
@@ -552,23 +698,27 @@ impl Page {
                     if look == Look::Code && p.kind != Kind::Code {
                         c.rrect(px - 2.0, cy - 10.0, pw + 4.0, 20.0, 4.0, t.surface_hi);
                     }
-                    if look == Look::Italic {
-                        let st = SpanStyle { bold: false, italic: true, underline: false, color: col };
+                    let style = if let Look::Text(s) = look { s } else { 0 };
+                    if style & ITALIC != 0 {
+                        let st = SpanStyle { bold: style & BOLD != 0, italic: true, underline: false, color: col };
                         c.rich_at(px, cy - f.size * 0.65, &[(s, st)], f, None, 1.3);
                     } else {
                         c.text(px, cy, s, f, col);
                     }
                     let r = [px, cy - p.row_h / 2.0, pw, p.row_h];
                     match look {
-                        Look::Struck => c.rect(px, cy, pw, 1.0, col),
+                        Look::Text(s) if s & STRUCK != 0 => c.rect(px, cy, pw, 1.0, col),
                         Look::Link => {
                             c.rect(px, cy + 9.0, pw, 1.0, col);
-                            self.hits.push(r, In::Link(s.to_string()));
+                            // The whole address, also when it goes on in the next row.
+                            if let Some(l) = p.links.iter().find(|l| l.0 <= a && b <= l.1) {
+                                self.hits.push(r, In::Link(l.2.clone()));
+                            }
                         }
                         Look::Tag => self.hits.push(r, In::Tag(s[1..].to_lowercase())),
                         _ => {}
                     }
-                    if p.kind == Kind::Box(true) && look != Look::Struck {
+                    if p.kind == Kind::Box(true) && style & STRUCK == 0 {
                         c.rect(px, cy + 1.0, pw, 1.0, t.faint);
                     }
                 }
@@ -704,8 +854,48 @@ mod tests {
         p.shift(true);
         assert_eq!(p.text(), "- a");
         p.field.select_all();
-        p.around("**");
-        p.around("**");
+        p.format(Format::Bold);
+        assert_eq!(p.text(), "- **a**");
+        p.format(Format::Bold);
         assert_eq!(p.text(), "- a");
+        p.command(Keysym::z, false);
+        p.command(Keysym::z, false);
+        assert_eq!((p.text(), p.field.sel()), ("- a", Some((0, 3))), "each press is one step");
+    }
+
+    #[test]
+    fn the_cursor_stays_when_the_text_changes_elsewhere() {
+        for (old, new, at) in [("a|b", "abc", 1), ("x\na|b", "xyz\nab", 5), ("x\na|b\nc", "xyz\nab\ncd", 5), ("x\nabc|\nc", "y\na\nd", 3), ("a\nb|", "c", 1), ("a\nb|c\nd", "x\nü\ny", 2)] {
+            let cur = old.find('|').unwrap();
+            assert_eq!(moved(&old.replace('|', ""), new, cur), at, "{old}");
+        }
+    }
+
+    #[test]
+    fn lines_of_their_own() {
+        let put = |t: &str, cur: usize, apart: bool| {
+            let mut p = laid(t, cur, 500.0);
+            p.put_line("X", apart);
+            let mut s = p.text().to_string();
+            s.insert(p.field.cur, '|');
+            s
+        };
+        assert_eq!(put("", 0, true), "X\n|");
+        assert_eq!(put("ab", 1, false), "ab\nX\n|");
+        assert_eq!(put("ab", 1, true), "ab\n\nX\n|");
+        assert_eq!(put("ab\n", 3, true), "ab\n\nX\n|");
+        assert_eq!(put("ab\n\nc", 3, true), "ab\n\nX\n|c");
+        assert_eq!(put("ab\nc", 0, false), "ab\nX\n|c");
+        let mut p = laid("ein Wort", 4, 500.0);
+        assert!(!p.link_to("https://a.de"));
+        p.field.set_cursor(8, true);
+        assert!(p.link_to("https://a.de"));
+        assert_eq!(p.text(), "ein [Wort](https://a.de)");
+    }
+
+    #[test]
+    fn a_picture_that_is_not_there_is_text() {
+        let p = laid("a\n![](x.png)", 0, 500.0);
+        assert_eq!((p.rows.len(), p.paras[1].p.rows[0].pieces.len()), (2, 1));
     }
 }

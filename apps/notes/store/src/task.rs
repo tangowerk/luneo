@@ -291,7 +291,7 @@ pub fn open(text: &str) -> Vec<Task> {
         let Some((false, _)) = boxed(l).filter(|_| !code) else { continue };
         let due = due_in(l);
         let bare = due.map_or_else(|| l.to_string(), |(a, b, _)| format!("{}{}", &l[..a], &l[b..]));
-        let said = boxed(&bare).map_or("", |b| b.1).replace("**", "").replace("~~", "").replace('`', "");
+        let said = crate::text::plain(boxed(&bare).map_or("", |b| b.1));
         let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         if !said.is_empty() {
             out.push(Task { at: l.as_ptr() as usize - text.as_ptr() as usize, line: l.into(), text: said, due: due.map(|d| d.2) });

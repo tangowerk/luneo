@@ -9,18 +9,91 @@ pub fn title(text: &str) -> &str {
 
 /// The first line after the title.
 pub fn preview(text: &str) -> String {
-    text.lines().map(bare).filter(|l| !l.is_empty()).nth(1).unwrap_or("").chars().take(200).collect()
+    text.lines().map(bare).filter(|l| !l.is_empty()).nth(1).map_or(String::new(), plain).chars().take(200).collect()
+}
+
+/// A line as it reads: without the marks around its words, of a link only the text.
+pub fn plain(l: &str) -> String {
+    let mut s = String::with_capacity(l.len());
+    let mut i = 0;
+    while let Some(c) = l[i..].chars().next() {
+        if c == '['
+            && let Some((t, w, end)) = link_at(l, i)
+            && l[w.0..w.1].contains(':')
+        {
+            s.push_str(&l[t.0..t.1]);
+            i = end;
+            continue;
+        }
+        s.push(c);
+        i += c.len_utf8();
+    }
+    let s = s.replace("**", "").replace("~~", "").replace('`', "");
+    // A single star is a mark where a word begins or ends, not in 2*3 or alone.
+    let mut out = String::with_capacity(s.len());
+    let mut before = None;
+    for (i, c) in s.char_indices() {
+        let word = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+        if c != '*' || word(before) == word(s[i + 1..].chars().next()) {
+            out.push(c);
+        }
+        before = Some(c);
+    }
+    out
 }
 
 /// A line without the marks of a heading, a list or a box.
 fn bare(l: &str) -> &str {
     let l = l.trim();
+    if picture(l).is_some() {
+        return "";
+    }
     let h = l.trim_start_matches('#');
     if h.len() < l.len() && (h.is_empty() || h.starts_with(' ')) {
         return h.trim();
     }
     let l = ["- ", "* ", "+ "].iter().find_map(|m| l.strip_prefix(m)).unwrap_or(l);
     ["[ ] ", "[x] ", "[X] "].iter().find_map(|m| l.strip_prefix(m)).unwrap_or(l).trim()
+}
+
+/// The link in `l` whose `[` is at byte `i`, `[text](where)`: the ranges of its text and of where it leads, and its end.
+#[allow(clippy::type_complexity)]
+pub fn link_at(l: &str, i: usize) -> Option<((usize, usize), (usize, usize), usize)> {
+    let r = l.get(i..)?.strip_prefix('[')?;
+    let n = r.find(']')?;
+    let to = r[n + 1..].strip_prefix('(')?;
+    let at = i + 1 + n + 2;
+    // `<a b.png>` may have blanks and brackets in it.
+    let (a, b, end) = match to.strip_prefix('<') {
+        Some(w) => {
+            let k = w.find('>')?;
+            w[k + 1..].starts_with(')').then_some((at + 1, at + 1 + k, at + k + 3))?
+        }
+        None => {
+            // A pair of brackets belongs to it.
+            let mut deep = 0;
+            let k = to.char_indices().find_map(|(k, c)| {
+                match c {
+                    '(' => deep += 1,
+                    ')' if deep == 0 => return Some(k),
+                    ')' => deep -= 1,
+                    _ => {}
+                }
+                None
+            })?;
+            (at, at + k, at + k + 1)
+        }
+    };
+    (b > a).then_some(((i + 1, i + 1 + n), (a, b), end))
+}
+
+/// Where the picture is when the line is one and nothing else: `![…](where)`.
+pub fn picture(l: &str) -> Option<&str> {
+    let l = l.trim();
+    if !l.starts_with("![") {
+        return None;
+    }
+    link_at(l, 1).filter(|k| k.2 == l.len()).map(|k| &l[k.1.0..k.1.1])
 }
 
 /// Byte ranges of the #tags in a line. One begins a word and has a letter; `#` alone or before a number is none.

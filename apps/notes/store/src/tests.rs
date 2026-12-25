@@ -148,6 +148,9 @@ fn tags_of_a_text() {
     assert_eq!(text::tags("# Kopf\n#Eins, (#zwei) a#b #3 # x\n```\n#code\n```\n#eins #drei-vier"), ["eins", "zwei", "drei-vier"]);
     assert_eq!(text::title("\n- [x] Einkaufen\nmehr"), "Einkaufen");
     assert_eq!(text::title("#tag vorn"), "#tag vorn");
+    for (l, p) in [("***~~Steine~~*** und *Kies*", "Steine und Kies"), ("2*3 * 4 `x`", "2*3 * 4 x"), ("[Anleitung](https://a.de/b) [x](y) [", "Anleitung [x](y) ["), ("**Ü**", "Ü")] {
+        assert_eq!(text::plain(l), p);
+    }
     assert_eq!(clean("..."), "Note");
     assert!(clean(&"ü".repeat(400)).len() < 200);
 }
@@ -195,4 +198,67 @@ fn tasks_are_changed_in_their_line() {
     assert_eq!(s.read(&p).unwrap().0, "# Tasks\n\n- [ ] Eins @2026-12-28\n- [ ] Zwei\n- [x] Eins\n");
     assert!(s.change_line(&p, 0, "- [ ] Drei", "").is_err());
     assert!(s.add_task("", " ").is_err());
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
+
+#[test]
+fn pictures_stay_with_their_notes() {
+    let (_d, s) = Dir::new("pictures");
+    let f = s.keep_picture("Mein Bild (1)", PNG).unwrap();
+    assert_eq!(f, "Pictures/Mein-Bild-1.png");
+    assert_eq!(s.keep_picture("Mein Bild (1)", PNG).unwrap(), "Pictures/Mein-Bild-1 2.png".replace(' ', "-"), "no blank in a link");
+    assert!(s.keep_picture("x", b"GIF89a").is_err());
+    let line = Store::picture_line("Terminal/p", &f);
+    assert_eq!(line, "![](../../Pictures/Mein-Bild-1.png)");
+    let p = s.create("Terminal/p", &format!("# T\n{line}\n```\n{line}\n```\n![x](https://a.de/b.png) ![](../../../x.png)")).unwrap().path;
+    assert!(s.picture("Terminal/p", text::picture(&line).unwrap()).is_some());
+    assert_eq!(s.folders(), ["Terminal", "Terminal/p"], "the pictures' folder isn't one for notes");
+    // Moved: found from there too; what is code or elsewhere stays as it is.
+    let p = s.move_to(&p, "Inbox").unwrap();
+    let t = s.read(&p).unwrap().0;
+    assert_eq!(t, format!("# T\n![](../Pictures/Mein-Bild-1.png)\n```\n{line}\n```\n![x](https://a.de/b.png) ![](../../../x.png)"));
+    let p = s.move_to(&p, "").unwrap();
+    assert!(s.read(&p).unwrap().0.contains("\n![](Pictures/Mein-Bild-1.png)\n"));
+}
+
+#[test]
+fn pictures_only_beneath_the_folder() {
+    let (d, s) = Dir::new("beneath");
+    std::fs::write(d.0.join("secret.png"), PNG).unwrap();
+    s.make_folder("a/b c").unwrap();
+    std::fs::write(s.root().join("a/b c/x (1).png"), PNG).unwrap();
+    std::os::unix::fs::symlink(d.0.join("secret.png"), s.root().join("a/link.png")).unwrap();
+    for l in ["../../secret.png", "../secret.png", "/etc/passwd", "file:///etc/passwd", "link.png", "%2e%2e/%2e%2e/secret.png", "../.trash/x.png", "", ".."] {
+        assert_eq!(s.picture("a", l), None, "{l}");
+    }
+    for l in ["![](b%20c/x%20%281%29.png)", "![ü](<b c/x (1).png>) ", "![](./b c/x (1).png)"] {
+        assert!(s.picture("a", text::picture(l).expect(l)).is_some(), "{l}");
+    }
+    for l in ["![](a", "[](a.png)", "![](a.png) x", "![]()", "![a]"] {
+        assert_eq!(text::picture(l), None, "{l}");
+    }
+    assert_eq!(text::title("![](a.png)\n# Kopf"), "Kopf");
+}
+
+#[test]
+fn the_trash_is_emptied_with_its_pictures() {
+    let (_d, s) = Dir::new("empty");
+    s.empty_trash().unwrap();
+    let pic = |n: &str| s.keep_picture(n, PNG).unwrap();
+    let (only, both, lost) = (pic("only"), pic("both"), pic("lost"));
+    let note = |t: &str, f: &[&String]| s.create("Inbox", &format!("{t}\n{}", f.iter().map(|f| Store::picture_line("Inbox", f)).collect::<Vec<_>>().join("\n"))).unwrap().path;
+    let (a, b) = (note("a", &[&only, &both]), note("b", &[&both]));
+    s.trash(&a).unwrap();
+    let there = |f: &String| s.root().join(f).exists();
+    // Still in the trash: nothing goes.
+    s.sweep(SystemTime::now());
+    assert!(there(&only) && s.trashed().len() == 1);
+    s.empty_trash().unwrap();
+    assert_eq!(s.trashed(), []);
+    assert!(!there(&only) && there(&both) && there(&lost), "only what no other note shows");
+    assert_eq!(s.notes().len(), 1);
+    s.trash(&b).unwrap();
+    s.sweep(SystemTime::now() + KEEP + Duration::from_secs(9));
+    assert!(!there(&both));
 }

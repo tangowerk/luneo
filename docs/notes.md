@@ -12,7 +12,12 @@ A feature: `docs/apps.md` has the interface with luneod, `apps/notes/app.toml` w
 - A task is a box in any note. A date behind it is written `@2026-12-28` or `@2026-12-28 10:00`. Typed as `@tomorrow`, `@mon 10:00`,
   `@28.12.`, `@+3` or `@15:00` (German words too) it is written out when the cursor leaves the line; an `@name` stays text.
   Tasks written without a note go into the note `Tasks.md` of the folder.
-- `.luneo/lists.json` says which note is the checklist of a directory or an app. `.trash/` holds deleted notes for 30 days.
+- `.luneo/lists.json` says which note is the checklist of a directory or an app. `.trash/` is the trash: deleted notes for
+  30 days, or until it is emptied.
+- `Pictures/` has the pictures of all notes, as PNG or JPEG. A line `![](../Pictures/NAME.png)` shows one; the link begins at the
+  note's folder, so other Markdown programs find it, and it is rewritten when luneo moves the note. Links that lead out of the notes
+  folder show nothing. A picture goes when the last note that names it is deleted for good; one whose line was only taken out of a
+  note stays.
 - The file is named after the title (the first line). A new title renames it only when luneo named it.
 - Written elsewhere while it is being changed here: both versions stay, the later one as `NAME (other version DATE).md`.
 - The notes of luneo before this (`~/.local/state/luneo/workspace-notes.json`) move in once; the file stays beside it as
@@ -30,9 +35,20 @@ A feature: `docs/apps.md` has the interface with luneod, `apps/notes/app.toml` w
   and remembers them until inotify says that something changed.
 
 ## The window
-The text in the middle, styled while it is typed: marks (`#`, `**`, `- [ ]`) show only in the line with the cursor. At the right the
-open boxes and tags of the note and the latest others. Ctrl+P finds notes, folders and #tags, Ctrl+N makes a note, Ctrl+M moves it,
-Ctrl+Enter ticks a box, Ctrl+Shift+D deletes; F1 lists the keys. It saves by itself shortly after the last key.
+The text in the middle, styled while it is typed: marks (`#`, `**`, `- [ ]`) show only in the line with the cursor. Ctrl+P finds notes,
+folders and #tags, Ctrl+N makes a note, Ctrl+M moves it, Ctrl+Enter ticks a box, Ctrl+Shift+D deletes; F1 lists the keys. It saves by
+itself shortly after the last key.
+
+The buttons over the text set the marks: headings, bold, italic, struck out, code, link, list, numbered list, task, quote, lines of
+code, a line across, picture. They act on the selection, else on the word or line at the cursor, show what it is already, and take it
+back when pressed again. An address pasted over a selection makes it a link.
+
+A picture comes in by its button, by Ctrl+V or by dropping files on the text. What isn't PNG or JPEG is converted, a photo taken
+sideways is put upright. A click puts the cursor into its line (delete the line to take it out), two open it.
+
+The right column lists all notes by their place: inbox, own folders, terminal directories, apps; a click on a place folds it. Under
+it are the open boxes and tags of the note. **Trash** at the end (also in Ctrl+P) lists the deleted notes: a click brings one back,
+"Empty the trash…" removes all for good, after a question.
 
 Super+N writes a quick note: for the terminal's directory or the app in front, else into the inbox; the popup says which, Tab changes it.
 

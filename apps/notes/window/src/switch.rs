@@ -19,6 +19,8 @@ pub enum Row {
     /// Move the note there.
     Move(String),
     Restore(String, String),
+    /// Remove what is in the trash for good.
+    Empty(usize),
     /// The tasks of all notes: how many are open.
     Tasks(usize),
     Label(&'static str),
@@ -47,19 +49,20 @@ pub struct From<'a> {
 
 impl Switch {
     pub fn new(moving: bool, scope: Option<Scope>) -> Switch {
-        Switch { input: Input::new(1), scope, moving, rows: Vec::new(), sel: 0, scroll: 0.0, follow: true }
+        Switch { input: Input::new(1), scope, moving, rows: Vec::new(), sel: usize::MAX, scroll: 0.0, follow: true }
     }
 
     pub fn fill(&mut self, f: &From) {
         let q = self.input.text().trim().to_string();
         self.rows = if self.moving { folders_for(&q, f.folders) } else { rows(&q, self.scope.as_ref(), f) };
         if !self.rows.get(self.sel).is_some_and(|r| !matches!(r, Row::Label(_))) {
-            self.sel = self.rows.iter().position(|r| !matches!(r, Row::Label(_))).unwrap_or(0);
+            // Enter doesn't meet what deletes first.
+            self.sel = self.rows.iter().position(|r| !matches!(r, Row::Label(_) | Row::Empty(_))).unwrap_or(0);
         }
     }
 
     pub fn typed(&mut self, f: &From) {
-        (self.sel, self.scroll, self.follow) = (0, 0.0, true);
+        (self.sel, self.scroll, self.follow) = (usize::MAX, 0.0, true);
         self.fill(f);
     }
 
@@ -84,6 +87,9 @@ fn rows(q: &str, scope: Option<&Scope>, f: &From) -> Vec<Row> {
     let mut out = Vec::new();
     if scope == Some(&Scope::Trash) {
         let l = q.to_lowercase();
+        if q.is_empty() && !f.trashed.is_empty() {
+            out.push(Row::Empty(f.trashed.len()));
+        }
         out.extend(f.trashed.iter().filter(|t| t.1.to_lowercase().contains(&l)).map(|t| Row::Restore(t.0.clone(), t.1.clone())));
         return out;
     }
@@ -127,7 +133,7 @@ fn rows(q: &str, scope: Option<&Scope>, f: &From) -> Vec<Row> {
                 out.extend(tags);
             }
             if !f.trashed.is_empty() {
-                out.push(Row::Label("Deleted"));
+                out.push(Row::Label("Trash"));
                 out.push(Row::Into(Scope::Trash, f.trashed.len()));
             }
         } else {
@@ -181,6 +187,13 @@ mod tests {
         assert!(rows("", None, &f).contains(&Row::Into(Scope::Folder(INBOX.into()), 1)));
         assert_eq!(folders_for("kel", &folders), [Row::Move("Haus/Keller".into()), Row::Move("kel".into())]);
         assert_eq!(folders_for("../x", &folders), [Row::Move("Note/x".into())]);
+        let trashed = [("1-0/a.md".to_string(), "Alt".to_string())];
+        let f = From { trashed: &trashed, ..f };
+        assert_eq!(rows("", Some(&Scope::Trash), &f), [Row::Empty(1), Row::Restore("1-0/a.md".into(), "Alt".into())]);
+        let mut s = Switch::new(false, Some(Scope::Trash));
+        s.fill(&f);
+        assert_eq!(s.sel, 1, "Enter brings back, it doesn't empty");
+        assert_eq!(rows("x", Some(&Scope::Trash), &f), []);
         let mut s = Switch::new(false, None);
         s.fill(&f);
         assert!(matches!(s.rows[s.sel], Row::Note(_)), "a label is never picked");

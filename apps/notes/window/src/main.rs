@@ -4,14 +4,19 @@
 //!
 //! `luneo-notes [--note ID | --tasks 1] [--theme T] [--override K=V]… [--scale120 N]`, `luneo-notes --quick`: the small popup
 
+mod bar;
+mod format;
 mod md;
 mod page;
+mod pictures;
 mod quick;
+mod side;
 mod switch;
 mod tasks;
 mod view;
 mod watch;
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use luneo_kit::desk;
@@ -23,6 +28,7 @@ use luneo_notes_store::{INBOX, Note, Saved, Stamp, Store, task};
 use luneo_render::Canvas;
 use serde_json::json;
 
+use crate::bar::Tool;
 use crate::page::{Did, In, Page};
 use crate::switch::{From, Row, Scope, Switch};
 use crate::tasks::Tasks;
@@ -56,6 +62,21 @@ pub enum Hit {
     TaskBox(usize),
     TaskField,
     ClearNote,
+    /// A button over the text.
+    Tool(Tool),
+    /// A folder in the list of all notes.
+    Fold(String),
+    /// The question before the trash is emptied, and its answers.
+    Asked,
+    Yes,
+    No,
+}
+
+/// The question before the trash is emptied.
+pub struct Ask {
+    pub notes: usize,
+    /// Which answer Enter gives.
+    pub yes: bool,
 }
 
 /// The note on the page.
@@ -74,7 +95,7 @@ pub struct Notes {
     pub store: Store,
     pub all: Vec<Note>,
     pub folders: Vec<String>,
-    trash: usize,
+    pub trash: usize,
     pub ready: bool,
     pub open: Open,
     pub page: Page,
@@ -82,6 +103,8 @@ pub struct Notes {
     pub max: f32,
     pub side_scroll: f32,
     pub side_max: f32,
+    /// What is in the open note, under the list: where it begins, how far it scrolls, how far it is.
+    pub low: (f32, f32, f32),
     /// The cursor moved: it is brought into view.
     pub follow: bool,
     /// Which change a timer was set for.
@@ -100,6 +123,11 @@ pub struct Notes {
     want: Option<Want>,
     /// Shown instead of the note.
     pub tasks: Option<Tasks>,
+    pub ask: Option<Ask>,
+    /// Folders whose notes the right column doesn't list.
+    pub folded: BTreeSet<String>,
+    /// Goes up with every other note on the page.
+    pub seat: u64,
 }
 
 /// What a message offers to take back.
@@ -112,10 +140,12 @@ pub enum Undo {
 
 impl Notes {
     fn new(store: Store, want: Option<Want>) -> Notes {
+        let mut page = Page::default();
+        page.pics.store = Some(store.clone());
         Notes {
-            store, all: Vec::new(), folders: Vec::new(), trash: 0, ready: false, open: fresh(INBOX), page: Page::default(), scroll: 0.0, max: 0.0,
-            side_scroll: 0.0, side_max: 0.0, follow: false, typed: 0, switch: None, hits: Hits::default(), hover: None, press: None, note: None,
-            note_at: Instant::now(), undo: None, help: false, focused: true, want, tasks: None,
+            store, all: Vec::new(), folders: Vec::new(), trash: 0, ready: false, open: fresh(INBOX), page, scroll: 0.0, max: 0.0,
+            side_scroll: 0.0, side_max: 0.0, low: (0.0, 0.0, 0.0), follow: false, typed: 0, switch: None, hits: Hits::default(), hover: None, press: None, note: None,
+            note_at: Instant::now(), undo: None, help: false, focused: true, want, tasks: None, ask: None, folded: side::folded(), seat: 0,
         }
     }
 
@@ -164,6 +194,7 @@ impl Notes {
                 self.open.changed = n.changed;
             }
         }
+        self.page.retry();
         self.fill();
         if let Some(t) = self.tasks.as_mut() {
             t.fill(&self.all);
@@ -374,7 +405,7 @@ impl Notes {
         if self.tasks.is_some() {
             return cx.set_title("Tasks · Notes");
         }
-        let t = luneo_notes_store::text::title(self.page.text());
+        let t = luneo_notes_store::text::plain(luneo_notes_store::text::title(self.page.text()));
         cx.set_title(&if t.is_empty() { "Notes".to_string() } else { format!("{t} · Notes") });
     }
 
@@ -382,11 +413,13 @@ impl Notes {
     fn load(&mut self, cx: &mut Cx<Self>, path: &str) {
         match self.store.read(path) {
             Ok((t, stamp)) => {
+                self.seat += 1;
                 self.page.set(&t);
                 let changed = self.all.iter().find(|n| n.path == path).map_or_else(SystemTime::now, |n| n.changed);
                 let folder = path.rsplit_once('/').map_or("", |f| f.0).to_string();
                 self.open = Open { path: Some(path.into()), folder, stamp: Some(stamp), saved: t, changed };
-                (self.scroll, self.side_scroll, self.follow) = (0.0, 0.0, false);
+                self.page.look_again(&self.open.folder);
+                (self.scroll, self.low.2, self.follow) = (0.0, 0.0, false);
                 self.title(cx);
             }
             Err(e) => self.say(cx, e),
@@ -404,8 +437,10 @@ impl Notes {
     }
 
     fn blank(&mut self, cx: &mut Cx<Self>, folder: &str) {
+        self.seat += 1;
         self.open = fresh(folder);
         self.page.set("");
+        self.page.look_again(folder);
         self.scroll = 0.0;
         self.title(cx);
     }
@@ -461,11 +496,25 @@ impl Notes {
             return;
         }
         let Some(p) = &self.open.path else {
-            self.open.folder = folder.into();
+            // The links of its pictures begin at its folder.
+            let old = std::mem::replace(&mut self.open.folder, folder.into());
+            if let Some(t) = self.store.relinked(self.page.text(), &old, folder) {
+                self.page.follow(&t);
+            }
+            self.page.look_again(folder);
             return;
         };
         match self.store.move_to(p, folder) {
-            Ok(p) => (self.open.path, self.open.folder) = (Some(p), folder.into()),
+            Ok(p) => {
+                if let Ok((t, stamp)) = self.store.read(&p) {
+                    if t != self.open.saved {
+                        self.page.follow(&t);
+                    }
+                    (self.open.saved, self.open.stamp) = (t, Some(stamp));
+                }
+                (self.open.path, self.open.folder) = (Some(p), folder.into());
+                self.page.look_again(folder);
+            }
             Err(e) => self.say(cx, format!("Not moved: {e}")),
         }
     }
@@ -486,6 +535,7 @@ impl Notes {
                 self.restore(cx, &k);
             }
             Row::Tasks(_) => self.show_tasks(cx),
+            Row::Empty(n) => self.ask = Some(Ask { notes: n, yes: false }),
             Row::Label(_) => {}
         }
     }
@@ -499,7 +549,11 @@ impl Notes {
                 self.follow = false;
             }
             Hit::In(In::Tag(t)) => self.open_switch(false, Some(Scope::Tag(t))),
-            Hit::In(In::Link(u)) => open_link(&u),
+            Hit::In(In::Link(u)) => open_link(u.as_ref()),
+            Hit::Tool(t) => self.tool(cx, t),
+            Hit::Fold(f) => side::fold(self, f),
+            Hit::Yes => self.empty_trash(cx),
+            Hit::No => self.ask = None,
             Hit::New => self.new_note(cx, ""),
             Hit::Switch(s) => self.open_switch(false, s),
             Hit::Move => self.open_switch(true, None),
@@ -524,7 +578,47 @@ impl Notes {
             Hit::Tasks => self.show_tasks(cx),
             Hit::TaskRow(i) => self.open_row(cx, i),
             Hit::TaskBox(i) => self.tick_row(cx, i),
-            Hit::Text | Hit::Field | Hit::TaskField => {}
+            Hit::Text | Hit::Field | Hit::TaskField | Hit::Asked | Hit::In(In::Picture(_)) => {}
+        }
+    }
+
+    /// A button over the text.
+    fn tool(&mut self, cx: &mut Cx<Self>, t: Tool) {
+        match t {
+            Tool::Format(f) if !self.page.format(f) => return,
+            Tool::Format(_) => {}
+            Tool::Rule => self.page.put_line("---", true),
+            Tool::Picture => return self.pick_pictures(cx),
+        }
+        self.changed(cx);
+    }
+
+    fn empty_trash(&mut self, cx: &mut Cx<Self>) {
+        (self.ask, self.switch) = (None, None);
+        // A picture that was just put in counts as shown.
+        if !self.save(cx) {
+            return;
+        }
+        let r = self.store.empty_trash();
+        self.trash = self.store.trashed().len();
+        self.page.look_again(&self.open.folder);
+        match r {
+            Ok(()) => self.say(cx, "The trash is empty"),
+            Err(e) => self.say(cx, format!("Not all could be deleted: {e}")),
+        }
+    }
+
+    /// A key while the question is open.
+    fn ask_key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, repeat: bool) {
+        let Some(q) = self.ask.as_mut() else { return };
+        match e.keysym {
+            Keysym::Escape => self.ask = None,
+            Keysym::Left | Keysym::Right | Keysym::Tab | Keysym::ISO_Left_Tab => q.yes = !q.yes,
+            // Held down since the list, it answers nothing.
+            Keysym::Return | Keysym::KP_Enter if !repeat => {
+                if q.yes { self.empty_trash(cx) } else { self.ask = None }
+            }
+            _ => {}
         }
     }
 
@@ -571,7 +665,7 @@ fn fresh(folder: &str) -> Open {
     Open { path: None, folder: folder.into(), stamp: None, saved: String::new(), changed: SystemTime::now() }
 }
 
-fn open_link(u: &str) {
+fn open_link(u: &std::ffi::OsStr) {
     if let Err(e) = luneo_proto::spawn::command("xdg-open").arg(u).spawn() {
         eprintln!("luneo-notes: xdg-open: {e}");
     }
@@ -582,10 +676,13 @@ impl luneo_kit::App for Notes {
         view::paint(self, cx, c, w, h);
     }
 
-    fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, _: bool) {
+    fn key(&mut self, cx: &mut Cx<Self>, e: &KeyEvent, repeat: bool) {
         cx.redraw();
         if std::mem::take(&mut self.help) {
             return;
+        }
+        if self.ask.is_some() {
+            return self.ask_key(cx, e, repeat);
         }
         let m = cx.mods;
         match e.keysym {
@@ -656,8 +753,8 @@ impl luneo_kit::App for Notes {
                 let h = self.hits.at(x, y).map(|h| h.1.clone());
                 if h != self.hover {
                     cx.cursor(match h {
-                        None | Some(Hit::Beside) => Shape::Default,
-                        Some(Hit::Text | Hit::Field | Hit::TaskField) => Shape::Text,
+                        None | Some(Hit::Beside | Hit::Asked) => Shape::Default,
+                        Some(Hit::Text | Hit::Field | Hit::TaskField | Hit::In(In::Picture(_))) => Shape::Text,
                         Some(_) => Shape::Pointer,
                     });
                     self.hover = h;
@@ -672,7 +769,8 @@ impl luneo_kit::App for Notes {
                 self.help = false;
                 let h = self.hits.at(x, y).map(|h| h.1.clone());
                 match &h {
-                    Some(Hit::Text) => {
+                    Some(Hit::In(In::Picture(p))) if clicks == 2 => open_link(p.as_os_str()),
+                    Some(Hit::Text | Hit::In(In::Picture(_))) => {
                         if self.page.settle() {
                             self.changed(cx);
                         }
@@ -707,6 +805,8 @@ impl luneo_kit::App for Notes {
                     s.scroll += dy;
                 } else if let Some(t) = self.tasks.as_mut().filter(|_| x <= cx.size().0 - view::side_width(cx.size().0)) {
                     t.scroll += dy;
+                } else if x > cx.size().0 - view::side_width(cx.size().0) && self.low.1 > 0.0 && y > self.low.0 {
+                    self.low.2 = (self.low.2 + dy).clamp(0.0, self.low.1);
                 } else if x > cx.size().0 - view::side_width(cx.size().0) {
                     self.side_scroll = (self.side_scroll + dy).clamp(0.0, self.side_max);
                 } else {
@@ -719,10 +819,16 @@ impl luneo_kit::App for Notes {
     }
 
     fn pasted(&mut self, cx: &mut Cx<Self>, p: Paste) {
+        if self.ask.is_some() {
+            return;
+        }
+        let writes = self.switch.is_none() && self.tasks.is_none();
         let text = match p {
             Paste::Text(t) => t,
+            Paste::Files(f) if writes && f.iter().all(|f| pictures::is_picture(f)) => return self.put_pictures(cx, f.into_iter().map(pictures::From::File).collect()),
+            Paste::Picture(_, d) if writes => return self.put_pictures(cx, vec![pictures::From::Data(d)]),
+            Paste::Picture(..) => return,
             Paste::Files(f) => f.iter().map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"),
-            Paste::Picture(..) => return self.say(cx, "Pictures can't be put into notes yet"),
         };
         if let Some(s) = self.switch.as_mut() {
             s.input.insert(text.trim());
@@ -731,10 +837,25 @@ impl luneo_kit::App for Notes {
             t.sel = None;
             t.input.insert(text.trim());
         } else {
-            self.page.insert(&text);
+            let u = text.trim();
+            // An address over a selection makes it a link.
+            let link = ["https://", "http://"].iter().any(|p| u.starts_with(p)) && !u.contains(|c: char| c.is_whitespace() || "()<>".contains(c));
+            if !(link && self.page.link_to(u)) {
+                self.page.insert(&text);
+            }
             self.changed(cx);
         }
         cx.redraw();
+    }
+
+    fn drag_over(&mut self, cx: &mut Cx<Self>, at: Option<(f32, f32)>) -> bool {
+        let w = cx.size().0;
+        at.is_some_and(|p| p.0 < w - view::side_width(w)) && self.switch.is_none() && self.tasks.is_none() && self.ask.is_none()
+    }
+
+    fn dropped(&mut self, cx: &mut Cx<Self>, x: f32, y: f32, p: Paste) {
+        self.page.press(x, y, 1, false);
+        self.pasted(cx, p);
     }
 
     fn focus(&mut self, cx: &mut Cx<Self>, on: bool) {
@@ -802,7 +923,7 @@ fn run() -> Result<(), String> {
         min_size: Some((380, 320)),
         theme: theme.theme(),
         scale120,
-        image_budget: 1 << 20,
+        image_budget: 24 << 20,
     };
     if small {
         return quick::run(o, store);

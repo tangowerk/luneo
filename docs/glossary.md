@@ -15,6 +15,7 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **task** | A box in a note that isn't ticked, with or without a date (`@2026-12-28 10:00`); the Notes window shows those of all notes together |
 | **reminder** | The notification for a task: at its time, or once in the morning for all of the day |
 | **inbox** | The folder of notes that belong to no directory or app |
+| **trash** | Deleted notes, kept for 30 days or until it is emptied ("Empty the trash…") |
 | **quick note** | The small popup of Super+N |
 | **browser controls** | The symbols in the entry of the website app in front: back, forward, reload, bookmark, address, tabs |
 | **status chips** | The row of symbols under the frame's clock: System menu, audio, network, Bluetooth, battery, a download, Notes, Copy, Paste |
