@@ -16,6 +16,7 @@ actions = ["app.note", "app.notes", "app.unnote", "app.checklist"]
 [[bind]]
 keys = "SUPER + N"
 luneo = "run notes.quick"
+desc = "Quick note"
 
 [[action]]
 name = "open"

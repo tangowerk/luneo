@@ -341,6 +341,10 @@ impl Manifest {
         }
         for b in &self.binds {
             let own = |v: &toml::Value| v.as_str().and_then(|c| c.strip_prefix(&format!("run {}.", self.id))).is_some();
+            // Setup → Keys and the key list leave out what doesn't say what it does.
+            if b.get("desc").and_then(toml::Value::as_str).is_none_or(str::is_empty) {
+                return Err(format!("bind {:?}: desc", b.get("keys")));
+            }
             if !b.get("luneo").is_some_and(own) || b.contains_key("exec") || b.contains_key("dsp") {
                 return Err(format!("bind {:?}: only `luneo = \"run {}.…\"`", b.get("keys"), self.id));
             }
