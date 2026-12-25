@@ -10,14 +10,17 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
 - **Clock and date** (click: panel); at their right the **agent session dots** in two rows, up to twelve, six in the narrow column (waiting ones
   first, "+" when there are more; click: Agents app). With the pointer on them their count stands in for the date.
 - **Status chips**, symbols only: the System menu, volume, network, Bluetooth, battery, a browser download with its
-  progress (click: that view), Copy and Paste (in the window with the keyboard). With the pointer on one its name and
+  progress (click: that view), Notes, Copy and Paste (in the window with the keyboard). With the pointer on one its name and
   value stand in for the date.
-- **Gauges** (`frame/gauges.rs`, since 2026-12-24): CPU, RAM, GPU and, when Setup shows them, Claude Code's
-  5-hour and weekly limits; red from 85 %. With the pointer on them the limits show when they reset.
-- **Slim row** (`frame/slim.rs`): one row for the app in front, always there and always 32 px high, so the
-  app list never moves. A browser app: back, forward, reload, address (click: edit), number of tabs. Any
-  other: its name and its notes. The button folds tabs, bookmark star, notes and checklist out over the
-  list; a tab dragged out of it lands in the list. The narrow column shows only "back" in the row.
+- **Gauges** (`frame/gauges.rs`, since 2026-12-24): CPU, RAM and GPU; red from 85 %. Claude Code's subscription limits
+  stand in the Agents window (one row per agent that reports some).
+- **Notes** (`frame/fold.rs`): the Notes chip folds them out under the chips: the app in front first, then general ones
+  (they belong to no app), then every other app's, with checklists. "New note" writes one, a click on a note edits it. A
+  click beside it, or the pointer leaving the frame, folds it up.
+- **Browser controls**: the website app in front has them as small symbols in the second line of its entry: back,
+  forward, reload, bookmark, address (an open lock: not encrypted), and at the right its tabs (folded out under the
+  entry; a tab dragged out of there lands in the list) or, with one tab, a new one. The narrow column keeps forward and
+  bookmark in the fold. With the pointer on a symbol its name stands beside the clock.
 - **App list** (244 px, 170 px on narrow monitors): every open app in its place (luneo-wm's order).
   The name is the app's identity: a terminal goes by the project folder it works in, other apps by
   their desktop entry name; the window title is the small line below (the narrow list shows it only

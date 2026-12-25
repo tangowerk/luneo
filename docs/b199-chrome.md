@@ -75,13 +75,11 @@ extension is installed by policy (see "Installed by policy").
   `--disable-features=DisableLoadExtensionCommandLineSwitch`.
 
 ## Step 4b: around the page
-- **Status line** (`frame.rs` `paint_web`), shown while a browser app is in front on that monitor:
+- **Browser controls** (`frame.rs` `paint_web`), small symbols in the entry of the browser app in front on that monitor:
   - back, forward and reload (reload in the accent while the page loads);
-  - the address: a lock (green for https, an open lock in warn for http), the host bright, the
-    rest muted. A click opens luneo's search with the address selected, with "open here" (same
-    app) and "open as new app";
-  - the star at the address's end: bookmarks the page in Chrome's "Other bookmarks", or takes
-    its bookmarks away.
+  - the star: bookmarks the page in Chrome's "Other bookmarks", or takes its bookmarks away;
+  - the address (an open lock in warn for http): a click opens the address popup;
+  - its tabs, or a new one.
 - **Keys** (`browser/keys.rs`), bound in luneo-wm only while a browser app has the keyboard and
   luneo's search doesn't: Ctrl+L edits the address, Ctrl+T opens the address popup for a new tab, Ctrl+W
   closes the tab, Ctrl+Tab and Ctrl+Shift+Tab go to the app's next and previous tab, Ctrl+N opens a new app. Pages don't get

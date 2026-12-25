@@ -1,4 +1,4 @@
-//! luneo's traces in Claude Code's own settings: the status line command that feeds the panel's subscription gauges (B-096),
+//! luneo's traces in Claude Code's own settings: the status line command that feeds the Agents window's subscription limits (B-096),
 //! and a permission hook of old versions that is taken out.
 
 use serde_json::{Value as Json, json};
@@ -41,7 +41,7 @@ pub fn set_statusline(on: bool, dry: bool) -> Result<String, String> {
     if on == statusline_on() {
         return Ok(format!("Claude Code status line already {}", if on { "luneo's" } else { "the user's" }));
     }
-    let effect = if on { "Claude Code's status line now feeds luneo's gauges" } else { "Claude Code's status line given back" }.to_string();
+    let effect = if on { "Claude Code's status line now tells luneo the subscription limits" } else { "Claude Code's status line given back" }.to_string();
     if dry {
         return Ok(effect);
     }

@@ -62,6 +62,43 @@ pub struct Agent {
     pub label: String,
 }
 
+/// What an agent says about its subscription.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Limits {
+    pub agent: String,
+    /// When it said so (Unix seconds).
+    pub updated: i64,
+    pub windows: Vec<Limit>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Limit {
+    pub name: String,
+    /// Percent; None: not told.
+    pub used: Option<f32>,
+    /// Unix seconds.
+    pub resets_at: Option<i64>,
+}
+
+impl Limit {
+    /// Percent used now: nothing is known once it was reset.
+    pub fn now(&self, now: i64) -> Option<u8> {
+        self.used.filter(|_| self.resets_at.is_none_or(|r| r > now)).map(|u| u.round().clamp(0.0, 100.0) as u8)
+    }
+
+    /// When it starts anew.
+    pub fn resets(&self, now: i64) -> String {
+        match self.resets_at {
+            Some(r) if r <= now => "was reset".into(),
+            Some(r) if r - now < 86400 => format!("resets {}", clock(r as u64 * 1000)),
+            Some(r) => format!("resets {} {}", weekday(r), clock(r as u64 * 1000)),
+            None => "not told yet".into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct State {
@@ -71,6 +108,7 @@ pub struct State {
     pub agents: Vec<Agent>,
     /// Where a new session can start, the likeliest first.
     pub folders: Vec<String>,
+    pub limits: Vec<Limits>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +156,26 @@ fn home(d: &str) -> String {
 const NEW_MOST: usize = 8;
 
 impl State {
+    /// The models an agent's sessions use now.
+    pub fn models(&self, agent: &str) -> String {
+        let mut v: Vec<&str> = Vec::new();
+        for s in self.sessions.iter().filter(|s| s.agent == agent && !s.model.is_empty()) {
+            if !v.contains(&s.model.as_str()) {
+                v.push(&s.model);
+            }
+        }
+        v.join(", ")
+    }
+
+    pub fn label(&self, agent: &str) -> String {
+        self.agents.iter().find(|a| a.agent == agent).map_or(agent, |a| &a.label).to_string()
+    }
+
+    /// The installed agents that say nothing about limits.
+    pub fn unlimited(&self) -> Vec<&str> {
+        self.agents.iter().filter(|a| !self.limits.iter().any(|l| l.agent == a.agent)).map(|a| a.label.as_str()).collect()
+    }
+
     /// The rows for what is typed: every word begins a word of what names the row (not of what a session last wrote).
     pub fn rows(&self, typed: &str) -> Vec<Row> {
         let want: Vec<String> = typed.to_lowercase().split_whitespace().map(String::from).collect();
@@ -267,15 +325,22 @@ pub fn ago(now: u64, then: u64) -> String {
     }
 }
 
-/// Local time of day.
-pub fn clock(ms: u64) -> String {
-    let t = (ms / 1000) as libc::time_t;
+fn local(t: libc::time_t) -> libc::tm {
     // SAFETY: localtime_r with valid pointers; tm is plain data.
-    let tm = unsafe {
+    unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
         libc::localtime_r(&t, &mut tm);
         tm
-    };
+    }
+}
+
+fn weekday(t: i64) -> &'static str {
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][local(t as libc::time_t).tm_wday.clamp(0, 6) as usize]
+}
+
+/// Local time of day.
+pub fn clock(ms: u64) -> String {
+    let tm = local((ms / 1000) as libc::time_t);
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)
 }
 
@@ -312,6 +377,17 @@ mod tests {
         assert_eq!(s.rows("projects/lun"), [Row::Session(0)]);
         let s = State { folders: vec!["~/a-b".into(), "~/c".into()], ..s };
         assert_eq!(s.rows("agy a-b"), [Row::New { agent: 1, folder: 0 }]);
+    }
+
+    #[test]
+    fn limits() {
+        let mut s = state();
+        s.limits = serde_json::from_value(json!([{ "agent": "claude", "updated": 5, "windows": [{ "name": "Week", "used": 64.6, "resets_at": 100 }, { "name": "5 hours", "used": null }] }])).unwrap();
+        let w = &s.limits[0].windows;
+        // Past its reset nothing is known.
+        assert_eq!((w[0].now(50), w[0].now(100), w[1].now(50)), (Some(65), None, None));
+        assert_eq!((w[0].resets(100).as_str(), w[1].resets(0).as_str()), ("was reset", "not told yet"));
+        assert_eq!((s.unlimited(), s.models("agy").as_str(), s.label("claude").as_str()), (vec!["agy"], "gemini-4-neon-high", "Claude Code"));
     }
 
     #[test]

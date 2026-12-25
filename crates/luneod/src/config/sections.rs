@@ -519,7 +519,7 @@ pub struct PanelCfg {
     pub recent_files: bool,
     /// Programs that run without a window but with a tray icon show under the app list.
     pub background_apps: bool,
-    /// The frame's gauges: CPU, RAM, GPU and Claude Code's subscription limits.
+    /// The frame's gauges: CPU, RAM and GPU.
     pub gauges: bool,
 }
 

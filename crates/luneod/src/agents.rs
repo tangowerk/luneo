@@ -155,6 +155,8 @@ pub struct State {
     /// The panel is open; whether the service was told that somebody watches.
     card: bool,
     look: bool,
+    /// The subscription limits the agents report, as the service last read them (the window shows them).
+    limits: Json,
     /// What the window heard last.
     said: String,
     /// Messages luneo typed into sessions (reply), newest last: desktop:agents tells whether
@@ -214,6 +216,10 @@ fn heard(app: &mut App, v: &Json) {
         v.as_array().into_iter().flatten().filter_map(one).collect()
     }
     app.core.agents.ended = read(&v["ended"]);
+    // It reads them only while somebody watches.
+    if v["limits"].is_array() {
+        app.core.agents.limits = v["limits"].clone();
+    }
     let news = std::mem::replace(&mut app.core.agents.told, true);
     take(app, read(&v["list"]), news);
 }
@@ -363,7 +369,7 @@ fn view(app: &App) -> Json {
         .collect();
     let agents: Vec<Json> = Agent::all().filter(|a| a.program().is_some()).map(|a| json!({ "agent": a.command(), "label": a.label() })).collect();
     let folders: Vec<String> = project_dirs(app).iter().map(|d| crate::wsdir::tilde(d)).collect();
-    json!({ "sessions": sessions, "ended": ended, "agents": agents, "folders": folders })
+    json!({ "sessions": sessions, "ended": ended, "agents": agents, "folders": folders, "limits": app.core.agents.limits.as_array().cloned().unwrap_or_default() })
 }
 
 /// Whether `text` shows up in the tail of a transcript (as a user message, queued or taken).

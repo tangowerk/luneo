@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use luneo_proto::claude::Limits;
 use serde::Deserialize;
-use serde_json::Value as Json;
+use serde_json::{Value as Json, json};
 
 use crate::{Detail, Phase, Session, comm, first_lines, ppid, proc_start, short};
 
@@ -108,6 +109,17 @@ fn transcript_of(id: &str) -> Option<PathBuf> {
         return None;
     }
     std::fs::read_dir(base()?.join("projects")).ok()?.flatten().map(|e| e.path().join(format!("{id}.jsonl"))).find(|p| p.is_file())
+}
+
+/// The subscription's limits, as Claude Code's status line last told them (luneo's command keeps them; none: it is off).
+pub fn limits() -> Vec<Json> {
+    let l: Option<Limits> = std::fs::read_to_string(luneo_proto::claude::limits_path()).ok().and_then(|t| serde_json::from_str(&t).ok());
+    l.map(|l| of_limits(&l)).into_iter().collect()
+}
+
+fn of_limits(l: &Limits) -> Json {
+    let one = |name: &str, w: Option<luneo_proto::claude::Window>| json!({ "name": name, "used": w.map(|w| w.used), "resets_at": w.map(|w| w.resets_at) });
+    json!({ "agent": "claude", "updated": l.updated, "windows": [one("5 hours", l.five_hour), one("Week", l.seven_day)] })
 }
 
 /// Just started: its status line hasn't told the model yet.
@@ -280,6 +292,13 @@ fn tool_target(name: &str, input: &Json) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limits_for_the_window() {
+        let l = Limits { five_hour: None, seven_day: Some(luneo_proto::claude::Window { used: 65.0, resets_at: 9 }), updated: 5 };
+        let v = of_limits(&l);
+        assert_eq!((&v["agent"], &v["windows"][0]["used"], &v["windows"][1]["used"]), (&json!("claude"), &Json::Null, &json!(65.0)));
+    }
 
     #[test]
     fn phases() {

@@ -14,7 +14,7 @@ pub(super) const ACTIONS: &[Def] = &[
     Def {
         name: "agents.claude_limits",
         class: Class::Reversible,
-        summary: "Show Claude Code's subscription limits in the panel: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
+        summary: "Show Claude Code's subscription limits in the Agents window: on puts luneo's status line command into Claude Code's settings (the user's own one keeps showing), off gives it back",
         schema: schema::<NotifyDndParams>,
         run: agents_claude_limits,
         guest: false,

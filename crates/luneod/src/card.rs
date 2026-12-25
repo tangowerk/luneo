@@ -841,8 +841,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 FHit::MusicNext => ("music:next".into(), "Music: next track".into(), ""),
                 FHit::Agents => ("agents".into(), "Agent sessions (dots): opens their window".into(), ""),
                 FHit::Question => ("question".into(), "Questions waiting: shows them now".into(), ""),
-                FHit::Gauges => ("gauges".into(), "Load and Claude limits".into(), "pointer over it: when the limits reset"),
-                FHit::Unfold(id) => ("unfold".into(), format!("Tabs and notes of {}: folds them out", name(*id)), ""),
+                FHit::Unfold(id) => ("unfold".into(), format!("Tabs of {}: folds them out", name(*id)), ""),
                 FHit::Fold => continue,
                 FHit::Item(id) => (format!("item:{id}"), format!("Notification {id}"), "click: open it"),
                 FHit::ItemClose(id) => (format!("item-close:{id}"), "Remove this notification".into(), ""),
@@ -855,9 +854,9 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 },
                 FHit::Close(id) => (format!("close:{}", crate::wmc::addr(*id)), format!("Close {}", name(*id)), "shows while the pointer is over the app"),
                 FHit::Pip(id) => (format!("pip:{}", crate::wmc::addr(*id)), format!("Picture-in-picture of {}", name(*id)), "shows while the pointer is over the app or its PiP is on"),
-                FHit::Note(id, n) => (
-                    format!("note:{}:{}", crate::wmc::addr(*id), n.map_or("new".to_string(), |n| n.to_string())),
-                    format!("Note of {}", name(*id)),
+                FHit::Note(key, n) => (
+                    format!("note:{key}:{}", n.map_or("new".to_string(), |n| n.to_string())),
+                    format!("Note of {key}"),
                     "",
                 ),
                 FHit::WebBack(_) => ("web:back".into(), "Browser: back".into(), ""),

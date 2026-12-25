@@ -86,10 +86,12 @@ fn load_notes() -> HashMap<String, Notes> {
 
 /// The key of notes kept under an old workspace without a folder: the archive (T8).
 fn archived(k: &str) -> Option<String> {
-    let kept = k == ARCHIVE || k.starts_with("app:") || k.starts_with('~') || k.starts_with('/');
+    let kept = k == ARCHIVE || k == GENERAL || k.starts_with("app:") || k.starts_with('~') || k.starts_with('/');
     (!kept).then(|| ARCHIVE.to_string())
 }
 
+/// Notes that belong to no app.
+pub const GENERAL: &str = "general";
 /// Notes of the old workspaces without a folder (B-199 T8).
 pub const ARCHIVE: &str = "archive";
 
@@ -207,6 +209,16 @@ pub fn set_list(app: &mut App, key: &str, title: &str, items: Vec<String>, by: &
     }
     save_notes(app);
     old
+}
+
+/// Everybody's notes and checklists.
+pub fn all(app: &mut App) -> Vec<(String, Notes)> {
+    notes(app).iter().map(|(k, n)| (k.clone(), n.clone())).collect()
+}
+
+/// How many notes there are (0 until somebody asked for them).
+pub fn count(app: &App) -> usize {
+    app.ui.appinfo.notes.notes.as_ref().map_or(0, |n| n.values().map(|n| n.notes.len()).sum())
 }
 
 pub fn notes_of(app: &mut App, key: &str) -> Notes {

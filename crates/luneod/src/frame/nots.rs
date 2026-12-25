@@ -276,7 +276,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
     for (i, (r, l)) in v.rows.iter().zip(&l.rows).enumerate() {
         if ry + l.h >= top && ry < bottom {
             if i > 0 {
-                c.rect(x + 6.0, ry, rw - 12.0, 1.0, t.line);
+                c.rect(x, ry, rw, 1.0, t.line_strong);
             }
             let over = v.hover.as_deref() == Some(r.id.as_str());
             if over {

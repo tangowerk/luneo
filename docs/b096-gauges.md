@@ -1,5 +1,7 @@
 # B-096 – gauges in the panel's status line (2026-12-05)
 
+Since 2026-12-25 the frame's gauges show CPU, RAM and GPU; the subscription limits are in the Agents window.
+
 The author's choice from the mockup (`mockups/b096`): variant B, the status line, a bit taller (92 px).
 
 - Half-circle gauges right-aligned in the status line: CPU (cores), RAM (used / total GB), GPU

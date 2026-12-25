@@ -289,7 +289,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::ZoomStep => s("Zoom step", "how much one press zooms in or out"),
         Row::Pip(0) => s("Picture-in-picture corner", "where a new one starts (Super+P)"),
         Row::Pip(_) => s("Picture-in-picture width", "how wide a new one starts"),
-        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly gauges in the frame"),
+        Row::ClaudeLimits => s("Show my Claude subscription limits", "5-hour and weekly limits in the Agents app"),
         Row::Corner(i) => (format!("Hot corner {}", ["top left", "top right", "bottom left", "bottom right"][i]), "what this corner opens"),
         Row::CornerDelay => s("Hot corners: wait before opening", "how long the pointer rests in the corner"),
         Row::CornerFull => s("Hot corners also over fullscreen windows", "games and videos in fullscreen"),
@@ -782,7 +782,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::ClaudeLimits => {
                 c.text(lx + 36.0, ly, "Show my Claude subscription limits", label_f, t.text);
-                what_wide(c, "5-hour and weekly gauges in the frame, from Claude Code's status line");
+                what_wide(c, "5-hour and weekly limits in the Agents app, from Claude Code's status line");
                 toggle(c, t, vx, ly, crate::agents::claude::statusline_on());
             }
             Row::Corner(i) => {
@@ -922,7 +922,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             Row::PanelGauges => {
                 c.text(lx + 36.0, ly, "Load gauges in the frame", label_f, t.text);
-                what_wide(c, "CPU, RAM and GPU under the clock, with the Claude limits when those are on");
+                what_wide(c, "CPU, RAM and GPU under the clock");
                 toggle(c, t, vx, ly, app.core.config.panel.gauges);
             }
             Row::PanelRecent => {

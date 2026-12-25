@@ -29,9 +29,9 @@ use crate::panel::{self, Hit, Hits};
 /// Width of the app list; on monitors narrower than [`SMALL_BELOW`] the small one.
 mod gauges;
 mod nots;
-mod slim;
+mod fold;
 
-pub use slim::address_rect;
+pub use fold::address_rect;
 
 const LIST_W: u32 = 244;
 const LIST_W_SMALL: u32 = 170;
@@ -46,7 +46,7 @@ const ROW_GAP: f32 = 2.0;
 const TILE: f32 = 30.0;
 /// The status chips' row of symbols under the clock.
 const CHIPS_H: f32 = 28.0;
-/// Clock row (the agent dots at its right), the browser block's rows.
+/// Clock row (the agent dots at its right); the address popup's place in a website app's entry.
 const CLOCK_H: f32 = 34.0;
 pub(crate) const WEB_ROW: f32 = 26.0;
 /// Gap between the pills and what is above or below them.
@@ -57,13 +57,12 @@ const I_PAUSE: &str = "\u{f04c}";
 const I_PREV: &str = "\u{f04ae}";
 const I_NEXT: &str = "\u{f04ad}";
 const I_NOTE: &str = "\u{f039e}";
-/// A note or checklist line under the focused app (B-199 S4).
-const NOTE_H: f32 = 20.0;
 /// A background app's menu reaches up to here.
 const MENU_TOP: f32 = PAD + CLOCK_H + 4.0;
-/// Notes and checklist items shown under the focused app (the rest: count, search).
-const NOTES_MAX: usize = 3;
+/// Checklist items shown among an app's notes.
 const ITEMS_MAX: usize = 5;
+/// A website app's symbols in its entry: a cell's width and height.
+const WEB_BTN: (f32, f32) = (20.0, 18.0);
 
 /// Monogram colours for apps without an icon (picked by the name's hash).
 const MONO: [u32; 8] = [0xe68e0d, 0x7fb069, 0x6fa8dc, 0xc678dd, 0xe06c75, 0x56b6c2, 0xd19a66, 0x98c379];
@@ -85,8 +84,9 @@ pub struct State {
     scroll: HashMap<String, f32>,
     /// The app list's own height per output (the notifications below it scroll by themselves).
     list_h: HashMap<String, f32>,
-    /// The slim row's part folded out: output and app (frame/slim.rs).
-    fold: Option<(String, u32)>,
+    /// What is folded out, on which output (frame/fold.rs), its scroll and how far that goes.
+    fold: Option<(String, fold::Open)>,
+    fold_scroll: (f32, f32),
     nots: HashMap<String, nots::State>,
     gauges: gauges::State,
     /// Where the pointer is over the column (output, y): what the wheel scrolls.
@@ -126,9 +126,7 @@ pub enum FHit {
     Close(u32),
     /// The picture-in-picture control or mark on an app's entry (window id): toggles its PiP.
     Pip(u32),
-    /// The gauges (their pointer shows when the limits reset).
-    Gauges,
-    /// The slim row's button (window id), and the box it folds out.
+    /// A website app's tabs (window id): folds them out; the box of what is folded out.
     Unfold(u32),
     Fold,
     /// A notification (item id), its ×, its arrow (the whole text); "Clear all", the quiet ones.
@@ -139,9 +137,9 @@ pub enum FHit {
     ItemAct(String, String),
     ItemsClear,
     ItemsQuiet,
-    /// A note of the app in front (window id, note id; None: a new one).
-    Note(u32, Option<u64>),
-    /// The browser controls in the slim row (B-199 step 4b).
+    /// A note (whose: an app's identity; note id, None: a new one).
+    Note(String, Option<u64>),
+    /// The browser controls in the entry of the website app in front (B-199 step 4b).
     WebBack(u32),
     WebForward(u32),
     WebReload(u32),
@@ -200,6 +198,9 @@ struct AppView {
     /// How many notes it has, and tabs (a website app with more than one).
     notes: usize,
     tabs: usize,
+    /// The website app in front: its controls in the second line, and the one under the pointer.
+    web: Option<WebView>,
+    web_over: Option<&'static str>,
     /// A drag over the list marks where it goes (B-217 step 2).
     mark: Option<Mark>,
 }
@@ -262,7 +263,7 @@ impl Dot {
     }
 }
 
-/// The browser app a monitor shows in front: its controls, address and tabs (frame/slim.rs).
+/// The browser app a monitor shows in front: its controls, address and tabs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct WebView {
     win: u32,
@@ -315,8 +316,10 @@ struct TopView {
     small: bool,
     /// Postponed approval questions (B-215): how many and when the first comes back (HH:MM).
     question: Option<(usize, String)>,
+    /// What the pointer is on, for symbols that aren't chips: name and explanation.
+    tip: Option<(String, String)>,
     gauges: Option<gauges::View>,
-    slim: Option<slim::View>,
+    fold: Option<fold::View>,
     nots: Option<nots::View>,
 }
 
@@ -465,7 +468,7 @@ fn draw(app: &mut App, role: &Role) {
     let o = o.clone();
     let t = app.theme;
     let mut top = top_view(app, &o);
-    top.slim = slim::view(app, &o);
+    top.fold = fold::view(app, &o);
     let v = list_view(app, &o);
     let (w, h) = app.surface_size(role).map_or((list_w(app, &o) as f32, 0.0), |s| (s.0 as f32, s.1 as f32));
     if h > 0.0 && h < SHORT_BELOW {
@@ -496,9 +499,25 @@ fn draw(app: &mut App, role: &Role) {
     // Apps that went leave no gap above the rest.
     let scroll = app.ui.frame.scroll.get(&o).copied().unwrap_or(0.0).min((apps_h - ROW_GAP - list_h).max(0.0));
     app.ui.frame.scroll.insert(o.clone(), scroll);
-    let fp = fingerprint(&(&top, &v, &tray, nscroll.to_bits()), &t, app.surface_size(role), scroll.to_bits() ^ pills.to_bits());
+    // The notes fold out under the chips, the tabs under their app; higher up where the column ends.
+    let compact = small(app, &o);
+    let fold_at = top.fold.as_ref().map(|f| {
+        let under = match f {
+            fold::View::Notes(_) => lay.chips_y.map_or(MENU_TOP, |y| y + CHIPS_H + 4.0),
+            fold::View::Tabs(w) => {
+                let i = v.iter().position(|a| a.id == w.win).unwrap_or(0);
+                lay.list_top - scroll + i as f32 * (ROW_H + ROW_GAP) + ROW_H + 2.0
+            }
+        };
+        let fh = f.height(compact).min((h - PAD - MENU_TOP).max(0.0));
+        (under.min(h - PAD - fh).max(MENU_TOP), fh, f.height(compact))
+    });
+    let (fold_y, fold_h) = fold_at.map_or((0.0, 0.0), |(y, h, _)| (y, h));
+    let max = fold_at.map_or(0.0, |(_, h, all)| all - h);
+    let fscroll = app.ui.frame.fold_scroll.0.min(max);
+    app.ui.frame.fold_scroll = (fscroll, max);
+    let fp = fingerprint(&(&top, &v, &tray, nscroll.to_bits(), fold_y.to_bits(), fscroll.to_bits()), &t, app.surface_size(role), scroll.to_bits() ^ pills.to_bits());
     if app.ui.frame.drawn.get(role) != Some(&fp) {
-        let compact = small(app, &o);
         if app.present(role, move |app, c, w, h| {
             let mut hits = paint_col(app, c, &t, &top, &v, &lay, list_h, compact, scroll, w, h);
             if let Some(n) = &top.nots {
@@ -508,8 +527,8 @@ fn draw(app: &mut App, role: &Role) {
                 crate::tray::paint(app, c, &t, v, PAD, tray_y, w - 2.0 * PAD, &mut hits);
                 crate::tray::paint_menu(c, &t, v, w, MENU_TOP, h - PAD, &mut hits);
             }
-            if let Some(s) = &top.slim {
-                slim::paint_fold(app, c, &t, s, lay.slim_y + slim::H + 4.0, w, compact, &mut hits);
+            if let Some(f) = &top.fold {
+                fold::paint(app, c, &t, f, fold_y, fold_h, fscroll, w, compact, &mut hits);
             }
             hits
         }) {
@@ -555,7 +574,6 @@ struct Layout {
     /// The status chips' row.
     chips_y: Option<f32>,
     gauges_y: Option<f32>,
-    slim_y: f32,
     sec_y: f32,
     list_top: f32,
     list_bottom: f32,
@@ -578,8 +596,6 @@ fn layout(v: &TopView, h: f32, pills: f32, nots: f32) -> Layout {
         y += gauges::height(v.small) + 6.0;
         at
     });
-    let slim_y = y;
-    y += slim::H + 8.0;
     let sec_y = y + 8.0;
     let list_top = sec_y + 12.0;
     // Bottom up: the notifications, the music, a waiting question, the separator.
@@ -594,7 +610,7 @@ fn layout(v: &TopView, h: f32, pills: f32, nots: f32) -> Layout {
     });
     let bottom_top = if v.bottom_empty() { b } else { b - 8.0 };
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { chips_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y }
+    Layout { chips_y, gauges_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y }
 }
 
 /// The "question waiting" row (B-215).
@@ -660,6 +676,12 @@ fn top_view(app: &App, output: &str) -> TopView {
             ChipView { pct, ..chip("download", "Download", "\u{f019}", text, false, false) }
         });
     }
+    let n = crate::appinfo::notes::count(app);
+    chips.push(chip("notes", "Notes", I_NOTE, match n {
+        0 => "write one".into(),
+        1 => "1 note".into(),
+        n => format!("{n} notes"),
+    }, false, false));
     chips.push(chip("copy", "Copy", "\u{f018f}", "the selection".into(), false, false));
     chips.push(chip("paste", "Paste", "\u{f0192}", "into the window".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
@@ -675,7 +697,20 @@ fn top_view(app: &App, output: &str) -> TopView {
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
     let question = crate::approve::waiting(app)
         .map(|(n, at)| (n, crate::approve::hhmm_in(at.saturating_duration_since(std::time::Instant::now()))));
-    TopView { time, date, chips, music, agents, dim, agents_over: over == Some("agents"), small, question, gauges: gauges::view(app, output), slim: None, nots: nots::view(app, output) }
+    let tip = over.and_then(|k| {
+        let (name, what) = match k {
+            "web-back" => ("Back", "one page".to_string()),
+            "web-forward" => ("Forward", "one page".into()),
+            "web-reload" => ("Reload", "this page".into()),
+            "web-star" => ("Bookmark", if web_view(app, output)?.marked { "remove it" } else { "this page" }.into()),
+            "web-address" => ("Address", web_view(app, output)?.host),
+            "web-tabs" => ("Tabs", "show them".into()),
+            "web-new" => ("New tab", "Ctrl+T".into()),
+            _ => return None,
+        };
+        Some((name.to_string(), what))
+    });
+    TopView { time, date, chips, music, agents, dim, agents_over: over == Some("agents"), small, question, tip, gauges: gauges::view(app), fold: None, nots: nots::view(app, output) }
 }
 
 /// The app a monitor shows in front: the focused one when it is there, else its first tile.
@@ -887,6 +922,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         Some(crate::tabdrag::Target::Join(a)) => Some(a),
         _ => crate::dualview::merging(app, output),
     };
+    let web = web_view(app, output);
+    let over = app.ui.frame.chip.as_ref().filter(|(o, _)| o == output).map(|(_, k)| *k);
     let mut out = Vec::new();
     for w in &wins {
         let ws = app.core.wm.workspaces.iter().find(|s| s.id == w.workspace);
@@ -927,7 +964,9 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
             Some(crate::tabdrag::Target::Own(None)) if wins.last().is_some_and(|l| l.id == w.id) => Some(Mark::After),
             _ => None,
         };
-        out.push(AppView { id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, notes, tabs, mark });
+        let web = web.clone().filter(|v| v.win == w.id);
+        let web_over = web.as_ref().and(over);
+        out.push(AppView { web, web_over, id: w.id, name, sub, icon, seen, needs, agent, dim, hover: hover == Some(w.id), pip, pip_ok, notes, tabs, mark });
     }
     out
 }
@@ -995,9 +1034,8 @@ fn paint_col(app: &App, c: &mut Canvas, t: &Theme, top: &TopView, v: &[AppView],
     c.rect(0.0, 0.0, w, h, t.surface);
     paint_head(c, t, top, lay, w, &mut hits);
     if let (Some(g), Some(y)) = (&top.gauges, lay.gauges_y) {
-        gauges::paint(c, t, g, y, w, top.small, &mut hits);
+        gauges::paint(c, t, g, y, w, top.small);
     }
-    slim::paint(c, t, top.slim.as_ref(), lay.slim_y, w, top.small, &mut hits);
     paint_list(app, c, t, v, lay, list_h, compact, scroll, w, &mut hits);
     paint_bottom(c, t, top, lay, w, &mut hits);
     hits
@@ -1016,11 +1054,12 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     let chip = v.chips.iter().find(|c| c.hover);
     let room = w - PAD - dx;
     let date_w = c.measure(rest, df).max(c.measure(day, df));
-    let dots = if chip.is_none() { paint_dots(c, t, v, w - PAD - 2.0, room - date_w - if v.small { 9.0 } else { 14.0 }) } else { None };
+    let dots = if chip.is_none() && v.tip.is_none() { paint_dots(c, t, v, w - PAD - 2.0, room - date_w - if v.small { 9.0 } else { 14.0 }) } else { None };
     let said = v.agents_over.then(|| agents_text(&v.agents));
     let (one, two, col) = match (chip, &said) {
         (Some(c), _) => (c.name, c.text.as_str(), t.text),
         (_, Some((n, what))) => (n.as_str(), what.as_str(), t.text),
+        _ if let Some((n, what)) = &v.tip => (n.as_str(), what.as_str(), t.text),
         _ => (day, rest, t.muted),
     };
     let room = dots.map_or(room, |x| x - 6.0 - dx);
@@ -1180,6 +1219,8 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             }
             let nx = tx + TILE + 10.0;
             let mut maxw = x0 + rw - 8.0 - nx;
+            // A website app in front: its symbols have the second line, the other controls the first.
+            let mid = y + ROW_H / 2.0 - if a.web.is_some() { 9.0 } else { 0.0 };
             // Under the pointer: the close control on the right.
             let close = a.hover.then(|| {
                 let (cw, cx) = (22.0, x0 + rw - 6.0 - 22.0);
@@ -1198,7 +1239,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 maxw -= 26.0;
             }
             // How many tabs or notes it has, on the right.
-            if a.tabs.max(a.notes) > 0 && close.is_none() && pip.is_none() {
+            if a.web.is_none() && a.tabs.max(a.notes) > 0 && close.is_none() && pip.is_none() {
                 let tabs = a.tabs > 1;
                 let (s, g) = if !tabs { (a.notes.to_string(), I_NOTE) } else if compact { (a.tabs.to_string(), "") } else { (format!("{} tabs", a.tabs), "") };
                 if tabs || a.notes > 0 {
@@ -1216,44 +1257,94 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             let name_col = if a.seen == Seen::Hidden { t.muted } else { t.text };
             // The small list shows names only, unless two apps share one.
             let twin = compact && v.iter().filter(|b| b.name == a.name).count() > 1;
-            if compact && !twin && !a.needs || sub.is_empty() {
+            if a.web.is_some() {
+                fitted(c, nx, cy - 9.0, &a.name, nf, maxw, name_col);
+            } else if compact && !twin && !a.needs || sub.is_empty() {
                 fitted(c, nx, cy, &a.name, nf, maxw, name_col);
             } else {
                 fitted(c, nx, cy - 8.0, &a.name, nf, maxw, name_col);
                 fitted(c, nx, cy + 9.0, &sub, subf, maxw, if a.needs { t.warn } else { t.muted });
             }
             hits.push(x0, y.max(top), rw, (y + ROW_H).min(h) - y.max(top), Hit::Frame(FHit::App(a.id)));
+            if let Some(v) = &a.web {
+                paint_web(c, t, v, a.web_over, nx - 5.0, cy + 10.0, x0 + rw - 6.0, compact, (top, h), hits);
+            }
             if let Some((cx, cw)) = close
-                && cy - cw / 2.0 >= top
-                && cy + cw / 2.0 <= h
+                && mid - cw / 2.0 >= top
+                && mid + cw / 2.0 <= h
             {
-                c.rrect(cx, cy - cw / 2.0, cw, cw, 6.0, t.surface_2);
+                c.rrect(cx, mid - cw / 2.0, cw, cw, 6.0, t.surface_2);
                 let g = "\u{f00d}";
                 let gf = panel::icon(11.0);
                 let gw = c.measure(g, gf);
-                c.text(cx + (cw - gw) / 2.0, cy, g, gf, t.muted);
-                hits.push(cx, cy - cw / 2.0, cw, cw, Hit::Frame(FHit::Close(a.id)));
+                c.text(cx + (cw - gw) / 2.0, mid, g, gf, t.muted);
+                hits.push(cx, mid - cw / 2.0, cw, cw, Hit::Frame(FHit::Close(a.id)));
             }
             if let Some((px, pw)) = pip
-                && cy - pw / 2.0 >= top
-                && cy + pw / 2.0 <= h
+                && mid - pw / 2.0 >= top
+                && mid + pw / 2.0 <= h
             {
                 // On: accent, a click ends it; off (hovered): muted, a click starts it.
                 if a.pip {
-                    c.rrect(px, cy - pw / 2.0, pw, pw, 6.0, t.accent.with_alpha(0.2));
+                    c.rrect(px, mid - pw / 2.0, pw, pw, 6.0, t.accent.with_alpha(0.2));
                 } else {
-                    c.rrect(px, cy - pw / 2.0, pw, pw, 6.0, t.surface_2);
+                    c.rrect(px, mid - pw / 2.0, pw, pw, 6.0, t.surface_2);
                 }
                 let g = "\u{f2d2}";
                 let gf = panel::icon(11.0);
                 let gw = c.measure(g, gf);
-                c.text(px + (pw - gw) / 2.0, cy, g, gf, if a.pip { t.accent } else { t.muted });
-                hits.push(px, cy - pw / 2.0, pw, pw, Hit::Frame(FHit::Pip(a.id)));
+                c.text(px + (pw - gw) / 2.0, mid, g, gf, if a.pip { t.accent } else { t.muted });
+                hits.push(px, mid - pw / 2.0, pw, pw, Hit::Frame(FHit::Pip(a.id)));
             }
         }
         y += ROW_H + ROW_GAP;
     }
     c.unclip();
+}
+
+/// The browser's controls in the entry of the website app in front, small symbols from `x` on: back, forward, reload,
+/// bookmark, address; at `right` its tabs, or a new one. The narrow column keeps some for the fold.
+#[allow(clippy::too_many_arguments)]
+fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, over: Option<&str>, x: f32, cy: f32, right: f32, small: bool, (top, bottom): (f32, f32), hits: &mut Hits) {
+    let (bw, bh) = WEB_BTN;
+    let y = cy - bh / 2.0;
+    if y < top || y + bh > bottom {
+        return;
+    }
+    let f = panel::icon(11.0);
+    let mut cell = |c: &mut Canvas, x: f32, w: f32, g: &str, label: &str, col: Rgba, hit: FHit| {
+        if chip_key(&hit).is_some_and(|k| over == Some(k)) {
+            c.rrect(x, y, w, bh, 5.0, t.surface_2);
+        }
+        let lf = panel::ui(t, t.fs_label, false);
+        let lw = if label.is_empty() { 0.0 } else { c.measure(label, lf) + 4.0 };
+        let gx = x + (w - lw - c.measure(g, f)) / 2.0;
+        c.text(gx, cy, label, lf, col);
+        c.text(gx + lw, cy, g, f, col);
+        hits.push(x, y, w, bh, Hit::Frame(hit));
+    };
+    // The address: a mark only when it isn't encrypted.
+    let address = if v.secure == Some(false) { ("\u{f09c}", t.warn) } else { ("\u{f0349}", t.muted) };
+    let star = if v.marked { ("\u{f005}", t.accent) } else { ("\u{f006}", t.muted) };
+    let all = [
+        ("\u{f060}", t.muted, FHit::WebBack(v.win), true),
+        ("\u{f061}", t.muted, FHit::WebForward(v.win), !small),
+        ("\u{f021}", if v.loading { t.accent } else { t.muted }, FHit::WebReload(v.win), true),
+        (star.0, star.1, FHit::WebStar(v.win), !small),
+        (address.0, address.1, FHit::WebAddress(v.win), true),
+    ];
+    let mut bx = x;
+    for (g, col, hit, _) in all.into_iter().filter(|a| a.3) {
+        cell(c, bx, bw, g, "", col, hit);
+        bx += bw;
+    }
+    let n = v.tabs.len() + v.more;
+    if n > 1 || small {
+        let w = if n > 1 { 32.0 } else { bw };
+        cell(c, right - w, w, "\u{f078}", &if n > 1 { n.to_string() } else { String::new() }, t.muted, FHit::Unfold(v.win));
+    } else {
+        cell(c, right - bw, bw, "\u{f067}", "", t.muted, FHit::WebNewTab(v.win));
+    }
 }
 
 /// The separator, a waiting question and the music.
@@ -1324,7 +1415,7 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
 /// The status chips: symbols only, side by side over the whole width. Under the pointer one names itself beside the clock.
 fn paint_chips(c: &mut Canvas, t: &Theme, chips: &[ChipView], y: f32, w: f32, hits: &mut Hits) {
     let cw = (w - 2.0 * PAD) / chips.len().max(1) as f32;
-    let f = panel::icon(16.0);
+    let f = panel::icon(if cw < 19.0 { 14.0 } else { 16.0 });
     for (i, ch) in chips.iter().enumerate() {
         let x = PAD + i as f32 * cw;
         if ch.hover {
@@ -1356,7 +1447,7 @@ fn paint_chips(c: &mut Canvas, t: &Theme, chips: &[ChipView], y: f32, w: f32, hi
     }
 }
 
-/// The app's tab rows in the slim row's fold (B-217): tile and title, the shown one marked with its ×;
+/// The app's tab rows, folded out (B-217): tile and title, the shown one marked with its ×;
 /// a dot while loading, a speaker while playing sound; "+ N more", "+ New tab".
 /// Returns where an open tab menu goes (x, y, width, tab): painted after everything else.
 #[allow(clippy::too_many_arguments)]
@@ -1502,8 +1593,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 return true;
             }
             // What is folded out goes with a click beside it.
-            if slim::is_open(app, &out) && !slim::holds(app, &out, *x, *y) && !matches!(h, Some(FHit::Unfold(_))) {
-                slim::close(app);
+            if fold::is_open(app, &out) && !fold::holds(app, &out, *x, *y) && !matches!(h, Some(FHit::Unfold(_) | FHit::Chip("notes"))) {
+                fold::close(app);
             }
             match h {
                 // An app shows on release: a press that moves on drags it into the app area
@@ -1540,12 +1631,13 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             let o = o.clone();
             let hit = hit_at(app, r, *x, *y);
             let over = match hit {
-                Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id)) => Some(id),
+                Some(FHit::App(id) | FHit::Close(id) | FHit::Pip(id) | FHit::WebBack(id) | FHit::WebForward(id) | FHit::WebReload(id)) => Some(id),
+                // The same in the fold: its app stays marked.
+                Some(FHit::WebStar(id) | FHit::WebAddress(id) | FHit::Unfold(id) | FHit::WebNewTab(id)) => Some(id),
                 _ => None,
             };
             set_chip(app, &o, hit.as_ref().and_then(chip_key));
             crate::tray::set_hover(app, &o, hit.as_ref());
-            gauges::set_hover(app, &o, hit == Some(FHit::Gauges));
             nots::set_hover(app, &o, match &hit {
                 Some(FHit::Item(id) | FHit::ItemClose(id) | FHit::ItemFold(id) | FHit::ItemAct(id, _)) => Some(id.clone()),
                 _ => None,
@@ -1554,8 +1646,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             app.ui.frame.at = Some((o.clone(), *y));
             if crate::tabdrag::motion(app, &o, *x, *y) {
                 // A tab dragged out of the fold: the apps below it take the drop.
-                if slim::is_open(app, &o) && !slim::holds(app, &o, *x, *y) {
-                    slim::close(app);
+                if fold::is_open(app, &o) && !fold::holds(app, &o, *x, *y) {
+                    fold::close(app);
                 }
             } else {
                 crate::dualview::motion(app, &o, *x, *y);
@@ -1566,9 +1658,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             let o = o.clone();
             set_hover(app, &o, None);
             set_chip(app, &o, None);
-            gauges::set_hover(app, &o, false);
             nots::set_hover(app, &o, None);
-            slim::close(app);
+            fold::close(app);
             crate::tabdrag::close_menu(app);
             crate::tray::left(app);
             true
@@ -1590,7 +1681,10 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 crate::tray::scroll(app, &o, *dy as f32, room);
                 return true;
             }
-            if slim::is_open(app, &o) {
+            if fold::is_open(app, &o) {
+                fold::scroll(app, *dy as f32);
+                let r = r.clone();
+                draw(app, &r);
                 return true;
             }
             let avail = app.ui.frame.list_h.get(&o).copied().unwrap_or(0.0);
@@ -1634,6 +1728,13 @@ fn chip_key(h: &FHit) -> Option<&'static str> {
         FHit::ClipCopy => Some("copy"),
         FHit::ClipPaste => Some("paste"),
         FHit::Agents => Some("agents"),
+        FHit::WebBack(_) => Some("web-back"),
+        FHit::WebForward(_) => Some("web-forward"),
+        FHit::WebReload(_) => Some("web-reload"),
+        FHit::WebStar(_) => Some("web-star"),
+        FHit::WebAddress(_) => Some("web-address"),
+        FHit::WebNewTab(_) => Some("web-new"),
+        FHit::Unfold(_) => Some("web-tabs"),
         _ => None,
     }
 }
@@ -1676,7 +1777,7 @@ fn act(app: &mut App, out: &str, h: FHit) {
     // What opens something of its own needs the fold no more (its spot stays known until the next
     // paint: the note editor opens there).
     if matches!(h, FHit::Note(..) | FHit::WebNewTab(_) | FHit::WebMore(_) | FHit::WebAddress(_)) {
-        slim::close(app);
+        fold::close(app);
     }
     match h {
         FHit::App(id) => {
@@ -1688,7 +1789,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             let beside = app.core.wm.mods & luneo_wmconf::binds::MOD_SHIFT != 0 || crate::capture::control::shift_clicked(app);
             crate::wmc::show_app(app, id, out, beside);
         }
-        FHit::Note(id, note) => open_note(app, out, id, note),
+        FHit::Note(key, note) => open_note(app, out, &key, note),
+        FHit::Chip("notes") => fold::toggle(app, out, fold::Open::Notes),
         FHit::Pip(id) => {
             if let Err(e) = crate::pip::set(app, Some(id), None) {
                 eprintln!("luneod: pip: {e}");
@@ -1744,8 +1846,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::Tray(_) | FHit::TrayMore | FHit::TrayMenu | FHit::TrayBack | FHit::TrayEntry(_) => crate::tray::act(app, out, &h),
-        FHit::Gauges | FHit::Fold => {}
-        FHit::Unfold(win) => slim::toggle(app, out, win),
+        FHit::Fold => {}
+        FHit::Unfold(win) => fold::toggle(app, out, fold::Open::Tabs(win)),
         FHit::Item(_) | FHit::ItemClose(_) | FHit::ItemFold(_) | FHit::ItemAct(..) | FHit::ItemsClear | FHit::ItemsQuiet => nots::act(app, out, &h),
         FHit::Agents => {
             if let Some(m) = crate::optional::by_mode("agents") {
@@ -1759,17 +1861,12 @@ fn act(app: &mut App, out: &str, h: FHit) {
     }
 }
 
-/// Opens the note editor over the column for app `id`'s note (None: a new one).
-fn open_note(app: &mut App, out: &str, id: u32, note: Option<u64>) {
+/// Opens the note editor over the column for a note of `key` (None: a new one).
+fn open_note(app: &mut App, out: &str, key: &str, note: Option<u64>) {
     let role = Role::FrameList(out.to_string());
-    let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(id, note))).map(|(r, _)| *r));
-    let Some(mut r) = rect else { return };
-    // The slim row's "+ note" is a small button: the editor starts at the column's edge.
-    if note.is_none() {
-        r[0] = PAD;
-    }
-    let key = crate::appinfo::notes::app_key(app, id);
-    crate::appinfo::note::open(app, out, &key, note, [r[0], r[1], r[2], r[3]]);
+    let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(key.to_string(), note))).map(|(r, _)| *r));
+    let Some(r) = rect else { return };
+    crate::appinfo::note::open(app, out, key, note, [r[0], r[1], r[2], r[3]]);
 }
 
 /// The app list's visible range (top, bottom) on output `o` (list-local px).
@@ -1806,7 +1903,7 @@ pub fn state(app: &App) -> serde_json::Value {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     tray.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }
-                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_) | FHit::ItemAct(..) | FHit::Chip(_) | FHit::ClipCopy | FHit::ClipPaste | FHit::Agents)) = h {
+                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::Note(..) | FHit::WebBack(_) | FHit::WebForward(_) | FHit::WebReload(_) | FHit::WebStar(_) | FHit::WebAddress(_) | FHit::WebTab(_) | FHit::WebNewTab(_) | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_) | FHit::ItemAct(..) | FHit::Chip(_) | FHit::ClipCopy | FHit::ClipPaste | FHit::Agents)) = h {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     items.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }

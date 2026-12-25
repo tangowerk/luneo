@@ -38,8 +38,7 @@ list only while it is open.
   list, footer (popups since 2c: docs/b199-popups.md).
 - `[desktop] frame` (the frame is always there) and `[panel] window_previews` (the panel's
   tiles always show pictures); both are retired keys.
-- The Claude usage gauges lived in the old card's status line: not shown anywhere now (open: the
-  frame's status line?).
+- The Claude usage gauges lived in the old card's status line: they are in the Agents window now.
 
 ## Not yet
 - Music is a window of its own since 2026-12-23 (`docs/b100-music.md`), like Printers.

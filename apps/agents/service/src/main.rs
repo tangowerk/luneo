@@ -275,7 +275,7 @@ impl Lookout {
     /// To everybody, when it is news.
     fn tell(&mut self) {
         let list: Vec<Session> = self.list.iter().map(same::form).collect();
-        let v = json!({ "ev": "sessions", "list": list, "ended": self.ended }).to_string();
+        let v = json!({ "ev": "sessions", "list": list, "ended": self.ended, "limits": self.look.then(claude::limits) }).to_string();
         if v != self.said {
             self.clients.retain(|_, s| writeln!(s, "{v}").is_ok());
             self.said = v;

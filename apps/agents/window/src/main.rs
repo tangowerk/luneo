@@ -27,6 +27,13 @@ const HEAD_H: f32 = 68.0;
 const FOOT_H: f32 = 40.0;
 const ROW_H: f32 = 52.0;
 const GROUP_H: f32 = 34.0;
+/// An agent's limits; the line of those without; from this share on a limit is red; older news are grey (seconds).
+const LIMIT_H: f32 = 62.0;
+const NONE_H: f32 = 24.0;
+const HIGH: u8 = 85;
+const STALE: i64 = 30 * 60;
+/// Lower windows have no room for the limits.
+const LIMITS_FROM: f32 = 400.0;
 /// Below this width the list has the window for itself.
 const WIDE: f32 = 760.0;
 /// Key of the test monitor's picture; its largest size in pixels.
@@ -232,6 +239,55 @@ impl Agents {
         c.text(x, mid + 11.0, &detail, sf, if col == t.warn { t.warn } else { t.muted });
     }
 
+    /// The subscription limits, one row per agent that tells them; returns where the rest begins.
+    fn limits(&self, c: &mut Canvas, t: &Theme, mut y: f32, w: f32, h: f32) -> f32 {
+        if h < LIMITS_FROM || !self.there || self.state.agents.is_empty() {
+            return y;
+        }
+        let now = (now_ms() / 1000) as i64;
+        let (bf, sf) = (ui(t, t.fs_body, false), ui(t, t.fs_small, false));
+        let (x, room) = (PAD, w - 2.0 * PAD);
+        for l in &self.state.limits {
+            c.rrect(x - 8.0, y, room + 16.0, LIMIT_H - 6.0, t.radius.min(10.0), t.surface_2);
+            let mid = y + (LIMIT_H - 6.0) / 2.0;
+            let name_w = (room * 0.24).clamp(90.0, 220.0);
+            let models = self.state.models(&l.agent);
+            let label = fit(c, &self.state.label(&l.agent), bf, name_w - 12.0);
+            c.text(x + 4.0, if models.is_empty() { mid } else { mid - 9.0 }, &label, bf, t.text);
+            let models = fit(c, &models, sf, name_w - 12.0);
+            c.text(x + 4.0, mid + 10.0, &models, sf, t.muted);
+            let cell = (room - name_w) / l.windows.len().max(1) as f32;
+            let old = now - l.updated > STALE;
+            for (i, win) in l.windows.iter().enumerate() {
+                let (cx, cw) = (x + name_w + i as f32 * cell, cell - 20.0);
+                let used = win.now(now);
+                let s = used.map_or("–".to_string(), |p| format!("{p} %"));
+                let sw = c.measure(&s, sf);
+                c.text(cx, mid - 14.0, &win.name, sf, t.muted);
+                c.text(cx + cw - sw, mid - 14.0, &s, sf, if used.is_none() || old { t.muted } else { t.text });
+                c.rrect(cx, mid - 2.5, cw, 5.0, 2.5, t.surface_hi);
+                if let Some(p) = used.filter(|p| *p > 0) {
+                    let col = if old { t.faint } else if p >= HIGH { t.warn } else { t.accent };
+                    c.rrect(cx, mid - 2.5, (cw * p as f32 / 100.0).max(5.0), 5.0, 2.5, col);
+                }
+                let mut s = win.resets(now);
+                if old && used.is_some() {
+                    s += &format!("  ·  as of {}", clock(l.updated.max(0) as u64 * 1000));
+                }
+                let s = fit(c, &s, sf, cw);
+                c.text(cx, mid + 15.0, &s, sf, t.faint);
+            }
+            y += LIMIT_H;
+        }
+        let none = self.state.unlimited();
+        if !none.is_empty() {
+            let s = fit(c, &format!("{}: no limits reported", none.join(", ")), sf, room);
+            c.text(x, y + NONE_H / 2.0 - 2.0, &s, sf, t.faint);
+            y += NONE_H;
+        }
+        y
+    }
+
     fn list(&mut self, c: &mut Canvas, t: &Theme, y: f32, bottom: f32, w: f32) {
         let rows = self.rows();
         let mut at = Vec::with_capacity(rows.len());
@@ -435,14 +491,15 @@ impl luneo_kit::App for Agents {
         }
         let bottom = h - FOOT_H;
         let had = self.picture.room;
+        let top = self.limits(c, &t, HEAD_H, w, h);
         if w >= WIDE {
             let lw = (w * 0.44).round();
-            self.list(c, &t, HEAD_H, bottom, lw);
-            c.rect(lw, HEAD_H, t.border.max(1.0), bottom - HEAD_H - 8.0, t.line);
-            self.pane(cx, c, &t, [lw + PAD, HEAD_H, w - lw - 2.0 * PAD, bottom - HEAD_H - 8.0]);
+            self.list(c, &t, top, bottom, lw);
+            c.rect(lw, top, t.border.max(1.0), bottom - top - 8.0, t.line);
+            self.pane(cx, c, &t, [lw + PAD, top, w - lw - 2.0 * PAD, bottom - top - 8.0]);
         } else {
             self.picture.room = (0, 0);
-            self.list(c, &t, HEAD_H, bottom, w);
+            self.list(c, &t, top, bottom, w);
         }
         // Room for a picture that wasn't there when this frame was prepared.
         if had.0 == 0 && self.picture.room.0 > 0 {

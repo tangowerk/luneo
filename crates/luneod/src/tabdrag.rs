@@ -125,7 +125,7 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
             to_index(&tabs, win, i)
         }
         Some((_, Hit::Frame(FHit::WebNewTab(_) | FHit::WebMore(_)))) => to_index(&tabs, win, tabs.len()),
-        Some((_, Hit::Frame(FHit::App(a) | FHit::Close(a) | FHit::Pip(a)))) => {
+        Some((_, Hit::Frame(FHit::App(a) | FHit::Close(a) | FHit::Pip(a) | FHit::WebBack(a) | FHit::WebForward(a) | FHit::WebReload(a) | FHit::WebStar(a) | FHit::WebAddress(a) | FHit::Unfold(a)))) => {
             let a = *a;
             if mine(a) {
                 return None;
@@ -148,8 +148,8 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
                 (_, false) => Some(Target::Own(after())),
             }
         }
-        // The browser controls and the rest of the fold: nothing.
-        Some((_, Hit::Frame(FHit::Fold | FHit::Unfold(_) | FHit::Note(..) | FHit::WebBack(_) | FHit::WebForward(_) | FHit::WebReload(_) | FHit::WebAddress(_) | FHit::WebStar(_)))) => None,
+        // The rest of the fold: nothing.
+        Some((_, Hit::Frame(FHit::Fold | FHit::Note(..)))) => None,
         // The list below the apps: an app of its own at the end.
         _ => {
             let (top, bottom) = crate::frame::list_range(app, out)?;
