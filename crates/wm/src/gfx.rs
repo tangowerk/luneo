@@ -7,6 +7,8 @@
 //! `[render] backend` in luneo.toml picks one ("auto": GLES unless the device has no render
 //! node, EGL fails or Mesa only offers llvmpipe/softpipe).
 
+use smithay::backend::egl::context::ContextPriority;
+use smithay::backend::egl::{EGLContext, EGLDisplay};
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::renderer::element::texture::TextureRenderElement;
@@ -41,6 +43,16 @@ impl Choice {
             _ => Choice::Auto,
         }
     }
+}
+
+/// A context whose work the GPU does before the programs' own: a game that overloads it would hold back every frame and
+/// the pointer (The Sims 4, 2026-12-25: 10 frames a second everywhere). The kernel allows it to who drives the screens;
+/// for others Mesa quietly makes an ordinary one, and EGL still calls it high.
+pub fn egl_context(display: &EGLDisplay) -> Result<EGLContext, smithay::backend::egl::Error> {
+    EGLContext::new_with_priority(display, ContextPriority::High).or_else(|e| {
+        eprintln!("luneo-wm: no precedence on the GPU: {e}");
+        EGLContext::new(display)
+    })
 }
 
 /// GL_RENDERER of a GLES context ("AMD Radeon 860M (radeonsi, …)", "llvmpipe (LLVM 20.1, 256 bits)").

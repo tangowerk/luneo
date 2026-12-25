@@ -6,7 +6,7 @@
 
 use smithay::backend::allocator::Fourcc;
 use smithay::backend::egl::native::EGLSurfacelessDisplay;
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::egl::{EGLDevice, EGLDisplay};
 use smithay::backend::renderer::gles::{GlesRenderer, GlesTarget, GlesTexture};
 use smithay::backend::renderer::{Bind, Offscreen};
 use smithay::utils::{Physical, Size};
@@ -55,7 +55,7 @@ fn display() -> Result<EGLDisplay, String> {
 impl Target {
     pub fn new(size: Size<i32, Physical>) -> Result<Target, String> {
         let display = display()?;
-        let context = EGLContext::new(&display).map_err(|e| format!("headless EGL context: {e}"))?;
+        let context = crate::gfx::egl_context(&display).map_err(|e| format!("headless EGL context: {e}"))?;
         // SAFETY: the context is new and only this renderer uses it.
         let mut renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("headless GLES: {e}"))?;
         let texture: GlesTexture = renderer

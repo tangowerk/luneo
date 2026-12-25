@@ -1,8 +1,8 @@
-//! Game mode (W10b, SPEC "W10 Gaming"): while a game fills a monitor and has the focus, luneod
-//! keeps notifications quiet (as do not disturb, without changing it), sets the power profile
-//! `[games] power_profile` and optionally asks Feral's gamemoded to tune the system for the
-//! game. Each part has its switch in `[games]`; the mode ends when the game loses the focus, leaves fullscreen or closes, and the
-//! power profile goes back to what it was (unless someone changed it in between).
+//! Game mode (W10b, SPEC "W10 Gaming"): while a game has the focus, luneod sets the power profile
+//! `[games] power_profile` and optionally asks Feral's gamemoded to tune the system for the game; while it fills a
+//! monitor too, notifications are quiet (as do not disturb, without changing it). Each part has its switch in `[games]`;
+//! the mode ends when the game loses the focus or closes, and the power profile goes back to what it was (unless someone
+//! changed it in between).
 //!
 //! A game: luneo-wm says its content type is game (window_flags 16), or Steam started it
 //! (`steam_app_*`, also Proton's X windows).
@@ -22,6 +22,8 @@ pub struct State {
 
 struct Active {
     window: u32,
+    /// It fills its monitor: quiet.
+    full: bool,
     pid: i32,
     app_id: String,
     /// The profile before game mode and the one it set.
@@ -34,33 +36,34 @@ struct Active {
 #[derive(Debug, Clone, PartialEq)]
 struct Game {
     window: u32,
+    full: bool,
     pid: i32,
     app_id: String,
     output: String,
 }
 
-fn fullscreen_game(w: &crate::wmc::Window) -> bool {
-    w.fullscreen && !w.minimized && !w.hidden && (w.game || w.app_id.starts_with("steam_app_"))
+fn is_game(w: &crate::wmc::Window) -> bool {
+    !w.minimized && !w.hidden && (w.game || w.app_id.starts_with("steam_app_"))
 }
 
 fn output_of(st: &crate::wmc::State, w: &crate::wmc::Window) -> String {
     st.workspaces.iter().find(|i| i.id == w.workspace).map(|i| i.output.clone()).unwrap_or_default()
 }
 
-/// The focused window, when it is a fullscreen game.
+/// The focused window, when it is a game.
 fn focused_game(st: &crate::wmc::State) -> Option<Game> {
-    let w = st.windows.iter().find(|w| w.id == st.focus.0).filter(|w| fullscreen_game(w))?;
-    Some(Game { window: w.id, pid: w.pid, app_id: w.app_id.clone(), output: output_of(st, w) })
+    let w = st.windows.iter().find(|w| w.id == st.focus.0).filter(|w| is_game(w))?;
+    Some(Game { window: w.id, full: w.fullscreen, pid: w.pid, app_id: w.app_id.clone(), output: output_of(st, w) })
 }
 
 /// The focused window is a full screen game.
 pub fn in_game(app: &App) -> bool {
-    focused_game(&app.core.wm).is_some()
+    focused_game(&app.core.wm).is_some_and(|g| g.full)
 }
 
-/// Game mode is on.
+/// Game mode is on, with a game that fills its monitor.
 pub fn active(app: &App) -> bool {
-    app.core.games.active.is_some()
+    app.core.games.active.as_ref().is_some_and(|a| a.full)
 }
 
 /// Notifications and luneo's sounds stay quiet: do not disturb, or game mode with `quiet`.
@@ -77,6 +80,9 @@ pub fn sync(app: &mut App) {
         _ => false,
     };
     if same {
+        if let (Some(a), Some(g)) = (&mut app.core.games.active, &want) {
+            a.full = g.full;
+        }
         return;
     }
     leave(app);
@@ -93,7 +99,7 @@ pub fn config_changed(app: &mut App) {
 
 fn enter(app: &mut App, g: Game) {
     let cfg = app.core.config.games.clone();
-    let mut a = Active { window: g.window, pid: g.pid, app_id: g.app_id.clone(), profile: None, gamemode: false };
+    let mut a = Active { window: g.window, full: g.full, pid: g.pid, app_id: g.app_id.clone(), profile: None, gamemode: false };
     app.core.games.error = None;
     let want = cfg.power_profile.trim().to_string();
     if !want.is_empty() && !crate::guest() {
@@ -156,6 +162,7 @@ pub fn state(app: &App) -> Json {
     json!({
         "active": g.active.as_ref().map(|a| json!({
             "window": a.window,
+            "fullscreen": a.full,
             "app_id": a.app_id,
             "profile": a.profile.as_ref().map(|p| &p.1),
             "gamemode": a.gamemode,
@@ -183,13 +190,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_focused_fullscreen_game_counts() {
+    fn only_a_focused_game_counts() {
         let g = focused_game(&st(vec![win(1, "steam_app_1604030", true, false)], 1)).expect("a game");
         assert_eq!((g.window, g.output.as_str()), (1, "DP-2"));
         // Content type game, any app id.
         assert!(focused_game(&st(vec![win(2, "vkcube", true, true)], 2)).is_some());
-        // Not fullscreen, not focused, not a game.
-        assert!(focused_game(&st(vec![win(1, "steam_app_1", false, false)], 1)).is_none());
+        // One in a window needs the power too, but isn't quiet.
+        assert!(g.full && !focused_game(&st(vec![win(1, "steam_app_1", false, false)], 1)).expect("a game").full);
+        // Not focused, not a game.
         assert!(focused_game(&st(vec![win(1, "steam_app_1", true, false), win(2, "kitty", false, false)], 2)).is_none());
         assert!(focused_game(&st(vec![win(3, "mpv", true, false)], 3)).is_none());
     }

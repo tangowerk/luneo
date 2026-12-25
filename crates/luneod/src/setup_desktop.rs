@@ -196,8 +196,8 @@ fn game_on(c: &crate::config::GamesCfg, i: usize) -> bool {
 }
 
 const GAME_TEXTS: [(&str, &str); 5] = [
-    ("Game mode", "while a game fills a monitor and has the focus (Steam games, apps that say they are games)"),
-    ("Keep quiet", "no toasts and no luneo sounds during a game; do not disturb stays as it is"),
+    ("Game mode", "while a game has the focus (Steam games, apps that say they are games)"),
+    ("Keep quiet", "no toasts and no luneo sounds while a game fills the monitor; do not disturb stays as it is"),
     ("Power profile during a game", "the one before comes back when the game ends or loses the focus"),
     ("Feral GameMode", "gamemoded tunes CPU, GPU and I/O for the game (needs the gamemode package)"),
     ("Tearing when a game asks", "frames go on screen at once instead of at the next refresh (less lag, may tear); window rules per game"),

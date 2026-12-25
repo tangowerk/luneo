@@ -22,7 +22,7 @@ use smithay::wayland::seat::WaylandFocus;
 use smithay::backend::drm::exporter::gbm::GbmFramebufferExporter;
 use smithay::backend::drm::output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements};
 use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, VrrSupport};
-use smithay::backend::egl::{EGLContext, EGLDevice, EGLDisplay};
+use smithay::backend::egl::{EGLDevice, EGLDisplay};
 use smithay::backend::input::InputEvent;
 use smithay::backend::libinput::{LibinputInputBackend, LibinputSessionInterface};
 use smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement;
@@ -607,7 +607,7 @@ fn gles_parts(fd: &DrmDeviceFd, node: DrmNode) -> Result<GlesParts, String> {
         .ok()
         .and_then(|d| d.try_get_render_node().ok().flatten())
         .unwrap_or(node);
-    let context = EGLContext::new(&display).map_err(|e| format!("egl context: {e}"))?;
+    let context = crate::gfx::egl_context(&display).map_err(|e| format!("egl context: {e}"))?;
     // SAFETY: the context is current only on this thread.
     let mut renderer = unsafe { GlesRenderer::new(context) }.map_err(|e| format!("gles: {e}"))?;
     let name = crate::gfx::gl_renderer_name(&mut renderer);

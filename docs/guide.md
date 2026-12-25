@@ -318,7 +318,7 @@ suspend.
 profile_ac = "balanced"
 profile_battery = "power-saver"
 
-[games]                       # while a game fills a monitor and has the focus (Setup → Game mode)
+[games]                       # while a game has the focus; quiet only while it fills a monitor (Setup → Game mode)
 mode = true
 quiet = true                  # no toasts, no sounds of luneo
 power_profile = "performance"

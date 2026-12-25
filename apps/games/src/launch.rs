@@ -88,6 +88,7 @@ pub fn run(id: u32) -> Result<(), String> {
     let to = to.ok_or(if monitor { "No monitor found." } else { "The TV set isn't on. The game's page can put it on the monitor." })?.0;
     let title = steam::name_of(id).unwrap_or_else(|| "Game".into());
     let mut running = Running::steam(path, monitor)?;
+    // Steam opens its own window for a start, some time around the game's first: closed once, unless it was there before.
     let mut steam_open = screen::steam_window().is_some();
     tell(&format!("steam://rungameid/{id}"))?;
     let begun = Instant::now();
@@ -132,10 +133,12 @@ pub fn run(id: u32) -> Result<(), String> {
         seen = Some(Instant::now());
         if rests.is_none() {
             for w in screen::windows_of(id, |p| procs::is_below(p, reaper)) {
-                // It opens its own window for a start; only now, it may have asked something in it.
-                if !std::mem::replace(&mut steam_open, true)
+                // Only now, it may have asked something in it. Later the user may have opened it.
+                if !steam_open
+                    && begun.elapsed() < Duration::from_secs(120)
                     && let Some(s) = screen::steam_window()
                 {
+                    steam_open = true;
                     screen::close_window(s);
                     screen::focus_window(w.id);
                 }
