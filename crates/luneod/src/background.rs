@@ -92,8 +92,6 @@ pub fn sync(app: &mut App) {
             tiny: true,
         };
         app.place(role.clone(), spec);
-        // Nothing shows through it: the compositor may skip what lies under it.
-        app.set_opaque(&role, true);
     }
     let want = procedural(&app.theme);
     if app.bg.cur == Some(want) {

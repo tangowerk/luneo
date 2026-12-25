@@ -12,7 +12,7 @@ use calloop::{EventLoop, LoopHandle, RegistrationToken};
 use luneo_render::theme::{self, FONT_FILES, Theme, ThemeName, Token};
 use luneo_render::{Canvas, Kept, DRM_FORMAT_ARGB8888, ImageKey, ImagePool, NewBuffer, Present, RenderError, Renderer};
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     data_device_manager::{
         DataDeviceManagerState, WritePipe,
         data_device::{DataDevice, DataDeviceHandler},
@@ -68,6 +68,8 @@ type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 /// Two presses this close (time, distance) are a double click.
 const DOUBLE: Duration = Duration::from_millis(400);
 const DOUBLE_PX: f32 = 5.0;
+/// A window that drew nothing for this long gives its spare image back.
+const QUIET: Duration = Duration::from_secs(3);
 /// Logical pixels per wheel step.
 const WHEEL_PX: f32 = 60.0;
 const URI_LIST: &str = "text/uri-list";
@@ -252,6 +254,10 @@ pub struct Cx<A: App> {
     /// Timeline None: wl_shm or implicit sync; wl_buffer.release frees the image.
     buffers: HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>,
     frame_pending: bool,
+    /// The compositor was told that nothing shows through the window.
+    opaque: bool,
+    /// The last commit, while the timer that frees the spare image runs.
+    drawn: Option<Instant>,
     dirty: bool,
     /// The next frame of what moves is wanted, not before `pace`.
     animate: bool,
@@ -659,6 +665,7 @@ impl<A: App> Cx<A> {
         let (w, h) = self.pixels();
         let scale = self.scale();
         let Some(r) = self.renderer.as_mut() else { return };
+        let covers = r.covers(w, h);
         let frame = match r.try_render(&mut self.pool, w, h) {
             Ok(f) => f,
             Err(RenderError::Lost) => return self.gpu_lost(),
@@ -669,14 +676,7 @@ impl<A: App> Cx<A> {
                 return;
             }
         };
-        for id in self.pool.take_freed() {
-            if let Some((b, t)) = self.buffers.remove(&id) {
-                b.destroy();
-                if let Some(t) = t {
-                    t.destroy();
-                }
-            }
-        }
+        drop_freed(&mut self.pool, &mut self.buffers);
         let Some(win) = &self.window else { return };
         if let Some(new) = frame.new {
             let entry = match &new.buf {
@@ -722,11 +722,57 @@ impl<A: App> Cx<A> {
             }
             _ => return,
         }
+        // Nothing shows through a filled window: the compositor may skip what lies under it.
+        if covers != self.opaque {
+            if !covers {
+                surface.set_opaque_region(None);
+                self.opaque = false;
+            } else if let Ok(region) = Region::new(&self.compositor) {
+                region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
+                surface.set_opaque_region(Some(region.wl_region()));
+                self.opaque = true;
+            }
+        }
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
         surface.frame(&self.qh, smithay_client_toolkit::compositor::FrameCallbackData(surface.clone()));
         surface.commit();
         self.frame_pending = true;
+        if self.drawn.replace(Instant::now()).is_none() {
+            self.trim_later();
+        }
+    }
+
+    /// Frees the spare image once the window stood still for [`QUIET`].
+    fn trim_later(&mut self) {
+        let ok = self.handle.insert_source(Timer::from_duration(QUIET), |_, _, w: &mut Win<A>| {
+            let cx = &mut w.cx;
+            let still = cx.drawn.map_or(QUIET, |t| t.elapsed());
+            if still < QUIET {
+                return TimeoutAction::ToDuration(QUIET - still);
+            }
+            cx.drawn = None;
+            if let Some(r) = cx.renderer.as_mut() {
+                r.trim(&mut cx.pool);
+                drop_freed(&mut cx.pool, &mut cx.buffers);
+            }
+            TimeoutAction::Drop
+        });
+        if ok.is_err() {
+            self.drawn = None;
+        }
+    }
+}
+
+/// Destroys the buffers of the images `pool` gave up.
+fn drop_freed(pool: &mut ImagePool, buffers: &mut HashMap<u64, (wl_buffer::WlBuffer, Option<Timeline>)>) {
+    for id in pool.take_freed() {
+        if let Some((b, t)) = buffers.remove(&id) {
+            b.destroy();
+            if let Some(t) = t {
+                t.destroy();
+            }
+        }
     }
 }
 
@@ -866,6 +912,8 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         pool: ImagePool::default(),
         buffers: HashMap::new(),
         frame_pending: false,
+        opaque: false,
+        drawn: None,
         dirty: true,
         animate: false,
         pace: None,

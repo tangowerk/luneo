@@ -393,6 +393,13 @@ impl Renderer {
         h
     }
 
+    /// The frame painted so far hides everything under a `w`x`h` px surface: its first shape is an opaque, square,
+    /// unclipped box over all of it (what comes later is blended over that and can't uncover it).
+    pub fn covers(&self, w: u32, h: u32) -> bool {
+        let clipped = self.c.clips.iter().any(|(at, clip)| *at == 0 && clip.is_some());
+        self.c.insts.first().is_some_and(|i| !clipped && covers(i, w as f32, h as f32))
+    }
+
     /// Images [`Canvas::image`] asked for but doesn't have, each once until put.
     pub fn take_missing(&mut self) -> Vec<ImageKey> {
         std::mem::take(&mut self.c.missing)
@@ -696,8 +703,6 @@ impl Renderer {
         Ok(px)
     }
 
-    /// Frees all images of `pool` (the surface no longer shows them); waits up to `wait` per
-    /// image for the compositor to let go. Their ids appear in [`ImagePool::take_freed`].
     /// Implicit-sync fallback (compositor without drm-syncobj): waits until frame `id` of
     /// `pool` is drawn up to `acquire`.
     pub fn wait_drawn(&self, pool: &ImagePool, id: u64, acquire: u64, timeout: Duration) -> bool {
@@ -711,9 +716,27 @@ impl Renderer {
         }
     }
 
-    pub fn release(&mut self, pool: &mut ImagePool, wait: Duration) {
+    /// Frees the images of `pool` nobody uses, down to one: a surface that stands still shows one image, the spare
+    /// one of the last change only takes memory (the next frame makes it again). Ids as with [`Renderer::release`].
+    pub fn trim(&mut self, pool: &mut ImagePool) {
+        let mut i = 0;
+        while i < pool.slots.len() && pool.slots.len() > 1 {
+            if self.gpu.is_free(&pool.slots[i].target) {
+                let s = pool.slots.swap_remove(i);
+                pool.freed.push(s.id);
+                self.gpu.destroy_target(s.target);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Frees all images of `pool`: its surface goes. Waits only until our own drawing into them is done: the
+    /// compositor holds the memory of a shown one itself, and lets go of it when it hears that the surface is gone,
+    /// which is after this. Their ids appear in [`ImagePool::take_freed`].
+    pub fn release(&mut self, pool: &mut ImagePool) {
         for s in &pool.slots {
-            self.gpu.wait_free(&s.target, wait);
+            self.gpu.wait_own(&s.target, Duration::from_millis(100));
         }
         for s in pool.slots.drain(..) {
             pool.freed.push(s.id);
@@ -1277,6 +1300,13 @@ pub const COLOR_GLYPH_KEYS: u64 = 0b11 << 62;
 type Clips = Vec<(u32, Option<[i32; 4]>)>;
 
 /// Instance ranges with their clip: (first, count, scissor).
+/// An opaque box without round corners, border or blur over all of `w`x`h` px.
+fn covers(i: &Inst, w: f32, h: f32) -> bool {
+    let [x, y, rw, rh] = i.rect;
+    let plain = i.a == [0.0; 4] && i.color[3] >= 1.0;
+    plain && x <= 0.01 && y <= 0.01 && x + rw >= w - 0.01 && y + rh >= h - 0.01
+}
+
 fn segments(clips: &Clips, n: u32) -> Vec<(u32, u32, Option<[i32; 4]>)> {
     let mut out = Vec::new();
     let (mut start, mut clip) = (0u32, None);
@@ -1347,6 +1377,16 @@ mod tnum_tests {
         buf.set_text(text, attrs, Shaping::Advanced, None);
         buf.shape_until_scroll(fonts, false);
         buf.layout_runs().map(|r| r.line_w).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn only_a_plain_opaque_box_over_everything_covers() {
+        let full = Inst { rect: [0.0, 0.0, 100.0, 50.0], color: [0.0, 0.0, 0.0, 1.0], a: [0.0; 4], b: [0.0; 4] };
+        assert!(covers(&full, 100.0, 50.0));
+        assert!(!covers(&full, 101.0, 50.0), "a strip stays free");
+        assert!(!covers(&Inst { color: [0.0, 0.0, 0.0, 0.9], ..full }, 100.0, 50.0), "Glass");
+        assert!(!covers(&Inst { a: [0.0, 8.0, 0.0, 0.0], ..full }, 100.0, 50.0), "round corners");
+        assert!(!covers(&Inst { a: [3.0, 0.0, 0.0, 0.0], ..full }, 100.0, 50.0), "a picture");
     }
 
     #[test]

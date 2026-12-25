@@ -62,6 +62,8 @@ use crate::ui::{self, Ui};
 
 /// A hidden surface gives its images and layer surface back after this long.
 pub const FREE_AFTER: Duration = Duration::from_secs(60);
+/// A surface that drew nothing for this long gives its spare image back.
+const QUIET: Duration = Duration::from_secs(3);
 /// Longest wait for the preferred scale before drawing at the last known one.
 const SCALE_WAIT: Duration = Duration::from_millis(50);
 
@@ -210,6 +212,10 @@ struct Surf {
     deferred: bool,
     /// Exclusive zone of a layer surface (-1: ignores the others' zones, the default).
     exclusive: i32,
+    /// The compositor was told that nothing shows through.
+    opaque: bool,
+    /// The last commit.
+    drawn: Option<Instant>,
 }
 
 impl Surf {
@@ -363,6 +369,8 @@ pub struct App {
 
     pub ui: Ui,
     pub metrics: Metrics,
+    /// The timer of [`App::trim_images_later`] runs.
+    trim_images: bool,
     start: Instant,
     pub exit: bool,
     /// Daemon state (config, journal, IPC, sources); empty in the demo.
@@ -436,6 +444,7 @@ pub fn connect(theme: Theme) -> Result<(App, EventLoop<'static, App>), String> {
         anim: None,
         ui: Ui::default(),
         metrics: Metrics::default(),
+        trim_images: false,
         start,
         exit: false,
         core: Core::default(),
@@ -604,21 +613,6 @@ impl App {
     /// Whether `role`'s surface is one pixel stretched over its place.
     pub fn is_tiny(&self, role: &Role) -> bool {
         self.idx(role).is_some_and(|i| self.surfs[i].spec.tiny)
-    }
-
-    /// Marks the whole surface opaque (or not): the compositor may then skip what lies under it.
-    /// Takes effect with the surface's next commit.
-    pub fn set_opaque(&self, role: &Role, opaque: bool) {
-        let Some(i) = self.idx(role) else { return };
-        let surface = self.surfs[i].shell.wl_surface();
-        if !opaque {
-            surface.set_opaque_region(None);
-            return;
-        }
-        if let Ok(region) = Region::new(&self.compositor) {
-            region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
-            surface.set_opaque_region(Some(region.wl_region()));
-        }
     }
 
     pub fn is_mapped(&self, role: &Role) -> bool {
@@ -1050,6 +1044,8 @@ impl App {
             in_flight: None,
             deferred: false,
             exclusive: -1,
+            opaque: false,
+            drawn: None,
         });
     }
 
@@ -1113,6 +1109,7 @@ impl App {
             f
         };
         let same = fp == s.last_fp && s.mapped;
+        let covers = r.covers(w, h);
         if crate::audit::on() {
             crate::audit::paint(&s.role, same);
         }
@@ -1204,6 +1201,17 @@ impl App {
                 }
             }
         }
+        // Nothing shows through a filled surface: the compositor may skip what lies under it.
+        if covers != s.opaque {
+            if !covers {
+                surface.set_opaque_region(None);
+                s.opaque = false;
+            } else if let Ok(region) = Region::new(&self.compositor) {
+                region.add(0, 0, i32::MAX / 2, i32::MAX / 2);
+                surface.set_opaque_region(Some(region.wl_region()));
+                s.opaque = true;
+            }
+        }
         surface.attach(Some(buffer), 0, 0);
         surface.damage_buffer(0, 0, w as i32, h as i32);
         if matches!(s.shell, Shell::Layer(_) | Shell::Window(_)) {
@@ -1213,12 +1221,48 @@ impl App {
         surface.commit();
         s.mapped = true;
         s.last_fp = fp;
+        s.drawn = Some(Instant::now());
         s.frame_wanted = false;
         self.metrics.commits += 1;
         if self.metrics.first_frame_ms.is_none() {
             self.metrics.first_frame_ms = Some(self.start.elapsed().as_secs_f64() * 1000.0);
         }
+        self.trim_images_later();
         true
+    }
+
+    /// Frees the spare images of surfaces that stood still for [`QUIET`].
+    fn trim_images_later(&mut self) {
+        if std::mem::replace(&mut self.trim_images, true) {
+            return;
+        }
+        let ok = self.handle.insert_source(Timer::from_duration(QUIET), |_, _, app: &mut App| {
+            let mut next: Option<Duration> = None;
+            if let Some(r) = app.renderer.as_mut() {
+                for s in &mut app.surfs {
+                    let Some(still) = s.drawn.map(|t| t.elapsed()) else { continue };
+                    if still < QUIET {
+                        let left = QUIET - still;
+                        next = Some(next.map_or(left, |n| n.max(left)));
+                        continue;
+                    }
+                    s.drawn = None;
+                    r.trim(&mut s.pool);
+                    let freed = s.pool.take_freed();
+                    s.drop_buffers(freed);
+                }
+            }
+            match next {
+                Some(d) => TimeoutAction::ToDuration(d),
+                None => {
+                    app.trim_images = false;
+                    TimeoutAction::Drop
+                }
+            }
+        });
+        if ok.is_err() {
+            self.trim_images = false;
+        }
     }
 
     /// Hands images the renderer lacks to the image worker (started on first use).
@@ -1411,7 +1455,11 @@ impl App {
             self.handle.remove(t);
         }
         if let Some(r) = self.renderer.as_mut() {
-            r.release(&mut s.pool, Duration::from_millis(50));
+            let t0 = Instant::now();
+            r.release(&mut s.pool);
+            if crate::audit::on() {
+                eprintln!("luneod: audit destroy {role:?} mapped {} {} us", s.mapped, t0.elapsed().as_micros());
+            }
         }
         let freed = s.pool.take_freed();
         s.drop_buffers(freed);

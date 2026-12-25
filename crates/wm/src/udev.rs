@@ -1352,8 +1352,6 @@ fn vblank_s<S: Stack>(wm: &mut Wm, crtc: crtc::Handle, meta: Option<&DrmEventMet
 
 /// Renders every output that has something new (called from `Wm::schedule_redraw`).
 pub fn render_s<S: Stack>(wm: &mut Wm) {
-    crate::look::tick(wm);
-    crate::look::update_dimmed(wm);
     let outputs: Vec<Output> =
         wm.udev.as_ref().and_then(|u| S::gpu_ref(u)).map(|g| g.heads.iter().map(|h| h.output.clone()).collect()).unwrap_or_default();
     for o in outputs {

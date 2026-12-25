@@ -871,12 +871,13 @@ impl Gpu {
         t.release == 0 || unsafe { self.device.get_semaphore_counter_value(t.sem) }.is_ok_and(|v| v >= t.release)
     }
 
-    /// Blocks up to `timeout` for the release point.
-    pub fn wait_free(&self, t: &Target, timeout: Duration) -> bool {
-        self.try_wait_free(t, timeout).unwrap_or(false)
+    /// Blocks up to `timeout` until the last frame drawn into `t` is finished (its acquire point), not until the
+    /// compositor is done with it.
+    pub fn wait_own(&self, t: &Target, timeout: Duration) -> bool {
+        t.release == 0 || self.wait_point(t, t.release - 1, timeout)
     }
 
-    /// [`Gpu::wait_free`] that tells a timeout (`Ok(false)`) from a GPU error (device lost).
+    /// Blocks up to `timeout` for the release point: a timeout is `Ok(false)`, a GPU error (device lost) an `Err`.
     pub fn try_wait_free(&self, t: &Target, timeout: Duration) -> Result<bool, vk::Result> {
         if self.is_free(t) {
             return Ok(true);
