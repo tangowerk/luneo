@@ -50,7 +50,7 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   B-199 Q7); it comes back when fullscreen ends. Agent test monitors get no frame.
 - Drawn only when what it shows changes; the clock ticks once a minute. The gauges are read every 5 s (30 s
   while a game runs, not at all while the displays are off or the session is locked), and a value shows
-  only when it moved by 3 points. `[panel] gauges = false` switches them off (Setup → Desktop).
+  only when it moved by 3 points. `[panel] gauges = false` switches them off (Setup → Panel).
 - Always on since B-199 2b (`[desktop] frame` is retired; doctor names it as an old key).
 
 ## Testing

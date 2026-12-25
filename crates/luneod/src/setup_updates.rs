@@ -7,10 +7,28 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use crate::updates;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "updates",
+    reset: |app| app.ui.setup.updates.reset_view(),
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.updates.sel,
+    load,
+    left,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 #[derive(Default)]
 pub struct Page {
@@ -70,19 +88,9 @@ pub fn load(app: &mut App, nav: &str) {
     updates::page_opened(app);
 }
 
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     let u = &app.core.updates;
     (u.pkgs.len(), 0)
-}
-
-fn set(app: &mut App, key: &str, value: Option<Json>) {
-    let call = match value {
-        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) },
-        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) },
-    };
-    if let Err(e) = crate::actions::run(app, call, false, false, true) {
-        note(app, &e.message, true);
-    }
 }
 
 fn set_interval(app: &mut App, step: i64) {
@@ -150,11 +158,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.updates.sel.min(n.saturating_sub(1));
     let row = list.get(sel).copied();
     match k.sym {
-        Keysym::Down => app.ui.setup.updates.sel = (sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => app.ui.setup.updates.sel = sel.saturating_sub(1),
-        Keysym::Page_Down => app.ui.setup.updates.sel = (sel + 10).min(n.saturating_sub(1)),
-        Keysym::Page_Up => app.ui.setup.updates.sel = sel.saturating_sub(10),
-        Keysym::Left | Keysym::Right if row == Some(Row::Interval) => set_interval(app, if k.sym == Keysym::Right { 1 } else { -1 }),
+        Keysym::Right if row == Some(Row::Interval) => set_interval(app, 1),
         Keysym::Right if row == Some(Row::Notify) => press(app, Row::Notify),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
             if let Some(r) = row.filter(|r| still_shown(app, sel, *r)) {
@@ -192,12 +196,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.updates;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
-}
-
 fn texts(app: &App, r: Row) -> (String, String) {
     let u = &app.core.updates;
     match r {
@@ -212,20 +210,16 @@ fn texts(app: &App, r: Row) -> (String, String) {
     }
 }
 
-pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(app: &App, _nav: &str) -> Vec<SearchRow> {
     rows(app)
         .into_iter()
         .enumerate()
         .filter(|(_, r)| !matches!(r, Row::Pkg(_)))
         .map(|(row, r)| {
             let (label, what) = texts(app, r);
-            crate::setup::SearchRow { row, label, what }
+            SearchRow { row, label, what }
         })
         .collect()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.updates.sel = i;
 }
 
 pub fn hint(app: &App) -> &'static str {
@@ -247,10 +241,6 @@ pub fn state(app: &App) -> Json {
         "selected": rows(app).get(p.sel).map(|r| format!("{r:?}")),
         "rows": rows(app).len(),
     })
-}
-
-pub fn snapshot_state(app: &mut App) {
-    app.ui.setup.updates.reset_view();
 }
 
 /// "checked 5 min ago", "checking …", "never checked".
@@ -276,9 +266,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let list = rows(app);
     *p.painted.borrow_mut() = list.clone();
     let sel = p.sel.min(list.len().saturating_sub(1));
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 18.0;
     let pkg_h = ROW_H;
     let height = |r: &Row| if matches!(r, Row::Pkg(_)) { pkg_h } else { row_h };
@@ -306,7 +294,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 break;
             }
             if ry >= y {
-                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, &head), lf, t.faint);
+                heading(c, t, lx, ry, &head);
             }
             ry += SUB_H;
         }
@@ -389,17 +377,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += rh;
     }
     // Detail strip: how updates run.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
-    let (l1, l2, col) = (
-        "Updates run in a terminal you see: pacman's questions stay yours, the password goes through polkit.".to_string(),
-        "Arch updates everything together (no partial updates). Check the news before big updates.".to_string(),
-        t.text,
-    );
-    let l1 = fit(c, &l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, col);
-    let l2 = fit(c, &l2, sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    let first = "Updates run in a terminal you see: pacman's questions stay yours, the password goes through polkit.";
+    detail(c, t, lx, y + h, lw, first, "Arch updates everything together (no partial updates). Check the news before big updates.");
 }
 
 fn wants(name: &str) -> bool {
@@ -407,7 +386,7 @@ fn wants(name: &str) -> bool {
 }
 
 /// ← on the interval row changes it (true); elsewhere it goes to the navigation.
-pub fn left(app: &mut App) -> bool {
+fn left(app: &mut App, _: &KeyIn) -> bool {
     let list = rows(app);
     let sel = app.ui.setup.updates.sel.min(list.len().saturating_sub(1));
     if list.get(sel) == Some(&Row::Interval) {

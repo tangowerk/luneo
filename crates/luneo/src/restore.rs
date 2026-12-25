@@ -14,7 +14,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 /// Rendered app theme files (M8d); includes, imports and links pointing here are luneo's.
 const APPTHEME_DIR: &str = "/luneo/theme/";
-/// The comment Setup → System writes above an include line (setup_system.rs).
+/// The comment Setup → System check writes above an include line (setup_system.rs).
 const INCLUDE_COMMENT: &str = "# luneo's colours (luneo uninstall removes this line)";
 /// The same above the `@import` in gtk-{3,4}.0/gtk.css (luneod's `apptheme::GTK_CSS_COMMENT`).
 const CSS_INCLUDE_COMMENT: &str = "/* luneo's colours (luneo uninstall removes this line) */";

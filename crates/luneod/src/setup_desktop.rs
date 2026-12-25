@@ -9,9 +9,27 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::config::DesktopCfg;
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, cycle, detail, heading, set, toggle};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "desktop",
+    reset: |app| app.ui.setup.desktop.reset_view(),
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.desktop.sel,
+    left,
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
@@ -210,9 +228,6 @@ impl Page {
     }
 }
 
-/// The Setup pages this module draws (2026-12-11: the old Desktop page split by topic).
-pub const PAGES: [&str; 5] = ["desktop", "effects", "power", "session", "games"];
-
 /// Rows of the open page.
 fn rows(app: &App) -> Vec<Row> {
     rows_of(crate::setup::nav_id(app))
@@ -221,12 +236,6 @@ fn rows(app: &App) -> Vec<Row> {
 fn rows_of(page: &str) -> Vec<Row> {
     match page {
         "desktop" => vec![
-            Row::Corner(0),
-            Row::Corner(1),
-            Row::Corner(2),
-            Row::Corner(3),
-            Row::CornerDelay,
-            Row::CornerFull,
             Row::PanelRecent,
             Row::PanelTray,
             Row::PanelGauges,
@@ -234,10 +243,14 @@ fn rows_of(page: &str) -> Vec<Row> {
             Row::Notif(0),
             Row::Notif(1),
             Row::Notif(2),
-            Row::ZoomStep,
-            Row::Pip(0),
-            Row::Pip(1),
+            Row::Corner(0),
+            Row::Corner(1),
+            Row::Corner(2),
+            Row::Corner(3),
+            Row::CornerDelay,
+            Row::CornerFull,
         ],
+        "pip" => vec![Row::Pip(0), Row::Pip(1), Row::ZoomStep],
         "effects" => vec![Row::Focus(0), Row::Focus(1), Row::Focus(2), Row::Focus(3), Row::Focus(4), Row::Focus(5), Row::Focus(6), Row::Fx(0), Row::Fx(1), Row::Fx(2), Row::Fx(3), Row::Fx(4), Row::Fade],
         "power" => vec![Row::LidDocked, Row::Power(0), Row::Power(1)],
         "session" => vec![Row::Crash, Row::Automount, Row::AppScopes],
@@ -300,7 +313,7 @@ fn texts(r: Row) -> (String, &'static str) {
         Row::Focus(_) => s("Focus change takes", "how softly the focus moves"),
         Row::Fx(0) => s("Window shadows", "a soft shadow under each window that isn't fullscreen"),
         Row::Fx(1) => s("Shadow strength", "how dark the shadow is at the window's edge"),
-        Row::Fx(2) => s("Windows grow when they open", "and shrink when they close, while they fade (Look → Fade windows)"),
+        Row::Fx(2) => s("Windows grow when they open", "and shrink when they close, while they fade (Windows → Fade windows)"),
         Row::Fx(4) => s("Blur behind panel, OSD, toasts", "the desktop background, where they are see-through (Glass); windows with a blur rule too"),
         Row::Fx(_) => s("Windows slide to their new place", "when the layout moves them: a window opens or closes, gaps, layout"),
 
@@ -319,51 +332,28 @@ fn texts(r: Row) -> (String, &'static str) {
 }
 
 /// Setup search: the rows of `page`.
-pub fn search(_app: &App, page: &str) -> Vec<crate::setup::SearchRow> {
+pub fn search(_app: &App, page: &str) -> Vec<SearchRow> {
     rows_of(page)
         .into_iter()
         .enumerate()
         .map(|(row, r)| {
             let (label, what) = texts(r);
-            crate::setup::SearchRow { row, label, what: what.to_string() }
+            SearchRow { row, label, what: what.to_string() }
         })
         .collect()
 }
 
-/// Selects row `i` (a search hit on this page was opened).
-pub fn select(app: &mut App, i: usize) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.desktop;
-    p.reset_view();
-    p.sel = i.min(n.saturating_sub(1));
-}
-
-pub fn counts(app: &App, page: &str) -> (usize, usize) {
-    let r: Vec<Row> = rows_of(page);
+pub fn counts(app: &App, nav: &str) -> (usize, usize) {
+    let r: Vec<Row> = rows_of(nav);
     (r.iter().filter(|x| changed(app, **x)).count(), r.len())
 }
 
 // ---------------------------------------------------------------------------------------------
 // Changes
 
-fn set(app: &mut App, key: &str, value: Option<Json>) {
-    let call = match value {
-        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) },
-        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) },
-    };
-    if let Err(e) = crate::actions::run(app, call, false, false, true) {
-        note(app, &e.message, true);
-    }
-}
-
 /// A `[desktop]` field; the default value is unset instead of written.
 fn set_field(app: &mut App, field: &str, value: Json, default: Json) {
     set(app, &format!("desktop.{field}"), (value != default).then_some(value));
-}
-
-fn cycle<T: PartialEq + Copy>(list: &[T], cur: T, d: i64) -> T {
-    let i = list.iter().position(|x| *x == cur).unwrap_or(0) as i64;
-    list[(i + d).rem_euclid(list.len() as i64) as usize]
 }
 
 fn closest(list: &[f64], v: f64) -> f64 {
@@ -596,10 +586,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = list.len();
     let sel = app.ui.setup.desktop.sel.min(n.saturating_sub(1));
     let Some(&r) = list.get(sel) else { return false };
-    let p = &mut app.ui.setup.desktop;
     match k.sym {
-        Keysym::Down => p.sel = (sel + 1).min(n - 1),
-        Keysym::Up => p.sel = sel.saturating_sub(1),
         Keysym::Right | Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
         Keysym::Delete => reset(app, r),
         _ => return false,
@@ -608,7 +595,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// ← on the page: a step back on choosers; false (to the navigation) on toggles.
-pub fn left(app: &mut App) -> bool {
+fn left(app: &mut App, _: &KeyIn) -> bool {
     let list = rows(app);
     let Some(&r) = list.get(app.ui.setup.desktop.sel) else { return false };
     match r {
@@ -630,12 +617,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.desktop;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
-}
-
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.desktop.sel) {
         Some(Row::Crash | Row::PanelRecent | Row::PanelTray | Row::PanelGauges | Row::Notif(2) | Row::Automount | Row::AppScopes | Row::ClaudeLimits | Row::CornerFull | Row::Focus(2..=5)) => "space on/off · del default · tab sections",
@@ -649,7 +630,7 @@ pub fn state(app: &App) -> Json {
 }
 
 /// `which`: "" the first row, "-end" the last (page scrolled down), "-effects" the Effects rows.
-pub fn snapshot_state(app: &mut App, which: &str) {
+fn snapshot(app: &mut App, which: &str) {
     let list = rows(app);
     app.ui.setup.desktop.sel = match which {
         "-end" | "-effects" => list.len() - 1,
@@ -661,22 +642,13 @@ pub fn snapshot_state(app: &mut App, which: &str) {
 // ---------------------------------------------------------------------------------------------
 // Paint
 
-pub(crate) fn toggle(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
-    let (tw, th) = (34.0, 16.0);
-    c.border(x, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
-    let kx = if on { x + tw - 13.0 } else { x + 3.0 };
-    c.rrect(kx, cy - 5.0, 10.0, 10.0, t.radius.min(5.0), if on { t.accent } else { t.muted });
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
     let p = &app.ui.setup.desktop;
     let list = rows(app);
     let sel = p.sel.min(list.len().saturating_sub(1));
     let c_ = cfg(app);
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
@@ -684,7 +656,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         Row::ZoomStep => Some("Zoom · Super+Ctrl and the keys right of 0"),
         Row::Pip(0) => Some("Picture-in-picture · Super+P"),
         Row::Corner(0) => Some("Hot corners · push the pointer into a screen corner"),
-        Row::PanelRecent | Row::PanelTray | Row::PanelGauges => Some("Panel"),
+        Row::PanelRecent => Some("Panel and frame"),
         Row::Notif(0) => Some("Notifications in the panel"),
         Row::Focus(0) => Some("Windows · drawn by luneo-wm"),
         Row::Fade => Some("luneo's surfaces · panel, toasts, OSD"),
@@ -709,7 +681,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 break;
             }
             if ry >= y {
-                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+                heading(c, t, lx, ry, head);
             }
             ry += SUB_H;
         }
@@ -973,8 +945,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += row_h;
     }
     // Detail strip.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match list.get(sel) {
         Some(Row::LidDocked) => ("What closing the laptop lid does.", "←→ choose · del: luneo's default"),
         Some(Row::ZoomStep) => ("Magnifies the screen around the pointer.", "←→ choose · del: luneo's default"),
@@ -1050,8 +1020,5 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ),
         _ => ("", "del: luneo's default"),
     };
-    let l1 = fit(c, l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, l2, sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, l1, l2);
 }

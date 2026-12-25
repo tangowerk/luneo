@@ -387,6 +387,64 @@ def ar_panel():
     check("100 toggles: closed", until(lambda: not state()["ui"]["panel"]["open"]))
 
 
+def ar_setup():
+    """Every page takes the same keys. Never Enter, space or → on a page: they would act."""
+    pages = ("effects wmlook views desktop pip wmrules apps keyboard keys wminput monitors games idle power battery ai optional time session "
+             "privacy autostart env fingerprint updates system").split()
+
+    def setup(f=lambda s: s):
+        return f(state()["setup"])
+
+    def selected(s):
+        return (s.get(s["page"]) or {}).get("selected")
+
+    def press(key, f):
+        """Presses `key` until `f` holds for Setup's state (a key arrives after the call has answered)."""
+        mcp(f'keyboard:press {{"keys": "{key}"}}')
+        return until(lambda: setup(f), 3)
+
+    def focus(f):
+        return lambda s: s["focus"] == f
+
+    for p in pages:
+        r = run("panel.show", mode="setup", page=p)
+        check(f"setup {p} opens", good(r) and until(lambda: setup(lambda s: s["nav"] == p and s["focus"] == "List")), (r, setup(lambda s: (s["nav"], s["focus"]))))
+        first = setup(selected)
+        if first and setup(lambda s: s["rows"]) > 1:
+            check(f"setup {p}: end", press("End", lambda s: selected(s) != first), first)
+            last = setup(selected)
+            check(f"setup {p}: up", press("Up", lambda s: selected(s) != last), last)
+            check(f"setup {p}: down", press("Down", lambda s: selected(s) == last), last)
+            check(f"setup {p}: home", press("Home", lambda s: selected(s) not in (None, last)), last)
+        if p != "monitors":
+            check(f"setup {p}: tab to the list of pages", press("Tab", focus("Nav")))
+            check(f"setup {p}: tab back", press("Tab", focus("List")))
+    # The list of pages, top to bottom.
+    run("panel.show", mode="setup", page=pages[0])
+    press("Tab", focus("Nav"))
+    seen = [pages[0]]
+    while len(seen) < len(pages) and press("Down", lambda s: s["nav"] != seen[-1]):
+        seen.append(setup(lambda s: s["nav"]))
+    check("setup: every page in the list", seen == pages, seen)
+    # A value: → and ← change it; ← on a switch leaves it alone.
+    run("panel.show", mode="setup", page="views")
+    single = lambda s: s["look"]["look"]["single"]  # noqa: E731
+    was = setup(single)
+    check("setup: → changes a value", press("Right", lambda s: single(s) != was), was)
+    check("setup: ← goes back", press("Left", lambda s: single(s) == was), was)
+    run("panel.show", mode="setup", page="optional")
+    on = setup(lambda s: s["optional"]["on"])
+    check("setup: ← on a switch goes to the list of pages", press("Left", focus("Nav")) and setup(lambda s: s["optional"]["on"]) == on, on)
+    # The search over all settings opens the page on the row.
+    run("panel.show", mode="setup", query="rounded corners")
+    check("setup: search opens the row", press("Return", lambda s: s["nav"] == "wmlook" and selected(s) == "Rounded corners"), setup(lambda s: s["nav"]))
+    run("panel.show", mode="setup", page="keys")
+    rows = setup(lambda s: s["rows"])
+    mcp('keyboard:type {"text": "screenshot"}')
+    check("setup: Keys filters its own rows", until(lambda: setup(lambda s: s["nav"] == "keys" and 0 < s["rows"] < rows)), rows)
+    run("panel.hide")
+
+
 def ar_capture():
     out = f"{TMP}/shots"
     os.makedirs(out, exist_ok=True)
@@ -740,7 +798,7 @@ def ar_restart():
     raw("undo")
 
 
-AREAS = [ar_windows, ar_stage, ar_notes, ar_config, ar_notifications, ar_clipboard, ar_panel, ar_capture, ar_pip, ar_misc, ar_test_monitor, ar_actions, ar_tools, ar_wmconfig, ar_ipc,
+AREAS = [ar_windows, ar_stage, ar_notes, ar_config, ar_notifications, ar_clipboard, ar_panel, ar_setup, ar_capture, ar_pip, ar_misc, ar_test_monitor, ar_actions, ar_tools, ar_wmconfig, ar_ipc,
          ar_churn, ar_leaks, ar_leaks2, ar_restart]
 
 

@@ -172,8 +172,7 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
         || old.focus.dark != app.core.config.focus.dark
         || old.theme.name != app.core.config.theme.name;
     if (binds_changed || focus_changed) && app.core.ipc.is_some() {
-        crate::setup_keys::config_changed(app);
-        crate::setup::lists_config_changed(app);
+        crate::setup::config_changed(app);
     }
     if old.ai != app.core.config.ai {
         crate::ai::sync(app);
@@ -300,7 +299,10 @@ fn theme_file_changed(app: &mut App) {
     apply_config(app, cfg, text);
 }
 
-pub fn introspect(app: &App) -> Json {
+pub fn introspect(app: &mut App) -> Json {
+    // Setup reads its search field: its window's own.
+    let setup = crate::pages::with(app, crate::search::Mode::Setup, |app| crate::setup::state(app)).unwrap_or_else(|| crate::setup::state(app));
+    let app = &*app;
     let c = &app.core;
     let mut v = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -350,7 +352,7 @@ pub fn introspect(app: &App) -> Json {
         "media": crate::media::state(app),
         "display": crate::system::state(app),
         "apptheme": crate::apptheme::state(app),
-        "setup": crate::setup::state(app),
+        "setup": setup,
         "actions": actions::list(),
     });
     v["digest"] = crate::notify::digest::state(app);

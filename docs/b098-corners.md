@@ -7,7 +7,7 @@ The author wanted hot corners back (removed with M11a), configurable, opening th
   audio, bluetooth, setup, keys, themes); `delay_ms` (0 = at once); `fullscreen` (false: quiet
   over a fullscreen window on that monitor). Default: top-left opens the panel, at once, not over
   fullscreen.
-- Setup → Desktop → "Hot corners": one chooser per corner, the delay (0/150/300/500/1000 ms) and
+- Setup → Panel → "Hot corners": one chooser per corner, the delay (0/150/300/500/1000 ms) and
   the fullscreen toggle.
 - A 2×2 px transparent overlay layer surface per active corner (`luneo-corner`, tiny 1×1 buffer),
   only at real screen corners: a corner with another monitor right beside, above or below it is
@@ -23,6 +23,6 @@ The author wanted hot corners back (removed with M11a), configurable, opening th
 - Hyprland animated luneo's layer surfaces on top of luneo's own fade (layersIn ~400 ms fade,
   fadeLayersIn ~180 ms): the panel felt slow. Default layer rule `luneo` (namespace `^luneo-`,
   no_anim) in `assets/hypr/defaults.toml`.
-- Setup → Desktop → Effects: "Fade in and out" (theme / off / 60 / 120 / 200 / 300 ms, written as
+- Setup → Effects: "Fade in and out" (theme / off / 60 / 120 / 200 / 300 ms, written as
   `theme.overrides.motion_ms`; off = 1 ms) and "Hyprland animation on top" (switches the `luneo`
   layer rule off through `hypr.entries`, so it is also visible under Setup → Rules).

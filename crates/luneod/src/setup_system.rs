@@ -1,4 +1,4 @@
-//! Setup → System (B-095, B-048): first steps (theme, panel AI, terminal colours) and what
+//! Setup → System check (B-095, B-048): first steps (theme, panel AI, terminal colours) and what
 //! luneo needs outside the user's home, checked when the page opens (`luneo_proto::doctor`, the
 //! same checks as `luneo doctor`). A missing or optional package is installed from here:
 //! `pkexec pacman -S --needed --noconfirm …` asks for the password in luneo's own polkit dialog,
@@ -10,10 +10,27 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SetupPage, detail, heading};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_proto::doctor::{self, Check, Level};
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "system",
+    reset: |app| app.ui.setup.system.reset_view(),
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.system.sel,
+    load,
+    snapshot: |app, _| load(app, "system"),
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 #[derive(Default)]
 pub struct Page {
@@ -120,7 +137,7 @@ pub fn load(app: &mut App, nav: &str) {
 }
 
 /// Navigation counts: (problems, checks).
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     let c = &app.ui.setup.system.checks;
     (c.iter().filter(|c| matches!(c.level, Level::Missing | Level::Warn)).count(), c.len())
 }
@@ -243,10 +260,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let list = rows(app);
     let n = list.len();
     let sel = app.ui.setup.system.sel.min(n.saturating_sub(1));
-    let p = &mut app.ui.setup.system;
     match k.sym {
-        Keysym::Down => p.sel = (sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => p.sel = sel.saturating_sub(1),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
             if let Some(&r) = list.get(sel) {
                 press(app, r);
@@ -266,12 +280,6 @@ pub fn click(app: &mut App, hit: &Hit) {
             press(app, row);
         }
     }
-}
-
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.system;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
 }
 
 pub fn hint(app: &App) -> &'static str {
@@ -300,19 +308,12 @@ pub fn state(app: &App) -> Json {
     })
 }
 
-pub fn snapshot_state(app: &mut App) {
-    load(app, "system");
-    app.ui.setup.system.sel = 0;
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
     let p = &app.ui.setup.system;
     let list = rows(app);
     let sel = p.sel.min(list.len().saturating_sub(1));
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 24.0;
     let vx = crate::setup::value_x(lx, lw);
     let head_of = |r: &Row, prev: Option<&Row>| -> Option<String> {
@@ -342,7 +343,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 break;
             }
             if ry >= y {
-                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, &head), lf, t.faint);
+                heading(c, t, lx, ry, &head);
             }
             ry += SUB_H;
         }
@@ -440,14 +441,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += row_h;
     }
     // Detail strip.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let l1 = "Everything luneo needs outside your home folder; the same list as `luneo doctor` in a terminal.";
     let l2 = if can_install() { "Packages install through pacman after your password (luneo's polkit dialog)." } else { "pacman or pkexec isn't available: install packages yourself." };
-    let l1 = fit(c, l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, l2, sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, l1, l2);
 }
 
 /// First start of a fresh install (no luneo.toml, never welcomed): Setup → Features, where the user picks what luneo

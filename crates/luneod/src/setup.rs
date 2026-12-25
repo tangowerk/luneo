@@ -1,10 +1,12 @@
 
 //! Setup mode of the panel (M12b, SPEC 2026-12-05): luneo's settings, page by page.
 //!
-//! Left the navigation (pages grouped by topic), right the open page. Most pages draw themselves
-//! (`setup_*.rs`); this file holds the navigation, the search over all settings (every page's rows
-//! as links, `Kind::Link`) and the Monitors page, whose rows are fields of the selected monitor's
+//! Left the navigation (pages grouped by topic), right the open page. The pages are modules of their own
+//! (`setup_*.rs`), what they have in common is in `setup/pages.rs`; this file holds the navigation, the search
+//! over all settings (every page's rows as links, `Kind::Link`) and the Monitors page, whose rows are fields of the selected monitor's
 //! `[[output]]` entry written through `monitors::update` (journalled: `luneo undo`).
+
+pub mod pages;
 
 use std::cell::Cell;
 
@@ -15,6 +17,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
+use pages::{MODULES, NAV, Nav, SetupPage, heading};
 
 const NAV_W: f32 = 232.0;
 const NAV_ROW: f32 = 25.0;
@@ -24,6 +27,8 @@ const TWO_PANES: f32 = 760.0;
 const BACK_H: f32 = 30.0;
 /// Height of a topic heading in the navigation.
 const TOPIC_H: f32 = 22.0;
+/// Above a page that is a topic of its own and has no heading.
+const TOPIC_GAP: f32 = 8.0;
 pub(crate) const ROW_H: f32 = 30.0;
 pub(crate) const SUB_H: f32 = 26.0;
 pub(crate) const DETAIL_H: f32 = 72.0;
@@ -71,54 +76,9 @@ enum Edit {
     Menu(Vec<(String, Json)>, usize),
 }
 
-struct Nav {
-    id: &'static str,
-    label: &'static str,
-    /// Topic heading above the first page of a topic (2026-12-11: sorted by topics).
-    topic: &'static str,
-}
-
 /// Id and label of navigation entry `i` (panel:rows).
 pub fn nav_info(i: usize) -> Option<(&'static str, &'static str)> {
     NAV.get(i).map(|n| (n.id, n.label))
-}
-
-const fn nav(id: &'static str, label: &'static str, topic: &'static str) -> Nav {
-    Nav { id, label, topic }
-}
-
-const NAV: [Nav; 23] = [
-    nav("effects", "Effects", "Look"),
-    nav("desktop", "Desktop", "Desktop"),
-    nav("monitors", "Monitors", ""),
-    nav("games", "Games", ""),
-    nav("keyboard", "Keyboard layout", "Input"),
-    nav("keys", "Keys", ""),
-    nav("wmlook", "Look", "luneo-wm"),
-    nav("wmrules", "Window rules", ""),
-    nav("wminput", "Input", ""),
-    nav("idle", "Idle", "Power"),
-    nav("power", "Power & lid", ""),
-    nav("battery", "Battery", ""),
-    nav("ai", "AI", "Assistants"),
-    nav("optional", "Features", "Features"),
-    nav("apps", "Default apps", "System"),
-    nav("time", "Date & time", ""),
-    nav("session", "Programs & drives", ""),
-    nav("privacy", "Privacy", ""),
-    nav("autostart", "Autostart", ""),
-    nav("env", "Environment", ""),
-    nav("fingerprint", "Fingerprint", ""),
-    nav("updates", "System updates", ""),
-    nav("system", "System check", ""),
-];
-
-/// A row of one of luneo's own pages for the search over all settings: its index in the page's
-/// rows, label and short description as painted.
-pub struct SearchRow {
-    pub row: usize,
-    pub label: String,
-    pub what: String,
 }
 
 #[derive(Default)]
@@ -130,6 +90,8 @@ pub struct State {
     scroll: Cell<usize>,
     rows_vis: Cell<usize>,
     edit: Option<Edit>,
+    /// The selection of a page without rows.
+    no_row: usize,
     /// Monitors page: the monitors and the selected one.
     mons: Vec<crate::monitors::Mon>,
     mon: usize,
@@ -165,90 +127,18 @@ pub struct State {
     pub ai: crate::setup_ai::Page,
 }
 
-/// Pages without a filter of their own give way to the search over all settings while
-/// something is typed ("Filter all settings"); an empty field shows the page again.
-fn unfiltered_page(app: &App, ids: &[&str]) -> bool {
-    let id = NAV[app.ui.setup.nav].id;
-    ids.contains(&id) && query(app).is_empty()
-}
-
-fn desktop_page(app: &App) -> bool {
-    unfiltered_page(app, &crate::setup_desktop::PAGES)
-}
-
-fn idle_page(app: &App) -> bool {
-    unfiltered_page(app, &["idle"])
-}
-
-fn privacy_page(app: &App) -> bool {
-    unfiltered_page(app, &["privacy"])
-}
-
-fn ai_page(app: &App) -> bool {
-    unfiltered_page(app, &["ai"])
-}
-
-fn time_page(app: &App) -> bool {
-    unfiltered_page(app, &["time"])
-}
-
-fn keyboard_page(app: &App) -> bool {
-    unfiltered_page(app, &["keyboard"])
-}
-
-fn optional_page(app: &App) -> bool {
-    unfiltered_page(app, &["optional"])
-}
-
-fn apps_page(app: &App) -> bool {
-    unfiltered_page(app, &["apps"])
-}
-
-fn device_page(app: &App) -> bool {
-    unfiltered_page(app, &["battery", "fingerprint"])
-}
-
 /// Id of the open page.
 pub(crate) fn nav_id(app: &App) -> &'static str {
     NAV[app.ui.setup.nav].id
 }
 
-fn system_page(app: &App) -> bool {
-    unfiltered_page(app, &["system"])
+/// The open page, unless it is the Monitors page (drawn here) or gives way to the search over all settings.
+fn page(app: &App) -> Option<&'static SetupPage> {
+    NAV[app.ui.setup.nav].page.filter(|p| p.table || query(app).is_empty())
 }
 
-fn updates_page(app: &App) -> bool {
-    unfiltered_page(app, &["updates"])
-}
-
-/// One of the luneo-wm pages (Look, Window rules, Input): its id.
-fn wm_page(app: &App) -> Option<&'static str> {
-    let id = NAV[app.ui.setup.nav].id;
-    unfiltered_page(app, &crate::setup_wm::PAGES).then_some(id)
-}
-
-fn keys_page(app: &App) -> bool {
-    NAV[app.ui.setup.nav].id == "keys"
-}
-
-/// The current page is one of the keyed lists (autostart, env).
-fn list_page(app: &App) -> Option<&'static str> {
-    let id = NAV[app.ui.setup.nav].id;
-    crate::setup_lists::which(id).map(|_| id)
-}
-
-/// Keys or a list page: the page handles its own rows, search and form.
-fn custom_page(app: &App) -> bool {
-    keys_page(app) || list_page(app).is_some() || wm_page(app).is_some() || desktop_page(app) || idle_page(app) || privacy_page(app) || ai_page(app) || system_page(app)
-}
-
-impl State {
-    fn keys_form_closed(&self) -> bool {
-        self.keys.form_closed()
-    }
-    fn keys_reset(&mut self) {
-        self.keys.reset_view();
-    }
+fn nav_index(id: &str) -> Option<usize> {
+    NAV.iter().position(|n| n.id == id)
 }
 
 /// Loads the Monitors page and the Keys rows.
@@ -594,45 +484,55 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
     }
 }
 
-/// The page setup opens on next (the first start opens Features).
 /// Whether `nav` names a setup page.
 pub fn has_page(nav: &str) -> bool {
-    !nav.is_empty() && NAV.iter().any(|n| n.id == nav)
+    nav_index(nav).is_some()
 }
 
+/// The page setup opens on next (the first start opens Features).
 pub fn preselect(app: &mut App, nav: &str) {
     if crate::optional::gone_page(nav) {
         return;
     }
-    if let Some(i) = NAV.iter().position(|n| n.id == nav) {
-        let s = &mut app.ui.setup;
-        s.nav = i;
-        s.sel = 0;
-        s.focus = Focus::List;
+    if let Some(i) = nav_index(nav) {
         // Setup may be open already: `enter` doesn't run then.
-        load_page(app, NAV[i].id);
+        go(app, i);
+        app.ui.setup.focus = Focus::List;
     }
 }
 
-/// Reads what page `id` shows.
-fn load_page(app: &mut App, id: &'static str) {
-    crate::setup_lists::load(app, id);
-    crate::setup_system::load(app, id);
-    crate::setup_device::load(app, id);
-    crate::setup_apps::load(app, id);
-    crate::setup_keyboard::load(app, id);
-    crate::setup_time::load(app, id);
-    crate::setup_updates::load(app, id);
+/// Shows page `i` from its first row; what was open on the one before ends.
+fn go(app: &mut App, i: usize) {
+    closed(app);
+    for p in MODULES {
+        (p.reset)(app);
+    }
+    let s = &mut app.ui.setup;
+    s.nav = i;
+    s.sel = 0;
+    s.scroll.set(0);
+    load_page(app, i);
+}
+
+/// Reads what page `i` shows.
+fn load_page(app: &mut App, i: usize) {
+    if let Some(p) = NAV[i].page {
+        (p.load)(app, NAV[i].id);
+    }
+}
+
+/// Setup is left: forms, pickers and a key recording end.
+pub fn closed(app: &mut App) {
+    for p in MODULES {
+        (p.closed)(app);
+    }
 }
 
 /// Entering setup (the panel switched to the mode).
 pub fn enter(app: &mut App) {
-    crate::setup_keys::closed(app);
-    crate::setup_lists::closed(app);
-    crate::setup_wm::closed(app);
+    closed(app);
     load(app);
-    let id = NAV[app.ui.setup.nav].id;
-    load_page(app, id);
+    load_page(app, app.ui.setup.nav);
     let s = &mut app.ui.setup;
     s.edit = None;
     s.focus = Focus::List;
@@ -649,24 +549,6 @@ fn query(app: &App) -> String {
     app.ui.search.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
-/// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
-/// opens it.
-const PAGE_WORDS: [(&str, &str); 13] = [
-    ("optional", "features feature apps optional switch on off install podcasts funktionen anwendungen"),
-    ("monitors", "monitor display screen resolution mode scale refresh vrr rotation rotate transform portrait tv crt flicker geometry lag latency fernseher"),
-    ("keys", "keys binds bindings shortcuts hotkeys keyboard"),
-    ("desktop", "desktop lid hot corners copy paste universal split"),
-    ("idle", "idle screensaver saver screen lock sleep suspend hibernate displays off dpms timeout bildschirmschoner"),
-    ("ai", "ai model models provider providers llm ollama llama anthropic openai gemini mistral openrouter claude key api ki modell"),
-    ("privacy", "privacy history delete clear browser verlauf löschen datenschutz"),
-    ("battery", "battery charge limit threshold power"),
-    ("fingerprint", "fingerprint fprint finger enroll"),
-    ("updates", "updates update upgrade pacman packages restart reboot aktualisierung"),
-    ("wmlook", "luneo-wm gaps gap rounding corners dim modal dialog fade look ultrawide single fullscreen full screen pseudo"),
-    ("wmrules", "luneo-wm window rules app_id title output fullscreen floating size"),
-    ("wminput", "luneo-wm input touchpad tap click clickfinger natural scrolling scroll speed pointer mouse acceleration left-handed key repeat"),
-];
-
 /// NAV indices of pages whose label or search words hold every word of `q` (empty `q`: none).
 fn page_hits(q: &str) -> Vec<usize> {
     let words: Vec<&str> = q.split_whitespace().collect();
@@ -676,8 +558,7 @@ fn page_hits(q: &str) -> Vec<usize> {
     (0..NAV.len())
         .filter(|&i| !crate::optional::gone_page(NAV[i].id))
         .filter(|&i| {
-            let extra = PAGE_WORDS.iter().find(|(id, _)| *id == NAV[i].id).map_or("", |(_, w)| w);
-            let hay = format!("{} {} {extra}", NAV[i].label, NAV[i].id).to_lowercase();
+            let hay = format!("{} {} {}", NAV[i].label, NAV[i].id, NAV[i].words).to_lowercase();
             words.iter().all(|w| hay.split_whitespace().any(|h| h.starts_with(w)))
         })
         .collect()
@@ -687,20 +568,8 @@ fn page_hits(q: &str) -> Vec<usize> {
 fn link_opts(app: &App) -> Vec<Opt> {
     let mut v = Vec::new();
     for n in NAV.iter().filter(|n| !crate::optional::gone_page(n.id)) {
-        let rows = match n.id {
-            id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::search(app, id),
-            "idle" => crate::setup_idle::search(app),
-            "privacy" => crate::setup_privacy::search(app),
-            "ai" => crate::setup_ai::search(app),
-            "battery" | "fingerprint" => crate::setup_device::search(app, n.id),
-            "apps" => crate::setup_apps::search(app),
-            "optional" => crate::setup_optional::search(app),
-            "keyboard" => crate::setup_keyboard::search(app),
-            "time" => crate::setup_time::search(app),
-            "updates" => crate::setup_updates::search(app),
-            id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::search(app, id),
-            _ => continue,
-        };
+        let Some(p) = n.page else { continue };
+        let rows = (p.search)(app, n.id);
         v.extend(rows.into_iter().filter(|r| !r.label.is_empty()).map(|r| Opt {
             // Not drawn: what else an app is found by.
             name: if n.id == "optional" { crate::setup_optional::words(r.row) } else { String::new() },
@@ -719,49 +588,24 @@ fn link_opts(app: &App) -> Vec<Opt> {
 
 /// Opens the page of a search hit on one of luneo's own pages, on its row.
 fn open_link(app: &mut App, nav: &str, row: usize) {
-    let Some(i) = NAV.iter().position(|n| n.id == nav) else { return };
+    let Some(i) = nav_index(nav) else { return };
     open_page(app, i);
     app.ui.setup.opts.retain(|o| !matches!(o.kind, Kind::Link(_)));
-    match nav {
-        id if crate::setup_desktop::PAGES.contains(&id) => crate::setup_desktop::select(app, row),
-        "idle" => crate::setup_idle::select(app, row),
-        "privacy" => crate::setup_privacy::select(app, row),
-        "ai" => crate::setup_ai::select(app, row),
-        "battery" | "fingerprint" => crate::setup_device::select(app, row),
-        "apps" => crate::setup_apps::select(app, row),
-        "optional" => crate::setup_optional::select(app, row),
-        "keyboard" => crate::setup_keyboard::select(app, row),
-        "time" => crate::setup_time::select(app, row),
-        "updates" => crate::setup_updates::select(app, row),
-        id if crate::setup_wm::PAGES.contains(&id) => crate::setup_wm::select(app, id, row),
-        _ => {}
+    if let Some(p) = NAV[i].page {
+        p.select(app, row);
     }
 }
 
 /// Opens page `i` (navigation click, Enter on a page found by the filter): the filter clears.
 fn open_page(app: &mut App, i: usize) {
-    crate::setup_keys::closed(app);
     let s = &mut app.ui.setup;
-    if NAV[i].id == "keys" {
-        s.keys_reset();
-    }
-    s.lists.reset_view();
-    s.wm.reset_view();
-    s.desktop.reset_view();
-    s.idle.reset_view();
-    s.ai.reset_view();
-    s.system.reset_view();
-    s.updates.reset_view();
-    s.nav = i;
-    s.sel = 0;
-    s.scroll.set(0);
     s.focus = Focus::List;
     s.edit = None;
     if let Some(p) = app.ui.search.open.as_mut() {
         p.query.clear();
         p.cursor = 0;
     }
-    load_page(app, NAV[i].id);
+    go(app, i);
 }
 
 /// Indices of the shown options.
@@ -899,135 +743,11 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         edit_key(app, k);
         return true;
     }
-    if keys_page(app) && app.ui.setup.focus != Focus::Nav {
-        let free = app.ui.setup.keys_form_closed();
-        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_keys::key(app, k);
-    }
-    if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab => true,
-            Keysym::Left => !crate::setup_desktop::left(app),
-            _ => return crate::setup_desktop::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
-    if idle_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab => true,
-            Keysym::Left => !crate::setup_idle::left(app),
-            _ => return crate::setup_idle::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
-    if privacy_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left => true,
-            _ => return crate::setup_privacy::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
-    if ai_page(app) && app.ui.setup.focus != Focus::Nav {
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab => true,
-            _ => return crate::setup_ai::key(app, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
-    if device_page(app) && app.ui.setup.focus != Focus::Nav {
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_device::key(app, k);
-    }
-    if optional_page(app) && app.ui.setup.focus != Focus::Nav {
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_optional::key(app, k);
-    }
-    if apps_page(app) && app.ui.setup.focus != Focus::Nav {
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_apps::key(app, k);
-    }
-    if keyboard_page(app) && app.ui.setup.focus != Focus::Nav {
-        let picking = crate::setup_keyboard::picking(app);
-        if !picking && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_keyboard::key(app, k);
-    }
-    if time_page(app) && app.ui.setup.focus != Focus::Nav {
-        let picking = crate::setup_time::picking(app);
-        if !picking && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_time::key(app, k);
-    }
-    if system_page(app) && app.ui.setup.focus != Focus::Nav {
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_system::key(app, k);
-    }
-    if updates_page(app) && app.ui.setup.focus != Focus::Nav {
-        // ← changes the interval on its row; elsewhere it goes to the navigation.
-        if matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab) || (k.sym == Keysym::Left && !crate::setup_updates::left(app)) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_updates::key(app, k);
-    }
-
-    if let Some(nav) = wm_page(app)
-        && app.ui.setup.focus != Focus::Nav
-    {
-        let form = crate::setup_wm::form_open(app, nav);
-        let back = match k.sym {
-            Keysym::Tab | Keysym::ISO_Left_Tab if !form => true,
-            Keysym::Left if !form => !crate::setup_wm::left(app, nav, k),
-            _ => return crate::setup_wm::key(app, nav, k),
-        };
-        if back {
-            app.ui.setup.focus = Focus::Nav;
-        }
-        return true;
-    }
-    if let Some(nav) = list_page(app)
-        && app.ui.setup.focus != Focus::Nav
-    {
-        let free = app.ui.setup.lists.form_closed();
-        if free && matches!(k.sym, Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left) {
-            app.ui.setup.focus = Focus::Nav;
-            return true;
-        }
-        return crate::setup_lists::key(app, nav, k);
+    if let Some(p) = page(app).filter(|_| app.ui.setup.focus != Focus::Nav) {
+        return p.on_key(app, k);
     }
     let list = rows(app);
-    let searching = !query(app).is_empty() && !custom_page(app);
+    let searching = !query(app).is_empty() && page(app).is_none();
     let mon_page = NAV[app.ui.setup.nav].id == "monitors" && !searching;
     let s = &mut app.ui.setup;
     if searching {
@@ -1069,21 +789,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
                 i += d;
             }
             if i >= 0 && (i as usize) < NAV.len() {
-                if NAV[i as usize].id == "keys" {
-                    s.keys_reset();
-                }
-                s.lists.reset_view();
-                s.wm.reset_view();
-                s.desktop.reset_view();
-                s.idle.reset_view();
-                s.ai.reset_view();
-                s.system.reset_view();
-                s.updates.reset_view();
-                s.nav = i as usize;
-                s.sel = 0;
-                s.scroll.set(0);
-                let id = NAV[i as usize].id;
-                load_page(app, id);
+                go(app, i as usize);
                 return true;
             }
         }
@@ -1190,79 +896,11 @@ fn edit_key(app: &mut App, k: &KeyIn) {
 // Mouse
 
 pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
-    if keys_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_keys::click(app, hit);
-        return;
-    }
-    if desktop_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_desktop::click(app, hit);
-        return;
-    }
-    if idle_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_idle::click(app, hit);
-        return;
-    }
-    if privacy_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_privacy::click(app, hit);
-        return;
-    }
-    if ai_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_ai::click(app, hit);
-        return;
-    }
-    if device_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_device::click(app, hit);
-        return;
-    }
-    if optional_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_optional::click(app, hit);
-        return;
-    }
-    if apps_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_apps::click(app, hit);
-        return;
-    }
-    if keyboard_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_keyboard::click(app, hit);
-        return;
-    }
-    if time_page(app) && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_time::click(app, hit);
-        return;
-    }
-    if system_page(app) && matches!(hit, Hit::SetupRow(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_system::click(app, hit);
-        return;
-    }
-    if updates_page(app) && matches!(hit, Hit::SetupRow(_)) {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_updates::click(app, hit);
-        return;
-    }
-    if let Some(nav) = wm_page(app)
+    if let Some(p) = page(app)
         && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
     {
         app.ui.setup.focus = Focus::List;
-        crate::setup_wm::click(app, nav, hit);
-        return;
-    }
-
-    if let Some(nav) = list_page(app)
-        && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
-    {
-        app.ui.setup.focus = Focus::List;
-        crate::setup_lists::click(app, nav, hit);
+        (p.click)(app, hit);
         return;
     }
     match *hit {
@@ -1309,48 +947,8 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
 
 /// Wheel over the list or an open menu.
 pub fn scroll(app: &mut App, rows_delta: i64) {
-    if keys_page(app) {
-        return crate::setup_keys::scroll(app, rows_delta);
-    }
-    if list_page(app).is_some() {
-        return crate::setup_lists::scroll(app, rows_delta);
-    }
-
-    if let Some(nav) = wm_page(app) {
-        return crate::setup_wm::scroll(app, nav, rows_delta);
-    }
-    if desktop_page(app) {
-        return crate::setup_desktop::scroll(app, rows_delta);
-    }
-    if idle_page(app) {
-        return crate::setup_idle::scroll(app, rows_delta);
-    }
-    if privacy_page(app) {
-        return crate::setup_privacy::scroll(app, rows_delta);
-    }
-    if ai_page(app) {
-        return crate::setup_ai::scroll(app, rows_delta);
-    }
-    if system_page(app) {
-        return crate::setup_system::scroll(app, rows_delta);
-    }
-    if updates_page(app) {
-        return crate::setup_updates::scroll(app, rows_delta);
-    }
-    if device_page(app) {
-        return crate::setup_device::scroll(app, rows_delta);
-    }
-    if optional_page(app) {
-        return crate::setup_optional::scroll(app, rows_delta);
-    }
-    if apps_page(app) {
-        return crate::setup_apps::scroll(app, rows_delta);
-    }
-    if keyboard_page(app) {
-        return crate::setup_keyboard::scroll(app, rows_delta);
-    }
-    if time_page(app) {
-        return crate::setup_time::scroll(app, rows_delta);
+    if let Some(p) = page(app) {
+        return p.on_scroll(app, rows_delta);
     }
     let s = &mut app.ui.setup;
     if let Some(Edit::Menu(items, sel)) = s.edit.as_mut() {
@@ -1400,60 +998,8 @@ pub(crate) fn selection(c: &mut Canvas, t: &Theme, x: f32, y: f32, w: f32, h: f3
 /// The setup body in (x, y, w, h): navigation, list, detail strip and an open editor.
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let s = &app.ui.setup;
-    let searching = !query(app).is_empty() && !custom_page(app);
+    let searching = !query(app).is_empty() && page(app).is_none();
     let found_pages = if searching { page_hits(&query(app)) } else { Vec::new() };
-    let (keys_changed, keys_total) = crate::setup_keys::counts(app);
-    let list_counts: Vec<(&str, (usize, usize))> =
-        ["autostart", "env"].iter().map(|id| (*id, crate::setup_lists::counts(app, id))).collect();
-    let idle_counts = crate::setup_idle::counts(app);
-    let ai_counts = crate::setup_ai::counts(app);
-    let system_counts = crate::setup_system::counts(app);
-    let battery_counts = crate::setup_device::counts(app, "battery");
-    let finger_counts = crate::setup_device::counts(app, "fingerprint");
-    let optional_counts = crate::setup_optional::counts(app);
-    let apps_counts = crate::setup_apps::counts(app);
-    let keyboard_counts = crate::setup_keyboard::counts(app);
-    let time_counts = crate::setup_time::counts(app);
-    let updates_counts = crate::setup_updates::counts(app);
-    let list_count = |id: &str| {
-        if crate::setup_wm::PAGES.contains(&id) {
-            return Some(crate::setup_wm::counts(app, id));
-        }
-        if crate::setup_desktop::PAGES.contains(&id) {
-            return Some(crate::setup_desktop::counts(app, id));
-        }
-        if id == "idle" {
-            return Some(idle_counts);
-        }
-        if id == "ai" {
-            return Some(ai_counts);
-        }
-        if id == "system" {
-            return Some(system_counts);
-        }
-        if id == "optional" {
-            return Some(optional_counts);
-        }
-        if id == "apps" {
-            return Some(apps_counts);
-        }
-        if id == "keyboard" {
-            return Some(keyboard_counts);
-        }
-        if id == "time" {
-            return Some(time_counts);
-        }
-        if id == "updates" {
-            return Some(updates_counts);
-        }
-        if id == "battery" {
-            return Some(battery_counts);
-        }
-        if id == "fingerprint" {
-            return Some(finger_counts);
-        }
-        list_counts.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
-    };
     // Navigation: beside the page, or on a narrow screen instead of it.
     let narrow = w < TWO_PANES;
     let show_nav = !narrow || (s.focus == Focus::Nav && !searching);
@@ -1465,20 +1011,9 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     let lf = ui(t, t.fs_label, false);
     let bf = ui(t, t.fs_body, false);
     let mut ny = y + 10.0;
-    let counts = |id: &str| {
-        if id == "monitors" {
-            s.mons.iter().filter(|m| m.rule.is_some()).count()
-        } else if id == "keys" {
-            keys_changed
-        } else {
-            list_count(id).map_or(0, |c| c.0)
-        }
-    };
-    let totals = |id: &str| match id {
-        "monitors" => s.mons.len(),
-        "keys" => keys_total,
-        id if list_count(id).is_some() => list_count(id).map_or(0, |c| c.1),
-        _ => s.opts.iter().filter(|o| o.nav == id).count(),
+    let counts = |n: &Nav| match n.page {
+        Some(p) => (p.counts)(app, n.id),
+        None => (s.mons.iter().filter(|m| m.rule.is_some()).count(), s.mons.len()),
     };
     // Rows and topic headings shrink together when the panel is too low for every entry.
     let shrink = ((h - 16.0) / nav_height(&NAV[..split]).max(nav_height(&NAV[split..]))).min(1.0);
@@ -1499,11 +1034,13 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         if crate::optional::gone_page(n.id) {
             continue;
         }
-        if !topic.is_empty() {
+        if topic == n.label {
+            ny += TOPIC_GAP * shrink;
+        } else if !topic.is_empty() {
             c.text(x + 18.0, ny + topic_h / 2.0 + 2.0, &upper(t, topic), lf, t.faint);
-            topic = "";
             ny += topic_h;
         }
+        topic = "";
         let on = i == s.nav && !searching;
         if on {
             if s.focus == Focus::Nav { selection(c, t, x, ny, nav_w, nav_row) } else { c.rect(x, ny, nav_w, nav_row, t.surface_2) }
@@ -1514,8 +1051,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         c.text(x + 18.0, cy, n.label, bf, col);
         let sf = num_font(t, t.fs_small);
         let right = x + nav_w - 16.0;
-        let ch = counts(n.id);
-        let txt = if ch > 0 { format!("● {ch}") } else { totals(n.id).to_string() };
+        let (ch, all) = counts(n);
+        let txt = if ch > 0 { format!("● {ch}") } else { all.to_string() };
         let tw = c.measure(&txt, sf);
         c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
         hits.push(x, ny, nav_w, nav_row, Hit::SetupNav(i));
@@ -1541,62 +1078,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
     } else {
         (y, h)
     };
-    if keys_page(app) {
-        crate::setup_keys::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if list_page(app).is_some() {
-        crate::setup_lists::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    let lw = lw.min(PAGE_MAX);
-
-    if let Some(nav) = wm_page(app) {
-        crate::setup_wm::paint(c, t, app, nav, lx, y, lw, h, hits);
-        return;
-    }
-    if desktop_page(app) {
-        crate::setup_desktop::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if idle_page(app) {
-        crate::setup_idle::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if privacy_page(app) {
-        crate::setup_privacy::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if ai_page(app) {
-        crate::setup_ai::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if system_page(app) {
-        crate::setup_system::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if updates_page(app) {
-        crate::setup_updates::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if device_page(app) {
-        crate::setup_device::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if optional_page(app) {
-        crate::setup_optional::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if apps_page(app) {
-        crate::setup_apps::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if keyboard_page(app) {
-        crate::setup_keyboard::paint(c, t, app, lx, y, lw, h, hits);
-        return;
-    }
-    if time_page(app) {
-        crate::setup_time::paint(c, t, app, lx, y, lw, h, hits);
+    let page = page(app);
+    let lw = if page.is_some_and(|p| p.table) { lw } else { lw.min(PAGE_MAX) };
+    if let Some(p) = page {
+        (p.paint)(c, t, app, lx, y, lw, h, hits);
         return;
     }
     let full_h = h;
@@ -1659,7 +1144,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         }
         match &l.0 {
             Some(sub) => {
-                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, sub), lf, t.faint);
+                heading(c, t, lx, ry, sub);
                 ry += SUB_H;
             }
             None => {
@@ -1734,7 +1219,8 @@ pub(crate) fn follow_px(sel_end: f32, bottom: f32) -> f32 {
 }
 
 fn nav_height(n: &[Nav]) -> f32 {
-    n.len() as f32 * NAV_ROW + n.iter().filter(|n| !n.topic.is_empty()).count() as f32 * TOPIC_H
+    let above = |n: &Nav| if n.topic.is_empty() { 0.0 } else if n.topic == n.label { TOPIC_GAP } else { TOPIC_H };
+    n.iter().map(|n| NAV_ROW + above(n)).sum()
 }
 
 /// Where the list of pages breaks into two columns of about the same height: at a topic.
@@ -1846,16 +1332,19 @@ fn paint_editor(c: &mut Canvas, t: &Theme, o: &Opt, edit: &Edit, lx: f32, lw: f3
     }
 }
 
-/// The search text changed: start at the first match.
-/// luneo.toml changed: refresh an open list page.
-pub fn lists_config_changed(app: &mut App) {
-    let id = NAV[app.ui.setup.nav].id;
-    crate::setup_lists::config_changed(app, id);
+/// luneo.toml changed (an undo, an edit elsewhere): refresh the tables, which hold a copy of it.
+pub fn config_changed(app: &mut App) {
+    crate::setup_keys::config_changed(app);
+    if NAV[app.ui.setup.nav].page.is_some_and(|p| p.name == crate::setup_lists::PAGE.name) {
+        load_page(app, app.ui.setup.nav);
+    }
 }
 
+/// The search text changed: start at the first match.
 pub fn query_changed(app: &mut App) {
-    crate::setup_keys::query_changed(app);
-    crate::setup_lists::query_changed(app);
+    if let Some(p) = page(app).filter(|p| p.table) {
+        (p.reset)(app);
+    }
     // The search covers luneo's own pages row by row (2026-12-11); rows() filters them.
     let links = if query(app).is_empty() { Vec::new() } else { link_opts(app) };
     let s = &mut app.ui.setup;
@@ -1866,145 +1355,39 @@ pub fn query_changed(app: &mut App) {
     s.edit = None;
 }
 
-/// Snapshot variants: `colour` (active border colour editor open), `menu` (layout list open).
+/// The pictures of Setup a snapshot takes: each page, and what only shows after a key or two.
+pub fn snapshots() -> impl Iterator<Item = String> {
+    let more = ["keys-edit", "wmrules-edit", "autostart-edit", "wminput-edit", "idle-saver", "effects-end", "monitors-mode"];
+    NAV.iter().filter(|n| !crate::optional::gone_page(n.id)).map(|n| n.id).chain(more).map(String::from)
+}
+
+/// Shows one of `snapshots()`: a page's id, then "-" and the page's variant.
 pub fn snapshot_state(app: &mut App, which: &str) {
-    if which == "battery" || which == "fingerprint" {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == which).unwrap_or(0);
-        s.focus = Focus::List;
-        if !app.core.fingerprint.loaded {
-            crate::fingerprint::refresh(app);
-        }
+    let (id, variant) = which.split_at(which.find('-').unwrap_or(which.len()));
+    let Some(i) = nav_index(id) else { return };
+    let s = &mut app.ui.setup;
+    s.nav = i;
+    s.focus = Focus::List;
+    s.sel = 0;
+    if let Some(p) = NAV[i].page {
+        (p.reset)(app);
+        (p.snapshot)(app, variant);
         return;
     }
-    if which == "system" {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "system").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_system::snapshot_state(app);
-        return;
-    }
-    if which == "updates" {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "updates").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_updates::snapshot_state(app);
-        return;
-    }
-    if which == "ai" {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "ai").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_ai::snapshot_state(app);
-        return;
-    }
-    if let Some(rest) = which.strip_prefix("idle") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "idle").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_idle::snapshot_state(app, rest);
-        return;
-    }
-    if let Some(rest) = which.strip_prefix("desktop") {
-        let s = &mut app.ui.setup;
-        // desktop-<page> shows one of the pages split from Desktop; -end the last row of the last.
-        let page = match rest.strip_prefix('-') {
-            Some("end") => "session",
-            Some(p) if crate::setup_desktop::PAGES.contains(&p) => p,
-            _ => "desktop",
-        };
-        s.nav = NAV.iter().position(|n| n.id == page).unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_desktop::snapshot_state(app, rest);
-        return;
-    }
-    for nav in crate::setup_wm::PAGES {
-        if let Some(rest) = which.strip_prefix(nav) {
-            let s = &mut app.ui.setup;
-            s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
-            s.focus = Focus::List;
-            crate::setup_wm::snapshot_state(app, nav, rest == "-edit");
-            return;
-        }
-    }
-    for nav in ["autostart", "env"] {
-        if let Some(rest) = which.strip_prefix(nav) {
-            let s = &mut app.ui.setup;
-            s.nav = NAV.iter().position(|n| n.id == nav).unwrap_or(0);
-            s.focus = Focus::List;
-            crate::setup_lists::snapshot_state(app, nav, rest == "-edit");
-            return;
-        }
-    }
-    if let Some(rest) = which.strip_prefix("keys") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "keys").unwrap_or(0);
-        s.focus = Focus::List;
-        crate::setup_keys::snapshot_state(app, rest == "-edit");
-        return;
-    }
-    if let Some(rest) = which.strip_prefix("monitors") {
-        let s = &mut app.ui.setup;
-        s.nav = NAV.iter().position(|n| n.id == "monitors").unwrap_or(0);
-        // The external monitor if there is one (more to see), else the first.
-        s.mon = s.mons.iter().position(|m| m.connected() && !m.internal).unwrap_or(0);
-        s.focus = Focus::List;
-        s.sel = 0;
-        load_monitors(app);
-        if rest == "-mode"
-            && let Some(&idx) = rows(app).first()
-        {
-            open_editor(app, idx);
-        }
+    // The external monitor if there is one (more to see), else the first.
+    s.mon = s.mons.iter().position(|m| m.connected() && !m.internal).unwrap_or(0);
+    load_monitors(app);
+    if variant == "-mode"
+        && let Some(&idx) = rows(app).first()
+    {
+        open_editor(app, idx);
     }
 }
 
 /// Footer hint of the setup mode.
 pub fn hint(app: &App) -> &'static str {
-    if keys_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_keys::hint(app);
-    }
-    if list_page(app).is_some() && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_lists::hint(app);
-    }
-
-    if let Some(nav) = wm_page(app)
-        && app.ui.setup.focus != Focus::Nav
-    {
-        return crate::setup_wm::hint(app, nav);
-    }
-    if desktop_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_desktop::hint(app);
-    }
-    if idle_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_idle::hint(app);
-    }
-    if privacy_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_privacy::hint(app);
-    }
-    if ai_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_ai::hint(app);
-    }
-    if system_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_system::hint(app);
-    }
-    if updates_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_updates::hint(app);
-    }
-    if device_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_device::hint(app);
-    }
-    if optional_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_optional::hint(app);
-    }
-    if apps_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_apps::hint(app);
-    }
-    if keyboard_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_keyboard::hint(app);
-    }
-    if time_page(app) && app.ui.setup.focus != Focus::Nav {
-        return crate::setup_time::hint(app);
+    if let Some(p) = page(app).filter(|_| app.ui.setup.focus != Focus::Nav) {
+        return (p.hint)(app);
     }
     match &app.ui.setup.edit {
         Some(Edit::Text(_)) => "type · enter apply · esc cancel",
@@ -2018,29 +1401,22 @@ pub fn hint(app: &App) -> &'static str {
 pub fn state(app: &App) -> Json {
     let s = &app.ui.setup;
     let sel = selected_idx(app).and_then(|i| s.opts.get(i)).map(|o| o.name.clone());
-    json!({
+    let mut v = json!({
         "options": s.opts.len(),
         "nav": NAV[s.nav].id,
+        // Of the open page; its selected row is under the page's own name (`page`).
+        "page": NAV[s.nav].page.map(|p| p.name),
+        "rows": NAV[s.nav].page.map(|p| (p.len)(app)),
         "focus": format!("{:?}", s.focus),
         "selected": sel,
         "editing": s.edit.as_ref().map(|e| match e { Edit::Text(b) => format!("text {b}"), Edit::Menu(_, i) => format!("menu {i}") }),
         // Pages the filter's words point to (Enter opens the first when no row matches).
         "pages": page_hits(&query(app)).iter().map(|&i| NAV[i].id).collect::<Vec<_>>(),
-        "keys": crate::setup_keys::state(app),
-        "lists": crate::setup_lists::state(app),
-        "wm": crate::setup_wm::state(app),
-        "desktop": crate::setup_desktop::state(app),
-        "idle": crate::setup_idle::state(app),
-        "privacy": crate::setup_privacy::state(app),
-        "ai": crate::setup_ai::state(app),
-        "system": crate::setup_system::state(app),
-        "device": crate::setup_device::state(app),
-        "apps": crate::setup_apps::state(app),
-        "optional": crate::setup_optional::state(app),
-        "keyboard": crate::setup_keyboard::state(app),
-        "time": crate::setup_time::state(app),
-        "updates": crate::setup_updates::state(app),
-    })
+    });
+    for p in MODULES {
+        v[p.name] = (p.state)(app);
+    }
+    v
 }
 
 #[cfg(test)]
@@ -2070,8 +1446,8 @@ mod tests {
         for (i, n) in NAV.iter().enumerate() {
             assert!(!NAV[..i].iter().any(|m| m.id == n.id), "{}", n.id);
         }
-        for (id, _) in PAGE_WORDS {
-            assert!(NAV.iter().any(|n| n.id == id), "{id}");
+        for s in snapshots() {
+            assert!(has_page(s.split('-').next().unwrap()), "{s}");
         }
         // panel.show's default page and the welcome toast's pages.
         for id in ["desktop", "optional"] {
@@ -2085,7 +1461,8 @@ mod tests {
         assert_eq!(ids("screensaver"), ["idle"]);
         assert_eq!(ids("Fingerpr"), [] as [&str; 0], "query() lowercases; page_hits gets lowercase");
         assert_eq!(ids("fingerpr"), ["fingerprint"]);
-        assert!(ids("lid").contains(&"desktop"));
+        assert!(ids("lid").contains(&"power"));
+        assert!(ids("gap").contains(&"views"));
         assert!(ids("").is_empty());
     }
 }

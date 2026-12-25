@@ -1,7 +1,7 @@
 # System requirements outside the user's home (2026-12-05)
 
 Everything luneo needs beyond `~/.local` and `~/.config`. Source for the Arch package and for the
-planned system check (Setup → System on first login, `luneo doctor`). Keep it current: a feature
+planned system check (Setup → System check on first login, `luneo doctor`). Keep it current: a feature
 that needs root, a system package or a system service adds its row here when it is built.
 
 | What | Needed for | Check | Today (the author's machine) | Arch package |

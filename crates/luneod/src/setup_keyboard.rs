@@ -11,9 +11,29 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "keyboard",
+    reset: |app| app.ui.setup.keyboard.sel = 0,
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.keyboard.sel,
+    closed: |app| app.ui.setup.keyboard.pick = None,
+    busy: |app| app.ui.setup.keyboard.pick.is_some(),
+    busy_scroll: scroll_layouts,
+    left,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
 const FIELDS: usize = 4;
@@ -178,27 +198,12 @@ fn texts(r: Row) -> (String, String) {
     }
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
     [("Layout 1", "keyboard layout language"), ("Add a layout", "second keyboard layout"), ("Switch layouts with", "key to switch keyboard layouts")]
         .iter()
         .enumerate()
-        .map(|(row, (l, w))| crate::setup::SearchRow { row, label: l.to_string(), what: w.to_string() })
+        .map(|(row, (l, w))| SearchRow { row, label: l.to_string(), what: w.to_string() })
         .collect()
-}
-
-/// The layout picker is open (Tab and Esc belong to it).
-pub fn picking(app: &App) -> bool {
-    app.ui.setup.keyboard.pick.is_some()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.keyboard.sel = i;
-}
-
-pub fn load(app: &mut App, nav: &str) {
-    if nav == "keyboard" {
-        app.ui.setup.keyboard.pick = None;
-    }
 }
 
 /// Picker entries for the query: (code, name), names first that start with it.
@@ -320,11 +325,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.keyboard.sel.min(n.saturating_sub(1));
     let r = list.get(sel).copied();
     match k.sym {
-        Keysym::Down => app.ui.setup.keyboard.sel = (sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => app.ui.setup.keyboard.sel = sel.saturating_sub(1),
-        Keysym::Left | Keysym::Right => {
+        Keysym::Right => {
             if let Some(r @ (Row::Variant(_) | Row::Switch)) = r {
-                change(app, r, if k.sym == Keysym::Right { 1 } else { -1 });
+                change(app, r, 1);
             }
         }
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
@@ -339,6 +342,13 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
         _ => return false,
     }
+    true
+}
+
+/// ← on the page: the value before, where a row has several.
+fn left(app: &mut App, _: &KeyIn) -> bool {
+    let Some(&r @ (Row::Variant(_) | Row::Switch)) = rows(app).get(app.ui.setup.keyboard.sel) else { return false };
+    change(app, r, -1);
     true
 }
 
@@ -375,18 +385,15 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
+/// The wheel in the list of layouts.
+fn scroll_layouts(app: &mut App, delta: i64) {
     if let Some(p) = app.ui.setup.keyboard.pick.as_mut() {
         let n = matches(&p.query).len();
         p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
-        return;
     }
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.keyboard;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
 }
 
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     (0, rows(app).len())
 }
 
@@ -426,7 +433,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Keyboard"), lf, t.faint);
+    heading(c, t, lx, ry, "Keyboard");
     ry += SUB_H;
     let top = ry;
     for (i, r) in list.iter().enumerate() {
@@ -509,12 +516,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(px + 18.0, first + eh / 2.0, "no layout matches", sf, t.faint);
         }
     }
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
-    let l1 = fit(c, "Changes apply at once to every keyboard; undo (Super+Ctrl+Z) goes back.", bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, "Stored as input:kb_layout, kb_variant and kb_options in luneo.toml. Key binds stay on the same keys.", sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, "Changes apply at once to every keyboard; undo (Super+Ctrl+Z) goes back.", "Stored as input:kb_layout, kb_variant and kb_options in luneo.toml. Key binds stay on the same keys.");
 }
 
 #[cfg(test)]

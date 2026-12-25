@@ -7,9 +7,28 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::optional::{self, Line, Manifest, Setting};
 use crate::hits::{Hit, Hits};
-use crate::setup::{ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, heading, set, toggle};
+use crate::setup::{ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "optional",
+    reset: |app| app.ui.setup.optional = Page::default(),
+    search,
+    counts,
+    len: |_| rows().len(),
+    sel: |app| &mut app.ui.setup.optional.sel,
+    closed: |app| app.ui.setup.optional.typed = None,
+    busy: |app| app.ui.setup.optional.typed.is_some(),
+    left,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›.
 const FIELDS: usize = 4;
@@ -36,13 +55,6 @@ fn rows() -> Vec<Row> {
         v.into_iter().map(move |l| Row::Line(m, l))
     };
     optional::all().iter().flat_map(|m| std::iter::once(Row::App(m)).chain(settings(m)).chain(lines(m))).collect()
-}
-
-fn set(app: &mut App, key: String, value: Json) {
-    let call = luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": value }) };
-    if let Err(e) = crate::actions::run(app, call, false, false, true) {
-        note(app, &e.message, true);
-    }
 }
 
 /// The choice `d` steps away from `cur` (a number written by hand: from the nearest one below).
@@ -85,7 +97,9 @@ fn change(app: &mut App, i: usize, d: i64) {
             };
             crate::approve::ask_delete(app, question);
         }
-        Some(Row::App(m)) => set(app, format!("app.{}.on", m.id), json!(!optional::is_on(&m.id))),
+        Some(Row::App(m)) => {
+            set(app, &format!("app.{}.on", m.id), Some(json!(!optional::is_on(&m.id))));
+        }
         Some(Row::Setting(m, s)) if s.action.is_some() => {
             let Some(a) = m.actions.iter().find(|a| Some(&a.name) == s.action.as_ref()) else { return };
             if let Err(e) = optional::run(app, m, a, Json::Null, false) {
@@ -104,7 +118,7 @@ fn change(app: &mut App, i: usize, d: i64) {
                 v => step(&s.choices, &v, d),
             };
             if let Some(v) = new {
-                set(app, format!("app.{}.{}", m.id, s.key), v);
+                set(app, &format!("app.{}.{}", m.id, s.key), Some(v));
             }
         }
         None => {}
@@ -121,25 +135,31 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
             Keysym::Return | Keysym::KP_Enter => {
                 let t = app.ui.setup.optional.typed.take().unwrap_or_default();
                 if let Some(Row::Setting(m, s)) = rows().get(sel) {
-                    set(app, format!("app.{}.{}", m.id, s.key), json!(t.trim()));
+                    set(app, &format!("app.{}.{}", m.id, s.key), Some(json!(t.trim())));
                 }
             }
             _ => match k.text.as_deref().filter(|x| !x.is_empty() && !x.chars().any(char::is_control)) {
                 Some(x) if t.chars().count() < 400 => t.push_str(x),
-                Some(_) => {}
-                None => return false,
+                _ => {}
             },
         }
         return true;
     }
     match k.sym {
-        Keysym::Down => select(app, (sel + 1).min(n.saturating_sub(1))),
-        Keysym::Up => select(app, sel.saturating_sub(1)),
-        Keysym::Left => change(app, sel, -1),
         Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space => change(app, sel, 1),
         _ => return false,
     }
     true
+}
+
+/// ← on the page: the choice before; false on everything else.
+fn left(app: &mut App, _: &KeyIn) -> bool {
+    let sel = app.ui.setup.optional.sel;
+    let chooser = matches!(rows().get(sel), Some(Row::Setting(_, s)) if s.action.is_none() && !s.choices.is_empty() && !s.default.is_boolean());
+    if chooser {
+        change(app, sel, -1);
+    }
+    chooser
 }
 
 pub fn click(app: &mut App, hit: &Hit) {
@@ -153,13 +173,7 @@ pub fn click(app: &mut App, hit: &Hit) {
     change(app, row, d);
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let p = &mut app.ui.setup.optional;
-    p.typed = None;
-    p.sel = (p.sel as i64 + delta).clamp(0, rows().len().saturating_sub(1) as i64) as usize;
-}
-
-pub fn counts(_app: &App) -> (usize, usize) {
+pub fn counts(_app: &App, _nav: &str) -> (usize, usize) {
     (0, rows().len())
 }
 
@@ -179,17 +193,13 @@ pub fn words(i: usize) -> String {
     })
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
     let row = |(row, r): (usize, &Row)| {
         let (label, what) = texts(r);
         let label = if let Row::Setting(m, _) | Row::Line(m, _) = r { format!("{}: {label}", m.name) } else { label.to_string() };
-        crate::setup::SearchRow { row, label, what: what.to_string() }
+        SearchRow { row, label, what: what.to_string() }
     };
     rows().iter().enumerate().map(row).collect()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.optional = Page { sel: i, ..Default::default() };
 }
 
 pub fn hint(app: &App) -> &'static str {
@@ -221,7 +231,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let shown = ((bottom - y - 6.0 - SUB_H) / row_h).floor().max(1.0) as usize;
     let first = (sel + 1).saturating_sub(shown);
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Features · off: nothing of it runs or shows, its data stays"), ui(t, t.fs_label, false), t.faint);
+    heading(c, t, lx, ry, "Features · off: nothing of it runs or shows, its data stays");
     ry += SUB_H;
     for (i, r) in list.iter().enumerate().skip(first).take(shown) {
         let is_sel = i == sel;
@@ -252,7 +262,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let v = fit(c, &v, f, lx + lw - vx - 20.0);
                 c.text(vx, ly, &v, f, if is_sel { t.text } else { t.muted });
             }
-            (Json::Bool(on), _) => crate::setup_desktop::toggle(c, t, vx, ly, on),
+            (Json::Bool(on), _) => toggle(c, t, vx, ly, on),
             (_, Row::Setting(_, s)) if s.action.is_some() => {
                 c.text(vx, ly, "Open …", f, if is_sel { t.text } else { t.muted });
             }

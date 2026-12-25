@@ -14,8 +14,28 @@ use toml::{Table, Value};
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, fit, note, num_font, selection, ui, upper};
+use crate::setup::pages::{SetupPage};
+use crate::setup::{DETAIL_H, ROW_H, fit, nav_id, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "lists",
+    reset: |app| app.ui.setup.lists.reset_view(),
+    counts,
+    len: |app| shown(app).len(),
+    sel: |app| &mut app.ui.setup.lists.sel,
+    table: true,
+    load,
+    closed,
+    busy: |app| app.ui.setup.lists.form.is_some(),
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Which {
@@ -186,13 +206,6 @@ pub fn load(app: &mut App, nav: &str) {
     p.which = Some(w);
     p.rows = rows;
     p.error = None;
-}
-
-/// luneo.toml changed: rebuild the rows of a loaded page.
-pub fn config_changed(app: &mut App, nav: &str) {
-    if app.ui.setup.lists.which.is_some() {
-        load(app, nav);
-    }
 }
 
 fn query(app: &App) -> String {
@@ -414,7 +427,8 @@ fn form_key(app: &mut App, nav: &str, k: &KeyIn) {
 // ---------------------------------------------------------------------------------------------
 // Input
 
-pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    let nav = nav_id(app);
     if app.ui.setup.lists.form.is_some() {
         form_key(app, nav, k);
         return true;
@@ -422,12 +436,7 @@ pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
     let Some(w) = app.ui.setup.lists.which else { return false };
     let list = shown(app);
     let p = &mut app.ui.setup.lists;
-    let n = list.len();
     match k.sym {
-        Keysym::Down => p.sel = (p.sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => p.sel = p.sel.saturating_sub(1),
-        Keysym::Page_Down => p.sel = (p.sel + 12).min(n.saturating_sub(1)),
-        Keysym::Page_Up => p.sel = p.sel.saturating_sub(12),
         Keysym::Return | Keysym::KP_Enter => {
             let row = list.get(p.sel).copied().flatten();
             let f = form_for(app, w, row);
@@ -443,7 +452,8 @@ pub fn key(app: &mut App, nav: &str, k: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, nav: &str, hit: &Hit) {
+pub fn click(app: &mut App, hit: &Hit) {
+    let nav = nav_id(app);
     match *hit {
         Hit::SetupRow(r) => {
             let p = &app.ui.setup.lists;
@@ -473,21 +483,6 @@ pub fn click(app: &mut App, nav: &str, hit: &Hit) {
         }
         _ => {}
     }
-}
-
-pub fn scroll(app: &mut App, delta: i64) {
-    if app.ui.setup.lists.form.is_some() {
-        return;
-    }
-    let n = shown(app).len();
-    let p = &mut app.ui.setup.lists;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
-}
-
-pub fn query_changed(app: &mut App) {
-    let p = &mut app.ui.setup.lists;
-    p.sel = 0;
-    p.scroll.set(0);
 }
 
 pub fn closed(app: &mut App) {
@@ -522,7 +517,8 @@ pub fn state(app: &App) -> Json {
 }
 
 /// Snapshot: the page's list, or (`edit`) the form of its first entry.
-pub fn snapshot_state(app: &mut App, nav: &str, edit: bool) {
+fn snapshot(app: &mut App, variant: &str) {
+    let (nav, edit) = (nav_id(app), variant == "-edit");
     app.ui.setup.lists.which = None;
     load(app, nav);
     let p = &mut app.ui.setup.lists;

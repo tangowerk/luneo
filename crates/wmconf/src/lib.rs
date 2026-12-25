@@ -9,7 +9,7 @@
 //! - `[games]`: only `tearing` (W10c); the section is luneod's (game mode), its other keys are
 //!   left to luneod.
 //! - `[focus]`: grey/darker inactive windows and the focus flash (B-152); luneod's section too
-//!   (Setup → Desktop → Focus), its other keys are left to luneod.
+//!   (Setup → Effects), its other keys are left to luneod.
 //!
 //! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup).
 //! Only these sections are read: every other section of the file is ignored, an unknown key inside one of the first four is an error naming the key and its line.

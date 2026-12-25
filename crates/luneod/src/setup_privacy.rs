@@ -6,9 +6,22 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{ROW_H, SUB_H, fit, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, heading};
+use crate::setup::{ROW_H, SUB_H, fit, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "privacy",
+    search,
+    len: |_| 1,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// What the button deletes, as the page lists it.
 const WHAT: &[(&str, &str)] = &[
@@ -26,11 +39,9 @@ pub struct Page {
     done: Vec<String>,
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
-    vec![crate::setup::SearchRow { row: 0, label: "Delete personal history".into(), what: "browser history, search, clipboard, notifications, AI, agent sessions".into() }]
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
+    vec![SearchRow { row: 0, label: "Delete personal history".into(), what: "browser history, search, clipboard, notifications, AI, agent sessions".into() }]
 }
-
-pub fn select(_app: &mut App, _row: usize) {}
 
 fn act(app: &mut App) {
     let what = "Chrome's browsing history (bookmarks stay), what the search learned, the clipboard history, notifications, the open AI conversation and the ended agent sessions.";
@@ -61,8 +72,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(_app: &mut App, _delta: i64) {}
-
 pub fn hint(_app: &App) -> &'static str {
     "enter delete … · tab sections"
 }
@@ -74,12 +83,11 @@ pub fn state(app: &App) -> Json {
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, _h: f32, hits: &mut Hits) {
     let p = &app.ui.setup.privacy;
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Privacy · personal history"), lf, t.faint);
+    heading(c, t, lx, ry, "Privacy · personal history");
     ry += SUB_H;
     // The button row (always selected: the page has no other).
     let cy = ry + row_h / 2.0;
@@ -101,7 +109,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, _h:
     } else {
         ("Deleted just now", p.done.iter().map(|d| (String::new(), d.clone())).collect())
     };
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+    heading(c, t, lx, ry, head);
     ry += SUB_H;
     let bf = ui(t, t.fs_body, false);
     for (a, b) in lines {

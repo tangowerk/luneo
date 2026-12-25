@@ -36,10 +36,10 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   list. Super+←/→ moves between the halves of a dual view (else to the next monitor's app),
   Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app, Super+W
   closes it, Super+P keeps its picture in a corner while you use another (picture-in-picture;
-  corner and width: Setup → Desktop). A terminal's app is its project folder: the Notes symbol under
+  corner and width: Setup → Picture-in-picture & zoom). A terminal's app is its project folder: the Notes symbol under
   the clock shows its notes and checklist first, then general ones and those of the other apps; a click on a note edits it
   ([b199-stage.md](b199-stage.md)).
-- **Super alone** opens the panel, and so does the top left screen corner (hot corners: Setup → Desktop). The frame
+- **Super alone** opens the panel, and so does the top left screen corner (hot corners: Setup → Panel). The frame
   stays visible: clock, status chips (System menu, audio, network, Bluetooth, battery, notes, copy, paste), agent dots,
   gauges, the app list, programs that run without a window, music and the notifications.
 - **Audio**, **Network** and **Bluetooth** are apps of luneo: click their status chip, or type their name in the panel.
@@ -318,7 +318,7 @@ suspend.
 profile_ac = "balanced"
 profile_battery = "power-saver"
 
-[games]                       # while a game fills a monitor and has the focus (Setup → Games)
+[games]                       # while a game fills a monitor and has the focus (Setup → Game mode)
 mode = true
 quiet = true                  # no toasts, no sounds of luneo
 power_profile = "performance"

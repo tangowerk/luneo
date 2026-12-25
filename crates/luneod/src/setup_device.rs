@@ -13,9 +13,32 @@ use crate::app::{App, KeyIn};
 use crate::charge;
 use crate::fingerprint::{self, FINGERS};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, nav_id, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, along, detail, heading};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, nav_id, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "device",
+    reset: |app| app.ui.setup.device.sel = 0,
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.device.sel,
+    load,
+    left,
+    snapshot: |app, _| {
+        if !app.core.fingerprint.loaded {
+            fingerprint::refresh(app);
+        }
+    },
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 const STOPS: [u8; 9] = [50, 60, 70, 75, 80, 85, 90, 95, 100];
 const STARTS: [u8; 12] = [0, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90];
@@ -97,17 +120,11 @@ fn texts(app: &App, r: Row) -> (String, String) {
 
 /// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows_of(app, nav)`.
-pub fn search(app: &App, nav: &str) -> Vec<crate::setup::SearchRow> {
+pub fn search(app: &App, nav: &str) -> Vec<SearchRow> {
     rows_of(app, nav).into_iter().enumerate().map(|(row, r)| {
         let (label, what) = texts(app, r);
-        crate::setup::SearchRow { row, label, what }
+        SearchRow { row, label, what }
     }).collect()
-}
-
-/// Selects row `i` (a search hit on this page was opened). Not clamped here: the page may not
-/// be the current one yet, and every reader clamps `sel`.
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.device.sel = i;
 }
 
 /// A page opened: start fresh, read the fingers.
@@ -149,13 +166,6 @@ fn pending(app: &App) -> bool {
     charge::read().is_some_and(|c| c.stop != stop || c.start != start)
 }
 
-/// Next value of `list` from `v` in direction `d` (the nearest one when `v` isn't in the list).
-fn step(list: &[u8], v: u8, d: i64) -> u8 {
-    let i = list.iter().position(|x| *x >= v).unwrap_or(list.len() - 1) as i64;
-    let i = if list.get(i as usize) == Some(&v) || d < 0 { i + d } else { i };
-    list[i.clamp(0, list.len() as i64 - 1) as usize]
-}
-
 fn change(app: &mut App, r: Row, d: i64) {
     let (stop, start) = values(app);
     let free = free_fingers(app).len();
@@ -163,7 +173,7 @@ fn change(app: &mut App, r: Row, d: i64) {
     let p = &mut app.ui.setup.device;
     match r {
         Row::Stop => {
-            let s = step(&STOPS, stop, d);
+            let s = along(&STOPS, stop, d);
             p.stop = Some(s);
             // Keep start below stop.
             if let Some(st) = start.filter(|st| *st >= s) {
@@ -171,7 +181,7 @@ fn change(app: &mut App, r: Row, d: i64) {
             }
         }
         Row::Start => {
-            let s = step(&STARTS, start.unwrap_or(0), d);
+            let s = along(&STARTS, start.unwrap_or(0), d);
             if s < stop {
                 p.start = Some(s);
             }
@@ -231,11 +241,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.device.sel.min(n.saturating_sub(1));
     let r = list.get(sel).copied();
     match k.sym {
-        Keysym::Down => app.ui.setup.device.sel = (sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => app.ui.setup.device.sel = sel.saturating_sub(1),
-        Keysym::Left | Keysym::Right => {
+        Keysym::Right => {
             if let Some(r) = r {
-                change(app, r, if k.sym == Keysym::Right { 1 } else { -1 });
+                change(app, r, 1);
             }
         }
         Keysym::Return | Keysym::KP_Enter | Keysym::space => {
@@ -257,6 +265,13 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
+/// ← on the page: the value before, where a row has several.
+fn left(app: &mut App, _: &KeyIn) -> bool {
+    let Some(&r @ (Row::Stop | Row::Start | Row::Enroll)) = rows(app).get(app.ui.setup.device.sel) else { return false };
+    change(app, r, -1);
+    true
+}
+
 pub fn click(app: &mut App, hit: &Hit) {
     let list = rows(app);
     match *hit {
@@ -274,12 +289,6 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         _ => {}
     }
-}
-
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.device;
-    p.sel = (p.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
 }
 
 /// Navigation counts of page `nav`: (marked, rows).
@@ -327,9 +336,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let p = &app.ui.setup.device;
     let list = rows(app);
     let sel = p.sel.min(list.len().saturating_sub(1));
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 24.0;
     let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
@@ -338,7 +345,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let fp = &app.core.fingerprint;
     let mut ry = y + 6.0;
     let head = if nav == "battery" { "Charge limit" } else { "Fingerprints" };
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+    heading(c, t, lx, ry, head);
     ry += SUB_H;
     for (i, r) in list.iter().enumerate() {
         if ry + row_h > y + h - DETAIL_H {
@@ -450,17 +457,12 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += row_h;
     }
     // Detail strip.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = if nav == "battery" {
         ("Changing the limit touches the system: luneo asks for your password in its own dialog.", "The laptop keeps the limit across reboots.")
     } else {
         ("Adding or removing a finger asks for your password in luneo's own dialog.", "Scan: touch the reader several times until it says enrolled. Fingerprints live in fprintd.")
     };
-    let l1 = fit(c, l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, l2, sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, l1, l2);
 }
 
 #[cfg(test)]
@@ -469,12 +471,12 @@ mod tests {
 
     #[test]
     fn steps() {
-        assert_eq!(step(&STOPS, 80, 1), 85);
-        assert_eq!(step(&STOPS, 80, -1), 75);
-        assert_eq!(step(&STOPS, 100, 1), 100);
-        assert_eq!(step(&STOPS, 50, -1), 50);
+        assert_eq!(along(&STOPS, 80, 1), 85);
+        assert_eq!(along(&STOPS, 80, -1), 75);
+        assert_eq!(along(&STOPS, 100, 1), 100);
+        assert_eq!(along(&STOPS, 50, -1), 50);
         // A value outside the list moves to its neighbours.
-        assert_eq!(step(&STOPS, 82, 1), 85);
-        assert_eq!(step(&STOPS, 82, -1), 80);
+        assert_eq!(along(&STOPS, 82, 1), 85);
+        assert_eq!(along(&STOPS, 82, -1), 80);
     }
 }

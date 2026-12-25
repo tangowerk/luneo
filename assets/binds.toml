@@ -334,7 +334,7 @@ keys = "SUPER + SHIFT + RETURN"
 desc = "Browser"
 exec = "google-chrome-stable"
 
-# --- Desktop behaviour (M12f, configured in [desktop] / Setup → Desktop) ---
+# --- Desktop behaviour (M12f, configured in [desktop] / Setup) ---
 [[bind]]
 keys = "SUPER + C"
 desc = "Universal copy"

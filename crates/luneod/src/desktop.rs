@@ -1,5 +1,5 @@
 //! Desktop behaviour from the author's old Hyprland Lua (M12f, SPEC 2026-12-05), configured in
-//! `[desktop]` (Setup → Desktop): zoom and universal copy/paste. The lid lives in crate::lid.
+//! `[desktop]` (Setup → Picture-in-picture & zoom, Power & lid): zoom and universal copy/paste. The lid lives in crate::lid.
 
 use std::time::Duration;
 

@@ -10,9 +10,29 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::config::{IdleTimes, ScreensaverCfg};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, along, detail, heading, set, toggle};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "idle",
+    reset: |app| app.ui.setup.idle.reset_view(),
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.idle.sel,
+    closed: |app| app.ui.setup.idle.typed = None,
+    moved: |app| app.ui.setup.idle.typed = None,
+    left,
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Row {
@@ -116,7 +136,7 @@ fn texts(r: Row) -> (&'static str, &'static str) {
 
 /// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows`.
-pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(app: &App, _nav: &str) -> Vec<SearchRow> {
     rows(app)
         .into_iter()
         .enumerate()
@@ -128,17 +148,9 @@ pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
                 Row::Slider(_) | Row::Clock => format!("Screensaver: {}", label.to_lowercase()),
                 _ => label.to_string(),
             };
-            crate::setup::SearchRow { row, label, what: what.into() }
+            SearchRow { row, label, what: what.into() }
         })
         .collect()
-}
-
-/// Selects row `i` (a search hit on this page was opened).
-pub fn select(app: &mut App, i: usize) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.idle;
-    p.reset_view();
-    p.sel = i.min(n.saturating_sub(1));
 }
 
 fn times(app: &App, battery: bool) -> &IdleTimes {
@@ -183,7 +195,7 @@ fn changed(app: &App, r: Row) -> bool {
 }
 
 /// Navigation counts: (settings changed, settings).
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     let r: Vec<Row> = rows(app).into_iter().filter(|r| *r != Row::ShowNow).collect();
     (r.iter().filter(|x| changed(app, **x)).count(), r.len())
 }
@@ -198,23 +210,6 @@ fn key_of(r: Row) -> Option<String> {
         Row::Fps(b) => format!("screensaver.{}", if b { "fps_battery" } else { "fps" }),
         Row::ShowNow => return None,
     })
-}
-
-fn set(app: &mut App, key: &str, value: Option<Json>) {
-    let call = match value {
-        Some(v) => luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) },
-        None => luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) },
-    };
-    if let Err(e) = crate::actions::run(app, call, false, false, true) {
-        note(app, &e.message, true);
-    }
-}
-
-fn step<T: PartialEq + Copy + Ord>(list: &[T], cur: T, d: i64) -> T {
-    // The nearest choice at or above the current value, then one step on (no wrap-around).
-    let i = list.iter().position(|x| *x >= cur).unwrap_or(list.len() - 1) as i64;
-    let i = if list.get(i as usize) == Some(&cur) || d < 0 { i + d } else { i };
-    list[i.clamp(0, list.len() as i64 - 1) as usize]
 }
 
 fn change(app: &mut App, r: Row, d: i64) {
@@ -246,7 +241,7 @@ fn change(app: &mut App, r: Row, d: i64) {
             (v != slider_val(&ScreensaverCfg::default(), k)).then_some(json!(v))
         }
         Row::Fps(b) => {
-            let v = step(&FPS, fps_val(&app.core.config.screensaver, b), d);
+            let v = along(&FPS, fps_val(&app.core.config.screensaver, b), d);
             (v != fps_val(&ScreensaverCfg::default(), b)).then_some(json!(v))
         }
         Row::ShowNow => None,
@@ -316,8 +311,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         }
     }
     match k.sym {
-        Keysym::Down => app.ui.setup.idle.sel = (sel + 1).min(n - 1),
-        Keysym::Up => app.ui.setup.idle.sel = sel.saturating_sub(1),
         Keysym::Right if !is_toggle(r) => change(app, r, 1),
         Keysym::space | Keysym::Return | Keysym::KP_Enter => change(app, r, 1),
         Keysym::Delete => reset(app, r),
@@ -327,7 +320,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// ← on the page: a step back on choosers; false (to the navigation) on toggles.
-pub fn left(app: &mut App) -> bool {
+fn left(app: &mut App, _: &KeyIn) -> bool {
     app.ui.setup.idle.typed = None;
     let Some(&r) = rows(app).get(app.ui.setup.idle.sel) else { return false };
     if is_toggle(r) {
@@ -367,12 +360,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.idle;
-    p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
-}
-
 pub fn hint(app: &App) -> &'static str {
     match rows(app).get(app.ui.setup.idle.sel) {
         Some(Row::ShowNow) => "enter show it (any input ends it) · tab sections",
@@ -388,7 +375,7 @@ pub fn state(app: &App) -> Json {
 }
 
 /// `which`: "" the first row, "-saver" the screensaver rows.
-pub fn snapshot_state(app: &mut App, which: &str) {
+fn snapshot(app: &mut App, which: &str) {
     let list = rows(app);
     app.ui.setup.idle.sel = match which {
         "-saver" => list.iter().position(|r| *r == Row::Fps(true)).unwrap_or(0),
@@ -398,13 +385,6 @@ pub fn snapshot_state(app: &mut App, which: &str) {
 
 // ---------------------------------------------------------------------------------------------
 // Paint
-
-pub(crate) fn toggle(c: &mut Canvas, t: &Theme, x: f32, cy: f32, on: bool) {
-    let (tw, th) = (34.0, 16.0);
-    c.border(x, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
-    let kx = if on { x + tw - 13.0 } else { x + 3.0 };
-    c.rrect(kx, cy - 5.0, 10.0, 10.0, t.radius.min(5.0), if on { t.accent } else { t.muted });
-}
 
 /// `90 s`, `5 min`, `1 h 30 min`, `never`.
 pub fn dur(s: u32) -> String {
@@ -447,9 +427,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let sel = p.sel.min(list.len() - 1);
     let (ic, sc) = (&app.core.config.idle, &app.core.config.screensaver);
     let on_battery = crate::power::on_battery(app);
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let vx = crate::setup::value_x(lx, lw);
     let row_h = ROW_H + 24.0;
     let head_of = |r: &Row| match r {
@@ -471,7 +449,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 break;
             }
             if ry >= y {
-                c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+                heading(c, t, lx, ry, head);
             }
             ry += SUB_H;
         }
@@ -588,8 +566,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         ry += row_h;
     }
     // Detail strip.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match list.get(sel) {
         Some(Row::Time(_, 4)) => (
             if crate::lock::hibernate_ready() {
@@ -610,10 +586,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             "←→ change · space on/off · del: luneo's default",
         ),
     };
-    let l1 = fit(c, l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, l2, sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, l1, l2);
 }
 
 #[cfg(test)]

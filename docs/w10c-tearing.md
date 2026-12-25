@@ -30,7 +30,7 @@ Presentation feedback of async frames: `HwClock | HwCompletion | ZeroCopy`, no `
 
 ## Settings
 
-- Setup → Games → "Tearing when a game asks" (`[games] tearing`, luneod's section; luneo-wm reads this
+- Setup → Game mode → "Tearing when a game asks" (`[games] tearing`, luneod's section; luneo-wm reads this
   one key, wmconf `Games`).
 - Setup → luneo-wm → Window rules → "Tearing" (`[[window_rule]] tearing = true|false`).
 

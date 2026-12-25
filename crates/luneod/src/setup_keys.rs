@@ -17,8 +17,27 @@ use crate::app::{App, KeyIn};
 use crate::binds::norm_keys;
 use crate::keymap::{self, Layout};
 use crate::hits::{Hit, Hits};
+use crate::setup::pages::{SetupPage, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "keys",
+    reset: |app| app.ui.setup.keys.reset_view(),
+    counts,
+    len: |app| shown(app).len(),
+    sel: |app| &mut app.ui.setup.keys.sel,
+    table: true,
+    closed,
+    busy: |app| app.ui.setup.keys.form.is_some(),
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 const GROUPS: [&str; 7] = [
     "Super · frequent actions",
@@ -311,7 +330,7 @@ fn shown(app: &App) -> Vec<Option<usize>> {
 }
 
 /// Navigation counts: changed combinations and all binds.
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     let k = &app.ui.setup.keys;
     let mut changed: Vec<&str> = k.rows.iter().filter(|r| r.st != St::Default).map(|r| r.norm.as_str()).collect();
     changed.dedup();
@@ -766,13 +785,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     }
     let list = shown(app);
     let kp = &mut app.ui.setup.keys;
-    let n = list.len();
     match k.sym {
-        Keysym::Down => kp.sel = (kp.sel + 1).min(n.saturating_sub(1)),
-        Keysym::Up => kp.sel = kp.sel.saturating_sub(1),
-        Keysym::Page_Down => kp.sel = (kp.sel + 12).min(n.saturating_sub(1)),
-        Keysym::Page_Up => kp.sel = kp.sel.saturating_sub(12),
-        Keysym::Home if !k.ctrl => kp.sel = 0,
         Keysym::Return | Keysym::KP_Enter => {
             let row = list.get(kp.sel).copied().flatten();
             let f = form_for(app, row);
@@ -829,21 +842,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    if app.ui.setup.keys.form.is_some() {
-        return;
-    }
-    let n = shown(app).len();
-    let k = &mut app.ui.setup.keys;
-    k.sel = (k.sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize;
-}
-
-pub fn query_changed(app: &mut App) {
-    let k = &mut app.ui.setup.keys;
-    k.sel = 0;
-    k.scroll.set(0);
-}
-
 pub fn hint(app: &App) -> &'static str {
     match &app.ui.setup.keys.form {
         Some(f) if f.recording => "press the new key combination · esc cancels",
@@ -859,7 +857,7 @@ pub fn state(app: &App) -> Json {
     let sel = list.get(k.sel).copied().flatten().and_then(|i| k.rows.get(i)).map(|r| r.keys.clone());
     json!({
         "binds": k.rows.len(),
-        "changed": counts(app).0,
+        "changed": counts(app, "keys").0,
         "unmapped": k.rows.iter().filter(|r| r.unmapped).map(|r| r.keys.clone()).collect::<Vec<_>>(),
         "conflicts": k.rows.iter().filter(|r| r.conflict).map(|r| r.keys.clone()).collect::<Vec<_>>(),
         "selected": sel,
@@ -873,7 +871,8 @@ pub fn state(app: &App) -> Json {
 }
 
 /// Snapshot variants: `keys` (the list) and `keys-edit` (the form on the first bind).
-pub fn snapshot_state(app: &mut App, edit: bool) {
+fn snapshot(app: &mut App, variant: &str) {
+    let edit = variant == "-edit";
     load(app);
     let k = &mut app.ui.setup.keys;
     k.sel = 1;
@@ -911,7 +910,6 @@ fn paint_caps(c: &mut Canvas, t: &Theme, caps: &[String], right: f32, cy: f32, d
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
     let k = &app.ui.setup.keys;
     let bf = ui(t, t.fs_body, false);
-    let lf = ui(t, t.fs_label, false);
     if let Some(e) = &k.error {
         c.text(lx + 20.0, y + 30.0, e, bf, t.warn);
         return;
@@ -961,7 +959,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             break;
         }
         if let Some(g) = l.0 {
-            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, GROUPS[g]), lf, t.faint);
+            heading(c, t, lx, ry, GROUPS[g]);
             ry += SUB_H;
             continue;
         }

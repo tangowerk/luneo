@@ -10,9 +10,32 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "time",
+    reset: |app| app.ui.setup.time.sel = 0,
+    search,
+    counts,
+    len: |_| ROWS.len(),
+    sel: |app| &mut app.ui.setup.time.sel,
+    load,
+    closed: |app| {
+        app.ui.setup.time.pick = None;
+        app.ui.setup.time.edit = None;
+    },
+    busy: |app| app.ui.setup.time.pick.is_some() || app.ui.setup.time.edit.is_some(),
+    busy_scroll: scroll_zones,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
 const FIELDS: usize = 4;
@@ -80,11 +103,6 @@ pub fn load(app: &mut App, nav: &str) {
     p.pick = None;
     p.edit = None;
     p.info = Some(read());
-}
-
-pub fn picking(app: &App) -> bool {
-    let p = &app.ui.setup.time;
-    p.pick.is_some() || p.edit.is_some()
 }
 
 /// Local time now as `YYYY-MM-DD HH:MM:SS`.
@@ -323,9 +341,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = ROWS.len();
     let sel = app.ui.setup.time.sel.min(n - 1);
     match k.sym {
-        Keysym::Down => app.ui.setup.time.sel = (sel + 1).min(n - 1),
-        Keysym::Up => app.ui.setup.time.sel = sel.saturating_sub(1),
-        Keysym::Left | Keysym::Right if ROWS[sel] == Row::Ntp => press(app, Row::Ntp),
+        Keysym::Right if ROWS[sel] == Row::Ntp => press(app, Row::Ntp),
         Keysym::Return | Keysym::KP_Enter | Keysym::space => press(app, ROWS[sel]),
         Keysym::F5 => app.ui.setup.time.info = Some(read()),
         _ => return false,
@@ -363,32 +379,27 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
+/// The wheel in the list of time zones.
+fn scroll_zones(app: &mut App, delta: i64) {
     let p = &mut app.ui.setup.time;
     if let Some((q, sel)) = p.pick.clone() {
         let n = matches(&p.zones, &q).len();
         p.pick = Some((q, (sel as i64 + delta).clamp(0, n.saturating_sub(1) as i64) as usize));
-        return;
     }
-    p.sel = (p.sel as i64 + delta).clamp(0, ROWS.len() as i64 - 1) as usize;
 }
 
-pub fn counts(_app: &App) -> (usize, usize) {
+pub fn counts(_app: &App, _nav: &str) -> (usize, usize) {
     (0, ROWS.len())
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
     ROWS.iter()
         .enumerate()
         .map(|(row, r)| {
             let (label, what) = texts(*r);
-            crate::setup::SearchRow { row, label, what }
+            SearchRow { row, label, what }
         })
         .collect()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.time.sel = i;
 }
 
 fn texts(r: Row) -> (String, String) {
@@ -438,7 +449,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Date & time"), lf, t.faint);
+    heading(c, t, lx, ry, "Date & time");
     ry += SUB_H;
     let top = ry;
     for (ri, r) in ROWS.iter().enumerate() {
@@ -521,12 +532,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(px + 18.0, first + eh / 2.0, "no time zone matches", sf, t.faint);
         }
     }
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
-    let l1 = fit(c, "Changing the time zone or the clock touches the system: luneo asks for your password in its own dialog.", bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, "Through systemd-timedated (timedatectl); no undo, change it back here.", sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, "Changing the time zone or the clock touches the system: luneo asks for your password in its own dialog.", "Through systemd-timedated (timedatectl); no undo, change it back here.");
 }
 
 #[cfg(test)]

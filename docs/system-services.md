@@ -1,7 +1,7 @@
 # System services formerly from Omarchy (2026-12-05)
 
 Omarchy is gone since the 2026-12-04 reinstall; these functions now live in luneod. All are
-configurable on Setup → Desktop (defaults in parentheses).
+configurable in Setup (defaults in parentheses).
 
 ## B-046 – never without a screen (`desktop.rs`)
 

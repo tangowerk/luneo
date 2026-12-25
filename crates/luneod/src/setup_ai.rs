@@ -15,9 +15,27 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::config::ProviderCfg;
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "ai",
+    reset: |app| app.ui.setup.ai.reset_view(),
+    search,
+    counts,
+    len: |app| rows(app).len(),
+    sel: |app| &mut app.ui.setup.ai.sel,
+    moved,
+    left,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// (name, label, type, url, model, needs a key)
 pub const PRESETS: &[(&str, &str, &str, &str, &str, bool)] = &[
@@ -92,7 +110,7 @@ fn short(e: &str) -> String {
 
 /// A model name typed in the panel (`m`): set as is, the provider's list can't check it.
 pub fn typed_model(app: &mut App, provider: &str, model: String) {
-    if set(app, &format!("ai.providers.{provider}.model"), json!(model)) {
+    if set(app, &format!("ai.providers.{provider}.model"), Some(json!(model))) {
         app.ui.setup.ai.tests.remove(provider);
     }
     crate::panel::refresh(app);
@@ -100,7 +118,7 @@ pub fn typed_model(app: &mut App, provider: &str, model: String) {
 
 /// A provider's address typed in the panel (`u`): its model list is another one then.
 pub fn typed_address(app: &mut App, provider: &str, url: String) {
-    if set(app, &format!("ai.providers.{provider}.url"), json!(url)) {
+    if set(app, &format!("ai.providers.{provider}.url"), Some(json!(url))) {
         app.ui.setup.ai.tests.remove(provider);
         app.ui.setup.ai.models.remove(provider);
         want_models(app, provider);
@@ -137,23 +155,15 @@ fn texts(app: &App, r: &Row) -> (String, String) {
 
 /// Setup search (2026-12-11): each row's label and short description as painted, with its
 /// index in `rows`.
-pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(app: &App, _nav: &str) -> Vec<SearchRow> {
     rows(app).iter().enumerate().map(|(row, r)| {
         let (label, what) = texts(app, r);
-        crate::setup::SearchRow { row, label, what }
+        SearchRow { row, label, what }
     }).collect()
 }
 
-/// Selects row `i` (a search hit on this page was opened).
-pub fn select(app: &mut App, i: usize) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.ai;
-    p.reset_view();
-    p.sel = i.min(n.saturating_sub(1));
-}
-
 /// Navigation counts: (functions set to a provider of their own, functions).
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     let a = &app.core.config.ai;
     let set = [&a.provider, &a.digest, &a.chats, &a.phone].iter().filter(|s| !s.is_empty()).count();
     (set, FUNCS.len())
@@ -168,10 +178,6 @@ fn run(app: &mut App, name: &str, params: Json) -> bool {
             false
         }
     }
-}
-
-fn set(app: &mut App, key: &str, value: Json) -> bool {
-    run(app, "config.set", json!({ "key": key, "value": value }))
 }
 
 fn default_name(app: &App) -> String {
@@ -271,7 +277,7 @@ fn want_models(app: &mut App, name: &str) {
         let empty = app.core.config.ai.providers.get(&n).is_some_and(|p| p.model.is_empty());
         app.ui.setup.ai.models.insert(n.clone(), r.map_err(|e| short(&e)));
         if empty && let Some(m) = first {
-            set(app, &format!("ai.providers.{n}.model"), json!(m));
+            set(app, &format!("ai.providers.{n}.model"), Some(json!(m)));
         }
         crate::ai::window::models_arrived(app);
         crate::panel::refresh(app);
@@ -291,7 +297,7 @@ fn step_model(app: &mut App, name: &str, dir: i32) {
     let cur = app.core.config.ai.providers.get(name).map(|p| p.model.clone()).unwrap_or_default();
     let i = list.iter().position(|m| *m == cur).map_or(0, |i| (i as i32 + dir).rem_euclid(list.len() as i32) as usize);
     let m = list[i].clone();
-    set(app, &format!("ai.providers.{name}.model"), json!(m));
+    set(app, &format!("ai.providers.{name}.model"), Some(json!(m)));
 }
 
 fn test(app: &mut App, name: &str) {
@@ -337,7 +343,7 @@ fn add(app: &mut App) {
     if !url.is_empty() {
         v["url"] = json!(url);
     }
-    if set(app, &format!("ai.providers.{name}"), v) {
+    if set(app, &format!("ai.providers.{name}"), Some(v)) {
         note(app, &format!("{name} added{}", if key { ": k sets its API key" } else { "" }), false);
         app.ui.setup.ai.keys_checked = false;
         let list = rows(app);
@@ -381,7 +387,7 @@ fn step_func(app: &mut App, f: usize, dir: i32) {
     if v.is_empty() {
         run(app, "config.unset", json!({ "key": format!("ai.{key}") }));
     } else {
-        set(app, &format!("ai.{key}"), json!(v));
+        set(app, &format!("ai.{key}"), Some(json!(v)));
     }
 }
 
@@ -415,7 +421,7 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
             }
         }
         (Row::Provider(n), Keysym::space | Keysym::d) => {
-            set(app, "ai.provider", json!(n));
+            set(app, "ai.provider", Some(json!(n)));
         }
         (Row::Provider(n), Keysym::k) => {
             if app.core.config.ai.providers.get(n).is_some_and(|p| p.kind == "claude-code") {
@@ -423,7 +429,7 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
             } else {
                 // A provider added without a key (a local server behind a proxy …) now wants one.
                 if app.core.config.ai.providers.get(n).is_some_and(|p| !p.key) {
-                    set(app, &format!("ai.providers.{n}.key"), json!(true));
+                    set(app, &format!("ai.providers.{n}.key"), Some(json!(true)));
                 }
                 crate::search::ask_secret_key(app, n);
                 app.ui.setup.ai.keys_checked = false;
@@ -451,9 +457,9 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
         (Row::Use(f), Keysym::Left | Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
             step_func(app, *f, if k == Keysym::Left { -1 } else { 1 })
         }
-        (Row::Warm, Keysym::Left | Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
+        (Row::Warm, Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
             let on = !app.core.config.ai.warm;
-            set(app, "ai.warm", json!(on));
+            set(app, "ai.warm", Some(json!(on)));
         }
         (Row::Chats, Keysym::Delete) => {
             let question = crate::approve::Delete {
@@ -477,19 +483,26 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = list.len();
     let sel = app.ui.setup.ai.sel.min(n - 1);
     match k.sym {
-        Keysym::Down | Keysym::Up => {
-            let p = &mut app.ui.setup.ai;
-            p.sel = if k.sym == Keysym::Down { (sel + 1).min(n - 1) } else { sel.saturating_sub(1) };
-            if let Some(Row::Provider(name)) = list.get(app.ui.setup.ai.sel) {
-                want_models(app, &name.clone());
-            }
-        }
-        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Left | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m | Keysym::u => {
+        Keysym::Return | Keysym::KP_Enter | Keysym::space | Keysym::Right | Keysym::Delete | Keysym::d | Keysym::k | Keysym::m | Keysym::u => {
             act(app, &list[sel], k.sym)
         }
         _ => return false,
     }
     true
+}
+
+/// ← on the page: the model, preset or provider before; false where a row has no choice.
+fn left(app: &mut App, _: &KeyIn) -> bool {
+    let Some(r @ (Row::Provider(_) | Row::Add | Row::Use(_))) = rows(app).get(app.ui.setup.ai.sel).cloned() else { return false };
+    act(app, &r, Keysym::Left);
+    true
+}
+
+/// The selection moved: the models of a provider are wanted before ←→ needs them.
+fn moved(app: &mut App) {
+    if let Some(Row::Provider(name)) = rows(app).get(app.ui.setup.ai.sel) {
+        want_models(app, &name.clone());
+    }
 }
 
 pub fn click(app: &mut App, hit: &Hit) {
@@ -516,12 +529,6 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         _ => {}
     }
-}
-
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows(app).len();
-    let p = &mut app.ui.setup.ai;
-    p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
 }
 
 pub fn hint(app: &App) -> &'static str {
@@ -557,11 +564,6 @@ pub fn state(app: &App) -> Json {
     })
 }
 
-pub fn snapshot_state(app: &mut App) {
-    let p = &mut app.ui.setup.ai;
-    p.sel = 0;
-}
-
 // ---------------------------------------------------------------------------------------------
 // Paint
 
@@ -579,7 +581,6 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let p = &app.ui.setup.ai;
     let list = rows(app);
     let sel = p.sel.min(list.len() - 1);
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
     let bf = ui(t, t.fs_body, false);
     let vx = crate::setup::value_x(lx, lw);
@@ -587,7 +588,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     let def = default_name(app);
     let mut ry = y + 6.0;
     let section = |c: &mut Canvas, ry: &mut f32, s: &str| {
-        c.text(lx + 20.0, *ry + SUB_H - 9.0, &upper(t, s), lf, t.faint);
+        heading(c, t, lx, *ry, s);
         *ry += SUB_H;
     };
     let room = y + h - DETAIL_H;
@@ -731,10 +732,5 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         }
         ry += row_h;
     }
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
-    let l1 = fit(c, "luneo asks only when you do: the panel, a digest, a suggestion or a question from your phone.", bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, "API keys stay in your keyring (Secret Service) · [ai.providers] in luneo.toml has the same settings", sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, "luneo asks only when you do: the panel, a digest, a suggestion or a question from your phone.", "API keys stay in your keyring (Secret Service) · [ai.providers] in luneo.toml has the same settings");
 }

@@ -1,4 +1,4 @@
-//! Setup → luneo-wm → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
+//! Setup → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
 //! simple rows (name, app_id and title as whole-string regexes, output, fullscreen,
 //! floating, size, Super keys, tearing, blur, terminal, enabled). A new rule can be filled from the focused or another open window.
@@ -17,8 +17,27 @@ use toml_edit::{DocumentMut, Item};
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
+use crate::setup::pages::{SearchRow, SetupPage};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "rules",
+    reset: |app| app.ui.setup.wm.rules.reset_view(),
+    search,
+    counts,
+    len: |app| rules(app).len() + 1,
+    sel: |app| &mut app.ui.setup.wm.rules.sel,
+    closed,
+    busy: |app| app.ui.setup.wm.rules.form.is_some(),
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 // ---------------------------------------------------------------------------------------------
 // Writing luneo.toml
@@ -333,29 +352,18 @@ fn rules(app: &App) -> &[WindowRule] {
     &app.core.config.window_rule
 }
 
-pub fn form_open(app: &App) -> bool {
-    app.ui.setup.wm.rules.form.is_some()
-}
-
 /// Navigation counts: (rules switched on, rules).
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     (rules(app).iter().filter(|r| r.enabled).count(), rules(app).len())
 }
 
 /// Search: the add line and each rule by name and summary (row 0 is the add line).
-pub fn search(app: &App) -> Vec<crate::setup::SearchRow> {
-    let mut v = vec![crate::setup::SearchRow { row: 0, label: "Add a window rule".into(), what: "luneo-wm: output, fullscreen, floating per window".into() }];
+pub fn search(app: &App, _nav: &str) -> Vec<SearchRow> {
+    let mut v = vec![SearchRow { row: 0, label: "Add a window rule".into(), what: "luneo-wm: output, fullscreen, floating per window".into() }];
     for (i, r) in rules(app).iter().enumerate() {
-        v.push(crate::setup::SearchRow { row: i + 1, label: format!("Window rule {}", r.name), what: summary(r) });
+        v.push(SearchRow { row: i + 1, label: format!("Window rule {}", r.name), what: summary(r) });
     }
     v
-}
-
-pub fn select(app: &mut App, i: usize) {
-    let n = rules(app).len();
-    let p = &mut app.ui.setup.wm.rules;
-    p.reset_view();
-    p.sel = i.min(n);
 }
 
 /// "app_id ^kitty$ · title … → output DP-2, fullscreen".
@@ -681,13 +689,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         form_key(app, k);
         return true;
     }
-    let n = rules(app).len() + 1;
-    let p = &mut app.ui.setup.wm.rules;
     match k.sym {
-        Keysym::Down => p.sel = (p.sel + 1).min(n - 1),
-        Keysym::Up => p.sel = p.sel.saturating_sub(1),
-        Keysym::Page_Down => p.sel = (p.sel + 12).min(n - 1),
-        Keysym::Page_Up => p.sel = p.sel.saturating_sub(12),
         Keysym::Return | Keysym::KP_Enter => {
             let f = form_for(app, selected_rule(app));
             app.ui.setup.wm.rules.form = Some(f);
@@ -702,16 +704,6 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
         },
         _ => return false,
     }
-    true
-}
-
-/// ← on the page: a step back on a form's choice; false (back to the navigation) on the list.
-pub fn left(app: &mut App) -> bool {
-    if app.ui.setup.wm.rules.form.is_none() {
-        return false;
-    }
-    let k = KeyIn { sym: Keysym::Left, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 };
-    form_key(app, &k);
     true
 }
 
@@ -745,15 +737,6 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         _ => {}
     }
-}
-
-pub fn scroll(app: &mut App, delta: i64) {
-    if app.ui.setup.wm.rules.form.is_some() {
-        return;
-    }
-    let n = rules(app).len() + 1;
-    let p = &mut app.ui.setup.wm.rules;
-    p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
 }
 
 pub fn closed(app: &mut App) {
@@ -793,7 +776,8 @@ pub fn state(app: &App) -> Json {
     })
 }
 
-pub fn snapshot_state(app: &mut App, edit: bool) {
+fn snapshot(app: &mut App, variant: &str) {
+    let edit = variant == "-edit";
     let has = !rules(app).is_empty();
     let p = &mut app.ui.setup.wm.rules;
     p.reset_view();
@@ -969,7 +953,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
                 _ => format!("‹ {} ›", f.value(field)),
             };
             if field == F::Enabled {
-                crate::setup_idle::toggle(c, t, vx, cy, f.enabled);
+                crate::setup::pages::toggle(c, t, vx, cy, f.enabled);
             } else {
                 let v = fit(c, &v, nf, vw);
                 c.text(vx, cy, &v, nf, if on { t.text } else { t.muted });

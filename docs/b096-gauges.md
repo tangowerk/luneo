@@ -16,7 +16,7 @@ The author's choice from the mockup (`mockups/b096`): variant B, the status line
   most once a minute) and prints the user's own status line (kept in
   `claude-statusline.json` and run with the same stdin) or "model · folder". luneo never uses the
   subscription's credentials.
-- Setup → Desktop → "Show my Claude subscription limits" (action `agents.claude_limits`, undoable)
+- Setup → Panel → "Show my Claude subscription limits" (action `agents.claude_limits`, undoable)
   puts the command into `~/.claude/settings.json` (`statusLine`) or gives the previous one back.
   serde_json keeps key order now (`preserve_order`), so the settings file isn't re-sorted.
 - Without a fresh report (> 30 min) the AI gauges are greyed with "as of 14:02"; a window past its

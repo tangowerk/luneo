@@ -14,9 +14,27 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
 use luneo_render::Canvas;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "apps",
+    reset: |app| app.ui.setup.apps.sel = 0,
+    search,
+    counts,
+    len: |_| rows().len(),
+    sel: |app| &mut app.ui.setup.apps.sel,
+    load,
+    left,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 /// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›.
 const FIELDS: usize = 4;
@@ -350,19 +368,15 @@ fn texts(r: Row) -> (String, String) {
     }
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
     rows()
         .into_iter()
         .enumerate()
         .map(|(row, r)| {
             let (label, what) = texts(r);
-            crate::setup::SearchRow { row, label, what }
+            SearchRow { row, label, what }
         })
         .collect()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.apps.sel = i;
 }
 
 pub fn load(app: &mut App, nav: &str) {
@@ -449,12 +463,16 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let n = list.len();
     let sel = app.ui.setup.apps.sel.min(n - 1);
     match k.sym {
-        Keysym::Down => app.ui.setup.apps.sel = (sel + 1).min(n - 1),
-        Keysym::Up => app.ui.setup.apps.sel = sel.saturating_sub(1),
-        Keysym::Left => change(app, list[sel], -1),
         Keysym::Right | Keysym::Return | Keysym::KP_Enter | Keysym::space => change(app, list[sel], 1),
         _ => return false,
     }
+    true
+}
+
+/// ← on the page: the app before; false on switches.
+fn left(app: &mut App, _: &KeyIn) -> bool {
+    let Some(&r @ (Row::Cat(_) | Row::Terminal)) = rows().get(app.ui.setup.apps.sel) else { return false };
+    change(app, r, -1);
     true
 }
 
@@ -473,13 +491,7 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let n = rows().len();
-    let p = &mut app.ui.setup.apps;
-    p.sel = (p.sel as i64 + delta).clamp(0, n as i64 - 1) as usize;
-}
-
-pub fn counts(_app: &App) -> (usize, usize) {
+pub fn counts(_app: &App, _nav: &str) -> (usize, usize) {
     (0, rows().len())
 }
 
@@ -508,14 +520,12 @@ pub fn state(app: &App) -> Json {
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
     let list = rows();
     let sel = app.ui.setup.apps.sel.min(list.len() - 1);
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let row_h = ROW_H + 18.0;
     let vx = crate::setup::value_x(lx, lw);
     let right = lx + lw - 20.0;
     let mut ry = y + 6.0;
-    c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, "Opens with"), lf, t.faint);
+    heading(c, t, lx, ry, "Opens with");
     ry += SUB_H;
     for (i, r) in list.iter().enumerate() {
         if ry + row_h > y + h - DETAIL_H {
@@ -606,12 +616,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         c.text(vx + aw, dy, &d, sf, t.faint);
         ry += row_h;
     }
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
-    let l1 = fit(c, "Changes apply at once; undo (Super+Ctrl+Z) goes back to the previous app.", bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, "Written to ~/.config/mimeapps.list, which xdg-open, GTK apps and browsers read; the terminal and Keep Chrome warm go into luneo.toml.", sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, "Changes apply at once; undo (Super+Ctrl+Z) goes back to the previous app.", "Written to ~/.config/mimeapps.list, which xdg-open, GTK apps and browsers read; the terminal and Keep Chrome warm go into luneo.toml.");
 }
 
 #[cfg(test)]

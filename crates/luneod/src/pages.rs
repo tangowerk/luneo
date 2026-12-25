@@ -202,8 +202,7 @@ fn app_id(mode: Mode) -> &'static str {
 pub fn closed(app: &mut App, mode: Mode) {
     match mode {
         Mode::Setup => {
-            crate::setup_keys::closed(app);
-            crate::setup_wm::closed(app);
+            crate::setup::closed(app);
         }
         _ => {}
     }

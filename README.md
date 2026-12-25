@@ -33,7 +33,7 @@ and with a kill switch.
 
 | Themes | Setup |
 |---|---|
-| ![Theme picker](docs/screenshots/themes.png) | ![Setup → Desktop](docs/screenshots/setup.png) |
+| ![Theme picker](docs/screenshots/themes.png) | ![Setup → Panel](docs/screenshots/setup.png) |
 
 **Status: early (0.8).** luneo runs daily on one AMD laptop with external monitors; other
 hardware is untested (NVIDIA: [see the guide](docs/guide.md#nvidia)). Please report what breaks

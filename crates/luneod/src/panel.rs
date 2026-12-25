@@ -356,8 +356,7 @@ pub fn load_lookup(app: &mut App) {
 pub fn closed(app: &mut App, last: Box<Search>) {
     app.ui.panel.aside = false;
     stop_ticks(app);
-    crate::setup_keys::closed(app);
-    crate::setup_wm::closed(app);
+    crate::setup::closed(app);
     app.ui.menu_clear();
     app.ui.sel = None;
     app.core.items.mark_read();
@@ -1512,32 +1511,9 @@ pub fn snapshot(app: &mut App, scale: f32, query: &str) -> Result<Vec<(String, (
         ("network".into(), search::Mode::Network, String::new(), (ow, oh)),
         ("keys".into(), search::Mode::Keys, String::new(), (ow, oh)),
         ("setup".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-colour".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-menu".into(), search::Mode::Setup, String::new(), (ow, oh)),
         ("setup-search".into(), search::Mode::Setup, "blur".into(), (ow, oh)),
-        ("setup-monitors".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-monitors-mode".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-keys".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-keys-edit".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-rules".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-rules-edit".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-workspaces".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-autostart".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-env".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-animations".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-animations-edit".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-desktop".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-desktop-effects".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-desktop-power".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-desktop-agents".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-idle".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-idle-saver".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-system".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-updates".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-battery".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-fingerprint".into(), search::Mode::Setup, String::new(), (ow, oh)),
-        ("setup-desktop-end".into(), search::Mode::Setup, String::new(), (ow, oh)),
     ];
+    shots.extend(crate::setup::snapshots().map(|v| (format!("setup-{v}"), search::Mode::Setup, String::new(), (ow, oh))));
     if !query.is_empty() {
         shots.insert(1, ("query".into(), search::Mode::All, query.to_string(), (ow, oh)));
     }

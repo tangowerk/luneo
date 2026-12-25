@@ -1,6 +1,6 @@
 //! Focus effects (B-099, B-152): windows without the focus grey and/or darker, the window that
 //! gets the focus lights up briefly. luneo-wm draws all of it from `[focus]` (crates/wm look.rs,
-//! wmconf `Focus`); luneod keeps the keys (Setup → Desktop) and reports them.
+//! wmconf `Focus`); luneod keeps the keys (Setup → Effects) and reports them.
 
 use serde_json::json;
 

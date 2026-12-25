@@ -1,9 +1,7 @@
-//! Setup → luneo-wm → Input (W8, C-11): luneo-wm's touchpad, pointer and key repeat keys of
+//! Setup → Touchpad & mouse (W8, C-11): luneo-wm's touchpad, pointer and key repeat keys of
 //! `[input]` (crates/wmconf, A-06). Written through `config.set` / `config.unset` (journal,
 //! `luneo undo`); a value equal to luneo-wm's default is unset. The keyboard layout stays on
 //! Setup → Keyboard layout. Same layout and keys as the Look page (`setup_wm`).
-
-use std::cell::Cell;
 
 use luneo_render::Canvas;
 use luneo_wmconf::{AccelProfile, Input};
@@ -12,8 +10,26 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::hits::{Hit, Hits};
-use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
+use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set, toggle};
+use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui};
 use crate::theme::Theme;
+
+pub static PAGE: SetupPage = SetupPage {
+    name: "input",
+    reset: |app| app.ui.setup.wm.input.reset_view(),
+    search,
+    counts,
+    len: |_| ROWS,
+    sel: |app| &mut app.ui.setup.wm.input.sel,
+    left,
+    snapshot,
+    key,
+    click,
+    hint,
+    state,
+    paint,
+    ..SetupPage::PLAIN
+};
 
 const R_TAP: usize = 0;
 const R_CLICKFINGER: usize = 1;
@@ -79,23 +95,16 @@ const MAX_DELAY: u32 = 2000;
 #[derive(Default)]
 pub struct Page {
     sel: usize,
-    /// Kept for the setup API (the page has no scrolling list).
-    scroll: Cell<usize>,
 }
 
 impl Page {
     pub fn reset_view(&mut self) {
         self.sel = 0;
-        self.scroll.set(0);
     }
 }
 
-pub fn search(_app: &App) -> Vec<crate::setup::SearchRow> {
-    LABELS.iter().enumerate().map(|(row, l)| crate::setup::SearchRow { row, label: l.to_string(), what: what_of(row).into() }).collect()
-}
-
-pub fn select(app: &mut App, i: usize) {
-    app.ui.setup.wm.input.sel = i.min(ROWS - 1);
+pub fn search(_app: &App, _nav: &str) -> Vec<SearchRow> {
+    LABELS.iter().enumerate().map(|(row, l)| SearchRow { row, label: l.to_string(), what: what_of(row).into() }).collect()
 }
 
 fn input(app: &App) -> &Input {
@@ -122,21 +131,13 @@ fn changed(app: &App, row: usize) -> bool {
     value(input(app), row) != value(&Input::default(), row)
 }
 
-pub fn counts(app: &App) -> (usize, usize) {
+pub fn counts(app: &App, _nav: &str) -> (usize, usize) {
     ((0..ROWS).filter(|r| changed(app, *r)).count(), ROWS)
 }
 
-/// Writes `[input] <key>`: luneo-wm's default is unset instead.
 fn write(app: &mut App, row: usize, v: Json) {
-    let key = format!("input.{}", KEYS[row]);
-    let call = if v == value(&Input::default(), row) {
-        luneo_proto::Call { name: "config.unset".into(), params: json!({ "key": key }) }
-    } else {
-        luneo_proto::Call { name: "config.set".into(), params: json!({ "key": key, "value": v }) }
-    };
-    if let Err(e) = crate::actions::run(app, call, false, false, true) {
-        note(app, &e.message, true);
-    }
+    let v = (v != value(&Input::default(), row)).then_some(v);
+    set(app, &format!("input.{}", KEYS[row]), v);
 }
 
 /// `x` rounded to two decimals (no 0.30000000000000004 in the file).
@@ -200,8 +201,6 @@ fn is_choice(row: usize) -> bool {
 pub fn key(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.wm.input.sel;
     match k.sym {
-        Keysym::Down => app.ui.setup.wm.input.sel = (sel + 1).min(ROWS - 1),
-        Keysym::Up => app.ui.setup.wm.input.sel = sel.saturating_sub(1),
         Keysym::Right | Keysym::space => change(app, sel, 1, k.shift),
         Keysym::Return | Keysym::KP_Enter if is_toggle(sel) || is_choice(sel) => change(app, sel, 1, false),
         Keysym::Delete => reset(app, sel),
@@ -211,7 +210,7 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// ← on the page: one step down on a value; false (back to the navigation) on toggles.
-pub fn left(app: &mut App, k: &KeyIn) -> bool {
+fn left(app: &mut App, k: &KeyIn) -> bool {
     let sel = app.ui.setup.wm.input.sel;
     if is_toggle(sel) {
         return false;
@@ -238,11 +237,6 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
 }
 
-pub fn scroll(app: &mut App, delta: i64) {
-    let p = &mut app.ui.setup.wm.input;
-    p.sel = (p.sel as i64 + delta).clamp(0, ROWS as i64 - 1) as usize;
-}
-
 pub fn hint(app: &App) -> &'static str {
     let sel = app.ui.setup.wm.input.sel;
     if is_toggle(sel) {
@@ -263,8 +257,8 @@ pub fn state(app: &App) -> Json {
 }
 
 /// Snapshot: `wminput` the first row, `wminput-edit` the scroll speed.
-pub fn snapshot_state(app: &mut App, edit: bool) {
-    app.ui.setup.wm.input.sel = if edit { R_SCROLL } else { R_TAP };
+fn snapshot(app: &mut App, variant: &str) {
+    app.ui.setup.wm.input.sel = if variant == "-edit" { R_SCROLL } else { R_TAP };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -288,9 +282,7 @@ fn shown(i: &Input, row: usize) -> String {
 pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: f32, hits: &mut Hits) {
     let i = input(app);
     let sel = app.ui.setup.wm.input.sel.min(ROWS - 1);
-    let lf = ui(t, t.fs_label, false);
     let sf = ui(t, t.fs_small, false);
-    let bf = ui(t, t.fs_body, false);
     let nf = num_font(t, t.fs_body);
     let vx = if lw < 700.0 { crate::setup::value_x(lx, lw) } else { (lx + lw - 260.0).max(lx + 36.0 + 420.0) };
     // Eleven rows and three headings: a bit tighter than the Look page.
@@ -309,7 +301,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             _ => None,
         };
         if let Some(head) = head {
-            c.text(lx + 20.0, ry + SUB_H - 9.0, &upper(t, head), lf, t.faint);
+            heading(c, t, lx, ry, head);
             ry += SUB_H;
         }
         let is_sel = row == sel;
@@ -326,7 +318,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         let what = fit(c, what_of(row), sf, vx - lx - 50.0);
         c.text(lx + 36.0, dy, &what, sf, t.faint);
         if is_toggle(row) {
-            crate::setup_idle::toggle(c, t, vx, cy, value(i, row).as_bool() == Some(true));
+            toggle(c, t, vx, cy, value(i, row).as_bool() == Some(true));
         } else {
             let col = if is_sel { t.text } else { t.muted };
             let v = shown(i, row);
@@ -343,21 +335,16 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
     c.unclip();
     hits.clip_from(start, [lx, y, lw, bottom - y]);
     // Detail strip.
-    let dy = y + h - DETAIL_H;
-    c.rect(lx + 20.0, dy, lw - 40.0, t.border.max(1.0), t.line);
     let (l1, l2) = match sel {
-        R_TAP | R_CLICKFINGER | R_DWT => ("Applies to every touchpad that offers it.", "the keyboard layout is under Input → Keyboard layout"),
+        R_TAP | R_CLICKFINGER | R_DWT => ("Applies to every touchpad that offers it.", "the keyboard layout is on the page Keyboard layout"),
         R_SCROLL => ("Touchpads and trackpoints only; mouse wheels keep their notches.", "0.1 … 10 · luneo's default is 0.4"),
         R_NATURAL => ("One setting for touchpads and mice.", "luneo's Hyprland setup had one for each; the migration took the touchpad's"),
         R_SPEED | R_ACCEL => ("libinput's speed and acceleration for every pointer device.", "-1 … 1, 0 is libinput's default · Shift+←→ in steps of 0.5"),
         R_LEFT => ("Mice and touchpads: the primary button is on the right.", "applies to every pointer device that offers it"),
         R_FOCUS => ("Moving the pointer onto a window focuses it.", "not while the panel has the keyboard · a window partly out of sight takes a click"),
-        _ => ("Held keys repeat after the delay at this rate.", "the keyboard layout is under Input → Keyboard layout"),
+        _ => ("Held keys repeat after the delay at this rate.", "the keyboard layout is on the page Keyboard layout"),
     };
-    let l1 = fit(c, l1, bf, lw - 40.0);
-    c.text(lx + 20.0, dy + 24.0, &l1, bf, t.text);
-    let l2 = fit(c, &format!("{l2}  ·  [input] {}  ·  del: back to luneo-wm's default", KEYS[sel]), sf, lw - 40.0);
-    c.text(lx + 20.0, dy + 50.0, &l2, sf, t.faint);
+    detail(c, t, lx, y + h, lw, l1, &format!("{l2}  ·  [input] {}  ·  del: back to luneo-wm's default", KEYS[sel]));
 }
 
 #[cfg(test)]

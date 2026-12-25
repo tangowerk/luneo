@@ -1,5 +1,5 @@
 //! System check (B-095): what luneo needs outside the user's home (docs/system-requirements.md),
-//! shared by `luneo doctor` and Setup → System. Cheap checks only (files, PATH, one `busctl`
+//! shared by `luneo doctor` and Setup → System check. Cheap checks only (files, PATH, one `busctl`
 //! call, /proc): it runs when the page opens.
 
 use std::path::Path;
@@ -361,8 +361,8 @@ pub fn run(daemon: Option<&serde_json::Value>) -> Vec<Check> {
     if has("claude") {
         let (level, detail) = match crate::claude::mcp_command() {
             Some(c) if Path::new(&c).is_file() => (Level::Ok, c),
-            Some(c) => (Level::Warn, format!("{c} is gone: register again (Setup → System)")),
-            None => (Level::Optional, "not registered: Setup → System, or claude mcp add -s user luneo -- luneo mcp".into()),
+            Some(c) => (Level::Warn, format!("{c} is gone: register again (Setup → System check)")),
+            None => (Level::Optional, "not registered: Setup → System check, or claude mcp add -s user luneo -- luneo mcp".into()),
         };
         push("mcp", "Programs", "luneo in Claude Code", "your Claude Code sessions can use luneo's tools", level, detail, None);
     }

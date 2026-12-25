@@ -305,10 +305,11 @@ struct PanelParams {
     /// inputs, apps with volume), network (Wi-Fi, wired, VPN), music (YouTube search and player;
     /// the query searches), chats or agents (the coding-agent sessions with their test monitors).
     mode: Option<String>,
-    /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects;
-    /// Desktop desktop, monitors; Input keyboard, keys; luneo-wm wmlook, wmrules, wminput; Power
-    /// idle, power, battery; Assistants ai, agents, dictation, whatsapp; System apps, time, printers, session, privacy,
-    /// autostart, env, fingerprint, updates, system. A query searches
+    /// Setup page to open (mode setup, panel.show only; default desktop), by topic: Look effects, wmlook
+    /// (windows: corners, fades); Apps & views views (one app, dual view, gaps), desktop (panel, notifications, hot
+    /// corners), pip (picture-in-picture, zoom), wmrules (window rules), apps (default apps); Input keyboard, keys,
+    /// wminput (touchpad, mouse); monitors; games (game mode); Power idle, power, battery; ai; optional (Features);
+    /// System time, session (programs, drives), privacy, autostart, env, fingerprint, updates, system (check). A query searches
     /// every setting (the rows of luneo's own pages too: Enter opens the page on that row).
     page: Option<String>,
     /// Text put into the search (panel.show only), e.g. `< make it darker` for the AI.
