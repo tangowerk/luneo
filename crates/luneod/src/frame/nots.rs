@@ -1,7 +1,7 @@
 //! The notifications in the frame (mockups/frame-calm): everything the panel's feed has, and the
 //! waiting agents, at the very bottom of the column. Their area has a fixed height (a third) and scrolls; a
 //! click does what it does in the panel, × removes one, the arrow unfolds a long text. A screenshot or
-//! recording (crate::capture::kept) shows its picture; unfolded a larger one and its buttons. While a recording or a screen share runs only their number shows.
+//! recording (crate::capture::kept) shows its picture over the whole width, unfolded its buttons too. While a recording or a screen share runs only their number shows.
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -25,9 +25,7 @@ const LINES: usize = 2;
 const LINES_FULL: usize = 14;
 /// Rows laid out at most (the header counts all).
 const MAX: usize = 60;
-/// A capture's picture while folded, and the most it takes unfolded; its buttons.
-const PIC: (f32, f32) = (58.0, 36.0);
-const PIC_MAX: f32 = 150.0;
+/// A capture's buttons.
 const BTN: f32 = 22.0;
 
 #[derive(Default)]
@@ -89,7 +87,7 @@ struct Row {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Pic {
     key: Option<u64>,
-    /// Its size: the unfolded picture keeps the shape.
+    /// Its size: the row keeps the shape.
     size: (u32, u32),
     video: bool,
     /// Buttons (key, label).
@@ -114,8 +112,8 @@ struct Laid {
     lines: Vec<String>,
     cut: bool,
     h: f32,
-    /// Unfolded capture: its picture's size, its buttons (x, y in the row, width).
-    pic: (f32, f32),
+    /// A capture: its picture's height; unfolded its buttons (x, y in the row, width).
+    pic: f32,
     btns: Vec<(f32, f32, f32)>,
 }
 
@@ -141,8 +139,6 @@ pub fn view(app: &App, out: &str) -> Option<View> {
         .map(|i| {
             let n = i.notif.as_deref();
             let cap = n.and_then(|n| app.cap.kept.get(n.nid));
-            // The narrow column has no room for the age beside a capture's title.
-            let beside = cap.is_some() && super::small(app, out);
             let pic = cap.map(|e| Pic {
                 key: e.picture().map(|p| app.images.file_fit(p, Fit::Cover)),
                 size: n.and_then(|n| n.image).map_or((16, 9), |i| (i.w, i.h)),
@@ -152,8 +148,8 @@ pub fn view(app: &App, out: &str) -> Option<View> {
             Row {
                 id: i.id.clone(),
                 title: cap.map_or_else(|| i.title.clone(), |e| e.name().to_string()),
-                body: cap.map_or_else(|| i.body.trim().to_string(), |e| if beside { format!("{} · {}", crate::items::age(i.created), e.note) } else { e.note.clone() }),
-                age: if beside { String::new() } else { crate::items::age(i.created) },
+                body: cap.map_or_else(|| i.body.trim().to_string(), |e| e.note.clone()),
+                age: crate::items::age(i.created),
                 image: n.and_then(|n| n.image).filter(|i| i.avatar).map(|i| i.key),
                 icon: n.and_then(|n| n.icon),
                 app: n.map(|n| n.app.clone()).unwrap_or_default(),
@@ -176,19 +172,13 @@ fn buttons(all: &[crate::notify::NAction]) -> Vec<(String, String)> {
     v
 }
 
-/// A folded capture's picture in a column `w` wide: smaller in the narrow one, its title needs the room.
-fn pic_box(w: f32) -> (f32, f32) {
-    if w < 200.0 { (44.0, 28.0) } else { PIC }
-}
-
 fn text_w(w: f32) -> f32 {
     w - 2.0 * PAD - ICON - 8.0 - 12.0
 }
 
-/// An unfolded capture's picture: the row's width, its own shape, not higher than PIC_MAX.
-fn pic_size((w, h): (u32, u32), room: f32) -> (f32, f32) {
-    let k = (room / w.max(1) as f32).min(PIC_MAX / h.max(1) as f32);
-    ((w as f32 * k).max(24.0), (h as f32 * k).max(16.0))
+/// Height of a capture's picture `w` wide: its own shape, at most a square, never a mere line.
+fn pic_h((iw, ih): (u32, u32), w: f32) -> f32 {
+    (w * ih as f32 / iw.max(1) as f32).round().clamp(40.0, w)
 }
 
 /// Where buttons of these widths go in rows `room` wide, from (`x`, `y`), and their height together.
@@ -209,18 +199,15 @@ pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32, cache: &mut Cache) -> La
     let tw = text_w(w);
     let rows = cache.rows(&v.rows, tw, |r| {
         if let Some(p) = &r.pic {
-            // One line of text beside the picture; unfolded both below, over the whole width.
-            let head = 7.0 + PIC.1 + 7.0;
-            let lines = vec![panel::fit(c, &r.body, f, tw - (pic_box(w).0 - ICON))];
+            // A line of text, the picture over the whole width, unfolded the buttons.
+            let pic = pic_h(p.size, w - 2.0 * PAD);
+            let top = HEAD + pic;
             if !r.full {
-                return Laid { lines, cut: true, h: head, pic: (0.0, 0.0), btns: Vec::new() };
+                return Laid { lines: Vec::new(), cut: true, h: top + 8.0, pic, btns: Vec::new() };
             }
-            let room = w - 2.0 * PAD - 12.0;
-            let pic = p.key.map_or((0.0, 0.0), |_| pic_size(p.size, room));
             let widths: Vec<f32> = p.acts.iter().map(|(_, l)| c.measure(l, f) + 14.0).collect();
-            let top = if pic.1 > 0.0 { 7.0 + 17.0 + LINE + 4.0 + pic.1 + 6.0 } else { head };
-            let (btns, bh) = rows_of(&widths, 6.0, top, room);
-            return Laid { lines, cut: true, h: top + bh + 8.0, pic, btns };
+            let (btns, bh) = rows_of(&widths, 0.0, top + 6.0, w - 2.0 * PAD);
+            return Laid { lines: Vec::new(), cut: true, h: top + 6.0 + bh + 10.0, pic, btns };
         }
         // Folded, line breaks don't cost lines.
         let text = if r.full { r.body.clone() } else { r.body.split_whitespace().collect::<Vec<_>>().join(" ") };
@@ -232,7 +219,7 @@ pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32, cache: &mut Cache) -> La
             // `fit` ends in "…" itself when the line is full.
             *last = panel::fit(c, &format!("{last}…"), f, tw);
         }
-        Laid { h: 7.0 + 17.0 + lines.len() as f32 * LINE + 7.0, lines, cut, pic: (0.0, 0.0), btns: Vec::new() }
+        Laid { h: 7.0 + 17.0 + lines.len() as f32 * LINE + 7.0, lines, cut, pic: 0.0, btns: Vec::new() }
     });
     let body = if v.hidden { 22.0 } else { rows.iter().map(|r| r.h).sum::<f32>() + if v.quiet > 0 { QUIET } else { 0.0 } };
     Lay { rows, full: HEAD + body }
@@ -296,11 +283,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
             // A capture stays bright: it is there to be used again.
             c.set_alpha(a0 * if r.opened && r.pic.is_none() { 0.5 } else { 1.0 });
             let (ix, iy) = (x + 6.0, ry + 8.0);
-            // A capture: its picture (unfolded it stands below).
-            let thumb = pic_box(w);
-            let small = r.pic.as_ref().filter(|_| l.pic.1 <= 0.0);
             if let Some(p) = &r.pic {
-                let (px, py, pw, ph) = if small.is_some() { (ix, ry + 7.0 + (PIC.1 - thumb.1) / 2.0, thumb.0, thumb.1) } else { (ix, ry + 7.0 + 17.0 + LINE + 4.0, l.pic.0, l.pic.1) };
+                let (px, py, pw, ph) = (x, ry + HEAD, rw, l.pic);
                 if !p.key.is_some_and(|k| c.image(px, py, pw, ph, 5.0, k)) {
                     c.rrect(px, py, pw, ph, 5.0, t.surface_hi);
                 }
@@ -322,12 +306,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
                     c.text(ix + (ICON - gw) / 2.0, iy + ICON / 2.0, r.glyph, f, col);
                 }
             }
-            let tx = match (&r.pic, small) {
-                (Some(_), None) => ix,
-                (_, Some(_)) => ix + thumb.0 + 8.0,
-                _ => ix + ICON + 8.0,
-            };
-            let cy = ry + 7.0 + 8.0;
+            let tx = if r.pic.is_some() { ix } else { ix + ICON + 8.0 };
+            let cy = ry + if r.pic.is_some() { HEAD / 2.0 } else { 7.0 + 8.0 };
             let mut right = x + rw - 6.0;
             hits.push(x, ry, rw, l.h, Hit::Frame(FHit::Item(r.id.clone())));
             if over {
@@ -348,6 +328,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
                 right -= aw + 6.0;
             }
             fitted(c, tx, cy, &r.title, tf, (right - tx).max(0.0), if r.urgent { t.warn } else { t.text });
+            // A capture's app and size behind its name, where there is room.
+            let nx = tx + c.measure(&r.title, tf) + 7.0;
+            if r.pic.is_some() && right - nx > 40.0 {
+                fitted(c, nx, cy, &r.body, lf, right - nx, t.muted);
+            }
             for (i, s) in l.lines.iter().enumerate() {
                 c.text(tx, ry + 7.0 + 17.0 + (i as f32 + 0.5) * LINE, s, lf, t.muted);
             }
@@ -472,7 +457,7 @@ mod tests {
             let mut n = 0;
             let l = c.rows(rows, w, |r| {
                 n += 1;
-                Laid { lines: vec![r.body.clone()], cut: false, h: 1.0, pic: (0.0, 0.0), btns: Vec::new() }
+                Laid { lines: vec![r.body.clone()], cut: false, h: 1.0, pic: 0.0, btns: Vec::new() }
             });
             assert_eq!(l.iter().map(|l| &l.lines[0]).collect::<Vec<_>>(), rows.iter().map(|r| &r.body).collect::<Vec<_>>());
             n
@@ -498,9 +483,9 @@ mod tests {
 
     #[test]
     fn a_capture_unfolds() {
-        // Wide: the row's width; tall: not higher than PIC_MAX, its shape kept.
-        assert_eq!(pic_size((1920, 1080), 192.0), (192.0, 108.0));
-        assert_eq!(pic_size((500, 1000), 192.0), (75.0, 150.0));
+        // Always the full width; a tall one is cut to a square, a flat one to a strip.
+        assert_eq!(pic_h((1920, 1080), 224.0), 126.0);
+        assert_eq!((pic_h((500, 1000), 224.0), pic_h((3000, 100), 224.0)), (224.0, 40.0));
         // Buttons wrap.
         let (b, h) = rows_of(&[90.0, 90.0, 40.0], 6.0, 10.0, 200.0);
         assert_eq!(b, vec![(6.0, 10.0, 90.0), (100.0, 10.0, 90.0), (6.0, 36.0, 40.0)]);

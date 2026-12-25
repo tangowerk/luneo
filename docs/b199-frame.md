@@ -7,12 +7,11 @@ frame; step 1b replaced the workspaces with the stage (`docs/b199-stage.md`).
 ## What it shows
 Since 2026-12-20 the frame is one column on the left (the status line on top was dropped: apps get
 the full height; mockup `mockups/frame-no-top`). Top to bottom:
-- **Clock and date** (click: panel).
-- **Status chips**, symbols only: volume, network, Bluetooth, battery, a browser download with its progress (click:
-  that view), Copy and Paste (in the window with the keyboard), the System menu. With the pointer on one its name and
+- **Clock and date** (click: panel); at their right the **agent session dots** in two rows, up to twelve, six in the narrow column (waiting ones
+  first, "+" when there are more; click: Agents app). With the pointer on them their count stands in for the date.
+- **Status chips**, symbols only: the System menu, volume, network, Bluetooth, battery, a browser download with its
+  progress (click: that view), Copy and Paste (in the window with the keyboard). With the pointer on one its name and
   value stand in for the date.
-- A line of **agent session dots** with a count
-  (waiting ones first; click: Agents app).
 - **Gauges** (`frame/gauges.rs`, since 2026-12-24): CPU, RAM, GPU and, when Setup shows them, Claude Code's
   5-hour and weekly limits; red from 85 %. With the pointer on them the limits show when they reset.
 - **Slim row** (`frame/slim.rs`): one row for the app in front, always there and always 32 px high, so the
@@ -33,9 +32,9 @@ the full height; mockup `mockups/frame-no-top`). Top to bottom:
   of the column's height, scrolling by themselves. A click opens one, × or a right-click (`[notify] right_click`)
   removes it, the arrow unfolds a long text; quiet ones are one line. While a recording or a screen share runs only
   their number shows.
-- **Screenshots and recordings** (`capture/kept.rs`) stay among the notifications with a small picture until removed there: the
+- **Screenshots and recordings** (`capture/kept.rs`) stay among the notifications, their picture over the whole width, until removed there: the
   newest 30, also over a restart of luneod (`$XDG_STATE_HOME/luneo/captures`), outside `[notify] max`. A click opens the
-  file, the arrow unfolds a larger picture and the buttons (Copy, Edit, Text, Ask AI, Delete …). Removing a row keeps
+  file, the arrow unfolds the buttons (Copy, Edit, Text, Ask AI, Delete …). Removing a row keeps
   the file, "Delete" removes it. Pictures agents take for themselves aren't listed.
 - A column lower than 600 px (a small network display) leaves notifications, music and status chips out, for the apps.
 - **App tiles**: every icon is reduced to a one-colour glyph in the icon's own accent colour on a

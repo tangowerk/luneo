@@ -11,7 +11,7 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **app list** | The part of the frame that lists every app, the same on all monitors |
 | **slim row** | The row over the app list for the app in front: a browser app's controls and address, or the app's notes. Its button folds tabs, notes and what luneo knows of a coding agent out |
 | **gauges** | Half circles under the clock: CPU, RAM, GPU and Claude Code's subscription limits |
-| **status chips** | The row of symbols under the frame's clock: audio, network, Bluetooth, battery, a download, Copy, Paste, System menu |
+| **status chips** | The row of symbols under the frame's clock: System menu, audio, network, Bluetooth, battery, a download, Copy, Paste |
 | **app area** | The rest of the monitor, beside the frame: here apps show |
 | **panel** | The large popup from the top of the app area: search, often used apps, recent files, waiting agents, notifications (Super, Super+Space) |
 | **popup** | A small element for a moment, over an app: emoji, clipboard history, an address, an approval |

@@ -36,7 +36,8 @@ pub const REC_RED: Rgba = Rgba(232, 64, 56, 255);
 /// Agent recordings end after this at the latest.
 pub const AGENT_MAX_SECS: u64 = 300;
 
-/// Recording choices of the overlay: audio and webcam (kept in state).
+/// Recording choices of the overlay: audio and webcam. Kept in state, except that the webcam is on: it is
+/// switched on for one recording, never silently for the next.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(default)]
 pub struct AudioChoice {
@@ -231,10 +232,16 @@ fn state_path() -> PathBuf {
 }
 
 pub fn audio_choice() -> AudioChoice {
-    std::fs::read_to_string(state_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    read_choice(&std::fs::read_to_string(state_path()).unwrap_or_default())
+}
+
+/// The stored choices, the webcam off whatever an older version stored.
+fn read_choice(s: &str) -> AudioChoice {
+    AudioChoice { camera: false, ..serde_json::from_str(s).unwrap_or_default() }
 }
 
 pub fn save_audio_choice(a: AudioChoice) {
+    let a = AudioChoice { camera: false, ..a };
     let path = state_path();
     if let Some(d) = path.parent() {
         let _ = std::fs::create_dir_all(d);
@@ -613,7 +620,6 @@ fn event(app: &mut App, v: Json) {
             let rect = r.cam_rect;
             if person {
                 let mut c = audio_choice();
-                c.camera = on;
                 c.cam_rect = rect;
                 save_audio_choice(c);
             }
@@ -1354,6 +1360,13 @@ mod tests {
 
     fn near<const N: usize>(a: [f64; N], b: [f64; N]) -> bool {
         a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01)
+    }
+
+    #[test]
+    fn the_webcam_is_never_kept_on() {
+        let c = read_choice(r#"{"desktop":false,"mic":true,"camera":true,"cam_rect":[0.5,0.4,0.2]}"#);
+        assert_eq!(c, AudioChoice { desktop: false, mic: true, camera: false, cam_rect: [0.5, 0.4, 0.2] });
+        assert_eq!(read_choice(""), AudioChoice::default());
     }
 
     #[test]

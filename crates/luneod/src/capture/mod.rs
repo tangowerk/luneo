@@ -297,6 +297,8 @@ pub fn start(app: &mut App, mode: Mode, target: Target, delay: u32) -> Result<()
     if app.cap.open() {
         cancel(app);
     }
+    // A capture that never came (a cancelled countdown) leaves no webcam on.
+    app.cap.rec_audio.camera = false;
     // An open panel stays (screenshots of it); captures started from the panel close it there.
     match target {
         Target::Select => open_overlay(app, mode),
@@ -569,6 +571,8 @@ fn tick_pill(app: &mut App) {
 fn grab_area(app: &mut App, mode: Mode, area: Area) {
     if mode == Mode::Rec {
         let audio = app.cap.rec_audio;
+        // The webcam was meant for this recording only.
+        app.cap.rec_audio.camera = false;
         if let Err(e) = video::start(app, area, audio, None, None, None, None) {
             out::failed(app, &e);
         }

@@ -46,9 +46,8 @@ const ROW_GAP: f32 = 2.0;
 const TILE: f32 = 30.0;
 /// The status chips' row of symbols under the clock.
 const CHIPS_H: f32 = 28.0;
-/// Clock row, agent dots row, the browser block's rows.
+/// Clock row (the agent dots at its right), the browser block's rows.
 const CLOCK_H: f32 = 34.0;
-const DOTS_H: f32 = 18.0;
 pub(crate) const WEB_ROW: f32 = 26.0;
 /// Gap between the pills and what is above or below them.
 const PILL_GAP: f32 = 8.0;
@@ -311,6 +310,8 @@ struct TopView {
     agents: Vec<Dot>,
     /// Waiting dots in their dark blink phase.
     dim: bool,
+    /// The pointer is on the dots.
+    agents_over: bool,
     small: bool,
     /// Postponed approval questions (B-215): how many and when the first comes back (HH:MM).
     question: Option<(usize, String)>,
@@ -553,7 +554,6 @@ pub fn pills_changed(app: &mut App) {
 struct Layout {
     /// The status chips' row.
     chips_y: Option<f32>,
-    dots_y: Option<f32>,
     gauges_y: Option<f32>,
     slim_y: f32,
     sec_y: f32,
@@ -571,11 +571,6 @@ fn layout(v: &TopView, h: f32, pills: f32, nots: f32) -> Layout {
     let chips_y = (!v.chips.is_empty()).then(|| {
         let at = y;
         y += CHIPS_H + 6.0;
-        at
-    });
-    let dots_y = (!v.agents.is_empty()).then(|| {
-        let at = y;
-        y += DOTS_H + 6.0;
         at
     });
     let gauges_y = v.gauges.as_ref().map(|_| {
@@ -599,7 +594,7 @@ fn layout(v: &TopView, h: f32, pills: f32, nots: f32) -> Layout {
     });
     let bottom_top = if v.bottom_empty() { b } else { b - 8.0 };
     let list_bottom = (bottom_top - pills - if pills > 0.0 { 0.0 } else { 4.0 }).max(list_top);
-    Layout { chips_y, dots_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y }
+    Layout { chips_y, gauges_y, slim_y, sec_y, list_top, list_bottom, bottom_top, music_y, question_y }
 }
 
 /// The "question waiting" row (B-215).
@@ -619,6 +614,9 @@ fn top_view(app: &App, output: &str) -> TopView {
     let mut chips = Vec::new();
     let over = app.ui.frame.chip.as_ref().filter(|(o, _)| o == output).map(|(_, k)| *k);
     let chip = |key, name, glyph: &str, text: String, off, bad| ChipView { key, name, glyph: glyph.to_string(), text, off, bad, pct: None, hover: over == Some(key) };
+    // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
+    // the System menu (B-208: the panel has no System box any more).
+    chips.push(chip("menu", "System", "\u{f0425}", "lock, power".into(), false, false));
     if let Some(l) = app.core.audio.as_ref().and_then(|a| a.level(crate::audio::Target::Output)) {
         let g = match l.percent {
             _ if l.muted => "\u{f0581}",
@@ -664,9 +662,6 @@ fn top_view(app: &App, output: &str) -> TopView {
     }
     chips.push(chip("copy", "Copy", "\u{f018f}", "the selection".into(), false, false));
     chips.push(chip("paste", "Paste", "\u{f0192}", "into the window".into(), false, false));
-    // Lock, log out, restart, shut down and the switches (do not disturb, stay awake, nightlight):
-    // the System menu (B-208: the panel has no System box any more).
-    chips.push(chip("menu", "System", "\u{f0425}", "lock, power".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
     let music = crate::media::view(app).map(|m| MusicView { title: m.title, artist: m.artist, playing: m.playing, cover: m.cover, prog });
     let mut agents: Vec<Dot> = app
@@ -680,7 +675,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     let dim = app.ui.frame.blink_off && agents.iter().any(|d| d.blinks());
     let question = crate::approve::waiting(app)
         .map(|(n, at)| (n, crate::approve::hhmm_in(at.saturating_duration_since(std::time::Instant::now()))));
-    TopView { time, date, chips, music, agents, dim, small, question, gauges: gauges::view(app, output), slim: None, nots: nots::view(app, output) }
+    TopView { time, date, chips, music, agents, dim, agents_over: over == Some("agents"), small, question, gauges: gauges::view(app, output), slim: None, nots: nots::view(app, output) }
 }
 
 /// The app a monitor shows in front: the focused one when it is there, else its first tile.
@@ -1017,15 +1012,26 @@ fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits
     let df = panel::ui(t, t.fs_label, false);
     let dx = x0 + tw + 10.0;
     // The chip under the pointer says here what it is and its value.
-    let (one, two, col) = v.chips.iter().find(|c| c.hover).map_or((day, rest, t.muted), |c| (c.name, c.text.as_str(), t.text));
-    fitted(c, dx, cy - 7.0, one, df, w - PAD - dx, t.muted);
-    fitted(c, dx, cy + 7.0, two, df, w - PAD - dx, col);
+    // The agent dots likewise. A chip's value takes the dots' room too.
+    let chip = v.chips.iter().find(|c| c.hover);
+    let room = w - PAD - dx;
+    let date_w = c.measure(rest, df).max(c.measure(day, df));
+    let dots = if chip.is_none() { paint_dots(c, t, v, w - PAD - 2.0, room - date_w - if v.small { 9.0 } else { 14.0 }) } else { None };
+    let said = v.agents_over.then(|| agents_text(&v.agents));
+    let (one, two, col) = match (chip, &said) {
+        (Some(c), _) => (c.name, c.text.as_str(), t.text),
+        (_, Some((n, what))) => (n.as_str(), what.as_str(), t.text),
+        _ => (day, rest, t.muted),
+    };
+    let room = dots.map_or(room, |x| x - 6.0 - dx);
+    fitted(c, dx, cy - 7.0, one, df, room, t.muted);
+    fitted(c, dx, cy + 7.0, two, df, room, col);
     hits.push(0.0, PAD, w, CLOCK_H, Hit::Frame(FHit::Clock));
+    if let Some(x) = dots {
+        hits.push(x - 6.0, PAD, w - x + 6.0, CLOCK_H, Hit::Frame(FHit::Agents));
+    }
     if let Some(y) = lay.chips_y {
         paint_chips(c, t, &v.chips, y, w, hits);
-    }
-    if let Some(y) = lay.dots_y {
-        paint_dots(c, t, v, x0, y, w, hits);
     }
 }
 
@@ -1079,37 +1085,52 @@ fn sync_blink(app: &mut App, waiting: bool) {
         .ok();
 }
 
-/// The agent sessions: one dot each (waiting ones first) and how many; a click opens the Agents app.
-fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, x0: f32, y: f32, w: f32, hits: &mut Hits) {
-    let cy = y + DOTS_H / 2.0;
-    let shown = if v.small { v.agents.len().min(5) } else { v.agents.len().min(9) };
-    let (d, gap) = (8.0, 6.0);
-    for (i, dot) in v.agents.iter().take(shown).enumerate() {
-        let col = dot_colour(t, *dot, v.dim);
-        let dx = x0 + i as f32 * (d + gap);
-        if *dot == Dot::Waits && !v.dim {
-            c.rrect(dx - 3.0, cy - d / 2.0 - 3.0, d + 6.0, d + 6.0, (d + 6.0) / 2.0, mix(t.warn, 0.25));
-        }
-        c.rrect(dx, cy - d / 2.0, d, d, d / 2.0, col);
-    }
-    let waits = v.agents.iter().filter(|d| **d == Dot::Waits).count();
-    let works = v.agents.iter().filter(|d| **d == Dot::Works).count();
+/// The agent sessions beside the date, one dot each in two rows (waiting ones first, down then right), ending at
+/// `right`, at most `room` wide; "+" when there are more. Returns where they start.
+fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, right: f32, room: f32) -> Option<f32> {
+    let (d, pitch) = if v.small { (6.0, 8.0) } else { (8.0, 14.0) };
     let n = v.agents.len();
-    let text = if v.small {
-        if waits > 0 { format!("{waits} waits") } else { format!("{n} agent{}", if n == 1 { "" } else { "s" }) }
-    } else {
-        let mut parts = Vec::new();
-        if waits > 0 {
-            parts.push(format!("{waits} waits"));
+    let (shown, cols) = dot_grid(n, room, d, pitch);
+    if cols == 0 {
+        return None;
+    }
+    let x0 = right - (cols - 1) as f32 * pitch - d;
+    let cy = PAD + CLOCK_H / 2.0;
+    let at = |i: usize| (x0 + (i / 2) as f32 * pitch, cy + if i % 2 == 0 { -7.0 } else { 7.0 });
+    for (i, dot) in v.agents.iter().take(shown).enumerate() {
+        let (x, y) = at(i);
+        if *dot == Dot::Waits && !v.dim {
+            let h = d + 4.0;
+            c.rrect(x - 2.0, y - h / 2.0, h, h, h / 2.0, mix(t.warn, 0.25));
         }
-        if works > 0 {
-            parts.push(format!("{works} working"));
-        }
-        if parts.is_empty() { format!("{n} agent session{}", if n == 1 { "" } else { "s" }) } else { parts.join(", ") }
-    };
-    let tx = x0 + shown as f32 * (d + gap) + 4.0;
-    fitted(c, tx, cy, &text, panel::ui(t, t.fs_label, false), w - PAD - tx, if waits > 0 { t.warn } else { t.muted });
-    hits.push(0.0, y, w, DOTS_H, Hit::Frame(FHit::Agents));
+        c.rrect(x, y - d / 2.0, d, d, d / 2.0, dot_colour(t, *dot, v.dim));
+    }
+    if shown < n {
+        let (x, y) = at(shown);
+        let f = panel::ui(t, t.fs_label, false);
+        let pw = c.measure("+", f);
+        c.text(x + (d - pw) / 2.0, y, "+", f, t.muted);
+    }
+    Some(x0)
+}
+
+/// How many of `n` dots show in two rows `room` wide, and in how many columns (at most 6). With more than fit the last
+/// place is the "+".
+fn dot_grid(n: usize, room: f32, d: f32, pitch: f32) -> (usize, usize) {
+    let cols = if room < d { 0 } else { (((room - d) / pitch) as usize + 1).min(6) };
+    if n <= cols * 2 { (n, n.div_ceil(2)) } else { ((cols * 2).saturating_sub(1), cols) }
+}
+
+/// What the dots say with the pointer on them.
+fn agents_text(all: &[Dot]) -> (String, String) {
+    let n = |d: Dot| all.iter().filter(|x| **x == d).count();
+    let (waits, works) = (n(Dot::Waits), n(Dot::Works));
+    let all = all.len();
+    match (waits, works) {
+        (0, 0) => ("idle".into(), format!("all {all}")),
+        (0, w) => (format!("{w} busy"), format!("of {all}")),
+        (w, _) => (format!("{w} waits"), format!("of {all}")),
+    }
 }
 
 /// The app list (`list_h` high) below the section line, scrolled. Every entry has the same height.
@@ -1606,12 +1627,13 @@ fn set_hover(app: &mut App, o: &str, id: Option<u32>) {
     touch(app);
 }
 
-/// The key of the status chip a hit belongs to.
+/// The key of the status chip a hit belongs to (the agent dots speak up the same way).
 fn chip_key(h: &FHit) -> Option<&'static str> {
     match h {
         FHit::Chip(k) => Some(k),
         FHit::ClipCopy => Some("copy"),
         FHit::ClipPaste => Some("paste"),
+        FHit::Agents => Some("agents"),
         _ => None,
     }
 }
@@ -1784,7 +1806,7 @@ pub fn state(app: &App) -> serde_json::Value {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     tray.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }
-                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_) | FHit::ItemAct(..) | FHit::Chip(_) | FHit::ClipCopy | FHit::ClipPaste)) = h {
+                if let Hit::Frame(f @ (FHit::Unfold(_) | FHit::Fold | FHit::ItemsClear | FHit::ItemsQuiet | FHit::Item(_) | FHit::ItemFold(_) | FHit::ItemClose(_) | FHit::ItemAct(..) | FHit::Chip(_) | FHit::ClipCopy | FHit::ClipPaste | FHit::Agents)) = h {
                     let g = [gx + rect[0] as f64, gy + rect[1] as f64, rect[2] as f64, rect[3] as f64];
                     items.push(serde_json::json!({ "output": o, "hit": format!("{f:?}"), "rect": g }));
                 }
@@ -1805,3 +1827,17 @@ fn own_name(app_id: &str) -> Option<&'static str> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dots_fit_beside_the_date() {
+        assert_eq!(dot_grid(3, 90.0, 8.0, 14.0), (3, 2));
+        assert_eq!(dot_grid(12, 90.0, 8.0, 14.0), (12, 6));
+        // More than fit: the last place is the "+".
+        assert_eq!(dot_grid(13, 90.0, 8.0, 14.0), (11, 6));
+        assert_eq!(dot_grid(9, 23.0, 6.0, 8.0), (5, 3));
+        assert_eq!(dot_grid(2, 3.0, 8.0, 14.0), (0, 0));
+    }
+}

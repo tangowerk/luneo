@@ -374,7 +374,7 @@ with `luneo-rec`, a separate process: H.264 via Vulkan Video (VA-API or x264 thr
 without it), Opus audio,
 fragmented MP4 (a crash leaves a playable file), variable frame rate up to `[capture] video_fps`
 (60), `video_quality` low/medium/high/near-lossless, `video_cursor`. D / M in the overlay toggle
-desktop audio and microphone, W the webcam (all kept for next time). The webcam picture is
+desktop audio and microphone, W the webcam (audio is kept for next time, the webcam is off again). The webcam picture is
 composited by luneo-rec into the video (also for window recordings) as a rounded 16:9 box with
 an accent border. The overlay and a paused recording show the live camera picture where it goes
 (drag to move, wheel to resize, remembered); luneod itself never opens the camera (`luneo-rec
