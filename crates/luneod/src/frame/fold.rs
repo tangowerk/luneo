@@ -6,11 +6,13 @@ use luneo_render::{Canvas, Rgba};
 use super::{FHit, I_NOTE, ITEMS_MAX, PAD, TAB_H, WEB_ROW, WebView, fitted, paint_tab_menu, paint_tabs};
 use crate::draw;
 use crate::app::{App, Role};
-use crate::appinfo::notes::{ARCHIVE, GENERAL, Notes};
+use crate::appinfo::notes::{GENERAL, Notes};
 use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 const EDGE: f32 = 5.0;
+/// Notes of one app shown; the window has the rest.
+const NOTES_MAX: usize = 12;
 
 /// Which one is out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -26,13 +28,14 @@ pub enum View {
     Tabs(WebView),
 }
 
-/// A line of the notes: whose they are, a new one, a note, a line of a checklist.
+/// A line of the notes: whose they are, a new one, a note, a line of a checklist, the way to all of them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Row {
     Head(String),
     New(String),
     Note(String, u64, String),
     Item(String),
+    All,
 }
 
 /// What is out on output `out`.
@@ -51,7 +54,7 @@ pub fn view(app: &mut App, out: &str) -> Option<View> {
     }
 }
 
-/// The app in front first, then the general ones, then every other app with notes.
+/// Those of the app in front, then the general ones; all others are in the Notes window.
 fn note_rows(app: &mut App, out: &str) -> Vec<Row> {
     let front = super::front_app(app, out).and_then(|id| crate::wmc::window(&app.core.wm, id).cloned()).map(|w| {
         let name = super::name_of(app, &w);
@@ -59,48 +62,32 @@ fn note_rows(app: &mut App, out: &str) -> Vec<Row> {
     });
     // A window that doesn't say what it is keeps no notes.
     let front = front.filter(|(k, _)| k != "app:");
-    rows(front, crate::appinfo::notes::all(app))
+    let mut of = front.into_iter().collect::<Vec<_>>();
+    of.push((GENERAL.to_string(), "Inbox".to_string()));
+    rows(of.into_iter().map(|(k, name)| (crate::appinfo::notes::notes_of(app, &k), k, name)).collect())
 }
 
-fn rows(front: Option<(String, String)>, mut all: Vec<(String, Notes)>) -> Vec<Row> {
+fn rows(of: Vec<(Notes, String, String)>) -> Vec<Row> {
     let mut out = Vec::new();
-    let mut first = front.into_iter().collect::<Vec<_>>();
-    first.push((GENERAL.to_string(), "General".to_string()));
-    for (key, name) in first {
-        let i = all.iter().position(|(k, _)| *k == key);
-        let n = i.map(|i| all.swap_remove(i).1).unwrap_or_default();
+    for (n, key, name) in of {
         out.push(Row::Head(name));
         out.push(Row::New(key.clone()));
         some(&mut out, &key, n);
     }
-    all.retain(|(_, n)| !n.notes.is_empty() || n.list.is_some());
-    all.sort_by(|a, b| (a.0 == ARCHIVE).cmp(&(b.0 == ARCHIVE)).then_with(|| label(&a.0).cmp(label(&b.0))));
-    for (key, n) in all {
-        out.push(Row::Head(label(&key).to_string()));
-        some(&mut out, &key, n);
-    }
+    out.push(Row::All);
     out
 }
 
 /// An app's notes, the newest first, and its checklist.
 fn some(out: &mut Vec<Row>, key: &str, n: Notes) {
-    out.extend(n.notes.iter().rev().map(|n| Row::Note(key.to_string(), n.id, n.text.lines().next().unwrap_or_default().to_string())));
+    out.extend(n.notes.into_iter().take(NOTES_MAX).map(|n| Row::Note(key.to_string(), n.id, n.title)));
     if let Some(l) = n.list {
-        out.push(Row::Item(l.title));
+        out.push(Row::Note(key.to_string(), l.id, l.title));
         out.extend(l.items.iter().take(ITEMS_MAX).map(|i| format!("· {i}")).map(Row::Item));
         if l.items.len() > ITEMS_MAX {
             out.push(Row::Item(format!("· {} more", l.items.len() - ITEMS_MAX)));
         }
     }
-}
-
-/// An identity in short: a folder's name, an app id, a site.
-fn label(key: &str) -> &str {
-    if key == ARCHIVE {
-        return "Older notes";
-    }
-    let k = key.strip_prefix("app:").or_else(|| key.strip_prefix("web:")).unwrap_or(key);
-    k.trim_end_matches('/').rsplit('/').next().filter(|s| !s.is_empty()).unwrap_or(k)
 }
 
 pub fn toggle(app: &mut App, out: &str, what: Open) {
@@ -207,6 +194,7 @@ fn paint_notes(c: &mut Canvas, t: &Theme, rows: &[Row], [x, top, w, h]: [f32; 4]
                 Row::New(key) => ("\u{f067}", "New note", t.accent, Some(FHit::Note(key.clone(), None))),
                 Row::Note(key, id, s) => (I_NOTE, s.as_str(), t.text, Some(FHit::Note(key.clone(), Some(*id)))),
                 Row::Item(s) => ("", s.as_str(), t.muted, None),
+                Row::All => ("\u{f002}", "All notes", t.muted, Some(FHit::AllNotes)),
             };
             let gw = c.measure(glyph, gf);
             c.text(x + 6.0 + (14.0 - gw) / 2.0, cy, glyph, gf, if hit.as_ref().is_some_and(|h| matches!(h, FHit::Note(_, None))) { t.accent } else { t.faint });
@@ -234,21 +222,14 @@ mod tests {
 
     #[test]
     fn notes_of_the_app_in_front_come_first() {
-        let n = |v: &[&str]| -> Notes {
-            let notes: Vec<_> = v.iter().enumerate().map(|(i, t)| serde_json::json!({ "id": i + 1, "text": t, "t": 0, "created": 0, "at": 0 })).collect();
-            serde_json::from_value(serde_json::json!({ "notes": notes })).unwrap()
-        };
-        let all = vec![("archive".into(), n(&["z"])), ("app:firefox".into(), n(&["a"])), ("~/p/luneo".into(), n(&["old", "new\nmore"])), ("~/p/none".into(), n(&[]))];
-        let v = rows(Some(("~/p/luneo".into(), "luneo".into())), all);
+        use crate::appinfo::notes::{List, Note};
+        let note = |id, t: &str| Note { id, path: String::new(), title: t.into(), text: t.into() };
+        let front = Notes { notes: vec![note(2, "new"), note(1, "old")], list: Some(List { id: 3, title: "Todo".into(), items: vec!["one".into()] }) };
         let head = |s: &str| Row::Head(s.into());
-        let note = |k: &str, i, s: &str| Row::Note(k.into(), i, s.into());
-        assert_eq!(v, [
-            head("luneo"), Row::New("~/p/luneo".into()), note("~/p/luneo", 2, "new"), note("~/p/luneo", 1, "old"),
-            head("General"), Row::New(GENERAL.into()),
-            head("firefox"), note("app:firefox", 1, "a"),
-            head("Older notes"), note("archive", 1, "z"),
+        let row = |i, s: &str| Row::Note("~/p/site".into(), i, s.into());
+        assert_eq!(rows(vec![(front, "~/p/site".into(), "site".into()), (Notes::default(), GENERAL.into(), "Inbox".into())]), [
+            head("site"), Row::New("~/p/site".into()), row(2, "new"), row(1, "old"), row(3, "Todo"), Row::Item("· one".into()),
+            head("Inbox"), Row::New(GENERAL.into()), Row::All,
         ]);
-        // No app in front: general notes can still be written.
-        assert_eq!(rows(None, Vec::new()), [head("General"), Row::New(GENERAL.into())]);
     }
 }

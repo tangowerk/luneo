@@ -726,9 +726,11 @@ pub(super) fn new_session_entries(app: &App, agent: &'static crate::optional::Ag
         .collect()
 }
 
-/// `+ text`: a note pinned on the focused app (B-131, B-199 S4); `+` alone lists the app's
-/// notes, Enter on one removes it (`luneo undo` brings it back).
+/// `+ text`: a note of the focused app (B-131, B-199 S4); `+` alone lists the app's notes, Enter opens one.
 pub(super) fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
+    if !crate::optional::is_on(crate::appinfo::notes::ID) {
+        return Vec::new();
+    }
     let key = crate::appinfo::focused_key(app);
     let Some(key) = key else {
         let mut e = Entry::new(Kind::Action, "note:off", "App notes", "no app to pin it on", Run::None);
@@ -742,8 +744,8 @@ pub(super) fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
     let mut out =
         vec![Entry::new(Kind::Action, "note:new", format!("Pin a note on {key}"), "type the note after +, enter pins it", Run::None)];
     for (i, n) in crate::appinfo::notes::notes_of(app, &key).notes.iter().enumerate() {
-        let call = Call { name: "app.unnote".into(), params: json!({ "id": n.id, "app": key }) };
-        let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.text.clone(), "enter removes the note (luneo undo brings it back)", Run::Call(call));
+        let call = Call { name: "notes.open".into(), params: json!({ "note": n.id }) };
+        let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.title.clone(), "enter opens the note", Run::Call(call));
         e.order = i as i64 + 1;
         out.push(e);
     }

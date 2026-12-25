@@ -408,12 +408,36 @@ impl Store {
         let base = format!("{}/{}", if project { PROJECTS } else { APPS }, if name == "Note" && project { "Home" } else { &name });
         let folder = (1..).map(|n| if n == 1 { base.clone() } else { format!("{base} {n}") }).find(|f| !all.values().any(|v| v == f)).unwrap_or(base);
         all.insert(key.into(), folder.clone());
-        let p = self.places_file();
+        self.write_own("places.json", &all)?;
+        Ok(folder)
+    }
+}
+
+impl Store {
+    fn lists(&self) -> BTreeMap<String, String> {
+        std::fs::read_to_string(self.root.join(OWN).join("lists.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// The note that is the checklist of `key`, as long as its file is there.
+    pub fn list(&self, key: &str) -> Option<String> {
+        self.lists().remove(key).filter(|p| self.file(p).is_ok_and(|p| p.is_file()))
+    }
+
+    pub fn set_list(&self, key: &str, path: Option<&str>) -> Result<(), String> {
+        let mut all = self.lists();
+        let before = all.clone();
+        match path {
+            Some(p) => _ = all.insert(key.into(), p.into()),
+            None => _ = all.remove(key),
+        }
+        if all == before { Ok(()) } else { self.write_own("lists.json", &all) }
+    }
+
+    fn write_own(&self, name: &str, all: &BTreeMap<String, String>) -> Result<(), String> {
         let dir = self.root.join(OWN);
         private_dirs(&dir)?;
-        let tmp = write_beside(&dir, &serde_json::to_string_pretty(&all).map_err(|e| e.to_string())?)?;
-        std::fs::rename(&tmp, &p).map_err(|e| fail(&p, e))?;
-        Ok(folder)
+        let tmp = write_beside(&dir, &serde_json::to_string_pretty(all).map_err(|e| e.to_string())?)?;
+        std::fs::rename(&tmp, dir.join(name)).map_err(|e| fail(&dir, e))
     }
 }
 

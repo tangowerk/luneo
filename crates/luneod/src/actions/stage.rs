@@ -118,7 +118,7 @@ pub(super) fn app_list(app: &mut App, _: Json, _dry: bool) -> Result<Outcome, Er
             "focused": focused == Some(w.id),
             "floating": w.floating,
             "fullscreen": w.fullscreen,
-            "notes": notes.notes.iter().map(|n| json!({ "id": n.id, "text": n.text, "by": n.by })).collect::<Vec<_>>(),
+            "notes": notes.notes.iter().map(|n| json!({ "id": n.id, "title": n.title })).collect::<Vec<_>>(),
             "checklist": notes.list.as_ref().map(|l| json!({ "title": l.title, "items": l.items })),
         }));
     }
@@ -461,14 +461,12 @@ fn note_key(app: &mut App, target: Option<&str>) -> Result<String, Error> {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct NoteParams {
-    /// The note's text (up to 400 characters).
+    /// The note's text, Markdown; its first line is the title.
     text: String,
     /// The app: address (0x…), place (1…), project folder (~/…) or identity (app:<id>); default
     /// the focused app. A terminal's notes belong to its project folder.
     app: Option<String>,
-    /// Who wrote it.
-    by: Option<String>,
-    /// Replaces the text of this note (app:list shows the ids) instead of adding one.
+    /// Replaces the text of this note (app:notes shows the ids) instead of adding one.
     id: Option<u64>,
 }
 
@@ -479,7 +477,7 @@ pub(super) fn app_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
         return Ok(Outcome { effect: format!("would pin the note to {key}"), inverse: None, key: None, state: Json::Null });
     }
     if let Some(id) = p.id {
-        let (key, old) = crate::appinfo::notes::edit_note(app, &key, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+        let (id, old) = crate::appinfo::notes::edit_note(app, &key, id, &p.text).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
         return Ok(Outcome {
             effect: format!("note {id} on {key} changed"),
             inverse: Some(call("app.note", json!({ "text": old, "app": key, "id": id }))),
@@ -487,8 +485,7 @@ pub(super) fn app_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
             state: json!({ "id": id, "app": key }),
         });
     }
-    let by = p.by.unwrap_or_default();
-    let id = crate::appinfo::notes::add_note(app, &key, &p.text, &by).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
+    let id = crate::appinfo::notes::add_note(app, &key, &p.text).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     Ok(Outcome {
         effect: format!("note {id} on {key}"),
         inverse: Some(call("app.unnote", json!({ "id": id, "app": key }))),
@@ -499,8 +496,31 @@ pub(super) fn app_note(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(super) struct NotesParams {
+    /// The app (as for app:note); default the focused app.
+    app: Option<String>,
+}
+
+pub(super) fn app_notes(app: &mut App, p: Json, _: bool) -> Result<Outcome, Error> {
+    let p: NotesParams = params(p)?;
+    let key = note_key(app, p.app.as_deref())?;
+    let n = crate::appinfo::notes::notes_of(app, &key);
+    Ok(Outcome {
+        effect: format!("{} notes on {key}", n.notes.len()),
+        inverse: None,
+        key: None,
+        state: json!({
+            "app": key,
+            "notes": n.notes.iter().map(|n| json!({ "id": n.id, "title": n.title, "text": n.text })).collect::<Vec<_>>(),
+            "checklist": n.list.map(|l| json!({ "id": l.id, "title": l.title, "items": l.items })),
+        }),
+    })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(super) struct UnnoteParams {
-    /// The note's id (app:list).
+    /// The note's id (app:notes).
     id: u64,
     /// The app (as for app:note); default the focused app.
     app: Option<String>,
@@ -512,10 +532,10 @@ pub(super) fn app_unnote(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     if dry {
         return Ok(Outcome { effect: format!("would remove note {} from {key}", p.id), inverse: None, key: None, state: Json::Null });
     }
-    let n = crate::appinfo::notes::remove_note(app, &key, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
+    let text = crate::appinfo::notes::remove_note(app, &key, p.id).map_err(|e| Error::new(code::INVALID_PARAMS, e))?;
     Ok(Outcome {
         effect: format!("removed note {} from {key}", p.id),
-        inverse: Some(call("app.note", json!({ "text": n.text, "app": key, "by": n.by }))),
+        inverse: Some(call("app.note", json!({ "text": text, "app": key }))),
         key: None,
         state: Json::Null,
     })
@@ -531,7 +551,6 @@ pub(super) struct ChecklistParams {
     items: Option<Vec<String>>,
     /// The app (as for app:note); default the focused app.
     app: Option<String>,
-    by: Option<String>,
 }
 
 pub(super) fn app_checklist(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -544,10 +563,9 @@ pub(super) fn app_checklist(app: &mut App, p: Json, dry: bool) -> Result<Outcome
     if dry {
         return Ok(Outcome { effect: format!("would pin {n} items to {key}"), inverse: None, key: None, state: Json::Null });
     }
-    let by = p.by.unwrap_or_default();
-    let old = crate::appinfo::notes::set_list(app, &key, &p.title, items, &by);
+    let old = crate::appinfo::notes::set_list(app, &key, &p.title, &items).map_err(|e| Error::new(code::UNAVAILABLE, e))?;
     let inverse = match old {
-        Some(l) => json!({ "title": l.title, "items": l.items, "app": key, "by": l.by }),
+        Some(l) => json!({ "title": l.title, "items": l.items, "app": key }),
         None => json!({ "items": [], "app": key }),
     };
     Ok(Outcome {

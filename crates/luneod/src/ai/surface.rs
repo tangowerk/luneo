@@ -129,6 +129,7 @@ pub const GROUPS: &[Group] = &[
             ("swap", "app_swap"),
             ("place", "app_place"),
             ("monitor", "app_monitor"),
+            ("notes", "app_notes"),
             ("note", "app_note"),
             ("unnote", "app_unnote"),
             ("checklist", "app_checklist"),

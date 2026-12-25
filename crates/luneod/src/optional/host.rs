@@ -131,6 +131,14 @@ pub fn replied(app: &mut App, nid: u32, text: &str) -> bool {
     true
 }
 
+fn front(app: &mut App) -> Json {
+    let output = crate::wmc::active_output(app);
+    let id = app.core.wm.focus.0;
+    let w = crate::wmc::window(&app.core.wm, id).filter(|w| !w.app_id.is_empty() && w.app_id != "luneo-notes").cloned();
+    let Some(w) = w else { return json!({ "output": output }) };
+    json!({ "key": crate::appinfo::notes::app_key(app, id), "name": crate::frame::name_of(app, &w), "output": output })
+}
+
 /// The `app.…` methods. None: answered later.
 pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option<Result<Json, Error>> {
     let failed = |e: String| Error::new(code::FAILED, e);
@@ -155,6 +163,10 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
     let later = move |app: &mut App, r: Result<String, String>| {
         crate::ipc::reply(app, client, id, r.map(|t| json!({ "text": t })).map_err(failed));
     };
+    // What the user has in front, for a quick note: {key, name, output}
+    if method == "app.front" && m.id == crate::appinfo::notes::ID {
+        return Some(crate::agentshell::needs_all(app, client, method).map(|()| front(app)));
+    }
     let r = match method {
         // {title, multiple} → {files}
         "app.pick" => {

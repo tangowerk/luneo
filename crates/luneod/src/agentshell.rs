@@ -41,9 +41,20 @@ fn refuse(msg: impl Into<String>) -> Error {
     Error::new(code::FORBIDDEN, msg)
 }
 
-/// Whether the caller may run `call`. Ok(Some(agent)): it runs for that agent (journal origin).
-pub fn may_run(app: &mut App, client: u64, call: &Call) -> Result<Option<String>, Error> {
-    match caller(app, client) {
+/// Whether the caller may run `call`. Ok(Some(agent)): it runs for that agent (journal origin). A call about the notes of
+/// the agent's own project gets that project written in.
+pub fn may_run(app: &mut App, client: u64, call: &mut Call) -> Result<Option<String>, Error> {
+    let who = caller(app, client);
+    if !matches!(who, Caller::Free)
+        && let Some(pid) = crate::ipc::peer_pid(app, client).and_then(crate::events::agent_above)
+        && crate::appinfo::notes::own_project(pid, call)
+    {
+        return Ok(Some(match who {
+            Caller::Granted { agent, .. } => agent,
+            _ => "agent".into(),
+        }));
+    }
+    match who {
         Caller::Free => Ok(None),
         Caller::Ungranted if crate::ai::mcp::free_read(&call.name) => Ok(None),
         Caller::Ungranted => Err(refuse(NO_GRANT)),

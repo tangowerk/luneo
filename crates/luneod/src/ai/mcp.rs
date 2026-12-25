@@ -238,6 +238,20 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
+    // The notes of the project the agent works in: reading them and adding one needs no grant.
+    if let Some(info) = &action
+        && !app.cap.agent.revoked.contains(&client)
+        && local_agent(app, client).is_some()
+        && let Some(pid) = crate::ipc::peer_agent_pid(app, client)
+    {
+        let mut call = Call { name: info.name.clone(), params: args.clone() };
+        if crate::appinfo::notes::own_project(pid, &mut call) {
+            return match actions::by_agent(|| actions::run(app, call, false, false, true)) {
+                Ok(r) => text(format!("{}\n{}", r.effect, r.state), false),
+                Err(e) => text(format!("error: {}", e.message), true),
+            };
+        }
+    }
     // Actions that only read need no grant when what they tell isn't private (READS).
     if let Some(info) = &action
         && free_read(&info.name)
@@ -436,7 +450,7 @@ const STREAM_WAIT_MUSIC: std::time::Duration = std::time::Duration::from_secs(15
 /// (notify.list is not among them: notification texts are private, the grant covers them.)
 /// Actions behind the grant whose answer is their data (app.list's apps and views): the reply carries
 /// the state, not only the effect line (Take 9 #54: app:list said only "2 apps").
-const DATA: &[&str] = &["app.list"];
+const DATA: &[&str] = &["app.list", "app.notes"];
 
 /// (session.list and panel.rows are not among them either: session texts and window titles.)
 const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keyboard.binds"];

@@ -10,6 +10,7 @@ repository.workspace = true
 luneo-render = { path = "../render" }
 luneo-proto = { path = "../proto" }
 luneo-kit = { path = "../kit" }
+luneo-notes-store = { path = "../../apps/notes/store" }
 luneo-wmconf = { path = "../wmconf", features = ["schema"] }
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true

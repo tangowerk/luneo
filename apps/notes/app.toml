@@ -1,0 +1,35 @@
+# What luneo knows of this app (docs/apps.md). The notes in the frame and what agents may do with them are luneod's
+# (crates/luneod/src/appinfo/notes.rs).
+api = 1
+id = "notes"
+name = "Notes"
+about = "Notes of your projects and everything else, as Markdown files"
+words = "note notiz notizen markdown memo checklist"
+glyph = "\U000F039E"
+window = "luneo-notes"
+core = true
+private = true
+
+[inside]
+actions = ["app.note", "app.notes", "app.unnote", "app.checklist"]
+
+[[bind]]
+keys = "SUPER + N"
+luneo = "run notes.quick"
+
+[[action]]
+name = "open"
+summary = "Open the Notes window (at note)"
+window = true
+params.note = "Id of the note, as app.notes tells it"
+
+[[action]]
+name = "quick"
+summary = "Write a quick note: for the project of the app in front, else into the inbox"
+run = ["--quick"]
+
+[[setting]]
+key = "folder"
+label = "Folder"
+about = "where the notes are, a file each: ~/… or a whole path; empty: Notes in your documents. Files that are there already stay where they are"
+default = ""

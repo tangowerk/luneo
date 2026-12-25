@@ -166,6 +166,8 @@ pub enum FHit {
     ItemAct(String, String),
     ItemsClear,
     ItemsQuiet,
+    /// The Notes window.
+    AllNotes,
     /// A note (whose: an app's identity; note id, None: a new one).
     Note(String, Option<u64>),
     /// The browser controls in the entry of the website app in front (B-199 step 4b).
@@ -700,12 +702,9 @@ fn top_view(app: &App, output: &str) -> TopView {
             ChipView { pct, ..chip(FHit::Chip(Chip::Download), "Download", "\u{f019}", text, false, false) }
         });
     }
-    let n = crate::appinfo::notes::count(app);
-    chips.push(chip(FHit::Chip(Chip::Notes), "Notes", I_NOTE, match n {
-        0 => "write one".into(),
-        1 => "1 note".into(),
-        n => format!("{n} notes"),
-    }, false, false));
+    if crate::optional::is_on(crate::appinfo::notes::ID) {
+        chips.push(chip(FHit::Chip(Chip::Notes), "Notes", I_NOTE, "read or write one".into(), false, false));
+    }
     chips.push(chip(FHit::ClipCopy, "Copy", "\u{f018f}", "the selection".into(), false, false));
     chips.push(chip(FHit::ClipPaste, "Paste", "\u{f0192}", "into the window".into(), false, false));
     let prog = crate::media::progress(app).filter(|p| p.length > 0.0).map(|p| ((p.position / p.length).clamp(0.0, 1.0) * 240.0) as u16);
@@ -1801,7 +1800,18 @@ fn act(app: &mut App, out: &str, h: FHit) {
             let beside = app.core.wm.mods & luneo_wmconf::binds::MOD_SHIFT != 0 || crate::capture::control::shift_clicked(app);
             crate::wmc::show_app(app, id, out, beside);
         }
-        FHit::Note(key, note) => open_note(app, out, &key, note),
+        FHit::Note(key, None) => open_note(app, out, &key),
+        FHit::Note(_, Some(id)) => {
+            fold::close(app);
+            crate::appinfo::notes::open(app, id);
+        }
+        FHit::AllNotes => {
+            fold::close(app);
+            let call = luneo_proto::Call { name: "notes.open".into(), params: serde_json::json!({}) };
+            if let Err(e) = crate::actions::run(app, call, false, false, true) {
+                eprintln!("luneod: notes: {}", e.message);
+            }
+        }
         FHit::Chip(Chip::Notes) => fold::toggle(app, out, fold::Open::Notes),
         FHit::Pip(id) => {
             if let Err(e) = crate::pip::set(app, Some(id), None) {
@@ -1873,12 +1883,12 @@ fn act(app: &mut App, out: &str, h: FHit) {
     }
 }
 
-/// Opens the note editor over the column for a note of `key` (None: a new one).
-fn open_note(app: &mut App, out: &str, key: &str, note: Option<u64>) {
+/// Opens the small editor over the column for a new note of `key`.
+fn open_note(app: &mut App, out: &str, key: &str) {
     let role = Role::FrameList(out.to_string());
-    let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(key.to_string(), note))).map(|(r, _)| *r));
+    let rect = app.hits(&role).and_then(|h| h.regions().iter().find(|(_, x)| *x == Hit::Frame(FHit::Note(key.to_string(), None))).map(|(r, _)| *r));
     let Some(r) = rect else { return };
-    crate::appinfo::note::open(app, out, key, note, [r[0], r[1], r[2], r[3]]);
+    crate::appinfo::note::open(app, out, key, [r[0], r[1], r[2], r[3]]);
 }
 
 /// The app list's visible range (top, bottom) on output `o` (list-local px).

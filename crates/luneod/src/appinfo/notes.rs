@@ -1,139 +1,200 @@
-//! Notes and a checklist per app identity (B-131, B-199 S4: `app.note`, `app.checklist`; agents
-//! write them through MCP). A terminal's are kept under its project folder (`~/…`), any other
-//! app's under `app:<app id>`, in `$XDG_STATE_HOME/luneo/workspace-notes.json`. The frame's app
-//! list shows them. Notes of the old workspaces without a folder (`#<id>`, names given by hand)
-//! went into one archive (`archive`, T8), findable by search.
+//! The notes of the Notes feature as the frame, the search and agents have them: the ones of a project folder or an app
+//! (`app.note`, `app.notes`, `app.checklist`), and the general ones. A terminal's belong to its project folder (`~/…`), any
+//! other app's to `app:<app id>`. They are the Markdown files of `luneo-notes-store`, the same ones the Notes window
+//! writes; luneod reads only the folders it shows and remembers them until something in them changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use calloop::generic::Generic;
+use calloop::{Interest, Mode, PostAction, RegistrationToken};
+use inotify::{Inotify, WatchMask, Watches};
+use luneo_notes_store::{INBOX, Store};
+use luneo_proto::Call;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
 
+/// The feature.
+pub const ID: &str = "notes";
+/// Notes that belong to no app: the inbox.
+pub const GENERAL: &str = "general";
+/// The longest note an action writes, in characters.
+pub const MAX: usize = 20_000;
+
 #[derive(Default)]
 pub struct State {
-    notes: Option<HashMap<String, Notes>>,
+    store: Option<Store>,
+    /// Which key has which folder; None: not read yet.
+    places: Option<BTreeMap<String, String>>,
+    /// The notes of the folders that were asked for.
+    read: HashMap<String, Notes>,
+    watch: Option<(RegistrationToken, Watches)>,
 }
 
-#[derive(Serialize, Deserialize, Default, Clone, Debug)]
+/// Those of one app, the newest first.
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct Notes {
-    #[serde(default)]
     pub notes: Vec<Note>,
-    #[serde(default)]
     pub list: Option<List>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub id: u64,
+    /// Its file beneath the notes folder.
+    pub path: String,
+    pub title: String,
     pub text: String,
-    #[serde(default)]
-    pub by: String,
-    /// Unix milliseconds.
-    pub t: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// The checklist: a note that `app.checklist` wrote.
+#[derive(Clone, Debug, PartialEq)]
 pub struct List {
+    pub id: u64,
     pub title: String,
     pub items: Vec<String>,
-    #[serde(default)]
-    pub by: String,
-    pub t: u64,
 }
 
-pub(crate) fn state_dir() -> std::path::PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/state")))
-        .unwrap_or_else(|| std::path::PathBuf::from("/tmp"))
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
         .join("luneo")
 }
 
-fn notes_path() -> std::path::PathBuf {
-    state_dir().join("workspace-notes.json")
-}
-
-fn notes(app: &mut App) -> &mut HashMap<String, Notes> {
-    let st = &mut app.ui.appinfo.notes;
-    st.notes.get_or_insert_with(load_notes)
-}
-
-/// The notes file (before R1: island-notes.json, read once when the new one isn't there yet);
-/// notes kept under a project name by an older luneod move to that project's folder once (B-159;
-/// the file as it was stays as island-notes.json.pre-dirs).
-fn load_notes() -> HashMap<String, Notes> {
-    let path = notes_path();
-    let text = std::fs::read_to_string(&path)
-        .or_else(|_| std::fs::read_to_string(state_dir().join("island-notes.json")))
-        .unwrap_or_default();
-    let mut all: HashMap<String, Notes> = serde_json::from_str(&text).unwrap_or_default();
-    if migrate_notes(&mut all, |k| crate::folders::migrated_key(k).or_else(|| archived(k))) {
-        let bak = state_dir().join("island-notes.json.pre-dirs");
-        if !bak.exists() {
-            let _ = std::fs::write(&bak, &text);
+/// Follows the feature and its folder: at luneod's start and when a setting changes.
+pub fn sync(app: &mut App) {
+    let chosen = crate::optional::text(app, ID, "folder").unwrap_or_default();
+    let on = crate::optional::is_on(ID);
+    let store = match luneo_notes_store::root(&chosen) {
+        Ok(r) if on => Some(Store::new(r)),
+        Err(e) if on => {
+            eprintln!("luneod: notes: {e}");
+            None
         }
-        if let Ok(t) = serde_json::to_string_pretty(&all) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, t).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+        _ => None,
+    };
+    let st = &mut app.ui.appinfo.notes;
+    if st.store.as_ref().map(Store::root) == store.as_ref().map(Store::root) {
+        return;
+    }
+    let old = std::mem::replace(st, State { store: store.clone(), ..State::default() });
+    if let Some((t, _)) = old.watch {
+        app.handle().remove(t);
+    }
+    if let Some(s) = store {
+        // What luneo kept in one file before there was the feature.
+        match luneo_notes_store::move_in(&s, &state_dir().join("workspace-notes.json"), GENERAL) {
+            Ok(Some(m)) => eprintln!("luneod: notes: {} moved into the notes folder", m.notes),
+            Ok(None) => {}
+            Err(e) => eprintln!("luneod: notes: the old ones stay where they are: {e}"),
+        }
+        watch(app);
+    }
+    super::changed(app);
+}
+
+fn watch(app: &mut App) {
+    let ino = match Inotify::init() {
+        Ok(i) => i,
+        Err(e) => return eprintln!("luneod: notes: {e}"),
+    };
+    let watches = ino.watches();
+    let mut buf = vec![0u8; 4096];
+    let r = app.handle().insert_source(Generic::new(ino, Interest::READ, Mode::Level), move |_, ino, app: &mut App| {
+        // SAFETY: reading events does not move or close the fd calloop watches.
+        let ino = unsafe { ino.get_mut() };
+        let mut hit = false;
+        while let Ok(ev) = ino.read_events(&mut buf) {
+            let mut any = false;
+            for e in ev {
+                any = true;
+                // luneo's own files on their way are none.
+                hit |= e.name.is_none_or(|n| !n.to_string_lossy().starts_with(".luneo-"));
+            }
+            if !any {
+                break;
             }
         }
-    }
-    all
-}
-
-/// The key of notes kept under an old workspace without a folder: the archive (T8).
-fn archived(k: &str) -> Option<String> {
-    let kept = k == ARCHIVE || k == GENERAL || k.starts_with("app:") || k.starts_with('~') || k.starts_with('/');
-    (!kept).then(|| ARCHIVE.to_string())
-}
-
-/// Notes that belong to no app.
-pub const GENERAL: &str = "general";
-/// Notes of the old workspaces without a folder (B-199 T8).
-pub const ARCHIVE: &str = "archive";
-
-/// Moves notes from old keys to the ones `to` gives (joined with notes already there, numbered
-/// after them); true when something moved.
-fn migrate_notes(all: &mut HashMap<String, Notes>, to: impl Fn(&str) -> Option<String>) -> bool {
-    let moves: Vec<(String, String)> = all.keys().filter_map(|k| to(k).map(|t| (k.clone(), t))).collect();
-    for (from, key) in &moves {
-        let Some(old) = all.remove(from) else { continue };
-        merge_notes(all, key, old);
-    }
-    !moves.is_empty()
-}
-
-/// Adds `old`'s notes (and its list, when `key` has none) to the notes of `key`.
-pub(crate) fn merge_notes(all: &mut HashMap<String, Notes>, key: &str, old: Notes) {
-    let e = all.entry(key.to_string()).or_default();
-    let mut next = e.notes.iter().map(|n| n.id).max().unwrap_or(0);
-    for mut n in old.notes {
-        next += 1;
-        n.id = next;
-        e.notes.push(n);
-    }
-    if e.list.is_none() {
-        e.list = old.list;
-    }
-}
-
-fn save_notes(app: &mut App) {
-    // The app list shows them.
-    super::changed(app);
-    let all = notes(app).clone();
-    let path = notes_path();
-    if let Some(d) = path.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(t) = serde_json::to_string_pretty(&all) {
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, t).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+        if hit {
+            forget(app);
         }
+        Ok(PostAction::Continue)
+    });
+    match r {
+        Ok(t) => app.ui.appinfo.notes.watch = Some((t, watches)),
+        Err(e) => eprintln!("luneod: notes: {e}"),
     }
+}
+
+/// Something changed: what is shown is read again.
+fn forget(app: &mut App) {
+    let st = &mut app.ui.appinfo.notes;
+    st.places = None;
+    st.read.clear();
+    super::changed(app);
+}
+
+impl State {
+    /// Watches a folder; false: nothing would tell of a change, so nothing may be remembered.
+    fn hears(&self, dir: PathBuf) -> bool {
+        let what = WatchMask::CREATE | WatchMask::DELETE | WatchMask::MOVE | WatchMask::CLOSE_WRITE | WatchMask::DELETE_SELF | WatchMask::MOVE_SELF;
+        self.watch.as_ref().is_some_and(|(_, w)| w.clone().add(dir, what).is_ok())
+    }
+
+    fn place(&mut self, key: &str) -> Option<String> {
+        if key == GENERAL {
+            return Some(INBOX.into());
+        }
+        if let Some(p) = &self.places {
+            return p.get(key).cloned();
+        }
+        let s = self.store.clone()?;
+        // The folder itself too: its own may be made later.
+        let known = self.hears(s.root().to_path_buf()) && self.hears(s.root().join(".luneo"));
+        let all = s.places().unwrap_or_default();
+        let r = all.get(key).cloned();
+        if known {
+            self.places = Some(all);
+        }
+        r
+    }
+
+    fn notes(&mut self, key: &str) -> Notes {
+        let (Some(s), Some(folder)) = (self.store.clone(), self.place(key)) else { return Notes::default() };
+        if let Some(n) = self.read.get(&folder) {
+            return n.clone();
+        }
+        let known = self.hears(s.root().join(&folder));
+        let list = s.list(key);
+        let mut out = Notes::default();
+        for n in s.notes_in(&folder) {
+            if Some(&n.path) == list.as_ref() {
+                out.list = Some(List { id: n.id(), title: n.title, items: items(&n.text) });
+            } else {
+                out.notes.push(Note { id: n.id(), title: n.title, text: n.text, path: n.path });
+            }
+        }
+        if known {
+            self.read.insert(folder, out.clone());
+        }
+        out
+    }
+}
+
+/// The lines of a list, without their boxes; ticked ones are done.
+fn items(text: &str) -> Vec<String> {
+    text.lines().filter_map(|l| l.trim_start().strip_prefix("- [ ] ")).map(str::to_string).collect()
+}
+
+fn store(app: &App) -> Result<Store, String> {
+    app.ui.appinfo.notes.store.clone().ok_or_else(|| "Notes is switched off (Setup → Features)".into())
+}
+
+fn folder_for(s: &Store, key: &str) -> Result<String, String> {
+    s.place_for(if key == GENERAL { "" } else { key })
 }
 
 /// The key an app's notes are kept under (B-199 S4): a terminal's project folder, else
@@ -149,76 +210,115 @@ pub fn app_key(app: &mut App, id: u32) -> String {
     }
 }
 
-/// Adds a note to an app's identity `key`; returns its id.
-pub fn add_note(app: &mut App, key: &str, text: &str, by: &str) -> Result<u64, String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("the note is empty".into());
+fn checked(text: &str) -> Result<String, String> {
+    match text.trim() {
+        "" => Err("the note is empty".into()),
+        t if t.chars().count() > MAX => Err(format!("the note is longer than {MAX} characters")),
+        t => Ok(format!("{t}\n")),
     }
-    let t = crate::journal::now_ms();
-    let all = notes(app);
-    let e = all.entry(key.to_string()).or_default();
-    let id = e.notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-    e.notes.push(Note { id, text: text.chars().take(400).collect(), by: by.to_string(), t });
-    save_notes(app);
-    Ok(id)
 }
 
-/// Replaces a note's text; returns the old text (for the undo).
-pub fn edit_note(app: &mut App, key: &str, id: u64, text: &str) -> Result<(String, String), String> {
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("the note is empty (app.unnote removes it)".into());
+/// Adds a note to `key`; returns its id.
+pub fn add_note(app: &mut App, key: &str, text: &str) -> Result<u64, String> {
+    let (s, text) = (store(app)?, checked(text)?);
+    let n = s.create(&folder_for(&s, key)?, &text)?;
+    forget(app);
+    Ok(luneo_notes_store::id(&n.path))
+}
+
+fn find(app: &mut App, key: &str, id: u64) -> Result<String, String> {
+    let n = notes_of(app, key);
+    n.notes.into_iter().find(|n| n.id == id).map(|n| n.path).ok_or_else(|| format!("no note {id} on {key}"))
+}
+
+/// Replaces a note's text; returns its id (a new title gives it another one) and the old text.
+pub fn edit_note(app: &mut App, key: &str, id: u64, text: &str) -> Result<(u64, String), String> {
+    let (s, text) = (store(app)?, checked(text)?);
+    let path = find(app, key, id)?;
+    let (old, stamp) = s.read(&path)?;
+    let n = s.save(&path, &text, stamp)?;
+    forget(app);
+    Ok((luneo_notes_store::id(&n.path), old))
+}
+
+/// Removes a note (into the trash); returns its text.
+pub fn remove_note(app: &mut App, key: &str, id: u64) -> Result<String, String> {
+    let s = store(app)?;
+    let path = find(app, key, id)?;
+    let (old, _) = s.read(&path)?;
+    s.trash(&path)?;
+    forget(app);
+    Ok(old)
+}
+
+/// Sets (or with no items removes) the checklist of `key`; returns the previous one. That goes into the trash: the user may
+/// have written more into it.
+pub fn set_list(app: &mut App, key: &str, title: &str, items: &[String]) -> Result<Option<List>, String> {
+    let s = store(app)?;
+    let old = notes_of(app, key).list;
+    if let Some(p) = s.list(key) {
+        s.trash(&p)?;
     }
-    let all = notes(app);
-    let n = all.get_mut(key).and_then(|e| e.notes.iter_mut().find(|n| n.id == id)).ok_or_else(|| format!("no note {id} on {key}"))?;
-    let old = std::mem::replace(&mut n.text, text.chars().take(400).collect());
-    save_notes(app);
-    Ok((key.to_string(), old))
-}
-
-/// Removes a note; returns it (for the undo).
-pub fn remove_note(app: &mut App, key: &str, id: u64) -> Result<Note, String> {
-    let all = notes(app);
-    let e = all.get_mut(key).ok_or_else(|| format!("no notes on {key}"))?;
-    let i = e.notes.iter().position(|n| n.id == id).ok_or_else(|| format!("no note {id} on {key}"))?;
-    let n = e.notes.remove(i);
-    save_notes(app);
-    Ok(n)
-}
-
-/// Sets (or with no items clears) an identity's checklist; returns the previous one.
-pub fn set_list(app: &mut App, key: &str, title: &str, items: Vec<String>, by: &str) -> Option<List> {
-    let t = crate::journal::now_ms();
-    let all = notes(app);
-    let e = all.entry(key.to_string()).or_default();
-    let old = e.list.take();
-    if !items.is_empty() {
-        let title = if title.trim().is_empty() { "List".to_string() } else { title.trim().to_string() };
-        e.list = Some(List { title, items: items.into_iter().take(12).map(|i| i.chars().take(120).collect()).collect(), by: by.to_string(), t });
-    }
-    save_notes(app);
-    old
-}
-
-/// Everybody's notes and checklists.
-pub fn all(app: &mut App) -> Vec<(String, Notes)> {
-    notes(app).iter().map(|(k, n)| (k.clone(), n.clone())).collect()
-}
-
-/// How many notes there are (0 until somebody asked for them).
-pub fn count(app: &App) -> usize {
-    app.ui.appinfo.notes.notes.as_ref().map_or(0, |n| n.values().map(|n| n.notes.len()).sum())
+    let line = |i: &String| format!("- [ ] {}\n", i.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(200).collect::<String>());
+    let path = if items.is_empty() {
+        None
+    } else {
+        let title = if title.trim().is_empty() { "List" } else { title.trim() };
+        let body: String = items.iter().take(12).map(line).collect();
+        Some(s.create(&folder_for(&s, key)?, &format!("# {title}\n\n{body}"))?.path)
+    };
+    let r = s.set_list(key, path.as_deref());
+    forget(app);
+    r.map(|()| old)
 }
 
 pub fn notes_of(app: &mut App, key: &str) -> Notes {
-    notes(app).get(key).cloned().unwrap_or_default()
+    app.ui.appinfo.notes.notes(key)
 }
 
+/// Whether `call` only reads the notes of the project the coding agent `pid` works in, or adds one there: that needs no
+/// grant. A call that names no app means that project then, never the app in front.
+pub fn own_project(pid: i32, call: &mut Call) -> bool {
+    let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).ok().and_then(|d| super::folder::auto(&d));
+    dir.is_some_and(|d| of_project(&d, call))
+}
+
+fn of_project(own: &str, call: &mut Call) -> bool {
+    let p = &call.params;
+    let free = call.name == "app.notes" || call.name == "app.note" && p["id"].is_null();
+    let named = match &p["app"] {
+        Json::Null => true,
+        Json::String(s) => {
+            let s = s.trim();
+            s.is_empty() || s.strip_prefix("dir:").unwrap_or(s).trim_end_matches('/') == own
+        }
+        _ => false,
+    };
+    if !free || !named || !(p.is_object() || p.is_null()) {
+        return false;
+    }
+    if call.params.is_null() {
+        call.params = json!({});
+    }
+    call.params["app"] = json!(own);
+    true
+}
+
+/// What introspection shows: how many of each app that was asked for, no texts.
 pub fn state(app: &App) -> Json {
+    let st = &app.ui.appinfo.notes;
     json!({
-        "notes": app.ui.appinfo.notes.notes.as_ref().map(|n| n.iter().map(|(k, v)| (k.clone(), json!({ "notes": v.notes.len(), "list": v.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>()),
+        "on": st.store.is_some(),
+        "folders": st.read.iter().map(|(k, n)| (k.clone(), json!({ "notes": n.notes.len(), "list": n.list.as_ref().map(|l| l.items.len()) }))).collect::<serde_json::Map<_, _>>(),
     })
+}
+
+/// Opens the Notes window at a note.
+pub fn open(app: &mut App, id: u64) {
+    let call = Call { name: "notes.open".into(), params: json!({ "note": id }) };
+    if let Err(e) = crate::actions::run(app, call, false, false, true) {
+        eprintln!("luneod: notes: {}", e.message);
+    }
 }
 
 #[cfg(test)]
@@ -226,27 +326,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notes_move_to_their_folder() {
-        let note = |id, t: &str| Note { id, text: t.into(), by: String::new(), t: 0 };
-        let mut all: HashMap<String, Notes> = HashMap::new();
-        all.insert("luneo".into(), Notes { notes: vec![note(1, "a"), note(2, "b")], list: None });
-        all.insert("~/projects/luneo".into(), Notes { notes: vec![note(1, "c")], list: None });
-        all.insert("gone".into(), Notes { notes: vec![note(1, "d")], list: None });
-        let to = |k: &str| (k == "luneo").then(|| "~/projects/luneo".to_string());
-        assert!(migrate_notes(&mut all, to));
-        let l = &all["~/projects/luneo"].notes;
-        assert_eq!(l.iter().map(|n| (n.id, n.text.as_str())).collect::<Vec<_>>(), vec![(1, "c"), (2, "a"), (3, "b")]);
-        assert!(!all.contains_key("luneo"));
-        assert!(all.contains_key("gone"), "a name without a folder keeps its notes");
-        assert!(!migrate_notes(&mut all, to));
+    fn agents_reach_their_own_project_only() {
+        let ask = |name: &str, params: Json| {
+            let mut c = Call { name: name.into(), params };
+            of_project("~/projects/x", &mut c).then_some(c.params)
+        };
+        let own = json!({ "app": "~/projects/x" });
+        assert_eq!(ask("app.notes", Json::Null), Some(own.clone()));
+        assert_eq!(ask("app.notes", json!({ "app": "dir:~/projects/x/" })), Some(own));
+        assert_eq!(ask("app.note", json!({ "text": "a" })), Some(json!({ "text": "a", "app": "~/projects/x" })));
+        for app in ["~/projects/y", "~/projects/x/../y", "general", "1", "0x5", "app:firefox"] {
+            assert_eq!(ask("app.notes", json!({ "app": app })), None, "{app}");
+        }
+        assert_eq!(ask("app.notes", json!({ "app": 1 })), None);
+        // Changing and removing what is there needs the grant.
+        assert_eq!(ask("app.note", json!({ "text": "a", "id": 4 })), None);
+        assert_eq!(ask("app.unnote", json!({ "id": 4 })), None);
+        assert_eq!(ask("app.checklist", json!({ "items": [] })), None);
     }
 
     #[test]
-    fn notes_without_a_folder_go_to_the_archive() {
-        assert_eq!(archived("#4").as_deref(), Some(ARCHIVE));
-        assert_eq!(archived("scratch").as_deref(), Some(ARCHIVE));
-        assert_eq!(archived("~/projects/luneo"), None);
-        assert_eq!(archived("app:firefox"), None);
-        assert_eq!(archived(ARCHIVE), None);
+    fn open_lines_of_a_list() {
+        assert_eq!(items("# Todo\n\n- [ ] one\n- [x] done\n  - [ ] two\n"), ["one", "two"]);
     }
 }

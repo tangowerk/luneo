@@ -431,7 +431,7 @@ fn p<T: for<'de> Deserialize<'de> + Default>(v: Json) -> Result<T, Error> {
 
 /// None: the reply comes later through [`reply`].
 fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
-    let req: Request = match serde_json::from_str(line) {
+    let mut req: Request = match serde_json::from_str(line) {
         Ok(r) => r,
         Err(e) => return Some(Response::err(0, Error::new(code::PARSE, e.to_string()))),
     };
@@ -475,9 +475,12 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
     let mut for_agent = None;
     match req.method.as_str() {
         method::RUN => {
-            let call = Call::named(req.params["name"].as_str().unwrap_or_default(), req.params["params"].clone());
-            match crate::agentshell::may_run(app, client, &call) {
-                Ok(a) => for_agent = a,
+            let mut call = Call::named(req.params["name"].as_str().unwrap_or_default(), req.params["params"].clone());
+            match crate::agentshell::may_run(app, client, &mut call) {
+                Ok(a) => {
+                    for_agent = a;
+                    req.params["params"] = call.params;
+                }
                 Err(e) => return Some(Response::err(id, e)),
             }
         }

@@ -113,16 +113,6 @@ pub fn root(dir: &Path) -> PathBuf {
     dir.to_path_buf()
 }
 
-/// Old notes were kept under an island's project name ("luneo"); now under its folder: the key a
-/// name moves to (`~/projects/<name>` when that folder exists).
-pub fn migrated_key(name: &str) -> Option<String> {
-    if name.is_empty() || name.starts_with('#') || is_dir(name) || name.contains('/') {
-        return None;
-    }
-    let to = format!("~/projects/{name}");
-    expand(&to).is_dir().then_some(to)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

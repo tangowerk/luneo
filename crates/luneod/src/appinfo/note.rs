@@ -1,7 +1,7 @@
 //! Notes written in place (R3, from the island canvas's editor, B-157; B-199: from the frame's
-//! app list): "+ Note" or a note opens a small editor right there (a layer surface with the
+//! app list): "New note" opens a small editor right there (a layer surface with the
 //! keyboard). Notes belong to the app's identity (`app.note` with the identity as `app`). Enter starts a new
-//! line, Ctrl+Enter keeps the note, Escape drops the change, an emptied note is removed; a click
+//! line, Ctrl+Enter keeps the note, Escape drops it; notes that are there open in the Notes window. A click
 //! elsewhere (the keyboard leaves) keeps it too. The text is a small field (crate::textedit): the
 //! cursor moves with the arrows, Home/End, Ctrl+arrows (words) and a click; Shift extends a
 //! selection, Ctrl+A/C/X/V work on it and the clipboard (a paste keeps its line breaks). Every
@@ -14,12 +14,11 @@ use serde_json::json;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use crate::appinfo::notes::MAX;
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::surface::{SILENT, Surface};
 use crate::textedit::{Field, Layout};
 
-/// The longest note (as `app.note`).
-const MAX: usize = 400;
 /// Lines of text the editor shows (the newest when there are more).
 const LINES: usize = 6;
 
@@ -27,10 +26,7 @@ const LINES: usize = 6;
 pub struct Edit {
     out: String,
     key: String,
-    /// The note being changed; None writes a new one.
-    id: Option<u64>,
     f: Field,
-    old: String,
     /// First wrapped line shown, and the layout of the last paint (clicks and Up/Down use it).
     top: usize,
     lay: Layout,
@@ -41,7 +37,7 @@ pub struct Edit {
     pending: Option<std::time::Instant>,
     finish_keep: Option<bool>,
     /// Opens this note once the editor has finished (a click on another note during a paste).
-    then: Option<(String, String, Option<u64>, [f32; 4])>,
+    then: Option<(String, String, [f32; 4])>,
     /// Top-left on the output (logical) and width.
     at: (f32, f32),
     w: f32,
@@ -69,24 +65,20 @@ fn pending_after(old: Option<std::time::Instant>, started: bool, now: std::time:
 
 static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
-/// Opens the editor at `rect` (logical coordinates on output `out`) for note `id` of folder
-/// `key`, or for a new note.
-pub fn open(app: &mut App, out: &str, key: &str, id: Option<u64>, rect: [f32; 4]) {
+/// Opens the editor at `rect` (logical coordinates on output `out`) for a new note of
+/// folder `key`.
+pub fn open(app: &mut App, out: &str, key: &str, rect: [f32; 4]) {
     if let Some(e) = app.ui.appinfo.note.as_mut() {
         if waiting(e.pending, std::time::Instant::now()) {
             // The paste being read lands first; this note opens after the old one is kept.
-            e.then = Some((out.to_string(), key.to_string(), id, rect));
+            e.then = Some((out.to_string(), key.to_string(), rect));
             return request_finish(app, true);
         }
         finish(app, true);
     }
-    let text = id
-        .and_then(|id| crate::appinfo::notes::notes_of(app, key).notes.into_iter().find(|n| n.id == id))
-        .map(|n| n.text)
-        .unwrap_or_default();
-    let w = if id.is_some() { rect[2] } else { rect[2].max(330.0) };
-    let (f, lay) = (Field::new(&text), Layout::default());
-    let e = Edit { out: out.to_string(), key: key.to_string(), id, old: text, f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: None, finish_keep: None, then: None, at: (rect[0], rect[1]), w };
+    let w = rect[2].max(330.0);
+    let (f, lay) = (Field::new(""), Layout::default());
+    let e = Edit { out: out.to_string(), key: key.to_string(), f, top: 0, lay, seq: SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed), pending: None, finish_keep: None, then: None, at: (rect[0], rect[1]), w };
     app.place(
         role(&e),
         Spec {
@@ -147,7 +139,7 @@ fn draw(app: &mut App) {
         }
         let y = TOP + (line - top) as f32 * STEP;
         c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 9.0, 1.5, 18.0, ink);
-        let hint = if e.id.is_some() { "ctrl+enter keeps · esc drops · empty removes" } else { "ctrl+enter pins · esc drops" };
+        let hint = "ctrl+enter keeps · esc drops";
         let hf = crate::draw::ui(&t, t.fs_label, false);
         let hint = crate::draw::fit(c, hint, hf, w - 2.0 * PAD);
         c.text(PAD, h - 14.0, &hint, hf, t.faint);
@@ -285,30 +277,27 @@ fn request_finish(app: &mut App, keep: bool) {
     }
 }
 
-/// Closes the editor; `keep` writes the change (an emptied note is removed).
+/// Closes the editor; `keep` writes the note.
 fn finish(app: &mut App, keep: bool) {
     let Some(mut e) = app.ui.appinfo.note.take() else { return };
     app.destroy(&role(&e));
-    if let Some((out, key, id, rect)) = e.then.take() {
+    if let Some((out, key, rect)) = e.then.take() {
         save(app, &e, keep);
-        return open(app, &out, &key, id, rect);
+        return open(app, &out, &key, rect);
     }
     save(app, &e, keep);
 }
 
-/// Writes the change of a finished editor (an emptied note is removed).
+/// Writes the note of a finished editor; an empty one is none.
 fn save(app: &mut App, e: &Edit, keep: bool) {
     if !keep {
         return;
     }
     let text = e.f.text.trim();
-    let call = match (e.id, text.is_empty()) {
-        (None, true) => return,
-        (None, false) => Call { name: "app.note".into(), params: json!({ "text": text, "app": e.key }) },
-        (Some(id), true) => Call { name: "app.unnote".into(), params: json!({ "id": id, "app": e.key }) },
-        (Some(_), false) if text == e.old.trim() => return,
-        (Some(id), false) => Call { name: "app.note".into(), params: json!({ "text": text, "app": e.key, "id": id }) },
-    };
+    if text.is_empty() {
+        return;
+    }
+    let call = Call { name: "app.note".into(), params: json!({ "text": text, "app": e.key }) };
     if let Err(err) = crate::actions::run(app, call, false, false, true) {
         eprintln!("luneod: note: {}", err.message);
     }

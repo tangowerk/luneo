@@ -2492,6 +2492,7 @@ dependencies = [
  "jpeg-encoder",
  "libc",
  "luneo-kit",
+ "luneo-notes-store",
  "luneo-proto",
  "luneo-render",
  "luneo-wmconf",

@@ -938,6 +938,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
                 },
                 FHit::Close(id) => (format!("close:{}", crate::wmc::addr(*id)), format!("Close {}", name(*id)), "shows while the pointer is over the app"),
                 FHit::Pip(id) => (format!("pip:{}", crate::wmc::addr(*id)), format!("Picture-in-picture of {}", name(*id)), "shows while the pointer is over the app or its PiP is on"),
+                FHit::AllNotes => ("notes:all".into(), "All notes: opens the Notes window".into(), ""),
                 FHit::Note(key, n) => (
                     format!("note:{key}:{}", n.map_or("new".to_string(), |n| n.to_string())),
                     format!("Note of {key}"),

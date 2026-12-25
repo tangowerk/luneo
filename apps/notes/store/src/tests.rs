@@ -140,14 +140,15 @@ fn old_notes_move_once() {
         "archive":{"notes":[{"id":1,"text":"z","t":1}]},"app:x":{"notes":[]}}"#).unwrap();
     // One that was moved before it was broken off.
     s.create(&s.place_for("~/p/site").unwrap(), "first").unwrap();
-    assert_eq!(move_in(&s, &f, "general", "archive").unwrap(), Some(Moved { notes: 5 }));
+    assert_eq!(move_in(&s, &f, "general").unwrap(), Some(Moved { notes: 5 }));
     let mut p: Vec<_> = s.notes().into_iter().map(|n| n.path).collect();
     p.sort();
     assert_eq!(p, ["Inbox/g.md", "Older notes/z.md", "Projects/site/Todo.md", "Projects/site/first.md", "Projects/site/second.md"]);
     assert_eq!(s.read("Projects/site/Todo.md").unwrap().0, "# Todo\n\n- [ ] one\n- [ ] two\n");
+    assert_eq!(s.list("~/p/site").as_deref(), Some("Projects/site/Todo.md"));
     assert_eq!(s.note("Projects/site/second.md").unwrap().changed, UNIX_EPOCH + Duration::from_secs(2));
     assert!(!f.exists() && d.0.join("workspace-notes.json.before-notes-app").exists());
-    assert_eq!(move_in(&s, &f, "general", "archive").unwrap(), None);
+    assert_eq!(move_in(&s, &f, "general").unwrap(), None);
 }
 
 #[test]

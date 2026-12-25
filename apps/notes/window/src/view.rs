@@ -148,7 +148,7 @@ fn side_column(a: &mut Notes, c: &mut Canvas, t: &Theme, [x, y, w, h]: [f32; 4])
         c.text(ix + 10.0, *cy + 14.0, s, small, t.muted);
         *cy += 30.0;
     };
-    let mut row = |a: &mut Notes, c: &mut Canvas, cy: &mut f32, s: &str, hit: Hit, tick: bool| {
+    let row = |a: &mut Notes, c: &mut Canvas, cy: &mut f32, s: &str, hit: Hit, tick: bool| {
         if a.hover.as_ref() == Some(&hit) {
             c.rrect(ix, *cy, iw, LINE - 2.0, 7.0, t.surface_hi);
         }

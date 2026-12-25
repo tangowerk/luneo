@@ -807,6 +807,14 @@ fn open(app: &mut App, m: &'static Manifest, params: &Params) {
         tell(app, m, command("show", params));
     }
     let args: Vec<String> = params.iter().filter(|(_, v)| v.is_i64()).map(|(k, n)| format!("--{k} {n}")).collect();
+    // A window without a service hears it from its own program, started once more.
+    if there && !args.is_empty() && m.service.is_none() {
+        let mut argv = vec![shared::program(window).to_string_lossy().into_owned()];
+        argv.extend(params.iter().filter(|(_, v)| v.is_i64()).flat_map(|(k, n)| [format!("--{k}"), n.to_string()]));
+        if let Err(e) = crate::spawn::spawn(app, &argv, None) {
+            eprintln!("luneod: {}: {e}", m.id);
+        }
+    }
     crate::wmc::open_own(app, window, &args.join(" "));
 }
 
@@ -993,6 +1001,7 @@ pub fn sync(app: &mut App) {
         }
     }
     crate::guide::sync(app);
+    crate::appinfo::notes::sync(app);
     crate::dictate::sync(app);
     crate::agents::sync(app);
     crate::ai::remember::publish(app);
