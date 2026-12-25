@@ -1,7 +1,7 @@
 # Maintainer: tangowerk <254331885+tangowerk@users.noreply.github.com>
 pkgname=luneo
 _pkgname=luneo
-pkgver=0.8.1
+pkgver=0.9.0
 pkgrel=1
 pkgdesc='Wayland desktop with its own compositor: panel, notifications, lock screen, capture, agents'
 arch=(x86_64)
@@ -30,7 +30,7 @@ optdepends=(
   'tesseract: text recognition in captures'
   'tesseract-data-eng: English OCR data'
   'tesseract-data-deu: German OCR data'
-  'ffmpeg: screen recording on GPUs without Vulkan Video (VA-API or libx264)'
+  'ffmpeg: screen recording on GPUs without Vulkan Video (VA-API or libx264), pictures in notes that are not PNG or JPEG'
   'xdg-terminal-exec: Super+Return opens your preferred terminal (else kitty, foot, alacritty, konsole … if installed)'
   'mpv: music and podcast playback'
   'mpv-mpris: music and podcasts in the media row and media keys'

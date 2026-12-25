@@ -4,7 +4,7 @@ members = ["apps/ai/service", "apps/ai/window", "apps/agents/service", "apps/age
 exclude = ["spike", "apps/beam/crates/kernel"]
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/tangowerk/luneo"
