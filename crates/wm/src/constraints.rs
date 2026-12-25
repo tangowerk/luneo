@@ -7,7 +7,7 @@
 //! Smithay releases a constraint itself when its surface loses the pointer.
 
 use smithay::input::pointer::{PointerHandle, RelativeMotionEvent};
-use smithay::reexports::wayland_server::DisplayHandle;
+use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point};
 use smithay::utils::Rectangle;
@@ -19,6 +19,7 @@ use smithay::wayland::pointer_constraints::{
     PointerConstraint, PointerConstraintsHandler, PointerConstraintsState, with_pointer_constraint,
 };
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
+use smithay::xwayland::XWaylandClientData;
 use smithay::{delegate_keyboard_shortcuts_inhibit, delegate_pointer_constraints, delegate_relative_pointer};
 
 use crate::state::Wm;
@@ -309,6 +310,17 @@ pub fn rescue_keys_known(wm: &Wm) -> bool {
     wm.proto.clients.iter().any(|c| c.luneod && c.binds.iter().any(|b| b.always && b.lock))
 }
 
+/// The scale a surface's client measures in: Xwayland's own, 1 for others.
+fn client_scale(s: &WlSurface) -> f64 {
+    let client = s.client();
+    client.and_then(|c| c.get_data::<XWaylandClientData>().map(|d| d.compositor_state.client_scale())).unwrap_or(1.0)
+}
+
+/// A point as a client of that scale sent it, in the surface's logical coordinates.
+fn hint_at(sent: Point<f64, Logical>, scale: f64) -> Point<f64, Logical> {
+    sent.downscale(scale)
+}
+
 impl PointerConstraintsHandler for Wm {
     fn new_constraint(&mut self, _surface: &WlSurface, _pointer: &PointerHandle<Self>) {
         maybe_activate(self);
@@ -320,6 +332,8 @@ impl PointerConstraintsHandler for Wm {
         if !with_pointer_constraint(surface, pointer, |c| c.is_some_and(|c| c.is_active())) {
             return;
         }
+        // Smithay hands the hint on as the client sent it: Xwayland's is in X pixels (twice too far at scale 2).
+        let location = hint_at(location, client_scale(surface));
         let Some(target) = crate::squeeze::shows_at(self, surface, location) else { return };
         let Some(out) = self.output.as_ref().and_then(|o| self.space.output_geometry(o)) else { return };
         pointer.set_location(target);
@@ -367,6 +381,12 @@ mod tests {
         assert_eq!(inhibit_of(true, None, false), Inhibit::All);
         assert_eq!(inhibit_of(true, Some(Luneo), false), Inhibit::KeepSuper);
         assert_eq!(inhibit_of(true, Some(App), true), Inhibit::All);
+    }
+
+    #[test]
+    fn a_hint_in_x_pixels_is_scaled() {
+        assert_eq!(hint_at(p(1800.0, 1400.0), 2.0), p(900.0, 700.0));
+        assert_eq!(hint_at(p(900.0, 700.0), 1.0), p(900.0, 700.0));
     }
 
     #[test]

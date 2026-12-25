@@ -63,6 +63,8 @@ pub struct Xw {
     focused_x: Option<u32>,
     /// The display, for the focus thread.
     display: Option<u32>,
+    /// X windows told that they are minimized (`WM_STATE`): they hear when they are shown again (`shown`).
+    iconic: Vec<u32>,
 }
 
 /// Xwayland is up: the window manager starts on its X connection.
@@ -319,6 +321,39 @@ pub fn sync(wm: &Wm) {
     }
 }
 
+// ---- minimized ----
+
+/// `WM_STATE`'s values (ICCCM 4.1.3.1).
+const WITHDRAWN: u32 = 0;
+const NORMAL: u32 = 1;
+const ICONIC: u32 = 3;
+
+/// The window asks to open minimized (`WM_HINTS`): the EA app beside its game.
+pub fn opens_iconic(window: &Window) -> bool {
+    use x11rb::properties::WmHintsState;
+    window.x11_surface().and_then(|x| x.hints()).is_some_and(|h| matches!(h.initial_state, Some(WmHintsState::Iconic)))
+}
+
+/// An X window was minimized (by its own wish): it hears so.
+pub fn iconified(wm: &mut Wm, window: &Window) {
+    let (Some(x), Some(k)) = (window.x11_surface(), &wm.xw.keeper) else { return };
+    let id = x.window_id();
+    k.wm_state(id, ICONIC);
+    if !wm.xw.iconic.contains(&id) {
+        wm.xw.iconic.push(id);
+    }
+}
+
+/// A window is shown again: a minimized X window takes its size back.
+pub fn shown(wm: &mut Wm, window: &Window) {
+    let Some(id) = window.x11_surface().map(|x| x.window_id()) else { return };
+    let Some(i) = wm.xw.iconic.iter().position(|w| *w == id) else { return };
+    wm.xw.iconic.swap_remove(i);
+    if let Some(k) = &wm.xw.keeper {
+        k.wm_state(id, NORMAL);
+    }
+}
+
 // ---- focus ----
 
 /// The thread that moves the X focus on display `n`. It lives as long as the server and starts before the first window:
@@ -358,6 +393,18 @@ impl Keeper {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{ChangeWindowAttributesAux, ConnectionExt, EventMask};
         let _ = self.conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(EventMask::STRUCTURE_NOTIFY));
+        let _ = self.conn.flush();
+    }
+
+    /// Writes `window`'s `WM_STATE`: Wine keeps a minimized program a small bar until this says normal, and shows a
+    /// window it took away only again after this said withdrawn (Smithay never does).
+    fn wm_state(&self, window: u32, state: u32) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{ConnectionExt, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+        let atom = self.conn.intern_atom(false, b"WM_STATE").ok().and_then(|c| c.reply().ok());
+        let Some(atom) = atom.map(|r| r.atom) else { return };
+        let _ = self.conn.change_property32(PropMode::REPLACE, window, atom, atom, &[state, 0]);
         let _ = self.conn.flush();
     }
 
@@ -675,6 +722,7 @@ fn win_of(wm: &Wm, x: &X11Surface) -> Option<u32> {
 }
 
 fn forget(wm: &mut Wm, x: &X11Surface) {
+    wm.xw.iconic.retain(|w| *w != x.window_id());
     if let Some(pos) = wm.wins.iter().position(|w| w.window.x11_surface() == Some(x)) {
         wm.remove_window(pos);
     }
@@ -792,6 +840,7 @@ impl XwmHandler for Wm {
         forget(self, &window);
         if !window.is_override_redirect() {
             let _ = window.set_mapped(false);
+            self.xw.keeper.iter().for_each(|k| k.wm_state(window.window_id(), WITHDRAWN));
         }
     }
 
@@ -922,6 +971,9 @@ impl XwmHandler for Wm {
     fn minimize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         let Some(id) = win_of(self, &window) else { return };
         self.set_minimized(id, 1);
+        if let Some(w) = self.win(id).filter(|w| w.hidden).map(|w| w.window.clone()) {
+            iconified(self, &w);
+        }
     }
 
     fn unminimize_request(&mut self, _xwm: XwmId, window: X11Surface) {

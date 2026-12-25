@@ -607,7 +607,10 @@ impl Wm {
         if crate::world::clipboard_helper(&crate::xwm::names(&window).0) {
             self.helper_took(id);
         }
-        self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        // Not one that opened minimized.
+        if self.win(id).is_some_and(|w| !w.hidden) {
+            self.focus_window(Some(window.clone()), SERIAL_COUNTER.next_serial());
+        }
         let Some(toplevel) = window.toplevel().cloned() else { return };
         // A floating window picks its size itself: at most what there is (os-tester 0.8.0 E1).
         if self.win(id).is_some_and(|w| w.floating) {

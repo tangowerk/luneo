@@ -572,6 +572,9 @@ impl Wm {
             w.hidden = hide;
             let window = w.window.clone();
             self.windows_dirty.insert(id);
+            if !hide {
+                crate::xwm::shown(self, &window);
+            }
             if let Some(t) = window.toplevel() {
                 // A window a live view shows (PiP, live.rs) stays awake.
                 let suspend = hide && !crate::live::shows_window(self, id);
@@ -1463,11 +1466,14 @@ impl Wm {
             eprintln!("luneo-wm: window {id} ({app_id:?}, {title:?}): rules {}", fx.names.join(", "));
         }
         let dialog = parent.is_some();
+        // One that opens minimized is in the list, but takes neither the view nor the keyboard.
+        let iconic = !dialog && crate::xwm::opens_iconic(&window);
         // Fixed-size windows and X dialogs without a parent float as apps of their own.
         let floating = fx.floating.unwrap_or(dialog || helper || fixed || crate::xwm::x_dialog(&window));
-        let shown = fx.output.is_some()
+        let shown = !iconic
+            && fx.output.is_some()
             && crate::screens::show_output(self, fx.output.as_deref().unwrap_or_default());
-        if !shown && !dialog {
+        if !shown && !dialog && !iconic {
             crate::screens::to_active(self);
         }
         let size = || {
@@ -1490,7 +1496,7 @@ impl Wm {
         if !dialog {
             let home = self.active_key.clone();
             self.stage.add(id, "", &home);
-            if let Some(v) = self.active_ws() {
+            if let Some(v) = self.active_ws().filter(|_| !iconic) {
                 if floating {
                     // Above its view in the middle, at its own (or the rule's) size.
                     let size = size();
@@ -1531,7 +1537,7 @@ impl Wm {
             }
         }
         self.windows_dirty.insert(id);
-        let want_fs = self.win(id).is_some_and(|w| w.want_fullscreen);
+        let want_fs = !iconic && self.win(id).is_some_and(|w| w.want_fullscreen);
         if let Some(w) = self.wins.iter_mut().find(|w| w.id == id) {
             w.want_fullscreen = false;
         }
@@ -1541,7 +1547,11 @@ impl Wm {
                 self.fills_monitor(id);
             }
         }
-        crate::look::mapped(self, id);
+        if iconic {
+            crate::xwm::iconified(self, &window);
+        } else {
+            crate::look::mapped(self, id);
+        }
         self.relayout();
     }
 

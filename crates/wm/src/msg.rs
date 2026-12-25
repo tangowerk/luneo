@@ -49,7 +49,8 @@ const HELP: &str = "usage: luneo-wm msg [--wait] COMMAND
   bind-button ID MODS BUTTON move|resize   a pointer binding (MODS as XKB bits, 64 Super)
   mods MODS             hold modifiers for pointer bindings (tests; 0 lets go)
   pointer X Y           move the pointer (px of the screen layout: outputs side by side)
-  rel DX DY [N]         relative motion like a mouse, N steps of DX DY (pointer constraints, games)
+  rel DX DY [N [right]]  relative motion like a mouse, N steps of DX DY (pointer constraints, games);
+                        right: with the right button held (a game's camera)
   click X Y [right|middle]  a click (default: left)
   drag X1 Y1 X2 Y2 [MS] [right] [super] [mid:float|mid:fullscreen]
                         press, move in steps, release (super: Super held; mid: toggle the
@@ -899,11 +900,22 @@ fn run(mut args: Vec<String>) -> Result<(), String> {
                 "rel" => {
                     let (dx, dy): (f64, f64) = (num(a(1))?, num(a(2))?);
                     let n: u32 = a(3).map_or(Ok(1), |_| num(a(3)))?;
+                    let right = a(4).is_some_and(|b| b == "right");
+                    if right {
+                        p.button(now_ms(t0), BTN_LEFT + 1, wl_pointer::ButtonState::Pressed);
+                        p.frame();
+                        flush(&mut queue, &mut st)?;
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                     for _ in 0..n {
                         p.motion(now_ms(t0), dx, dy);
                         p.frame();
                         flush(&mut queue, &mut st)?;
                         std::thread::sleep(Duration::from_millis(8));
+                    }
+                    if right {
+                        p.button(now_ms(t0), BTN_LEFT + 1, wl_pointer::ButtonState::Released);
+                        p.frame();
                     }
                 }
                 "click" => {
