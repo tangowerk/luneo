@@ -481,6 +481,36 @@ fn handle_line(app: &mut App, client: u64, line: &str) -> Option<Response> {
             Err(e) => Response::err(id, e),
         });
     }
+    // A coding agent's shell is treated like its MCP connection (agentshell.rs).
+    let mut for_agent = None;
+    match req.method.as_str() {
+        method::RUN => {
+            let call = Call { name: req.params["name"].as_str().unwrap_or_default().to_string(), params: req.params["params"].clone() };
+            match crate::agentshell::may_run(app, client, &call) {
+                Ok(a) => for_agent = a,
+                Err(e) => return Some(Response::err(id, e)),
+            }
+        }
+        method::UNDO | method::JOURNAL | method::SUBSCRIBE | method::RELOAD => {
+            if let Err(e) = crate::agentshell::needs_all(app, client, &req.method) {
+                return Some(Response::err(id, e));
+            }
+        }
+        _ => {}
+    }
+    if let Some(agent) = for_agent {
+        // Journal and guards see an agent's call, as over MCP.
+        let mut req = req;
+        if req.params["origin"].as_str().is_none_or(str::is_empty) {
+            req.params["origin"] = json!(agent);
+        }
+        return actions::by_agent(|| run_line(app, client, req));
+    }
+    run_line(app, client, req)
+}
+
+fn run_line(app: &mut App, client: u64, req: Request) -> Option<Response> {
+    let id = req.id;
     if req.method == method::RUN && crate::optional::answers(req.params["name"].as_str().unwrap_or_default()) {
         let r: RunParams = match serde_json::from_value(req.params) {
             Ok(r) => r,
@@ -587,11 +617,13 @@ fn handle(app: &mut App, client: u64, req: Request) -> Result<Json, Error> {
                 None => actions::undo(app, d.dry_run).map(to_json),
             }
         }
+        method::STATE if !crate::agentshell::sees_all(app, client) => Ok(crate::agentshell::structure(crate::state::snapshot(app))),
         method::STATE => Ok(crate::state::snapshot(app)),
         method::JOURNAL => {
             let l: Limit = p(req.params)?;
             Ok(json!(app.core.journal.recent(l.limit.unwrap_or(20))))
         }
+        method::INTROSPECT if !crate::agentshell::sees_all(app, client) => Ok(crate::agentshell::structure(daemon::introspect(app))),
         method::INTROSPECT => Ok(daemon::introspect(app)),
         method::SUBSCRIBE => {
             let s: Subscribe = p(req.params)?;

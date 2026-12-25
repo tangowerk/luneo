@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 [ $# -gt 0 ] || set -- target/release/luneo-wm target/release/luneod
 for b in "$@"; do
     [ -f "$b" ] || { echo "missing: $b (build first)" >&2; exit 2; }
-    n=$(strings "$b" | grep -cE 'LUNEO_WM_TEST_KEY_HELD|LUNEO_WM_CAPTURE_ANY|LUNEO_WM_DATA_CONTROL_ANY|LUNEO_WM_LOCK_ANY|LUNEO_WM_VKBD_ANY|LUNEO_WM_OUTPUTS_ANY|LUNEO_WM_WINDOWS_ANY|LUNEO_WM_KEYS_ANY|LUNEO_WM_ZOOM_ANY|LUNEO_WM_VOUT_ANY|LUNEO_TEST_LID_FILE' || true)
+    n=$(strings "$b" | grep -cE 'LUNEO_WM_TEST_KEY_HELD|LUNEO_WM_CAPTURE_ANY|LUNEO_WM_DATA_CONTROL_ANY|LUNEO_WM_LOCK_ANY|LUNEO_WM_VKBD_ANY|LUNEO_WM_OUTPUTS_ANY|LUNEO_WM_WINDOWS_ANY|LUNEO_WM_KEYS_ANY|LUNEO_WM_ZOOM_ANY|LUNEO_WM_VOUT_ANY|LUNEO_TEST_LID_FILE|LUNEO_AGENT_AUTOGRANT|LUNEO_POLKIT_PROCESS' || true)
     if [ "$n" != 0 ]; then
         echo "FAIL: $b contains a guest-only test switch" >&2
         exit 1

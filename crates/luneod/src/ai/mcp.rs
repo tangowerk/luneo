@@ -315,7 +315,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // and actions that would reach the real system are refused in granted_call.
     // LUNEO_GUEST_ASK=<agent name>: the guest asks that agent like a real desktop (tests of the
     // grant dialog; another agent drives the dialog).
-    if crate::guest() && std::env::var("LUNEO_GUEST_ASK").ok().is_none_or(|v| v != agent) {
+    if crate::test_desktop() && std::env::var("LUNEO_GUEST_ASK").ok().is_none_or(|v| v != agent) {
         let pid = crate::ipc::peer_agent_pid(app, client);
         app.cap.agent.grant(client, agent, scope, pid);
         crate::capture::control::sync(app);
@@ -443,7 +443,18 @@ pub const GRANT_ENDS: &str = "(ends with it or after 30 min unused; Super+Ctrl+E
 /// the state, not only the effect line (Take 9 #54: app:list said only "2 apps").
 const DATA: &[&str] = &["app.list"];
 
-const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list", "desktop.agents", "panel.rows"];
+/// (desktop.agents and panel.rows are not among them either: session texts and window titles.)
+const READS: &[&str] = &["music.search", "network.scan", "bluetooth.discover", "keys.list"];
+
+/// An action anyone may call without the grant (it only reads, nothing private).
+pub fn free_read(name: &str) -> bool {
+    READS.contains(&name)
+}
+
+/// A call that asks the user each time, grant or not (power, what installs something that runs later).
+pub fn asks_each_time(call: &Call) -> bool {
+    POWER.contains(&call.name.as_str()) || sensitive(call)
+}
 
 /// Actions a guest luneod refuses: they reach the user's real system (sound, radios, network,
 /// drives, players, power and session, logind lock, backlights, the user's agent sessions).

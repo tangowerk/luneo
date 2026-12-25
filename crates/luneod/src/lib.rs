@@ -88,6 +88,18 @@ pub fn guest() -> bool {
     *G.get_or_init(|| std::env::var_os("LUNEO_GUEST").is_some_and(|v| !v.is_empty() && v != "0"))
 }
 
+/// A guest that really is a test desktop: it also runs in a guest's unit (`luneo-wm-guest*.service`, scripts/wm-guest.sh).
+/// Only then agents get access without the user's grant: the variable alone must not open the real desktop.
+pub fn test_desktop() -> bool {
+    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *T.get_or_init(|| guest() && std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|c| c.lines().any(guest_unit)))
+}
+
+/// A cgroup line of a guest's unit.
+fn guest_unit(line: &str) -> bool {
+    line.rsplit('/').next().and_then(|u| u.strip_suffix(".service")).is_some_and(|n| n == "luneo-wm-guest" || n.starts_with("luneo-wm-guest-"))
+}
+
 /// Test hook for a guest: `LUNEO_GUEST_ALLOW=audio.,music.` lets it use what starts with one of
 /// these prefixes although it reaches the real system (silent streams, fake files only).
 pub fn guest_allowed(what: &str) -> bool {
@@ -110,6 +122,14 @@ pub fn guest_gate(what: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod guest_allow_tests {
+    #[test]
+    fn guest_units() {
+        assert!(super::guest_unit("0::/user.slice/user-1000.slice/user@1000.service/app.slice/luneo-wm-guest-a.service"));
+        assert!(super::guest_unit("0::/x/luneo-wm-guest.service"));
+        assert!(!super::guest_unit("0::/x/session.slice/luneod.service"));
+        assert!(!super::guest_unit("0::/x/app.slice/app-kitty-12.scope"));
+    }
+
     #[test]
     fn allow_list_matches_prefixes() {
         assert!(super::allow_list_has("audio.,music.", "audio.volume"));
@@ -144,6 +164,7 @@ pub mod dualview;
 pub mod tabdrag;
 pub mod browser;
 pub mod card;
+pub mod agentshell;
 pub mod events;
 pub mod polkit;
 pub mod panel;

@@ -18,6 +18,14 @@ claude mcp add -s user luneo -- luneo mcp
 claude mcp add -s user luneo-test -- luneo mcp --scope testmonitor
 ```
 
+**The shell counts too.** A `luneo` command an agent runs in its shell (`luneo run …`, `luneo introspect`,
+`luneo journal`) is treated like its MCP connection: actions need the grant the user gave that agent over MCP, with
+its scope; without one, `introspect` and `state` give the structure only (no titles, session texts, config) and
+`journal`, `undo`, `subscribe` and `reload` are refused. No second question: the MCP grant of the same agent covers
+its shell, and it ends with it. Calls that ask each time (logout, key binds …) work only as MCP tools. A test
+desktop (`scripts/wm-guest.sh`) stays open. luneo-wm shows its private protocol `luneo_wm_v1` (window titles, binds,
+window requests) only to luneod; `luneo-wm msg` works in a test desktop only.
+
 ### The approval popup (B-215)
 Every question luneo asks an agent's user comes as one popup, centred on the active monitor and
 holding the keyboard: who asks, the question, a box with project, reason and what the grant

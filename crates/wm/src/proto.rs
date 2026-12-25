@@ -85,12 +85,15 @@ pub struct Proto {
     scheduled: bool,
 }
 
+static DISPLAY: std::sync::OnceLock<DisplayHandle> = std::sync::OnceLock::new();
+
 impl Proto {
     pub fn new<D>(dh: &DisplayHandle) -> Proto
     where
         D: GlobalDispatch<LuneoWmV1, ()> + Dispatch<LuneoWmV1, ()> + 'static,
     {
-        // Open to every client for now (tests use luneo-wm msg); limited to luneod with W5.
+        // Only luneod sees it (privileged::sees_wm_protocol); can_view gets no display handle.
+        let _ = DISPLAY.set(dh.clone());
         Proto { global: dh.create_global::<D, LuneoWmV1, ()>(VERSION, ()), clients: Vec::new(), scheduled: false }
     }
 }
@@ -396,6 +399,10 @@ impl GlobalDispatch<LuneoWmV1, ()> for Wm {
         }
         res.done();
         wm.proto.clients.push(Bound { res, luneod, binds: Vec::new(), buttons: Vec::new(), show_seats: false });
+    }
+
+    fn can_view(client: Client, _: &()) -> bool {
+        DISPLAY.get().is_some_and(|dh| crate::privileged::sees_wm_protocol(dh, &client))
     }
 }
 

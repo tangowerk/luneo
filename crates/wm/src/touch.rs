@@ -56,6 +56,10 @@ pub fn network(wm: &mut Wm, owner: &ObjectId, name: &str, kind: u32, id: u32, x:
             if wm.touch.points.contains_key(&key) {
                 return;
             }
+            // As virtual keyboard and pointer: nothing from the network reaches a locked session or wakes it.
+            if crate::lock::drops_virtual_input(wm) {
+                return;
+            }
             let Some(i) = wm.screens.iter().position(|s| s.output == output) else { return };
             crate::screens::activate(wm, i);
             let Some(geo) = wm.space.output_geometry(&output) else { return };

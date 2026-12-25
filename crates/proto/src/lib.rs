@@ -74,6 +74,8 @@ pub mod code {
     /// The action ran into an error of the system it drives.
     pub const FAILED: &str = "failed";
     pub const UNAVAILABLE: &str = "unavailable";
+    /// The caller (a coding agent's shell) lacks the user's grant for it.
+    pub const FORBIDDEN: &str = "forbidden";
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

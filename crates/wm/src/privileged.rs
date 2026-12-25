@@ -53,6 +53,17 @@ pub fn set_nested(nested: bool) {
     NESTED.store(nested, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// luneo-wm runs nested (a test guest).
+pub fn nested() -> bool {
+    NESTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Who sees luneo_wm_v1 (window titles and pids, binds, window requests): luneod. A nested luneo-wm is a test
+/// bed and shows it to every client (`luneo-wm msg`).
+pub fn sees_wm_protocol(dh: &DisplayHandle, client: &Client) -> bool {
+    nested() || is_luneod(dh, client)
+}
+
 /// A test switch (`VAR=1`) that opens a privileged global to every client: debug builds only (a
 /// release binary doesn't even contain the names: scripts/check-test-switches-release.sh), and
 /// only in a nested luneo-wm started as a test guest (`LUNEO_GUEST=1`, as lock.rs's test input).
@@ -149,17 +160,18 @@ fn exe_named(pid: i32, name: &str) -> bool {
 fn started_as_luneod(pid: i32) -> bool {
     let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-    cgroup.lines().any(luneod_cgroup) || parent_pid(&stat) == Some(std::process::id() as i32)
+    let nested = nested();
+    cgroup.lines().any(|l| luneod_cgroup(l, nested)) || parent_pid(&stat) == Some(std::process::id() as i32)
 }
 
-/// A cgroup line (`0::/user.slice/…/luneod.service`) of a unit that runs luneod.
-fn luneod_cgroup(line: &str) -> bool {
+/// A cgroup line (`0::/user.slice/…/luneod.service`) of a unit that runs luneod. The guests' units count only
+/// in a nested luneo-wm: on the real session a unit of that name is not luneod.
+fn luneod_cgroup(line: &str, nested: bool) -> bool {
     let unit = line.rsplit('/').next().unwrap_or("");
     let Some(name) = unit.strip_suffix(".service") else { return false };
     name == "luneod"
         || name == "luneod-dev"
-        || name == "luneo-wm-guest"
-        || name.strip_prefix("luneo-wm-guest-").is_some_and(|n| !n.is_empty() && !n.ends_with("-bus"))
+        || nested && (name == "luneo-wm-guest" || name.strip_prefix("luneo-wm-guest-").is_some_and(|n| !n.is_empty() && !n.ends_with("-bus")))
 }
 
 /// The parent pid from `/proc/<pid>/stat` (after the `(comm)` field, which may hold spaces).
@@ -411,14 +423,18 @@ mod tests {
     #[test]
     fn cgroups() {
         let base = "0::/user.slice/user-1000.slice/user@1000.service";
-        assert!(luneod_cgroup(&format!("{base}/session.slice/session-graphical.slice/luneod.service")));
-        assert!(luneod_cgroup(&format!("{base}/app.slice/luneod-dev.service")));
-        assert!(luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest-a.service")));
-        assert!(luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest.service")));
-        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest-a-bus.service")));
-        assert!(!luneod_cgroup(&format!("{base}/app.slice/app-kitty-1234.scope")));
-        assert!(!luneod_cgroup(&format!("{base}/app.slice/run-u12.service")));
-        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneod.service/x.scope")));
+        assert!(luneod_cgroup(&format!("{base}/session.slice/session-graphical.slice/luneod.service"), true));
+        assert!(luneod_cgroup(&format!("{base}/app.slice/luneod-dev.service"), true));
+        assert!(luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest-a.service"), true));
+        assert!(luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest.service"), true));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest-a-bus.service"), true));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/app-kitty-1234.scope"), true));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/run-u12.service"), true));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneod.service/x.scope"), true));
+        // On the real session only luneod's own units.
+        assert!(luneod_cgroup(&format!("{base}/app.slice/luneod.service"), false));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest-a.service"), false));
+        assert!(!luneod_cgroup(&format!("{base}/app.slice/luneo-wm-guest.service"), false));
     }
 
     #[test]

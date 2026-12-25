@@ -355,31 +355,50 @@ pub fn follow(app: &mut App, client: u64, req: u64, agent: Option<String>, under
 /// Whether process `pid` runs under a coding agent luneo knows (any ancestor, through wrappers like
 /// `timeout` or `env`): its `luneo events` must ask for read access. Unknown: treated as under one.
 pub fn under_agent(pid: i32) -> bool {
+    !matches!(above(pid), Above::None)
+}
+
+/// The coding agent process `pid` runs under (the nearest ancestor that is one), when that is certain.
+pub fn agent_above(pid: i32) -> Option<i32> {
+    match above(pid) {
+        Above::Agent(p) => Some(p),
+        _ => None,
+    }
+}
+
+enum Above {
+    Agent(i32),
+    None,
+    /// No list of agents, or the chain of parents can't be read.
+    Unknown,
+}
+
+fn above(pid: i32) -> Above {
     let names: Vec<&str> = crate::optional::Agent::all().map(|a| a.command()).collect();
     // No list, no way to tell.
     if names.is_empty() {
-        return true;
+        return Above::Unknown;
     }
     let mut p = pid;
     for _ in 0..64 {
         if p <= 1 {
-            return false;
+            return Above::None;
         }
         let comm = std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap_or_default();
         let exe = std::fs::read_link(format!("/proc/{p}/exe")).ok();
         let exe = exe.as_ref().and_then(|e| e.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if names.iter().any(|n| comm.trim() == *n || exe == *n) {
-            return true;
+            return Above::Agent(p);
         }
         let Some(pp) = std::fs::read_to_string(format!("/proc/{p}/stat"))
             .ok()
             .and_then(|st| st.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse::<i32>().ok())
         else {
-            return true;
+            return Above::Unknown;
         };
         p = pp;
     }
-    true
+    Above::Unknown
 }
 
 /// A client went away.
