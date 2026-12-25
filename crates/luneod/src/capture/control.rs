@@ -43,6 +43,7 @@ use xkbcommon::xkb;
 use super::agent::{self, Reply, Src};
 use crate::app::{App, GlobalData, Input, Role, Spec};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
 
 pub(crate) mod vout;
 pub use vout::forget as forget_test_output;
@@ -2223,7 +2224,7 @@ pub fn sync(app: &mut App) {
     if marks != app.cap.ctl.column_marks {
         app.cap.ctl.column_marks = marks;
         if crate::panel::is_open(app) {
-            crate::panel::refresh(app);
+            crate::panel::repaint(app);
         }
     }
     if let Some(t) = app.cap.ctl.expiry_timer.take() {
@@ -2798,30 +2799,27 @@ pub fn hide_ring(app: &mut App) -> Duration {
     if was { UNMAP_SETTLE } else { Duration::ZERO }
 }
 
-/// Pointer events on the pill: a click stops every agent.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    match ev {
-        Input::Click(r @ Role::AgentPill(_), x, y) => {
+/// The pill naming the agents with desktop control.
+pub static PILL: Surface = Surface {
+    draw: draw_pill,
+    pointer: |app, ev| {
+        if let Input::Click(r, x, y) = ev {
             // The preview button brings hidden test monitor previews back; anywhere else stops.
             if app.hits(r).and_then(|h| h.at(*x, *y)) == Some(&crate::hits::Hit::Preview) {
                 super::preview::show_hidden(app);
             } else {
                 stop(app);
             }
-            true
         }
-        Input::Enter(Role::AgentPill(_))
-        | Input::Leave(Role::AgentPill(_))
-        | Input::Motion(Role::AgentPill(_), ..)
-        | Input::Release(Role::AgentPill(_), ..)
-        | Input::Scroll(Role::AgentPill(_), _) => true,
-        _ => false,
-    }
-}
+    },
+    ..SILENT
+};
 
-pub fn redraw(app: &mut App, role: &Role) {
+/// The ring at an agent's click and its name beside the pointer.
+pub static MARK: Surface = Surface { draw: redraw, ..SILENT };
+
+fn redraw(app: &mut App, role: &Role) {
     match role {
-        Role::AgentPill(_) => draw_pill(app, role),
         Role::AgentRing => draw_ring(app),
         Role::AgentTag => draw_tag(app),
         _ => {}

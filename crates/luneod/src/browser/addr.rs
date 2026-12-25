@@ -11,8 +11,9 @@
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, KeyIn, Role, Spec};
+use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::hits::{Hit, Hits};
+use crate::surface::{SILENT, Surface};
 use crate::textedit::Field;
 use crate::theme::Theme;
 use luneo_render::{Canvas, Rgba};
@@ -322,16 +323,35 @@ fn run(app: &mut App, i: usize, ctrl: bool) {
     }
 }
 
-pub fn click(app: &mut App, role: &Role, x: f32, y: f32) {
-    match role {
-        Role::AddrCatcher(_) => close(app),
-        _ => {
-            if let Some(Hit::AddrRow(i)) = app.hits(role).and_then(|h| h.at(x, y)).cloned() {
-                run(app, i, false);
-            }
+/// The address popup of a browser app.
+pub static POPUP: Surface = Surface {
+    draw,
+    pointer: |app, ev| {
+        if let Input::Click(r, x, y) = ev
+            && let Some(Hit::AddrRow(i)) = app.hits(r).and_then(|h| h.at(*x, *y)).cloned()
+        {
+            run(app, i, false);
         }
-    }
-}
+    },
+    images: images_loaded,
+    ..SILENT
+};
+
+/// The transparent surface under it: a click beside the popup closes it.
+pub static CATCHER: Surface = Surface {
+    draw: |app, role| {
+        app.present(role, |_, c, w, h| {
+            c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), Rgba(0, 0, 0, 0));
+            Hits::default()
+        });
+    },
+    pointer: |app, ev| {
+        if let Input::Click(..) = ev {
+            close(app);
+        }
+    },
+    ..SILENT
+};
 
 // ---- surface ----
 
@@ -385,14 +405,7 @@ fn place(app: &mut App) {
 }
 
 /// Paints a (configured) surface of the popup.
-pub fn draw(app: &mut App, role: &Role) {
-    if let Role::AddrCatcher(_) = role {
-        app.present(role, |_, c, w, h| {
-            c.rect(0.0, 0.0, w.max(1.0), h.max(1.0), Rgba(0, 0, 0, 0));
-            Hits::default()
-        });
-        return;
-    }
+fn draw(app: &mut App, role: &Role) {
     let Some(w) = app.ui.browser.addr.open.as_ref().map(width) else { return };
     let t = app.theme;
     app.present(role, move |app, c, _, _| {
@@ -405,7 +418,7 @@ pub fn draw(app: &mut App, role: &Role) {
 }
 
 /// Site icons arrived.
-pub fn images_loaded(app: &mut App) {
+fn images_loaded(app: &mut App) {
     for r in app.roles() {
         if matches!(r, Role::BrowserAddr(_)) {
             draw(app, &r);

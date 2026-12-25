@@ -15,6 +15,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
+use crate::surface::{SILENT, Surface};
 use crate::textedit::{Field, Layout};
 
 /// The longest note (as `app.note`).
@@ -107,10 +108,6 @@ fn height() -> f32 {
     TOP + LINES as f32 * STEP + 18.0
 }
 
-pub fn configured(app: &mut App) {
-    draw(app);
-}
-
 /// Left edge of the text and of line 0's centre line.
 const PAD: f32 = 14.0;
 const TOP: f32 = 20.0;
@@ -162,25 +159,33 @@ fn draw(app: &mut App) {
     }
 }
 
-/// Keys, clicks inside the editor and the keyboard leaving it. False: not the editor's.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    if app.ui.appinfo.note.is_none() {
-        return false;
+/// The note being written.
+pub static SURFACE: Surface = Surface {
+    draw: |app, _| draw(app),
+    pointer: |app, ev| {
+        if let Input::Click(_, x, y) = ev
+            && app.ui.appinfo.note.is_some()
+        {
+            click(app, *x, *y);
+        }
+    },
+    ..SILENT
+};
+
+/// A key while the editor has the keyboard. False: not its.
+pub fn take_key(app: &mut App, k: &KeyIn) -> bool {
+    let ours = app.ui.appinfo.note.is_some() && matches!(app.kb_role, Some(Role::NoteEdit(_)));
+    if ours {
+        key(app, k);
     }
-    match ev {
-        Input::Key(k) if matches!(app.kb_role, Some(Role::NoteEdit(_))) => key(app, k),
-        // A click elsewhere: the note is kept.
-        Input::KeyboardLeave => request_finish(app, true),
-        Input::Click(Role::NoteEdit(_), x, y) => click(app, *x, *y),
-        Input::RightClick(Role::NoteEdit(_), ..)
-        | Input::Enter(Role::NoteEdit(_))
-        | Input::Leave(Role::NoteEdit(_))
-        | Input::Motion(Role::NoteEdit(_), ..)
-        | Input::Release(Role::NoteEdit(_), ..)
-        | Input::Scroll(Role::NoteEdit(_), _) => {}
-        _ => return false,
+    ours
+}
+
+/// The keyboard went elsewhere (a click beside it): the note is kept.
+pub fn keyboard_left(app: &mut App) {
+    if app.ui.appinfo.note.is_some() {
+        request_finish(app, true);
     }
-    true
 }
 
 /// A click in the text puts the cursor there.

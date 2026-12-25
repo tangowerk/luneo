@@ -29,7 +29,7 @@ use luneo_render::{Canvas, Rgba};
 use crate::draw;
 use crate::app::App;
 use crate::frame::FHit;
-use crate::hits::{Hit, Hits};
+use crate::hits::Hits;
 use crate::theme::Theme;
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
@@ -771,7 +771,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: 
         let nx = x + 48.0;
         let s = draw::fit(c, &r.name, nf, x + w - 8.0 - nx);
         c.text(nx, y + ROW / 2.0, &s, nf, if r.hover { t.text } else { t.muted });
-        hits.push(x, y, w, ROW, Hit::Frame(FHit::Tray(r.uid)));
+        hits.push(x, y, w, ROW, FHit::Tray(r.uid));
         y += ROW;
     }
     if v.shown < v.rows.len() {
@@ -779,7 +779,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: 
             c.rrect(x, y, w, ROW, 8.0, t.surface_2);
         }
         c.text(x + 48.0, y + ROW / 2.0, &format!("+ {} more", v.rows.len() - v.shown), nf, t.faint);
-        hits.push(x, y, w, ROW, Hit::Frame(FHit::TrayMore));
+        hits.push(x, y, w, ROW, FHit::TrayMore);
     }
 }
 
@@ -800,13 +800,13 @@ pub fn paint_menu(c: &mut Canvas, t: &Theme, v: &View, w: f32, top: f32, bottom:
     c.rrect(x, y, w, h, 10.0, t.surface);
     c.border(x, y, w, h, 10.0, 1.0, t.line_strong);
     // Nothing below it takes a click.
-    hits.push(x, y, w, h, Hit::Frame(FHit::TrayMenu));
+    hits.push(x, y, w, h, FHit::TrayMenu);
     let f = draw::ui(t, 12.0, false);
     let cy = y + 5.0 + LINE / 2.0;
     let mut tx = x + 12.0;
     if m.back {
         tx += c.text(tx, cy, "\u{f053}", draw::icon(9.0), t.muted) + 8.0;
-        hits.push(x, y, w, head, Hit::Frame(FHit::TrayBack));
+        hits.push(x, y, w, head, FHit::TrayBack);
     }
     let title = draw::fit(c, &m.title, f, x + w - 12.0 - tx);
     c.text(tx, cy, &title, f, t.muted);
@@ -838,7 +838,7 @@ pub fn paint_menu(c: &mut Canvas, t: &Theme, v: &View, w: f32, top: f32, bottom:
         let s = draw::fit(c, label, f, right - x - 12.0);
         c.text(x + 12.0, cy, &s, f, if *enabled { t.text } else { t.faint });
         if *enabled {
-            hits.push(x + 4.0, y, w - 8.0, LINE, Hit::Frame(FHit::TrayEntry(*id)));
+            hits.push(x + 4.0, y, w - 8.0, LINE, FHit::TrayEntry(*id));
         }
         y += LINE;
     }

@@ -163,7 +163,8 @@ stop_wm() {
             while [ -n "$(wm_pids)" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
         fi
     fi
-    rm -f "$G/pid"
+    # Its copy goes too (start_wm makes it again): a debug one is 260 MB, and the runtime folder is the user's as well.
+    rm -f "$G/pid" "$G/luneo-wm"
     # The holder ends with luneo-wm, its child (the virtual output goes with it).
     systemctl --user stop "$OUT_UNIT" 2>/dev/null || true
 }
@@ -250,6 +251,8 @@ start)
     for d in applications icons; do [ -d "$home_share/$d" ] && ln -sfn "$home_share/$d" "$G/share/$d"; done
     rm -f "$G/guest-env"
     if [ ! -f "$G/cfg/luneo.toml" ] || grep -q '^# wm-guest.sh default' "$G/cfg/luneo.toml"; then
+        # A fresh default: luneod turns the features on once per state (optional/migrate.rs), so that starts over too.
+        rm -f "$G/state/luneo/apps.json"
         printf '# wm-guest.sh default\n[theme]\napps = false\n\n[idle]\nenabled = false\n' > "$G/cfg/luneo.toml"
     fi
     rm -f "$G/host_kind" "$G/ws"

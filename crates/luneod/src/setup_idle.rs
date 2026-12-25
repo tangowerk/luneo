@@ -9,7 +9,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::config::{IdleTimes, ScreensaverCfg};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, along, detail, heading, set, toggle};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -333,8 +333,8 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
 /// Click targets per row: 0 ‹, 1 ›, 2… slider values 0, 5 … 100.
 const FIELD: usize = 32;
 
-pub fn click(app: &mut App, hit: &Hit) {
-    if let Hit::SetupField(f) = *hit {
+pub fn click(app: &mut App, hit: &SetupHit) {
+    if let SetupHit::Field(f) = *hit {
         let (r, code) = (f / FIELD, f % FIELD);
         app.ui.setup.idle.sel = r;
         app.ui.setup.idle.typed = None;
@@ -350,7 +350,7 @@ pub fn click(app: &mut App, hit: &Hit) {
         }
         return;
     }
-    if let Hit::SetupRow(r) = *hit {
+    if let SetupHit::Row(r) = *hit {
         app.ui.setup.idle.typed = None;
         let again = app.ui.setup.idle.sel == r;
         app.ui.setup.idle.sel = r;
@@ -466,20 +466,20 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         if changed(app, *r) {
             c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }
         let label_f = ui(t, t.fs_body, is_sel);
         let off = !ic.enabled && !matches!(r, Row::Enabled | Row::ShowNow | Row::Slider(_) | Row::Clock | Row::Fps(_));
         let label = |c: &mut Canvas, s: &str| c.text(lx + 36.0, ly, s, label_f, if off { t.muted } else { t.text });
-        // ‹ value ›: the arrows are click targets (Hit::SetupField(row * FIELD + 0 / 1)).
+        // ‹ value ›: the arrows are click targets (SetupHit::Field(row * FIELD + 0 / 1)).
         let mut chooser = |c: &mut Canvas, s: &str| {
             let f = ui(t, t.fs_body, is_sel);
             let w = c.text(vx, ly, &format!("‹  {s}  ›"), f, if is_sel { t.text } else { t.muted });
             let aw = 28.0;
-            hits.push(vx - 10.0, ry, aw, row_h, Hit::SetupField(i * FIELD));
-            hits.push(vx + w - aw + 10.0, ry, aw, row_h, Hit::SetupField(i * FIELD + 1));
+            hits.push(vx - 10.0, ry, aw, row_h, SetupHit::Field(i * FIELD));
+            hits.push(vx + w - aw + 10.0, ry, aw, row_h, SetupHit::Field(i * FIELD + 1));
         };
         let what = |c: &mut Canvas, s: &str| {
             let s = fit(c, s, sf, vx - lx - 50.0);
@@ -548,7 +548,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 // Click on the bar: the value under the pointer (steps of 5).
                 let seg = bw / 20.0;
                 for n in 0..=20 {
-                    hits.push(vx + n as f32 * seg - seg / 2.0, dy - 8.0, seg, 16.0, Hit::SetupField(i * FIELD + 2 + n));
+                    hits.push(vx + n as f32 * seg - seg / 2.0, dy - 8.0, seg, 16.0, SetupHit::Field(i * FIELD + 2 + n));
                 }
             }
             Row::Clock => {

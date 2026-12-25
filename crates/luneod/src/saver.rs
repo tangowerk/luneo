@@ -18,6 +18,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Input, Role, Spec};
+use crate::surface::{Cursor, SILENT, Surface};
 
 /// Input right after showing is the click or key that asked for it ("Show now").
 const GRACE: Duration = Duration::from_millis(700);
@@ -112,19 +113,36 @@ pub fn hide(app: &mut App) {
     app.ui.saver.outs.clear();
 }
 
-/// Input on the screensaver ends it. Returns true when the event was the screensaver's.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    let Some(since) = app.ui.saver.shown else { return false };
-    let ours = match ev {
-        Input::Key(_) => matches!(app.kb_role, Some(Role::Saver(_))),
-        Input::Motion(Role::Saver(_), ..) | Input::Click(Role::Saver(_), ..) | Input::Scroll(Role::Saver(_), _) => true,
-        Input::Enter(Role::Saver(_)) | Input::Leave(Role::Saver(_)) | Input::Release(Role::Saver(_), ..) => return true,
-        _ => false,
-    };
-    if ours && since.elapsed() >= GRACE {
-        hide(app);
+/// The screensaver of an output. A (re)configured one paints at once; the timer keeps it going. No pointer shows on it
+/// (Take 9 #47: it stood still over the picture).
+pub static SURFACE: Surface = Surface {
+    draw: |app, role| {
+        if let Role::Saver(n) = role {
+            configured(app, n);
+        }
+    },
+    pointer: |app, ev| {
+        if matches!(ev, Input::Motion(..) | Input::Click(..) | Input::Scroll(..)) {
+            touched(app);
+        }
+    },
+    cursor: Cursor::None,
+    ..SILENT
+};
+
+/// A key while it shows and has the keyboard. False: not its.
+pub fn key(app: &mut App) -> bool {
+    let ours = app.ui.saver.shown.is_some() && matches!(app.kb_role, Some(Role::Saver(_)));
+    if ours {
+        touched(app);
     }
     ours
+}
+
+fn touched(app: &mut App) {
+    if app.ui.saver.shown.is_some_and(|since| since.elapsed() >= GRACE) {
+        hide(app);
+    }
 }
 
 fn start_timer(app: &mut App) {
@@ -159,7 +177,7 @@ fn start_timer(app: &mut App) {
 }
 
 /// The surface on `name` got its (new) size: paint now (a resize starts a new network).
-pub fn configured(app: &mut App, name: &str) {
+fn configured(app: &mut App, name: &str) {
     if shown(app) && app.ui.saver.outs.get(name).is_some_and(|o| !o.waiting) {
         paint(app, name);
     }

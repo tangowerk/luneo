@@ -3,7 +3,7 @@
 //! Every surface is a layer surface with a [`Role`], presenting the renderer's dmabufs with
 //! explicit sync. A hidden surface keeps its layer surface and images (null buffer attached:
 //! unmapped, no commits while idle) and is torn down only after [`FREE_AFTER`] without use.
-//! What a role paints and when lives in `osd` (here) and `ui` (panel, toast, marker, corners).
+//! What a role paints and does with input is said by the module it belongs to ([`crate::surface::Surface`]).
 
 use std::collections::HashMap;
 use std::os::fd::AsFd;
@@ -54,6 +54,7 @@ use wayland_protocols::wp::{
 };
 use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, ext_idle_notifier_v1};
 
+use crate::surface::{Cursor, SILENT, Surface};
 use crate::daemon::Core;
 use crate::osd::{self, OsdState, Phase};
 use crate::hits::Hits;
@@ -309,6 +310,16 @@ pub struct KeyIn {
 
 /// Images arriving within this time share one repaint.
 const IMAGE_BATCH: Duration = Duration::from_millis(30);
+
+/// Volume, brightness, a mode's name: shows for a moment, takes no input.
+pub static OSD: Surface = Surface {
+    draw: |app, _| app.draw_osd(),
+    closed: |app, _| {
+        app.osd_phase = Phase::Hidden;
+        app.cancel_anim();
+    },
+    ..SILENT
+};
 
 pub struct App {
     conn: Connection,
@@ -800,8 +811,7 @@ impl App {
     /// with coordinates outside it. Returns the luneo surface under the point (the catcher,
     /// which covers the output, last), or the input unchanged.
     fn route_pointer(&self, role: Role, x: f64, y: f64) -> (Role, f64, f64) {
-        // The capture overlay maps positions across outputs itself; the webcam box is dragged.
-        if matches!(role, Role::Capture(_) | Role::CamBubble(_)) {
+        if role.surface().grabs {
             return (role, x, y);
         }
         let Some(src) = self.idx(&role).map(|i| &self.surfs[i]) else { return (role, x, y) };
@@ -991,7 +1001,8 @@ impl App {
         let frac = self.frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, qh, GlobalData));
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, qh, GlobalData));
         let sync = self.syncobj.as_ref().map(|m| m.get_surface(&surface, qh, GlobalData));
-        let shell = if matches!(role, Role::Preview(_) | Role::Page(_)) {
+        let toplevel = role.surface().window;
+        let shell = if toplevel {
             let Some(xdg) = self.xdg_shell.as_ref() else {
                 eprintln!("luneod: no xdg-shell for {role:?}");
                 return;
@@ -1015,7 +1026,6 @@ impl App {
         };
         let spec = Spec { output: output.is_some().then(|| spec.output.clone()).flatten(), ..spec };
         // A toplevel has no output before it maps: start with the focused one's scale.
-        let toplevel = matches!(role, Role::Preview(_) | Role::Page(_));
         let scale120 = spec.output.as_ref().or(if toplevel { self.output.as_ref() } else { None }).and_then(|n| self.scales.get(n).copied());
         // Without a focused output (or its scale) a toplevel starts at 1: it never paints its first
         // frame otherwise (the preferred scale comes only once it is mapped).
@@ -1312,15 +1322,7 @@ impl App {
             self.images_dirty = true;
             let t = self.handle.insert_source(Timer::from_duration(IMAGE_BATCH), |_, _, app: &mut App| {
                 app.images_dirty = false;
-                for role in [Role::Panel, Role::Toast] {
-                    if app.is_mapped(&role) {
-                        app.redraw(&role);
-                    }
-                }
-                crate::pages::refresh_all(app);
-                crate::filechooser::image_done(app);
-                crate::frame::images_loaded(app);
-                crate::browser::addr::images_loaded(app);
+                crate::surface::images_arrived(app);
                 TimeoutAction::Drop
             });
             if t.is_err() {
@@ -1481,20 +1483,7 @@ impl App {
     }
 
     fn redraw(&mut self, role: &Role) {
-        match role {
-            Role::Osd => self.draw_osd(),
-            Role::Background(_) => crate::background::redraw(self, role),
-            Role::Capture(_) | Role::CapturePill | Role::RecPill(_) | Role::CamBubble(_) => {
-                crate::capture::redraw(self, role)
-            }
-            Role::AgentPill(_) | Role::AgentRing | Role::AgentTag => crate::capture::control::redraw(self, role),
-            Role::Preview(_) => crate::capture::preview::redraw(self, role),
-            Role::Pip(_) => crate::pip::redraw(self, role),
-            Role::Keep(_) => crate::monitors::draw_keep(self, role),
-            Role::Approve(_) => crate::approve::draw(self, role),
-            Role::BrowserAddr(_) | Role::AddrCatcher(_) => crate::browser::addr::draw(self, role),
-            _ => ui::redraw(self, role),
-        }
+        (role.surface().draw)(self, role);
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2247,16 +2236,11 @@ impl PointerHandler for App {
             };
             match e.kind {
                 PointerEventKind::Enter { serial } => {
-                    // The screensaver shows no pointer (Take 9 #47: it stood still over the picture).
-                    if let (Role::Saver(_), Some((p, _))) = (&role, &self.pointer) {
-                        p.set_cursor(serial, None, 0, 0);
-                    } else if let Some((_, Some(shape))) = &self.pointer {
-                        let s = if matches!(role, Role::Capture(_)) {
-                            wp_cursor_shape_device_v1::Shape::Crosshair
-                        } else {
-                            wp_cursor_shape_device_v1::Shape::Default
-                        };
-                        shape.set_shape(serial, s);
+                    match (role.surface().cursor, &self.pointer) {
+                        (Cursor::None, Some((p, _))) => p.set_cursor(serial, None, 0, 0),
+                        (Cursor::Cross, Some((_, Some(shape)))) => shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Crosshair),
+                        (Cursor::Arrow, Some((_, Some(shape)))) => shape.set_shape(serial, wp_cursor_shape_device_v1::Shape::Default),
+                        _ => {}
                     }
                     self.pointer_serial = serial;
                     self.cursor_hand = false;
@@ -2331,12 +2315,8 @@ impl LayerShellHandler for App {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
         // The compositor removed it (e.g. its output is gone): forget it, recreate on next show.
         let Some(role) = self.surfs.iter().find(|s| s.shell.layer() == Some(layer)).map(|s| s.role.clone()) else { return };
-        if role == Role::Osd {
-            self.osd_phase = Phase::Hidden;
-            self.cancel_anim();
-        }
         self.destroy(&role);
-        ui::closed(self, &role);
+        (role.surface().closed)(self, &role);
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, cfg: LayerSurfaceConfigure, _: u32) {
@@ -2361,7 +2341,7 @@ impl WindowHandler for App {
             return;
         };
         self.destroy(&role);
-        ui::closed(self, &role);
+        (role.surface().closed)(self, &role);
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, cfg: WindowConfigure, _: u32) {

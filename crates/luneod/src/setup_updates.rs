@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -181,8 +181,8 @@ fn same_row(painted: &[Row], now: &[Row], i: usize, r: Row) -> bool {
     now.get(i) == Some(&r) && (painted.is_empty() || painted.get(i) == Some(&r))
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
-    if let Hit::SetupRow(r) = *hit {
+pub fn click(app: &mut App, hit: &SetupHit) {
+    if let SetupHit::Row(r) = *hit {
         let Some(&row) = app.ui.setup.updates.painted.borrow().get(r) else { return };
         // The list changed since the paint: the click meant another row; ignore it.
         if rows(app).get(r) != Some(&row) {
@@ -309,7 +309,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, rh);
         }
-        hits.push(lx, ry, lw, rh, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, rh, SetupHit::Row(i));
         let vf = ui(t, t.fs_body, is_sel);
         let vcol = if is_sel { t.text } else { t.muted };
         if let Row::Pkg(pi) = *r {

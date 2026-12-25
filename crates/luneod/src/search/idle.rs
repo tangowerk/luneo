@@ -175,7 +175,7 @@ pub fn run_at(app: &mut App, i: usize) {
         p.idle.sel = i;
     }
     run_selected(app);
-    crate::panel::refresh(app);
+    crate::panel::repaint(app);
 }
 
 #[cfg(test)]

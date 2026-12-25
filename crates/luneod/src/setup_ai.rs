@@ -14,7 +14,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::config::ProviderCfg;
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -505,17 +505,17 @@ fn moved(app: &mut App) {
     }
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     check_keys(app);
     match *hit {
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             app.ui.setup.ai.sel = r;
             if let Some(Row::Provider(name)) = rows(app).get(r) {
                 want_models(app, &name.clone());
             }
         }
         // ‹ › of a row: field = row * 4 + (0 left, 1 right, 2 the row's button).
-        Hit::SetupField(f) => {
+        SetupHit::Field(f) => {
             let (r, part) = (f / 4, f % 4);
             app.ui.setup.ai.sel = r;
             if let Some(row) = rows(app).get(r).cloned() {
@@ -611,7 +611,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         let label_f = ui(t, t.fs_body, is_sel);
         let what = |c: &mut Canvas, s: &str| {
             let s = fit(c, s, sf, vx - lx - 50.0);
@@ -628,8 +628,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(vx, ly, "‹", bf, t.faint);
             let w = c.text(vx + aw, ly, &s, ui(t, t.fs_body, is_sel), col);
             c.text(vx + aw + w + 6.0, ly, "›", bf, t.faint);
-            hits.push(vx - 6.0, ly - 12.0, aw + 6.0, 24.0, Hit::SetupField(i * 4));
-            hits.push(vx + aw + w, ly - 12.0, 24.0, 24.0, Hit::SetupField(i * 4 + 1));
+            hits.push(vx - 6.0, ly - 12.0, aw + 6.0, 24.0, SetupHit::Field(i * 4));
+            hits.push(vx + aw + w, ly - 12.0, 24.0, 24.0, SetupHit::Field(i * 4 + 1));
         };
         match r {
             Row::Provider(name) => {

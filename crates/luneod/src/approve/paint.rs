@@ -3,7 +3,7 @@
 use luneo_render::{Canvas, Font, Rgba};
 
 use super::{Code, LINE, M, PAD, View, W};
-use crate::hits::{Hit, Hits};
+use crate::hits::{ApproveHit, Hits};
 use crate::theme::Theme;
 
 /// Heights of the code's row and of the choice's.
@@ -113,11 +113,11 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut H
         let arrow = ui(t, t.fs_large.min(18.0), false);
         let aw = 24.0;
         c.text(vx + 6.0, cy, "‹", arrow, t.accent);
-        hits.push(vx, ry, aw, PICK_H, Hit::ApprovePick(-1));
+        hits.push(vx, ry, aw, PICK_H, ApproveHit::Pick(-1));
         let text = fit(c, choice, body, x + inner - 12.0 - vx - 2.0 * aw);
         let tw = c.text(vx + aw, cy, &text, body, t.text);
         c.text(vx + aw + tw + 8.0, cy, "›", arrow, t.accent);
-        hits.push(vx + aw, ry, tw + aw, PICK_H, Hit::ApprovePick(1));
+        hits.push(vx + aw, ry, tw + aw, PICK_H, ApproveHit::Pick(1));
     }
     y += box_h;
     if let Some(k) = &v.known {
@@ -169,17 +169,17 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut H
     } else {
         let kind = if v.wait { 2 } else { u8::from(major) };
         let yw = button(c, x, &v.yes, if major { "hold Enter" } else { "Enter" }, kind);
-        hits.push(x, y, yw, bh, Hit::ApproveYes);
+        hits.push(x, y, yw, bh, ApproveHit::Yes);
         x + yw + 10.0
     };
     let nw = button(c, nx, &v.no, "Esc", 2);
-    hits.push(nx, y, nw, bh, Hit::ApproveNo);
+    hits.push(nx, y, nw, bh, ApproveHit::No);
     if v.later {
         let label = "Not now · 5 min";
         let lw = c.measure(label, bf) + 16.0 + 8.0 + c.measure("N", kf) + 8.0 + 16.0;
         let lx = x0 + W - PAD - lw;
         button(c, lx, label, "N", 2);
-        hits.push(lx, y, lw, bh, Hit::ApproveLater);
+        hits.push(lx, y, lw, bh, ApproveHit::Later);
     }
     y += bh + 16.0;
     if !has_foot {
@@ -198,13 +198,13 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut H
             c.text(fx + 8.0, fy, name, small, if *on { t.accent } else { t.muted });
             fx += w + 4.0;
         }
-        hits.push(sx, fy - 12.0, fx - sx, 24.0, Hit::ApproveScope);
+        hits.push(sx, fy - 12.0, fx - sx, 24.0, ApproveHit::Scope);
         fx += 10.0;
     }
     if let Some(on) = v.remember {
         let s = if on { "☑ remember · Ctrl+R" } else { "☐ remember · Ctrl+R" };
         let w = c.text(fx, fy, s, small, if on { t.accent } else { t.muted });
-        hits.push(fx, fy - 12.0, w, 24.0, Hit::ApproveRemember);
+        hits.push(fx, fy - 12.0, w, 24.0, ApproveHit::Remember);
         fx += w + 14.0;
     }
     if let Some(left) = v.expires {

@@ -12,7 +12,11 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::app::{App, Role, Spec};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
 use crate::theme::Theme;
+
+/// The background of an output.
+pub static SURFACE: Surface = Surface { draw: redraw, ..SILENT };
 
 /// Repaint interval while fading (closer frames wait for the compositor's late buffer release).
 const FADE_FRAME: Duration = Duration::from_millis(25);

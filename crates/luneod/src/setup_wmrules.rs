@@ -16,7 +16,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml_edit::{DocumentMut, Item};
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
@@ -708,10 +708,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// Form clicks: SetupField(field); buttons SetupField(1000 + b).
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     let enter = KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 };
     match *hit {
-        Hit::SetupRow(r) if app.ui.setup.wm.rules.form.is_none() => {
+        SetupHit::Row(r) if app.ui.setup.wm.rules.form.is_none() => {
             let again = app.ui.setup.wm.rules.sel == r;
             app.ui.setup.wm.rules.sel = r;
             if again {
@@ -719,7 +719,7 @@ pub fn click(app: &mut App, hit: &Hit) {
                 app.ui.setup.wm.rules.form = Some(f);
             }
         }
-        Hit::SetupField(i) => {
+        SetupHit::Field(i) => {
             let Some(f) = app.ui.setup.wm.rules.form.as_mut() else { return };
             if i >= 1000 {
                 f.field = FIELDS.len() - 1;
@@ -820,7 +820,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, ROW_H);
         }
-        hits.push(lx, ry, lw, ROW_H, Hit::SetupRow(li));
+        hits.push(lx, ry, lw, ROW_H, SetupHit::Row(li));
         match li.checked_sub(1).and_then(|i| list.get(i)) {
             None => {
                 c.text(lx + 36.0, cy, "+  Add a window rule", ui(t, t.fs_body, is_sel), t.accent);
@@ -904,7 +904,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
                     c.border(x, cy - 14.0, w, 28.0, t.radius.min(8.0), 1.0, if focus { t.accent } else { t.line_strong });
                     c.text(x + 16.0, cy, label, bf, t.text);
                 }
-                hits.push(x, cy - 14.0, w, 28.0, Hit::SetupField(1000 + b));
+                hits.push(x, cy - 14.0, w, 28.0, SetupHit::Field(1000 + b));
                 x += w + 10.0;
             }
             if let Some((F::Buttons, e)) = &f.error {
@@ -916,7 +916,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
         if on {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupField(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Field(i));
         let accent = field == F::FromWindow;
         c.text(lx + 36.0, cy, label(field), ui(t, t.fs_body, on), if accent { t.accent } else { t.text });
         let err = f.error.as_ref().filter(|(x, _)| *x == field).map(|(_, e)| e.as_str());

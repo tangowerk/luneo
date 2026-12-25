@@ -184,9 +184,7 @@ pub fn refresh(app: &mut App) {
 }
 
 fn repaint(app: &mut App) {
-    if crate::panel::is_open(app) {
-        crate::panel::refresh(app);
-    }
+    crate::panel::refresh(app);
 }
 
 /// What a line of `fprintd-enroll` means for the user, and whether it ends the run.

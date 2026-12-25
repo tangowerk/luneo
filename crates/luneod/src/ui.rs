@@ -11,10 +11,11 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::draw;
 use crate::toasts;
+use crate::surface::{SILENT, Surface};
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::items::{Kind, Target, Urgency};
 use crate::osd::{self, Phase};
-use crate::hits::Hit;
+use crate::hits::{FeedHit, Hit};
 use crate::toasts::RowUi;
 use crate::{actions, ipc, panel, search};
 
@@ -184,40 +185,6 @@ pub fn fold_selected(app: &App) -> bool {
 pub fn toggle_quiet(app: &mut App) {
     app.ui.quiet_open = !app.ui.quiet_open;
     panel::items_changed(app);
-}
-
-/// Repaint after configure / scale change.
-pub fn redraw(app: &mut App, role: &Role) {
-    match role {
-        Role::Panel | Role::Catcher => panel::redraw(app),
-        Role::Toast => toast_frame(app),
-        Role::Corner(..) => crate::corners::redraw(app, role),
-        Role::FrameList(_) => crate::frame::redraw(app, role),
-        Role::Page(_) => crate::pages::redraw(app, role),
-        Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
-        Role::AppPip(_) => crate::pip::redraw(app, role),
-        Role::PipDrop(_) => crate::pip::redraw_drop(app, role),
-        Role::Empty(_) => crate::panel::empty::redraw(app, role),
-        // A (re)configured saver paints at once; the timer keeps it going.
-        Role::Saver(n) => crate::saver::configured(app, &n.clone()),
-        Role::FileChooser(..) => crate::filechooser::configured(app),
-        Role::NoteEdit(..) => crate::appinfo::note::configured(app),
-        Role::Osd
-        | Role::Background(_)
-        | Role::Capture(_)
-        | Role::CapturePill
-        | Role::AgentPill(_)
-        | Role::AgentRing
-        | Role::AgentTag
-        | Role::RecPill(_)
-        | Role::CamBubble(_)
-        | Role::Preview(_)
-        | Role::Pip(_)
-        | Role::Keep(_)
-        | Role::Approve(_)
-        | Role::BrowserAddr(_)
-        | Role::AddrCatcher(_) => {}
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -512,19 +479,6 @@ pub fn theme_changed(app: &mut App) {
     crate::frame::theme_changed(app);
 }
 
-/// The compositor closed one of our surfaces.
-pub fn closed(app: &mut App, role: &Role) {
-    match role {
-        Role::Panel | Role::Catcher => panel::surface_closed(app),
-        Role::Toast => {
-            app.ui.toasts.clear();
-            app.ui.toast_phase = Phase::Hidden;
-        }
-        Role::Preview(n) => crate::capture::preview::closed(app, n),
-        Role::Page(n) => crate::pages::close_request(app, n),
-        _ => {}
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // Input and activation
@@ -617,47 +571,43 @@ pub fn dismiss(app: &mut App, id: &str) {
 }
 
 /// A click on the panel's feed (media, needs, notifications).
-pub fn feed_hit(app: &mut App, h: Hit) {
+pub fn feed_hit(app: &mut App, h: FeedHit) {
     match h {
-        Hit::Item(id) => {
+        FeedHit::Item(id) => {
             app.ui.sel = feed(app).iter().position(|i| i.id == id);
             activate_and_close(app, &id);
         }
-        Hit::Dismiss(id) => dismiss(app, &id),
-        Hit::ClearAll => {
+        FeedHit::Dismiss(id) => dismiss(app, &id),
+        FeedHit::ClearAll => {
             crate::notify::note_clear_all(app);
             if app.core.items.clear() > 0 {
                 items_changed(app, None);
             }
         }
-        Hit::QuietFold => toggle_quiet(app),
-        Hit::Summarize => {
+        FeedHit::QuietFold => toggle_quiet(app),
+        FeedHit::Summarize => {
             if let Err(e) = crate::notify::digest::summarize(app) {
                 eprintln!("luneod: {e}");
             }
         }
-        Hit::Action(id, key) => {
+        FeedHit::Action(id, key) => {
             if let Err(e) = crate::notify::invoke(app, &id, &key) {
                 eprintln!("luneod: {e}");
             }
         }
-        Hit::Reply(id) => start_reply(app, &id),
-        Hit::Link(url) => {
+        FeedHit::Reply(id) => start_reply(app, &id),
+        FeedHit::Link(url) => {
             open_link(app, &url);
             panel::close(app);
         }
-        Hit::Menu(i) => {
+        FeedHit::Menu(i) => {
             if let Some(m) = &mut app.ui.menu {
                 m.sel = i;
             }
             run_menu(app);
         }
-        Hit::Frame(_) | Hit::Agent(_) | Hit::Open | Hit::Power(_) | Hit::AskField | Hit::Idle(_) | Hit::RowAction(_) | Hit::Search | Hit::Mic | Hit::Row(_) | Hit::CapBar(_) | Hit::Preview | Hit::Quick(_) | Hit::QuickMenu(_) | Hit::Level(..) => {}
-        Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_) => {}
-        Hit::KeepYes | Hit::KeepRevert => {}
-        Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::ApprovePick(_) | Hit::AddrRow(_) => {}
     }
-    panel::refresh(app);
+    panel::repaint(app);
 }
 
 fn open_link(app: &mut App, url: &str) {
@@ -716,7 +666,7 @@ pub fn open_menu(app: &mut App, id: &str) {
     }
     entries.push(("Dismiss".into(), MenuEntry::Dismiss));
     app.ui.menu = Some(Menu { id: id.to_string(), entries, sel: 0 });
-    panel::refresh(app);
+    panel::repaint(app);
 }
 
 fn run_menu(app: &mut App) {
@@ -805,7 +755,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
     if app.ui.reply_send.is_some() {
         stop_reply_send(app);
         if k.sym != Keysym::Escape {
-            panel::refresh(app);
+            panel::repaint(app);
             return true;
         }
     }
@@ -842,7 +792,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
             app.ui.reply = Some((id, text + &typed));
         }
     }
-    panel::refresh(app);
+    panel::repaint(app);
     true
 }
 
@@ -860,63 +810,83 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
         }
         _ => return true,
     }
-    panel::refresh(app);
+    panel::repaint(app);
     true
 }
 
+/// Notifications that just came, for a few seconds.
+pub static TOAST: Surface = Surface {
+    draw: |app, _| toast_frame(app),
+    pointer: toast_pointer,
+    closed: |app, _| {
+        app.ui.toasts.clear();
+        app.ui.toast_phase = Phase::Hidden;
+    },
+    images: |app| {
+        if app.is_mapped(&Role::Toast) {
+            toast_frame(app);
+        }
+    },
+    ..SILENT
+};
+
+/// What the seat did: the pointer goes to the surface it is on, a key to whoever has the keyboard.
 pub fn input(app: &mut App, ev: Input) {
-    if crate::saver::input(app, &ev) {
-        return;
+    match &ev {
+        Input::Key(k) => key(app, k),
+        // A capture takes the keyboard for a moment: a note being written waits for it.
+        Input::KeyboardLeave => {
+            if !crate::capture::is_open(app) {
+                crate::appinfo::note::keyboard_left(app);
+            }
+        }
+        _ => {
+            if let Some(r) = ev.role() {
+                (r.surface().pointer)(app, &ev);
+            }
+        }
     }
-    if crate::filechooser::input(app, &ev) {
-        return;
-    }
-    if crate::capture::input(app, &ev) {
-        return;
-    }
-    if crate::appinfo::note::input(app, &ev) {
-        return;
-    }
-    if crate::pip::input(app, &ev) {
-        return;
-    }
-    if crate::frame::input(app, &ev) {
-        return;
-    }
-    if crate::panel::empty::input(app, &ev) {
+}
+
+/// A key: what lies on top of everything else has it first, then the luneo app with the keyboard, then the panel.
+fn key(app: &mut App, k: &KeyIn) {
+    if crate::saver::key(app) || crate::filechooser::key(app, k) || crate::capture::take_key(app, k) || crate::appinfo::note::take_key(app, k) {
         return;
     }
     // An open question has the keys, also those that arrive while a luneo app still has the keyboard: before the pages, or
     // the answer would run with the page as its host (Esc closed Setup too).
-    if let Input::Key(ref k) = ev
-        && crate::pages::hosting(app).is_none()
-        && crate::approve::open(app)
-    {
+    if crate::approve::open(app) {
         crate::approve::key(app, k);
         return;
     }
-    // A luneo app's events run the panel's handlers with the page as their host.
-    if crate::pages::hosting(app).is_none()
-        && let Some(mode) = crate::pages::event_page(app, &ev)
-    {
-        if matches!(ev, Input::Click(..) | Input::RightClick(..)) {
-            app.ui.pages.press = Some(mode);
+    match crate::pages::with_keyboard(app) {
+        Some(mode) => {
+            crate::pages::with(app, mode, |app| panel_key(app, k));
         }
-        let ev = crate::pages::as_panel(ev);
-        crate::pages::with(app, mode, |app| input(app, ev));
-        return;
+        None => panel_key(app, k),
     }
-    match ev {
-        Input::Enter(r @ Role::Corner(..)) => crate::corners::enter(app, r),
-        Input::Leave(ref r @ Role::Corner(..)) => crate::corners::leave(app, &r.clone()),
-        Input::Motion(Role::Corner(..), ..) | Input::Click(Role::Corner(..), ..) | Input::Release(Role::Corner(..), ..) | Input::Scroll(Role::Corner(..), _) => {}
-        Input::Enter(Role::Toast) => {
+}
+
+/// A key for the panel or the luneo app that hosts its code.
+fn panel_key(app: &mut App, k: &KeyIn) {
+    if crate::browser::addr::is_open(app) {
+        crate::browser::addr::key(app, k);
+    } else if crate::monitors::keep_active(app) {
+        crate::monitors::keep_key(app, k);
+    } else if panel::is_open(app) {
+        panel::key(app, k.clone());
+    }
+}
+
+fn toast_pointer(app: &mut App, ev: &Input) {
+    match *ev {
+        Input::Enter(_) => {
             app.ui.toast_hover = true;
             if let Some(t) = app.ui.toast_timer.take() {
                 app.handle().remove(t);
             }
         }
-        Input::Leave(Role::Toast) => {
+        Input::Leave(_) => {
             app.ui.toast_hover = false;
             let min = Instant::now() + TOAST_AFTER_HOVER;
             for t in &mut app.ui.toasts {
@@ -926,46 +896,11 @@ pub fn input(app: &mut App, ev: Input) {
             }
             schedule_toast_expiry(app);
         }
-        Input::Click(Role::Catcher, ..) => panel::close(app),
-        Input::Click(Role::Panel, x, y) => panel::click(app, x, y),
-        Input::RightClick(Role::Panel, x, y) => panel::right_click(app, x, y),
-        Input::Motion(Role::Panel, x, y) if crate::setup::dragging(app) => {
-            crate::setup::drag_motion(app, x, y);
-            panel::refresh_soon(app);
-        }
-        Input::Release(_, x, y) if crate::setup::dragging(app) => {
-            crate::setup::drag_end(app, x, y);
-            panel::refresh(app);
-        }
-        Input::Motion(Role::Panel, x, _) if crate::search::level_dragging(app) => {
-            crate::search::level_drag_motion(app, x);
-            panel::refresh_soon(app);
-        }
-        Input::Release(..) if crate::search::level_dragging(app) => crate::search::level_drag_end(app),
-        Input::Motion(Role::Panel, x, y) => panel::hover(app, x, y),
-        Input::Leave(Role::Panel) => panel::hover(app, -1.0, -1.0),
-        Input::Scroll(Role::Panel, dy) => panel::scroll(app, dy),
-        Input::Click(ref r @ Role::Approve(_), x, y) => crate::approve::click(app, &r.clone(), x, y),
-        Input::Release(Role::Approve(_), ..) => crate::approve::pointer_up(app),
-        Input::Leave(Role::Approve(_)) | Input::Enter(Role::Approve(_)) | Input::Motion(Role::Approve(_), ..) | Input::Scroll(Role::Approve(_), _) => {}
-        Input::Key(ref k) if crate::browser::addr::is_open(app) => crate::browser::addr::key(app, k),
-        Input::Click(ref r @ (Role::BrowserAddr(_) | Role::AddrCatcher(_)), x, y) => crate::browser::addr::click(app, &r.clone(), x, y),
-        Input::Leave(Role::BrowserAddr(_) | Role::AddrCatcher(_))
-        | Input::Enter(Role::BrowserAddr(_) | Role::AddrCatcher(_))
-        | Input::Motion(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
-        | Input::Release(Role::BrowserAddr(_) | Role::AddrCatcher(_), ..)
-        | Input::Scroll(Role::BrowserAddr(_) | Role::AddrCatcher(_), _) => {}
-        Input::Key(ref k) if crate::monitors::keep_active(app) => {
-            crate::monitors::keep_key(app, k);
-        }
-        Input::Click(ref r @ Role::Keep(_), x, y) => crate::monitors::keep_click(app, &r.clone(), x, y),
-        Input::Enter(Role::Keep(_)) | Input::Leave(Role::Keep(_)) | Input::Motion(Role::Keep(_), ..) | Input::Release(Role::Keep(_), ..) | Input::Scroll(Role::Keep(_), _) => {}
-        Input::Key(k) if panel::is_open(app) => panel::key(app, k),
-        Input::Click(Role::Toast, x, y) => {
+        Input::Click(_, x, y) => {
             let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();
             match h {
-                Some(Hit::Dismiss(id)) => remove_toast(app, &id),
-                Some(Hit::Item(id)) => {
+                Some(Hit::Feed(FeedHit::Dismiss(id))) => remove_toast(app, &id),
+                Some(Hit::Feed(FeedHit::Item(id))) => {
                     match activate(app, &id) {
                         Ok(true) => {
                             if app.core.items.get(&id).is_some_and(|i| i.kind == Kind::Notice && i.notif.is_none()) {
@@ -982,14 +917,14 @@ pub fn input(app: &mut App, ev: Input) {
                     remove_toast(app, &id);
                     items_changed(app, None);
                 }
-                Some(Hit::Action(id, key)) => {
+                Some(Hit::Feed(FeedHit::Action(id, key))) => {
                     if let Err(e) = crate::notify::invoke(app, &id, &key) {
                         eprintln!("luneod: {e}");
                     }
                     remove_toast(app, &id);
                 }
-                Some(Hit::Reply(id)) => start_reply(app, &id),
-                Some(Hit::Link(url)) => open_link(app, &url),
+                Some(Hit::Feed(FeedHit::Reply(id))) => start_reply(app, &id),
+                Some(Hit::Feed(FeedHit::Link(url))) => open_link(app, &url),
                 _ => {}
             }
         }

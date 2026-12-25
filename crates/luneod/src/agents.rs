@@ -309,7 +309,7 @@ fn take(app: &mut App, list: Vec<Session>, news: bool) {
 /// What shows the sessions' states has news.
 fn shown_changed(app: &mut App) {
     if crate::panel::is_open(app) {
-        crate::panel::refresh(app);
+        crate::panel::repaint(app);
     }
     tell(app);
     crate::appinfo::changed(app);

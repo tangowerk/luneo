@@ -16,7 +16,7 @@ use toml::{Table, Value};
 use crate::app::{App, KeyIn};
 use crate::binds::norm_keys;
 use crate::keymap::{self, Layout};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SetupPage, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
@@ -804,9 +804,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     match *hit {
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             let again = app.ui.setup.keys.sel == r && app.ui.setup.keys.form.is_none();
             app.ui.setup.keys.sel = r;
             if again {
@@ -816,7 +816,7 @@ pub fn click(app: &mut App, hit: &Hit) {
                 app.ui.setup.keys.form = Some(f);
             }
         }
-        Hit::SetupField(i) => {
+        SetupHit::Field(i) => {
             let Some(f) = app.ui.setup.keys.form.as_mut() else { return };
             if f.recording {
                 return;
@@ -969,7 +969,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, ROW_H);
         }
-        hits.push(lx, ry, lw, ROW_H, Hit::SetupRow(li));
+        hits.push(lx, ry, lw, ROW_H, SetupHit::Row(li));
         match list[li] {
             None => {
                 c.text(lx + 36.0, cy, "+  Add a key bind", ui(t, t.fs_body, is_sel), t.accent);
@@ -1078,7 +1078,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
         if on {
             selection(c, t, lx, ry, lw, FORM_ROW);
         }
-        hits.push(lx, ry, lw, FORM_ROW, Hit::SetupField(id));
+        hits.push(lx, ry, lw, FORM_ROW, SetupHit::Field(id));
         c.text(lx + 36.0, cy, label, ui(t, t.fs_body, on), t.text);
         match id {
             F_KEYS => {
@@ -1173,7 +1173,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, app: &App, f: &Form, lx: f32, y: f32, l
             c.border(x, cy - 14.0, w, 28.0, t.radius.min(8.0), 1.0, if focus { t.accent } else { t.line_strong });
             c.text(x + 16.0, cy, b, bf, t.text);
         }
-        hits.push(x, cy - 14.0, w, 28.0, Hit::SetupField(F_BUTTONS + i));
+        hits.push(x, cy - 14.0, w, 28.0, SetupHit::Field(F_BUTTONS + i));
         x += w + 10.0;
     }
 }

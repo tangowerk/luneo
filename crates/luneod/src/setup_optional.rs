@@ -6,7 +6,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::optional::{self, Line, Manifest, Setting};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, heading, set, toggle};
 use crate::setup::{ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -30,7 +30,7 @@ pub static PAGE: SetupPage = SetupPage {
     ..SetupPage::PLAIN
 };
 
-/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›.
+/// `SetupHit::Field(row * FIELDS + k)`: k = 0 ‹, 1 ›.
 const FIELDS: usize = 4;
 
 #[derive(Default)]
@@ -162,10 +162,10 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
     chooser
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     let (row, d) = match *hit {
-        Hit::SetupRow(r) => (r, 1),
-        Hit::SetupField(f) => (f / FIELDS, if f % FIELDS == 0 { -1 } else { 1 }),
+        SetupHit::Row(r) => (r, 1),
+        SetupHit::Field(f) => (f / FIELDS, if f % FIELDS == 0 { -1 } else { 1 }),
         _ => return,
     };
     app.ui.setup.optional.typed = None;
@@ -239,7 +239,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         let f = ui(t, t.fs_body, is_sel);
         let (label, about) = texts(r);
         let tx = lx + 66.0;
@@ -289,10 +289,10 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let name = s.choices.iter().find(|x| x.0 == v).map_or_else(plain, |x| x.1.clone());
                 let col = if is_sel { t.text } else { t.muted };
                 let w = c.text(vx, ly, "‹", f, col);
-                hits.push(vx - 8.0, ry, w + 16.0, row_h, Hit::SetupField(i * FIELDS));
+                hits.push(vx - 8.0, ry, w + 16.0, row_h, SetupHit::Field(i * FIELDS));
                 let w = c.text(vx + 20.0, ly, &name, f, col);
                 c.text(vx + 32.0 + w, ly, "›", f, col);
-                hits.push(vx + 24.0 + w, ry, 24.0, row_h, Hit::SetupField(i * FIELDS + 1));
+                hits.push(vx + 24.0 + w, ry, 24.0, row_h, SetupHit::Field(i * FIELDS + 1));
             }
             _ => {}
         }

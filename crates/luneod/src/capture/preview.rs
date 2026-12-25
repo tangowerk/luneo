@@ -27,6 +27,7 @@ use super::wl::Shot;
 use crate::app::{App, GlobalData, Role, Spec};
 use crate::wmc::proto::luneo_live_view_v1::{self as lv, LuneoLiveViewV1};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
 
 /// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the panel hides
 /// floating apps).
@@ -267,6 +268,18 @@ pub fn close(app: &mut App, name: &str) {
     crate::pip::test_sync(app);
     super::control::previews_changed(app);
 }
+
+/// The window showing an agent's test monitor. The pointer on it goes to that monitor (`pointer`, before `ui::input`).
+pub static SURFACE: Surface = Surface {
+    draw: redraw,
+    closed: |app, role| {
+        if let Role::Preview(n) = role {
+            closed(app, n);
+        }
+    },
+    window: true,
+    ..SILENT
+};
 
 /// The user closed the mirror: the takeover ends, the small preview comes back.
 pub fn closed(app: &mut App, name: &str) {

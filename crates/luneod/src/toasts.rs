@@ -4,7 +4,7 @@
 use luneo_render::{Canvas, SpanStyle};
 
 use crate::draw::*;
-use crate::hits::{Hit, Hits};
+use crate::hits::{FeedHit, Hits};
 use crate::items::{self, Item, Kind, Urgency};
 use crate::theme::Theme;
 
@@ -112,10 +112,10 @@ fn needs_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits:
     let urgent = it.urgency == Urgency::Urgent;
     c.text(x + pad, cy, item_icon(it), icon(18.0), if urgent { t.warn } else { t.accent });
     let mut right = x + w - pad;
-    hits.push(x, y, w, rh, Hit::Item(it.id.clone()));
+    hits.push(x, y, w, rh, FeedHit::Item(it.id.clone()));
     if it.dismissable {
         let (l, r) = close_glyph(c, t, right, cy);
-        hits.push(r[0], r[1], r[2], r[3], Hit::Dismiss(it.id.clone()));
+        hits.push(r[0], r[1], r[2], r[3], FeedHit::Dismiss(it.id.clone()));
         right = l - 10.0;
     }
     if it.target.is_some() {
@@ -183,7 +183,7 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     let a0 = c.alpha();
     // Opened (clicked, `[notify] click = "open"`) ones stay, dimmer than read ones.
     c.set_alpha(a0 * if it.opened { 0.4 } else if old { 0.6 } else { 1.0 });
-    let mut top_hits: Vec<([f32; 4], Hit)> = Vec::new();
+    let mut top_hits: Vec<([f32; 4], FeedHit)> = Vec::new();
     let top = y + 10.0;
     let avatar = n.and_then(|n| n.image).filter(|i| i.avatar);
     match n {
@@ -229,7 +229,7 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
     if !it.body.is_empty() {
         let mut links = Vec::new();
         bottom += body(c, t, it, tx, top + 20.0, tw, &mut links);
-        top_hits.extend(links.into_iter().map(|(r, u)| (r, Hit::Link(u))));
+        top_hits.extend(links.into_iter().map(|(r, u)| (r, FeedHit::Link(u))));
     }
     if let Some(img) = n.and_then(|n| n.image).filter(|i| !i.avatar && !ru.no_preview) {
         let ph = preview_h(&img, tw);
@@ -286,10 +286,10 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
         let mut bx = tx;
         let cy = bottom + 20.0;
         let mut any = false;
-        let mut btns: Vec<(&str, Hit)> =
-            n.actions.iter().map(|a| (a.label.as_str(), Hit::Action(it.id.clone(), a.key.clone()))).collect();
+        let mut btns: Vec<(&str, FeedHit)> =
+            n.actions.iter().map(|a| (a.label.as_str(), FeedHit::Action(it.id.clone(), a.key.clone()))).collect();
         if n.reply.is_some() {
-            btns.insert(0, ("Reply", Hit::Reply(it.id.clone())));
+            btns.insert(0, ("Reply", FeedHit::Reply(it.id.clone())));
         }
         for (i, (lbl, hit)) in btns.into_iter().enumerate() {
             let f = ui(t, t.fs_small, i == 0);
@@ -320,17 +320,17 @@ fn notice_row(c: &mut Canvas, t: &Theme, it: &Item, x: f32, y: f32, w: f32, hits
                 c.rect(tx - 6.0, ey + 5.0, 2.0, 16.0, t.accent);
             }
             c.text(tx + 4.0, ey + 13.0, e, f, if i == *sel { t.text } else { t.muted });
-            top_hits.push(([tx - 6.0, ey, tw + 12.0, 26.0], Hit::Menu(i)));
+            top_hits.push(([tx - 6.0, ey, tw + 12.0, 26.0], FeedHit::Menu(i)));
             bottom += 26.0;
         }
     }
     c.set_alpha(a0);
     let h = bottom + 10.0 - y;
-    hits.push(x, y, w, h, Hit::Item(it.id.clone()));
+    hits.push(x, y, w, h, FeedHit::Item(it.id.clone()));
     for (r, hit) in top_hits {
         hits.push(r[0], r[1], r[2], r[3], hit);
     }
-    hits.push(cr[0], cr[1], cr[2], cr[3], Hit::Dismiss(it.id.clone()));
+    hits.push(cr[0], cr[1], cr[2], cr[3], FeedHit::Dismiss(it.id.clone()));
     h
 }
 
@@ -412,11 +412,11 @@ pub fn paint_feed(
         let clear = if c.measure("Clear all", sf) + if summarize { 16.0 + sw } else { 0.0 } <= room { "Clear all" } else { "Clear" };
         let caw = c.measure(clear, sf);
         c.text(x + w - pad - caw, cy, clear, sf, t.muted);
-        hits.push(x + w - pad - caw - 6.0, cy - 10.0, caw + 12.0, 20.0, Hit::ClearAll);
+        hits.push(x + w - pad - caw - 6.0, cy - 10.0, caw + 12.0, 20.0, FeedHit::ClearAll);
         if summarize && caw + 16.0 + sw <= room {
             let sx = x + w - pad - caw - 16.0 - sw;
             c.text(sx, cy, "Summarize", sf, t.accent);
-            hits.push(sx - 6.0, cy - 10.0, sw + 12.0, 20.0, Hit::Summarize);
+            hits.push(sx - 6.0, cy - 10.0, sw + 12.0, 20.0, FeedHit::Summarize);
         }
     }
     cy += 8.0;
@@ -448,7 +448,7 @@ pub fn paint_feed(
             let sf = ui(t, t.fs_small, false);
             let fw2 = c.measure("Fold", sf);
             c.text(x + w - pad - fw2, cy, "Fold", sf, t.muted);
-            hits.push(x, cy - 10.0, w, 20.0, Hit::QuietFold);
+            hits.push(x, cy - 10.0, w, 20.0, FeedHit::QuietFold);
             cy += 8.0;
         }
         let m = c.mark();
@@ -498,7 +498,7 @@ pub fn paint_feed(
         if sel == Some(items.len()) {
             selection(c, t, m, x, cy, w, h);
         }
-        hits.push(x, cy, w, h, Hit::QuietFold);
+        hits.push(x, cy, w, h, FeedHit::QuietFold);
         cy += h;
     }
     cy + 6.0 - y

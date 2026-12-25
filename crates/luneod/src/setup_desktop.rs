@@ -8,7 +8,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::config::DesktopCfg;
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, cycle, detail, heading, set, toggle};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -607,8 +607,8 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
     }
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
-    if let Hit::SetupRow(r) = *hit {
+pub fn click(app: &mut App, hit: &SetupHit) {
+    if let SetupHit::Row(r) = *hit {
         let again = app.ui.setup.desktop.sel == r;
         app.ui.setup.desktop.sel = r;
         if again && let Some(&row) = rows(app).get(r) {
@@ -698,7 +698,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         if changed(app, *r) {
             c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }

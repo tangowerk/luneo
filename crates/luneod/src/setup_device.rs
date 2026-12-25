@@ -12,7 +12,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::charge;
 use crate::fingerprint::{self, FINGERS};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, along, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, nav_id, note, selection, ui};
 use crate::theme::Theme;
@@ -43,7 +43,7 @@ pub static PAGE: SetupPage = SetupPage {
 const STOPS: [u8; 9] = [50, 60, 70, 75, 80, 85, 90, 95, 100];
 const STARTS: [u8; 12] = [0, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90];
 
-/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 the row's button.
+/// `SetupHit::Field(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 the row's button.
 const FIELDS: usize = 4;
 const BTN_H: f32 = 24.0;
 
@@ -272,12 +272,12 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     let list = rows(app);
     match *hit {
         // A row click only selects.
-        Hit::SetupRow(r) => app.ui.setup.device.sel = r,
-        Hit::SetupField(f) => {
+        SetupHit::Row(r) => app.ui.setup.device.sel = r,
+        SetupHit::Field(f) => {
             let (i, k) = (f / FIELDS, f % FIELDS);
             app.ui.setup.device.sel = i;
             let Some(&r) = list.get(i) else { return };
@@ -320,7 +320,7 @@ pub fn state(app: &App) -> Json {
 
 /// A small button ending at `right`, vertically centred on `cy`.
 #[allow(clippy::too_many_arguments)]
-fn button(c: &mut Canvas, t: &Theme, right: f32, cy: f32, label: &str, primary: bool, hit: Hit, hits: &mut Hits) {
+fn button(c: &mut Canvas, t: &Theme, right: f32, cy: f32, label: &str, primary: bool, hit: SetupHit, hits: &mut Hits) {
     let bf = ui(t, t.fs_small, false);
     let w = c.measure(label, bf) + 20.0;
     let (x, y) = (right - w, cy - BTN_H / 2.0);
@@ -357,11 +357,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         let label_f = ui(t, t.fs_body, is_sel);
         let vf = ui(t, t.fs_body, is_sel);
         let vcol = if is_sel { t.text } else { t.muted };
-        let field = |k: usize| Hit::SetupField(i * FIELDS + k);
+        let field = |k: usize| SetupHit::Field(i * FIELDS + k);
         // "‹ value ›" with the arrows as their own click targets; the value gets the width of
         // the widest choice so the arrows stay put while clicking through.
         let slot = if nav == "battery" { c.measure("100 %", vf) } else { FINGERS.iter().map(|f| c.measure(&fingerprint::label(f), vf)).fold(0.0, f32::max) };

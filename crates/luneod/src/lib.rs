@@ -172,6 +172,7 @@ pub(crate) mod psi;
 pub(crate) mod child;
 pub(crate) mod spawn;
 pub(crate) mod status;
+pub(crate) mod surface;
 pub(crate) mod sysbus;
 pub(crate) mod system;
 pub(crate) mod tray;

@@ -13,7 +13,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml::{Table, Value};
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SetupPage};
 use crate::setup::{DETAIL_H, ROW_H, fit, nav_id, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
@@ -452,10 +452,10 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     let nav = nav_id(app);
     match *hit {
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             let p = &app.ui.setup.lists;
             let again = p.sel == r && p.form.is_none();
             app.ui.setup.lists.sel = r;
@@ -465,7 +465,7 @@ pub fn click(app: &mut App, hit: &Hit) {
                 app.ui.setup.lists.form = Some(f);
             }
         }
-        Hit::SetupField(i) => {
+        SetupHit::Field(i) => {
             let Some(f) = app.ui.setup.lists.form.as_mut() else { return };
             let enter = KeyIn { sym: Keysym::Return, text: None, ctrl: false, shift: false, alt: false, logo: false, code: 0 };
             if i >= 1000 {
@@ -570,7 +570,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, ROW_H);
         }
-        hits.push(lx, ry, lw, ROW_H, Hit::SetupRow(li));
+        hits.push(lx, ry, lw, ROW_H, SetupHit::Row(li));
         match e {
             None => {
                 let art = if w.noun().starts_with('a') { "an" } else { "a" };
@@ -670,7 +670,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
                     c.border(x, cy - 14.0, w, 28.0, t.radius.min(8.0), 1.0, if focus { t.accent } else { t.line_strong });
                     c.text(x + 16.0, cy, label, bf, t.text);
                 }
-                hits.push(x, cy - 14.0, w, 28.0, Hit::SetupField(1000 + b));
+                hits.push(x, cy - 14.0, w, 28.0, SetupHit::Field(1000 + b));
                 x += w + 10.0;
             }
             break;
@@ -678,7 +678,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
         if on {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupField(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Field(i));
         let label = match &l.kind {
             LKind::Key => f.which.key_label(),
             LKind::Value => "Value",

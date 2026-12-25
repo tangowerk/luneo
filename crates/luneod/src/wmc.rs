@@ -123,8 +123,6 @@ pub struct State {
     pub test_windows: Vec<TestWindow>,
     /// Every connected output as luneo_wm_v1 v6 reports it (empty before v6).
     pub outputs: Vec<crate::wmout::Info>,
-    /// An output event came in this batch.
-    outputs_changed: bool,
     /// Focused window and the workspace the active monitor shows.
     pub focus: (u32, u32),
     /// The modifiers held on the person's keyboard as bind's mods (v23 mods_held).
@@ -137,15 +135,10 @@ pub struct State {
     /// app.dual asked luneo-wm for a dual view on this output (on/off), not yet answered: a
     /// second toggle right after goes by this, not by the old view (Take 9 #74).
     pub dual_asked: Option<(String, bool, std::time::Instant)>,
-    /// A window came or went in this batch.
-    windows_changed: bool,
-    /// A window was minimized or restored in this batch.
-    minimized_changed: bool,
     /// The pointer as luneo-wm last reported it (v7 query_pointer).
     pub pointer: pointer::State,
-    /// Events other than `pointer` since the last `done`: a batch that is only a pointer answer
-    /// changes nothing else (no refresh, no broadcast).
-    batch_events: u32,
+    /// What the batch so far changed.
+    news: News,
     /// The camera at rest: output, world x, y, width, height.
     pub camera: (String, i32, i32, i32, i32),
     /// Every output's camera at rest (output, world x, y, width, height), W7: capture places
@@ -641,6 +634,58 @@ pub fn state(app: &App) -> Json {
     })
 }
 
+/// What a batch of luneo-wm's events changed.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct News {
+    /// Windows came or went.
+    windows: bool,
+    titles: bool,
+    /// Monitors: their modes, one came or went.
+    outputs: bool,
+    /// Places, focus, workspaces, flags, monitors: whatever is more than a title.
+    other: bool,
+}
+
+/// A batch is complete: whoever shows or follows what it changed is told.
+fn changed(app: &mut App, news: News) {
+    // A terminal's title may change several times a second, and only what names windows cares.
+    let stage = news.windows || news.outputs || news.other;
+    if stage {
+        crate::panel::stage_changed(app);
+    }
+    if crate::panel::is_open(app) {
+        crate::panel::repaint_soon(app);
+    }
+    crate::ipc::broadcast(app, "wm.changed", json!(null));
+    if news.windows || news.titles {
+        crate::events::wm_changed(app);
+    }
+    // Agents find their windows by process: again when windows came or went.
+    if news.windows {
+        crate::agents::windows_changed(app);
+    }
+    if stage {
+        crate::corners::wm_changed(app);
+    }
+    crate::browser::wm_changed(app);
+    crate::agents::views::wm_changed(app);
+    crate::frame::wm_changed(app);
+    if stage {
+        crate::pip::sync(app);
+        crate::dualview::wm_changed(app);
+    }
+    crate::settle::wm_changed(app);
+    if stage {
+        crate::pages::wm_changed(app);
+        crate::games::sync(app);
+        crate::stream::windows_changed(app);
+    }
+    if news.outputs {
+        crate::monitors::changed(app);
+        crate::lid::wm_outputs(app);
+    }
+}
+
 impl Dispatch2<Wm, App> for GlobalData {
     fn event(&self, app: &mut App, _: &Wm, event: ev::Event, _: &Connection, _: &QueueHandle<App>) {
         let st = &mut app.core.wm;
@@ -652,6 +697,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::KeyboardRouted { .. }
                 | ev::Event::ModsHeld { .. }
                 | ev::Event::Latency { .. }
+                // Says itself what it changed.
+                | ev::Event::Window { .. }
+                | ev::Event::WindowUrgent { .. }
                 // Test monitors' windows: nothing the person's panel shows.
                 | ev::Event::TestWindow { .. }
                 | ev::Event::TestWindowClosed { .. }
@@ -660,7 +708,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                 | ev::Event::BindPressed { .. }
                 | ev::Event::BindReleased { .. }
         ) {
-            st.batch_events += 1;
+            st.news.other = true;
         }
         match event {
             ev::Event::Workspace { id, output, home, slot, name, layout, flags } => {
@@ -686,6 +734,8 @@ impl Dispatch2<Wm, App> for GlobalData {
                 let new = !st.windows.iter().any(|w| w.id == id);
                 match st.windows.iter_mut().find(|w| w.id == id) {
                     Some(w) => {
+                        st.news.titles |= w.title != title;
+                        st.news.other |= w.app_id != app_id || w.workspace != workspace || w.pid != pid;
                         w.app_id = app_id;
                         w.title = title;
                         w.workspace = workspace;
@@ -694,8 +744,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     None => st.windows.push(Window { id, app_id, title, pid, workspace, ..Default::default() }),
                 }
                 if new {
-                    app.core.wm.windows_changed = true;
-                } else {
+                    st.news.windows = true;
                 }
             }
             ev::Event::WindowPlace { id, x, y, width, height } => {
@@ -712,12 +761,9 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::WindowClosed { id } => {
                 crate::clipboard::window_closed(app, id);
                 let st = &mut app.core.wm;
-                if st.windows.iter().any(|w| w.id == id && w.minimized) {
-                    st.minimized_changed = true;
-                }
                 st.windows.retain(|w| w.id != id);
                 st.recent.retain(|w| *w != id);
-                st.windows_changed = true;
+                st.news.windows = true;
             }
             ev::Event::Focus { window, workspace } => {
                 let other = st.focus.0 != window;
@@ -737,35 +783,12 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::BindReleased { id } => crate::dictate::key_released(app, id),
             ev::Event::Done => {
                 // Only a pointer answer or a captured key (or nothing): nothing to refresh.
-                if std::mem::take(&mut st.batch_events) == 0 {
+                let news = std::mem::take(&mut st.news);
+                if news == News::default() {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
-                crate::panel::stage_changed(app);
-                if crate::panel::is_open(app) {
-                    crate::panel::refresh_soon(app);
-                }
-                crate::ipc::broadcast(app, "wm.changed", json!(null));
-                crate::events::wm_changed(app);
-                // Agents find their windows by process: again when windows came or went.
-                if std::mem::take(&mut app.core.wm.windows_changed) {
-                    crate::agents::windows_changed(app);
-                }
-                crate::corners::wm_changed(app);
-                crate::browser::wm_changed(app);
-                crate::agents::views::wm_changed(app);
-                crate::frame::wm_changed(app);
-                crate::pip::sync(app);
-                crate::dualview::wm_changed(app);
-                crate::settle::wm_changed(app);
-                crate::pages::wm_changed(app);
-                crate::games::sync(app);
-                crate::stream::windows_changed(app);
-                app.core.wm.minimized_changed = false;
-                if std::mem::take(&mut app.core.wm.outputs_changed) {
-                    crate::monitors::changed(app);
-                    crate::lid::wm_outputs(app);
-                }
+                changed(app, news);
             }
             ev::Event::Camera { output, x, y, width, height } => {
                 st.cameras.retain(|c| c.0 != output);
@@ -805,10 +828,6 @@ impl Dispatch2<Wm, App> for GlobalData {
             }
             ev::Event::WindowFlags { id, flags } => {
                 if let Some(w) = st.windows.iter_mut().find(|w| w.id == id) {
-                    let minimized = flags & FLAG_MINIMIZED != 0;
-                    if w.minimized != minimized {
-                        st.minimized_changed = true;
-                    }
                     apply_flags(w, flags);
                 }
             }
@@ -822,7 +841,7 @@ impl Dispatch2<Wm, App> for GlobalData {
                     Some(o) => *o = info,
                     None => st.outputs.push(info),
                 }
-                st.outputs_changed = true;
+                st.news.outputs = true;
             }
             ev::Event::ClaimDone { name, pid, ok } => crate::capture::testwm::claim_done(app, &name, pid, ok != 0),
             ev::Event::TestSeat { name, seat } => crate::capture::testseat::announced(app, &name, &seat),
@@ -832,7 +851,7 @@ impl Dispatch2<Wm, App> for GlobalData {
             ev::Event::KeyboardRouted { .. } => {}
             ev::Event::OutputRemoved { name } => {
                 st.outputs.retain(|o| o.name != name);
-                st.outputs_changed = true;
+                st.news.outputs = true;
             }
         }
     }

@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading, set, toggle};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui};
 use crate::theme::Theme;
@@ -220,16 +220,16 @@ fn left(app: &mut App, k: &KeyIn) -> bool {
 }
 
 /// Click targets per row: SetupField(row * 2) ‹, row * 2 + 1 ›.
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     match *hit {
-        Hit::SetupRow(r) if r < ROWS => {
+        SetupHit::Row(r) if r < ROWS => {
             let again = app.ui.setup.wm.input.sel == r;
             app.ui.setup.wm.input.sel = r;
             if again && is_toggle(r) {
                 change(app, r, 1, false);
             }
         }
-        Hit::SetupField(f) if f / 2 < ROWS => {
+        SetupHit::Field(f) if f / 2 < ROWS => {
             app.ui.setup.wm.input.sel = f / 2;
             change(app, f / 2, if f % 2 == 0 { -1 } else { 1 }, false);
         }
@@ -310,7 +310,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(row));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(row));
         if changed(app, row) {
             c.rrect(lx + 20.0, ly - 3.0, 6.0, 6.0, 3.0, t.accent);
         }
@@ -324,11 +324,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             let v = shown(i, row);
             let lw_ = c.measure("‹", nf);
             c.text(vx, cy, "‹", nf, col);
-            hits.push(vx - 8.0, ry, lw_ + 16.0, row_h, Hit::SetupField(row * 2));
+            hits.push(vx - 8.0, ry, lw_ + 16.0, row_h, SetupHit::Field(row * 2));
             let tw = c.text(vx + lw_ + 12.0, cy, &v, nf, col);
             let rx = vx + lw_ + 24.0 + tw;
             c.text(rx, cy, "›", nf, col);
-            hits.push(rx - 8.0, ry, lw_ + 16.0, row_h, Hit::SetupField(row * 2 + 1));
+            hits.push(rx - 8.0, ry, lw_ + 16.0, row_h, SetupHit::Field(row * 2 + 1));
         }
         ry += row_h;
     }

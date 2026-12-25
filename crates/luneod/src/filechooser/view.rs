@@ -540,25 +540,24 @@ thread_local! {
     static LAST_CLICK: std::cell::Cell<Option<(usize, Instant)>> = const { std::cell::Cell::new(None) };
 }
 
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    // Keys, clicks and scrolls an agent just sent show its pill; the user's own hide it.
-    let mine = match ev {
-        Input::Key(_) => matches!(app.kb_role, Some(Role::FileChooser(_))),
-        Input::Click(r, ..) | Input::Scroll(r, ..) => matches!(r, Role::FileChooser(_)),
-        _ => false,
-    };
-    if mine {
-        let by = crate::capture::control::input_origin(app);
-        if let Some(d) = app.ui.fc.open.as_mut().filter(|d| d.agent != by) {
-            d.agent = by;
-            draw(app);
-        }
+/// Keys, clicks and scrolls an agent just sent show its pill; the user's own hide it.
+fn sent_by(app: &mut App) {
+    let by = crate::capture::control::input_origin(app);
+    if let Some(d) = app.ui.fc.open.as_mut().filter(|d| d.agent != by) {
+        d.agent = by;
+        draw(app);
     }
+}
+
+pub fn pointer(app: &mut App, ev: &Input) {
     match ev {
-        Input::Key(k) if matches!(app.kb_role, Some(Role::FileChooser(_))) => key(app, k),
-        Input::Click(Role::FileChooser(_), x, y) => click(app, *x, *y),
-        Input::Scroll(Role::FileChooser(_), dy) => {
-            let Some(d) = app.ui.fc.open.as_mut() else { return true };
+        Input::Click(_, x, y) => {
+            sent_by(app);
+            click(app, *x, *y);
+        }
+        Input::Scroll(_, dy) => {
+            sent_by(app);
+            let Some(d) = app.ui.fc.open.as_mut() else { return };
             let rows = rows_fit(d);
             let max = d.shown.len().saturating_sub(rows);
             let step = 3;
@@ -566,14 +565,8 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             d.sel = d.sel.clamp(d.top, (d.top + rows).saturating_sub(1).max(d.top));
             draw(app);
         }
-        Input::Motion(Role::FileChooser(_), ..)
-        | Input::RightClick(Role::FileChooser(_), ..)
-        | Input::Enter(Role::FileChooser(_))
-        | Input::Leave(Role::FileChooser(_))
-        | Input::Release(Role::FileChooser(_), ..) => {}
-        _ => return false,
+        _ => {}
     }
-    true
 }
 
 fn hit_at(d: &Dlg, x: f32, y: f32) -> Option<Hit> {
@@ -659,7 +652,8 @@ fn overwrite(app: &mut App) {
     super::accept(app, targets);
 }
 
-fn key(app: &mut App, k: &KeyIn) {
+pub fn key(app: &mut App, k: &KeyIn) {
+    sent_by(app);
     let Some(d) = app.ui.fc.open.as_mut() else { return };
     if let Some((_, sel)) = d.ask.as_mut() {
         match k.sym {

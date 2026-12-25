@@ -38,6 +38,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::hits::{Hit, Hits};
+use crate::surface::{Cursor, SILENT, Surface};
 use wl::{Shot, Source};
 
 /// After the overlay is unmapped: time for the compositor to draw a frame without it.
@@ -649,13 +650,38 @@ pub fn crop_shot(s: &Shot, (x, y, w, h): (u32, u32, u32, u32)) -> Shot {
 // ---------------------------------------------------------------------------------------------
 // Input
 
-/// Pointer / key events while the overlay is open. Returns whether they were ours.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    if control::input(app, ev) || video::input(app, ev) {
-        return true;
+/// The selection overlay of an output. It maps positions across outputs itself.
+pub static OVERLAY: Surface = Surface {
+    draw: |app, role| {
+        if let Role::Capture(n) = role {
+            draw_overlay(app, n);
+        }
+    },
+    pointer,
+    grabs: true,
+    cursor: Cursor::Cross,
+    ..SILENT
+};
+
+/// The countdown of a delayed capture.
+pub static PILL: Surface = Surface { draw: |app, _| draw_pill(app), ..SILENT };
+
+pub fn is_open(app: &App) -> bool {
+    app.cap.sel.is_some()
+}
+
+/// A key while the overlay is open. False: it isn't.
+pub fn take_key(app: &mut App, k: &KeyIn) -> bool {
+    let ours = is_open(app);
+    if ours {
+        key(app, k);
     }
+    ours
+}
+
+fn pointer(app: &mut App, ev: &Input) {
     if app.cap.sel.is_none() {
-        return false;
+        return;
     }
     match ev {
         Input::Enter(Role::Capture(n)) | Input::Motion(Role::Capture(n), ..) => {
@@ -663,7 +689,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 Input::Motion(_, x, y) => (*x as f64, *y as f64),
                 _ => match &app.pointer_at {
                     Some(p) => (p.x, p.y),
-                    None => return true,
+                    None => return,
                 },
             };
             motion(app, n, x, y);
@@ -672,9 +698,9 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             match app.hits(&Role::Capture(n.clone())).and_then(|h| h.at(*x, *y)).cloned() {
                 Some(Hit::CapBar(b)) => {
                     bar_click(app, b);
-                    return true;
+                    return;
                 }
-                Some(_) => return true,
+                Some(_) => return,
                 None => {}
             }
             let g = global(app, n, *x as f64, *y as f64);
@@ -684,7 +710,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 let (bx, by, bw, bh) = video::cam_box(f, sel.audio.cam_rect);
                 if p.0 >= bx && p.0 < bx + bw && p.1 >= by && p.1 < by + bh {
                     sel.cam_grab = Some(((p.0 - bx, p.1 - by), f));
-                    return true;
+                    return;
                 }
             }
             if let Some(sel) = &mut app.cap.sel {
@@ -702,23 +728,20 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             {
                 video::save_audio_choice(sel.audio);
                 redraw_all(app);
-                return true;
+                return;
             }
             release(app, g);
         }
-        Input::Scroll(Role::Capture(_), dy) => {
-            let Some(sel) = &mut app.cap.sel else { return true };
+        Input::Scroll(_, dy) => {
+            let Some(sel) = &mut app.cap.sel else { return };
             if let Some(f) = cam_frame(sel) {
                 sel.audio.cam_rect = video::cam_resized(f, sel.audio.cam_rect, *dy);
                 video::save_audio_choice(sel.audio);
                 redraw_all(app);
             }
         }
-        Input::Key(k) => key(app, k),
-        Input::KeyboardLeave => {}
-        _ => return matches!(ev, Input::Leave(Role::Capture(_)) | Input::Scroll(Role::Capture(_), _)),
+        _ => {}
     }
-    true
 }
 
 /// Output-local position → global logical.
@@ -1064,18 +1087,6 @@ fn redraw_all(app: &mut App) {
     let Some(sel) = &app.cap.sel else { return };
     let all = sel.outs.iter().map(|o| o.name.clone()).collect();
     schedule(app, all);
-}
-
-pub fn redraw(app: &mut App, role: &Role) {
-    match role {
-        Role::Capture(n) => {
-            let n = n.clone();
-            draw_overlay(app, &n);
-        }
-        Role::CapturePill => draw_pill(app),
-        Role::RecPill(_) | Role::CamBubble(_) => video::redraw(app, role),
-        _ => {}
-    }
 }
 
 fn draw_overlay(app: &mut App, name: &str) {

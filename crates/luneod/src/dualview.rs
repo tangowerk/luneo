@@ -18,6 +18,10 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use crate::draw;
 use crate::app::{App, Role, Spec};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
+
+/// The ratio at the divider while it changes, and the drop zone of an app dragged from the frame's list.
+pub static SURFACE: Surface = Surface { draw: redraw, ..SILENT };
 
 /// How long the ratio stays after the last change.
 const TAG_SHOW: Duration = Duration::from_millis(900);

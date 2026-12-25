@@ -24,7 +24,8 @@ use dbus::Message;
 use dbus::arg::{PropMap, RefArg};
 use serde_json::json;
 
-use crate::app::{App, Input, Role};
+use crate::app::{App, KeyIn, Role};
+use crate::surface::{SILENT, Surface};
 use crate::textedit::Field;
 use model::{Entry, Filter};
 
@@ -876,20 +877,29 @@ fn finish(app: &mut App, mut req: Req, code: u32, res: PropMap) {
 // ---------------------------------------------------------------------------------------------
 // Input and introspection
 
-/// Keys, clicks and scrolling of the dialog. False: not the dialog's.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    if app.ui.fc.open.is_none() {
-        return false;
-    }
-    view::input(app, ev)
-}
+/// luneo's file chooser, over the asking window.
+pub static SURFACE: Surface = Surface {
+    draw: |app, _| view::draw(app),
+    pointer: |app, ev| {
+        if app.ui.fc.open.is_some() {
+            view::pointer(app, ev);
+        }
+    },
+    images: image_done,
+    ..SILENT
+};
 
-pub fn configured(app: &mut App) {
-    view::draw(app);
+/// A key while it has the keyboard. False: not its.
+pub fn key(app: &mut App, k: &KeyIn) -> bool {
+    let ours = app.ui.fc.open.is_some() && matches!(app.kb_role, Some(Role::FileChooser(_)));
+    if ours {
+        view::key(app, k);
+    }
+    ours
 }
 
 /// An image arrived: the preview may be it.
-pub fn image_done(app: &mut App) {
+fn image_done(app: &mut App) {
     if app.ui.fc.open.as_ref().is_some_and(|d| matches!(d.pv.as_ref().map(|p| &p.look), Some(preview::Look::Image(_)))) {
         view::draw(app);
     }

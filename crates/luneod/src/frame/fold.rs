@@ -164,7 +164,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, h: f32, scr
     c.rrect(x, y, bw, h, 9.0, t.surface_2);
     c.border(x, y, bw, h, 9.0, 1.0, t.line_strong);
     // Nothing below it takes a click.
-    hits.push(x, y, bw, h, Hit::Frame(FHit::Fold));
+    hits.push(x, y, bw, h, FHit::Fold);
     let (ix, iw) = (x + EDGE, bw - 2.0 * EDGE);
     match v {
         View::Notes(rows) => paint_notes(c, t, rows, [ix, y + EDGE, iw, h - 2.0 * EDGE], scroll, hits),
@@ -176,7 +176,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, h: f32, scr
                 let gw = c.measure(g, gf);
                 c.text(ix + 6.0 + (14.0 - gw) / 2.0, my, g, gf, col);
                 fitted(c, ix + 27.0, my, label, tf, iw - 33.0, t.muted);
-                hits.push(ix, cy, iw, TAB_H, Hit::Frame(hit));
+                hits.push(ix, cy, iw, TAB_H, hit);
                 cy += TAB_H;
             }
             // A tab row's menu over everything after it (its regions win).
@@ -212,7 +212,7 @@ fn paint_notes(c: &mut Canvas, t: &Theme, rows: &[Row], [x, top, w, h]: [f32; 4]
             c.text(x + 6.0 + (14.0 - gw) / 2.0, cy, glyph, gf, if hit.as_ref().is_some_and(|h| matches!(h, FHit::Note(_, None))) { t.accent } else { t.faint });
             fitted(c, x + 27.0, cy, text, f, w - 33.0, col);
             if let Some(hit) = hit {
-                hits.push(x, a, w, b - a, Hit::Frame(hit));
+                hits.push(x, a, w, b - a, hit);
             }
         }
         y += TAB_H;

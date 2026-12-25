@@ -10,6 +10,7 @@
 
 use crate::app::{App, Role};
 use crate::search::{Mode, Search};
+use crate::surface::{SILENT, Surface};
 
 /// App ids of luneo apps start with this (luneo-wm sees them as normal apps).
 pub const APP_ID_PREFIX: &str = "luneo-page-";
@@ -25,8 +26,6 @@ pub struct State {
     list: Vec<Page>,
     /// The page that hosts the panel code now (inside [`with`]).
     host: Option<Mode>,
-    /// The page the last button press went to (a release elsewhere ends its drag).
-    pub press: Option<Mode>,
     /// Pages whose content changed while luneo-wm hid them: painted when they show again.
     stale: Vec<Mode>,
     /// [`refresh_later`] is scheduled.
@@ -249,16 +248,21 @@ pub fn redraw(app: &mut App, r: &Role) {
 pub fn refresh_all(app: &mut App) {
     let modes: Vec<Mode> = app.ui.pages.list.iter().map(|p| p.mode).filter(|m| Some(*m) != app.ui.pages.host).collect();
     for m in modes {
-        if !app.surface_shown(&role(m)) {
-            continue;
-        }
-        if on_screen(app, m) {
-            with(app, m, |app| {
-                crate::panel::paint_page(app);
-            });
-        } else if !app.ui.pages.stale.contains(&m) {
-            app.ui.pages.stale.push(m);
-        }
+        repaint(app, m);
+    }
+}
+
+/// One page draws again, or notes it while luneo-wm hides it.
+pub fn repaint(app: &mut App, m: Mode) {
+    if !app.surface_shown(&role(m)) {
+        return;
+    }
+    if on_screen(app, m) {
+        with(app, m, |app| {
+            crate::panel::paint_page(app);
+        });
+    } else if !app.ui.pages.stale.contains(&m) {
+        app.ui.pages.stale.push(m);
     }
 }
 
@@ -318,32 +322,27 @@ pub fn origin(app: &App, r: &Role) -> Option<(f64, f64)> {
     Some((o.x + (w.place.0 - cx) as f64, o.y + (w.place.1 - cy) as f64))
 }
 
-/// The page an input event belongs to: pointer events by their surface, keys by the keyboard
-/// focus.
-pub fn event_page(app: &App, ev: &crate::app::Input) -> Option<Mode> {
-    use crate::app::Input;
-    match ev {
-        Input::Click(r, ..) | Input::RightClick(r, ..) | Input::Motion(r, ..) | Input::Leave(r) | Input::Scroll(r, _) | Input::Enter(r) => page_of(r),
-        Input::Release(r, ..) => page_of(r).or(app.ui.pages.press),
-        Input::Key(_) => app.kb_role.as_ref().and_then(page_of),
-        _ => None,
-    }
-}
+/// A luneo app's window: its events run the panel's handlers with the page as their host.
+pub static SURFACE: Surface = Surface {
+    draw: redraw,
+    pointer: |app, ev| {
+        if let Some(mode) = ev.role().and_then(page_of) {
+            with(app, mode, |app| crate::panel::pointer(app, ev));
+        }
+    },
+    closed: |app, role| {
+        if let Role::Page(n) = role {
+            close_request(app, n);
+        }
+    },
+    images: refresh_all,
+    window: true,
+    ..SILENT
+};
 
-/// The event with the panel as its surface (the panel's handlers match on it; they paint and hit
-/// test on [`host`]).
-pub fn as_panel(ev: crate::app::Input) -> crate::app::Input {
-    use crate::app::Input;
-    match ev {
-        Input::Enter(_) => Input::Enter(Role::Panel),
-        Input::Leave(_) => Input::Leave(Role::Panel),
-        Input::Motion(_, x, y) => Input::Motion(Role::Panel, x, y),
-        Input::Click(_, x, y) => Input::Click(Role::Panel, x, y),
-        Input::RightClick(_, x, y) => Input::RightClick(Role::Panel, x, y),
-        Input::Release(_, x, y) => Input::Release(Role::Panel, x, y),
-        Input::Scroll(_, dy) => Input::Scroll(Role::Panel, dy),
-        other => other,
-    }
+/// The page with the keyboard.
+pub fn with_keyboard(app: &App) -> Option<Mode> {
+    app.kb_role.as_ref().and_then(page_of)
 }
 
 /// The search whose hits `role` shows (the panel's, a hosting or a parked page's).

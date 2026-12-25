@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
@@ -37,7 +37,7 @@ pub static PAGE: SetupPage = SetupPage {
     ..SetupPage::PLAIN
 };
 
-/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
+/// `SetupHit::Field(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
 const FIELDS: usize = 4;
 
 #[derive(Default, Clone, Debug)]
@@ -349,9 +349,9 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     if let Some((q, _)) = app.ui.setup.time.pick.clone() {
-        if let Hit::SetupField(f) = *hit
+        if let SetupHit::Field(f) = *hit
             && f % FIELDS == 2
             && let Some(z) = matches(&app.ui.setup.time.zones, &q).get(f / FIELDS).cloned()
         {
@@ -363,13 +363,13 @@ pub fn click(app: &mut App, hit: &Hit) {
         return;
     }
     match *hit {
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             app.ui.setup.time.sel = r;
             if let Some(&row) = ROWS.get(r) {
                 press(app, row);
             }
         }
-        Hit::SetupField(f) => {
+        SetupHit::Field(f) => {
             app.ui.setup.time.sel = f / FIELDS;
             if ROWS.get(f / FIELDS) == Some(&Row::Ntp) {
                 press(app, Row::Ntp);
@@ -459,7 +459,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(ri));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(ri));
         let (label, what) = texts(*r);
         c.text(lx + 36.0, ly, &label, ui(t, t.fs_body, is_sel), t.text);
         let w = fit(c, &what, sf, vx - lx - 50.0);
@@ -490,7 +490,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(vx, ly, "‹", vf, if is_sel { t.muted } else { t.faint });
             c.text(vx + 24.0, ly, &value, vf, if i.ntp { t.accent } else { vcol });
             c.text(vx + 24.0 + 60.0, ly, "›", vf, if is_sel { t.muted } else { t.faint });
-            hits.push(vx - 6.0, ry + 4.0, 110.0, row_h - 8.0, Hit::SetupField(ri * FIELDS));
+            hits.push(vx - 6.0, ry + 4.0, 110.0, row_h - 8.0, SetupHit::Field(ri * FIELDS));
         } else {
             let s = fit(c, &value, vf, right - vx - 24.0);
             c.text(vx + 24.0, ly, &s, vf, if p.edit.is_some() && *r == Row::Time { t.accent } else { vcol });
@@ -526,7 +526,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             }
             let s = fit(c, &z.replace('_', " "), bf, pw - 40.0);
             c.text(px + 18.0, ey + eh / 2.0, &s, ui(t, t.fs_body, j == *psel), t.text);
-            hits.push(px, ey, pw, eh, Hit::SetupField(j * FIELDS + 2));
+            hits.push(px, ey, pw, eh, SetupHit::Field(j * FIELDS + 2));
         }
         if all.is_empty() {
             c.text(px + 18.0, first + eh / 2.0, "no time zone matches", sf, t.faint);

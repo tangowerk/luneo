@@ -9,8 +9,20 @@ use calloop::RegistrationToken;
 use calloop::timer::{TimeoutAction, Timer};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, Role, Spec};
+use crate::app::{App, Input, Role, Spec};
 use crate::search::{self, Mode};
+use crate::surface::{SILENT, Surface};
+
+/// The invisible spot in a corner of an output.
+pub static SURFACE: Surface = Surface {
+    draw: redraw,
+    pointer: |app, ev| match ev {
+        Input::Enter(r) => enter(app, r.clone()),
+        Input::Leave(r) => leave(app, r),
+        _ => {}
+    },
+    ..SILENT
+};
 
 /// Corner size (logical px).
 const SIZE: u32 = 2;
@@ -142,7 +154,7 @@ pub fn redraw(app: &mut App, role: &Role) {
 }
 
 /// The pointer entered a corner.
-pub fn enter(app: &mut App, role: Role) {
+fn enter(app: &mut App, role: Role) {
     cancel(app);
     let delay = app.core.config.corners.delay_ms;
     if delay == 0 {
@@ -161,7 +173,7 @@ pub fn enter(app: &mut App, role: Role) {
 }
 
 /// The pointer left a corner before its delay ran out.
-pub fn leave(app: &mut App, role: &Role) {
+fn leave(app: &mut App, role: &Role) {
     if app.ui.corners.pending.as_ref().is_some_and(|(_, r)| r == role) {
         cancel(app);
     }

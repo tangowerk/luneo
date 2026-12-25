@@ -19,13 +19,14 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::draw;
-use crate::app::{App, KeyIn, Role, Spec};
+use crate::app::{App, Input, KeyIn, Role, Spec};
+use crate::surface::{SILENT, Surface};
 use crate::osd::Phase;
 use crate::search::{self, Area, Search};
 
 pub mod empty;
 mod front;
-use crate::hits::{Hit, Hits};
+use crate::hits::{FeedHit, Hit, Hits, SetupHit};
 use crate::toasts::RowUi;
 use crate::status::{self, Load};
 use crate::theme::Theme;
@@ -53,10 +54,8 @@ pub struct State {
     pub load: Load,
     load_timer: Option<RegistrationToken>,
     clock_timer: Option<RegistrationToken>,
-    /// A coalesced repaint is scheduled (refresh_soon).
-    soon: bool,
-    /// … and nothing painted since it was asked for.
-    soon_due: bool,
+    /// Repaints that wait a moment ([`refresh_soon`], [`repaint_soon`]).
+    soon: Soon,
     /// "14:32" and "Fri 4 Dec".
     clock: (String, String),
     /// The panel's content while it fades out (the search state is gone by then).
@@ -456,7 +455,7 @@ fn start_ticks(app: &mut App) {
     app.ui.panel.load_timer = app
         .handle()
         .insert_source(Timer::from_duration(LOAD_TICK), |_, _, app: &mut App| {
-            refresh(app);
+            repaint(app);
             TimeoutAction::ToDuration(LOAD_TICK)
         })
         .ok();
@@ -466,7 +465,7 @@ fn start_ticks(app: &mut App) {
         .insert_source(Timer::from_duration(first), |_, _, app: &mut App| {
             let (clock, sec) = clock_now();
             app.ui.panel.clock = clock;
-            refresh(app);
+            repaint(app);
             TimeoutAction::ToDuration(Duration::from_secs((60 - sec.min(59)) as u64) + Duration::from_millis(50))
         })
         .ok();
@@ -504,52 +503,92 @@ pub fn replay_bind(app: &mut App, combo: String) {
 // ---------------------------------------------------------------------------------------------
 // Drawing
 
-/// Repaint after configure / scale change.
-pub fn redraw(app: &mut App) {
-    frame(app);
+/// Repaints that wait for the end of [`SOON_GAP`], and whose they are.
+#[derive(Default)]
+struct Soon {
+    timer: bool,
+    all: bool,
+    /// None: the panel; Some: that luneo app.
+    hosts: Vec<Option<search::Mode>>,
 }
 
-/// Repaints at most once per SOON_GAP however often it is asked (pointer drags, bursts of
-/// Hyprland events): frames committed faster wait in the image pool for Hyprland to release a
-/// buffer, and synchronous paints per motion event pile up into slow motion.
+/// Frames committed faster wait in the image pool for the compositor to release a buffer, and synchronous paints per motion
+/// event pile up into slow motion.
+const SOON_GAP: Duration = Duration::from_millis(16);
+
+/// [`refresh`], at most once per [`SOON_GAP`] however often it is asked (bursts of events).
 #[track_caller]
 pub fn refresh_soon(app: &mut App) {
-    const SOON_GAP: Duration = Duration::from_millis(16);
-    app.ui.panel.soon_due = true;
-    if app.ui.panel.soon {
+    app.ui.panel.soon.all = true;
+    soon(app, std::panic::Location::caller());
+}
+
+/// [`repaint`] of the panel or the luneo app that hosts its code now, at most once per [`SOON_GAP`] (pointer drags).
+#[track_caller]
+pub fn repaint_soon(app: &mut App) {
+    let host = crate::pages::hosting(app);
+    if !app.ui.panel.soon.hosts.contains(&host) {
+        app.ui.panel.soon.hosts.push(host);
+    }
+    soon(app, std::panic::Location::caller());
+}
+
+fn soon(app: &mut App, at: &'static std::panic::Location<'static>) {
+    if app.ui.panel.soon.timer {
         return;
     }
-    app.ui.panel.soon = true;
-    let at = std::panic::Location::caller();
+    app.ui.panel.soon.timer = true;
     let _ = app.handle().insert_source(Timer::from_duration(SOON_GAP), move |_, _, app: &mut App| {
-        app.ui.panel.soon = false;
-        // A key or a click painted meanwhile: that showed it already.
-        if app.ui.panel.soon_due {
+        // What a key or a click painted meanwhile isn't in it any more.
+        let due = std::mem::take(&mut app.ui.panel.soon);
+        if due.all {
             crate::audit::cause(at);
             refresh(app);
+            return TimeoutAction::Drop;
+        }
+        for host in due.hosts {
+            crate::audit::cause(at);
+            match host {
+                None => {
+                    repaint(app);
+                }
+                Some(mode) => crate::pages::repaint(app, mode),
+            }
         }
         TimeoutAction::Drop
     });
 }
 
-/// Content changed: a settled panel repaints now, an animating one on its next frame.
-/// Returns whether it drew.
+/// What luneod knows has changed (a level, a device, a setting, a message): the panel draws again, and every luneo app that
+/// may show it. Inside a luneo app's own handlers: that app, as [`repaint`]. Returns whether it drew.
 #[track_caller]
 pub fn refresh(app: &mut App) -> bool {
     crate::audit::cause(std::panic::Location::caller());
     if crate::pages::hosting(app).is_some() {
-        return paint_page(app);
+        return repaint(app);
     }
-    app.ui.panel.soon_due = false;
     let t0 = std::time::Instant::now();
-    let drew = matches!(app.ui.panel.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0);
+    app.ui.panel.soon.all = false;
+    let drew = repaint(app);
     let t1 = std::time::Instant::now();
-    // What changed may show on an open luneo app too (levels, devices, messages).
     crate::pages::refresh_all(app);
     if crate::audit::on() {
         eprintln!("luneod: audit refresh paint {:?} pages {:?}", t1 - t0, t1.elapsed());
     }
     drew
+}
+
+/// Somebody did something on this surface that shows nowhere else (typed, scrolled, pointed, unfolded): the panel draws again,
+/// inside a luneo app's handlers that app. An animating panel draws on its next frame. Returns whether it drew.
+#[track_caller]
+pub fn repaint(app: &mut App) -> bool {
+    crate::audit::cause(std::panic::Location::caller());
+    let host = crate::pages::hosting(app);
+    app.ui.panel.soon.hosts.retain(|h| *h != host);
+    if host.is_some() {
+        return paint_page(app);
+    }
+    matches!(app.ui.panel.phase, Phase::Shown) && is_open(app) && paint_now(app, 1.0)
 }
 
 /// Paints the hosting luneo app (inside `pages::with`) once its toplevel is configured.
@@ -726,6 +765,55 @@ fn hover_overlay(c: &mut Canvas, t: &Theme, app: &App, hits: &Hits) {
     c.rrect(r[0], r[1], r[2], r[3], (t.radius * 0.6).min(8.0), Rgba(t.text.0, t.text.1, t.text.2, 34));
 }
 
+pub static PANEL: Surface = Surface {
+    draw: |app, _| frame(app),
+    pointer,
+    closed: |app, _| surface_closed(app),
+    images: |app| {
+        if app.is_mapped(&Role::Panel) {
+            frame(app);
+        }
+    },
+    ..SILENT
+};
+
+/// The dimmed desktop under the panel: a click on it closes the panel.
+pub static CATCHER: Surface = Surface {
+    draw: |app, _| frame(app),
+    pointer: |app, ev| {
+        if let Input::Click(..) = ev {
+            close(app);
+        }
+    },
+    closed: |app, _| surface_closed(app),
+    ..SILENT
+};
+
+/// The pointer on the panel or on the luneo app that hosts its code.
+pub fn pointer(app: &mut App, ev: &Input) {
+    match *ev {
+        Input::Click(_, x, y) => click(app, x, y),
+        Input::RightClick(_, x, y) => right_click(app, x, y),
+        Input::Motion(_, x, y) if crate::setup::dragging(app) => {
+            crate::setup::drag_motion(app, x, y);
+            repaint_soon(app);
+        }
+        Input::Release(_, x, y) if crate::setup::dragging(app) => {
+            crate::setup::drag_end(app, x, y);
+            repaint(app);
+        }
+        Input::Motion(_, x, _) if search::level_dragging(app) => {
+            search::level_drag_motion(app, x);
+            repaint_soon(app);
+        }
+        Input::Release(..) if search::level_dragging(app) => search::level_drag_end(app),
+        Input::Motion(_, x, y) => hover(app, x, y),
+        Input::Leave(_) => hover(app, -1.0, -1.0),
+        Input::Scroll(_, dy) => scroll(app, dy),
+        _ => {}
+    }
+}
+
 /// The pointer moved over the panel (x < 0: it left): the hand cursor and the highlight follow
 /// the clickable region under it; repaints only when that region changes.
 pub fn hover(app: &mut App, x: f32, y: f32) {
@@ -735,7 +823,7 @@ pub fn hover(app: &mut App, x: f32, y: f32) {
     if r != app.ui.panel.hover {
         app.ui.panel.hover = r;
         if is_open(app) {
-            refresh_soon(app);
+            repaint_soon(app);
         }
     }
 }
@@ -830,7 +918,7 @@ fn frame_rows(app: &App) -> Vec<Json> {
             let Hit::Frame(f) = h else { continue };
             let (key, title, note) = match f {
                 FHit::Clock => ("clock".to_string(), "Clock: opens the panel".to_string(), ""),
-                FHit::Chip(c) => (format!("chip:{c}"), format!("Status chip {c}: opens its view"), ""),
+                FHit::Chip(c) => (format!("chip:{}", c.key()), format!("Status chip {}: opens its view", c.key()), ""),
                 FHit::Music => ("music".into(), "Music: opens what plays".into(), ""),
                 FHit::MusicPlay => ("music:play".into(), "Music: play or pause".into(), ""),
                 FHit::MusicPrev => ("music:previous".into(), "Music: previous track".into(), ""),
@@ -976,20 +1064,20 @@ fn panel_rows(app: &App) -> Vec<Json> {
                 }
             }
             Hit::Power(call) => push(format!("panel:power:{call}"), format!("System: {call}"), "System", json!({})),
-            Hit::Item(id) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
-            Hit::Dismiss(id) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
-            Hit::Reply(id) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
-            Hit::Action(id, k) => push(format!("panel:action:{id}:{k}"), format!("Action {k}"), "Notifications", json!({})),
-            Hit::ClearAll => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
-            Hit::QuietFold => push("panel:quiet".into(), "Quiet notifications (fold)".into(), "Notifications", json!({})),
-            Hit::Summarize => push("panel:summarize".into(), "Summarize".into(), "Notifications", json!({})),
-            Hit::SetupBack => push("panel:setup:back".into(), "All settings".into(), "Setup", json!({})),
-            Hit::SetupNav(i) => {
+            Hit::Feed(FeedHit::Item(id)) => push(format!("panel:item:{id}"), format!("Notification {id}"), "Notifications", json!({})),
+            Hit::Feed(FeedHit::Dismiss(id)) => push(format!("panel:dismiss:{id}"), format!("Dismiss {id}"), "Notifications", json!({})),
+            Hit::Feed(FeedHit::Reply(id)) => push(format!("panel:reply:{id}"), format!("Reply to {id}"), "Notifications", json!({})),
+            Hit::Feed(FeedHit::Action(id, k)) => push(format!("panel:action:{id}:{k}"), format!("Action {k}"), "Notifications", json!({})),
+            Hit::Feed(FeedHit::ClearAll) => push("panel:clear_all".into(), "Clear all".into(), "Notifications", json!({})),
+            Hit::Feed(FeedHit::QuietFold) => push("panel:quiet".into(), "Quiet notifications (fold)".into(), "Notifications", json!({})),
+            Hit::Feed(FeedHit::Summarize) => push("panel:summarize".into(), "Summarize".into(), "Notifications", json!({})),
+            Hit::Setup(SetupHit::Back) => push("panel:setup:back".into(), "All settings".into(), "Setup", json!({})),
+            Hit::Setup(SetupHit::Nav(i)) => {
                 if let Some((id, label)) = crate::setup::nav_info(*i) {
                     push(format!("panel:setup:{id}"), label.into(), "Setup", json!({}));
                 }
             }
-            Hit::SetupRow(i) => push(format!("panel:setup_row:{i}"), format!("Setup row {i}"), "Setup", json!({})),
+            Hit::Setup(SetupHit::Row(i)) => push(format!("panel:setup_row:{i}"), format!("Setup row {i}"), "Setup", json!({})),
             _ => {}
         }
     }
@@ -1074,7 +1162,7 @@ pub fn right_click(app: &mut App, x: f32, y: f32) {
             run_quick(app, i, true);
         }
         // A notification (`[notify] right_click`): remove it, or its menu.
-        Some(Hit::Item(id)) => match app.core.config.notify.right_click.as_str() {
+        Some(Hit::Feed(FeedHit::Item(id))) => match app.core.config.notify.right_click.as_str() {
             "dismiss" => crate::ui::dismiss(app, &id),
             "menu" => crate::ui::open_menu(app, &id),
             _ => {}
@@ -1111,15 +1199,17 @@ pub fn click(app: &mut App, x: f32, y: f32) {
         Some(Hit::RowAction(i)) => search::run_action(app, i),
         Some(Hit::Mic) => {
             crate::dictate::mic_toggle(app);
-            refresh(app);
+            repaint(app);
         }
         Some(Hit::Search) => search::focus_field(app),
         Some(Hit::AskField) => search::to_ai(app),
-        Some(h @ (Hit::SetupNav(_) | Hit::SetupBack | Hit::SetupRow(_) | Hit::SetupToggle(_) | Hit::SetupMenu(_) | Hit::SetupMon(_) | Hit::SetupField(_))) => {
+        Some(Hit::Setup(h)) => {
             crate::setup::click(app, &h, x, y);
-            refresh(app);
+            repaint(app);
         }
-        Some(h) => ui::feed_hit(app, h),
+        Some(Hit::Feed(h)) => ui::feed_hit(app, h),
+        // Other surfaces' regions.
+        Some(Hit::Frame(_) | Hit::CapBar(_) | Hit::Preview | Hit::Keep(_) | Hit::Approve(_) | Hit::AddrRow(_)) => {}
         // Shadow room around the panel: outside.
         None => close(app),
     }
@@ -1129,38 +1219,38 @@ pub fn click(app: &mut App, x: f32, y: f32) {
 /// opens its list in the main area.
 fn run_quick(app: &mut App, i: usize, toggle: bool) {
     search::run_quick(app, i, toggle);
-    refresh(app);
+    repaint(app);
 }
 
 /// Keys of the open panel.
 pub fn key(app: &mut App, k: KeyIn) {
     // Notification reply field and menu take the keys first.
     if ui::reply_key(app, &k) || ui::menu_key(app, &k) {
-        refresh(app);
+        repaint(app);
         return;
     }
     let Some(p) = app.ui.search.open.as_ref() else { return };
     // A hidden input (an API key from Setup → AI) takes the keys before any mode.
     if search::secret_open(app) {
         search::key(app, k);
-        refresh(app);
+        repaint(app);
         return;
     }
     // F1 anywhere in the panel: the keys of this view (not while Setup records a key combination).
     if k.sym == Keysym::F1 && !k.ctrl && !k.alt && !k.shift && p.mode != search::Mode::Keys && !crate::setup_keys::recording(app) {
         search::show_keys(app);
-        refresh(app);
+        repaint(app);
         return;
     }
     if p.mode == search::Mode::Setup {
         if crate::setup::key(app, &k) {
-            refresh(app);
+            repaint(app);
         } else {
             let before = search::query_of(app);
             search::key(app, k);
             if search::query_of(app) != before {
                 crate::setup::query_changed(app);
-                refresh(app);
+                repaint(app);
             }
         }
         return;
@@ -1173,7 +1263,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         && !(area == Area::Left && k.sym == Keysym::space);
     if area != Area::Main && !typed && area_key(app, area, &k) {
         feed_follow(app);
-        refresh(app);
+        repaint(app);
         return;
     }
     if area != Area::Main
@@ -1185,7 +1275,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         app.ui.agent_sel = None;
     }
     if search::dashboard(app.ui.search.open.as_deref().expect("open")) && dash_key(app, &k) {
-        refresh(app);
+        repaint(app);
         return;
     }
     search::key(app, k);
@@ -1232,11 +1322,11 @@ fn feed_animate(app: &mut App) {
         if d.abs() < 0.75 || !search::is_open(app) {
             f.scroll.set(target);
             f.animating.set(false);
-            refresh(app);
+            repaint(app);
             return calloop::timer::TimeoutAction::Drop;
         }
         f.scroll.set(f.scroll.get() + d * 0.35);
-        refresh(app);
+        repaint(app);
         calloop::timer::TimeoutAction::ToDuration(std::time::Duration::from_millis(16))
     });
     if r.is_err() {
@@ -1426,7 +1516,7 @@ pub fn scroll(app: &mut App, dy: f32) {
         let rows = (dy / 15.0).round() as i64;
         if rows != 0 {
             crate::setup::scroll(app, rows);
-            refresh(app);
+            repaint(app);
         }
         return;
     }

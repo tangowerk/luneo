@@ -16,8 +16,20 @@ use serde_json::{Map, Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
-use crate::app::{App, KeyIn, Role, Spec};
-use crate::hits::{Hit, Hits};
+use crate::app::{App, Input, KeyIn, Role, Spec};
+use crate::hits::{Hit, Hits, KeepHit};
+use crate::surface::{SILENT, Surface};
+
+/// "Keep this display setting?" on an output.
+pub static KEEP: Surface = Surface {
+    draw: draw_keep,
+    pointer: |app, ev| {
+        if let Input::Click(r, x, y) = ev {
+            keep_click(app, r, *x, *y);
+        }
+    },
+    ..SILENT
+};
 
 const KEEP_FOR: Duration = Duration::from_secs(15);
 const KEEP_W: f32 = 440.0;
@@ -498,7 +510,7 @@ fn keep_place(app: &mut App) {
     }
 }
 
-pub fn draw_keep(app: &mut App, role: &Role) {
+fn draw_keep(app: &mut App, role: &Role) {
     let Some(k) = app.ui.keep.as_ref() else { return };
     let (what, left) = (k.what.clone(), secs_left(k));
     let t = app.theme;
@@ -527,8 +539,8 @@ pub fn draw_keep(app: &mut App, role: &Role) {
         c.text(rx + 12.0, by, rev, bf, t.muted);
         c.border(kx, by - 12.0, kw, 24.0, 0.0, 1.0, t.accent);
         c.text(kx + 12.0, by, keep, bf, t.text);
-        hits.push(rx, by - 14.0, rw, 28.0, Hit::KeepRevert);
-        hits.push(kx, by - 14.0, kw, 28.0, Hit::KeepYes);
+        hits.push(rx, by - 14.0, rw, 28.0, KeepHit::Revert);
+        hits.push(kx, by - 14.0, kw, 28.0, KeepHit::Yes);
         hits
     });
 }
@@ -546,10 +558,10 @@ pub fn keep_key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-pub fn keep_click(app: &mut App, role: &Role, x: f32, y: f32) {
+fn keep_click(app: &mut App, role: &Role, x: f32, y: f32) {
     match app.hits(role).and_then(|h| h.at(x, y)).cloned() {
-        Some(Hit::KeepYes) => keep_done(app, true),
-        Some(Hit::KeepRevert) => keep_done(app, false),
+        Some(Hit::Keep(KeepHit::Yes)) => keep_done(app, true),
+        Some(Hit::Keep(KeepHit::Revert)) => keep_done(app, false),
         _ => {}
     }
 }

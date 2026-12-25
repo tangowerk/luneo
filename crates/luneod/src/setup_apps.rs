@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui};
 use crate::theme::Theme;
@@ -36,7 +36,7 @@ pub static PAGE: SetupPage = SetupPage {
     ..SetupPage::PLAIN
 };
 
-/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›.
+/// `SetupHit::Field(row * FIELDS + k)`: k = 0 ‹, 1 ›.
 const FIELDS: usize = 4;
 
 pub struct Cat {
@@ -476,11 +476,11 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     let list = rows();
     match *hit {
-        Hit::SetupRow(r) => app.ui.setup.apps.sel = r,
-        Hit::SetupField(f) => {
+        SetupHit::Row(r) => app.ui.setup.apps.sel = r,
+        SetupHit::Field(f) => {
             let (i, k) = (f / FIELDS, f % FIELDS);
             app.ui.setup.apps.sel = i;
             if let Some(&r) = list.get(i) {
@@ -537,7 +537,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         let (label, what) = texts(*r);
         c.text(lx + 36.0, ly, &label, ui(t, t.fs_body, is_sel), t.text);
         let w = fit(c, &what, sf, vx - lx - 50.0);
@@ -610,8 +610,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         let shown = fit(c, &value, vf, vw);
         c.text(vx + aw, ly, &shown, vf, if set { if is_sel { t.text } else { t.muted } } else { t.faint });
         c.text(vx + aw + vw + 8.0, ly, "›", vf, acol);
-        hits.push(vx - 6.0, ry + 4.0, aw + 2.0, row_h - 8.0, Hit::SetupField(i * FIELDS));
-        hits.push(vx + aw + vw, ry + 4.0, aw, row_h - 8.0, Hit::SetupField(i * FIELDS + 1));
+        hits.push(vx - 6.0, ry + 4.0, aw + 2.0, row_h - 8.0, SetupHit::Field(i * FIELDS));
+        hits.push(vx + aw + vw, ry + 4.0, aw, row_h - 8.0, SetupHit::Field(i * FIELDS + 1));
         let d = fit(c, &detail, sf, right - vx - aw);
         c.text(vx + aw, dy, &d, sf, t.faint);
         ry += row_h;

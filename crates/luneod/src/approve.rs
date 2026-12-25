@@ -23,11 +23,23 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::ai::scope::Scope;
-use crate::app::{App, KeyIn, Role, Spec};
+use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::bluetooth::Ask as Pair;
 use crate::capture::portal::{Choice, Kind};
-use crate::hits::{Hit, Hits};
+use crate::hits::{ApproveHit, Hit, Hits};
+use crate::surface::{SILENT, Surface};
 use paint::paint;
+
+/// The question on an output.
+pub static SURFACE: Surface = Surface {
+    draw,
+    pointer: |app, ev| match ev {
+        Input::Click(r, x, y) => click(app, r, *x, *y),
+        Input::Release(..) => release(app),
+        _ => {}
+    },
+    ..SILENT
+};
 
 mod paint;
 
@@ -579,23 +591,19 @@ fn start_hold(app: &mut App) {
     redraw(app);
 }
 
-pub fn click(app: &mut App, role: &Role, x: f32, y: f32) {
+fn click(app: &mut App, role: &Role, x: f32, y: f32) {
     match app.hits(role).and_then(|h| h.at(x, y)).cloned() {
-        Some(Hit::ApproveYes) => {
+        Some(Hit::Approve(ApproveHit::Yes)) => {
             let major = app.ui.approve.queue.front().is_some_and(|it| view(app, it).major.is_some());
             if major { start_hold(app) } else { yes(app) }
         }
-        Some(Hit::ApproveNo) => no(app),
-        Some(Hit::ApproveLater) => postpone(app, 0, "the user chose Not now"),
-        Some(Hit::ApproveScope) => tab(app),
-        Some(Hit::ApprovePick(d)) => pick(app, d),
-        Some(Hit::ApproveRemember) => toggle_remember(app),
+        Some(Hit::Approve(ApproveHit::No)) => no(app),
+        Some(Hit::Approve(ApproveHit::Later)) => postpone(app, 0, "the user chose Not now"),
+        Some(Hit::Approve(ApproveHit::Scope)) => tab(app),
+        Some(Hit::Approve(ApproveHit::Pick(d))) => pick(app, d),
+        Some(Hit::Approve(ApproveHit::Remember)) => toggle_remember(app),
         _ => {}
     }
-}
-
-pub fn pointer_up(app: &mut App) {
-    release(app);
 }
 
 // ---- texts ----
@@ -989,7 +997,7 @@ fn redraw(app: &mut App) {
     }
 }
 
-pub fn draw(app: &mut App, role: &Role) {
+fn draw(app: &mut App, role: &Role) {
     let Some(it) = app.ui.approve.queue.front() else { return };
     let v = view(app, it);
     let held = app.ui.approve.hold.map_or(0.0, |s| (s.elapsed().as_secs_f32() / HOLD.as_secs_f32()).min(1.0));

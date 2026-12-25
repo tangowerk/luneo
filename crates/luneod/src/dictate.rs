@@ -204,9 +204,7 @@ pub fn mic_toggle(app: &mut App) {
 
 /// The microphone in an open panel follows the recording.
 fn refresh_panel(app: &mut App) {
-    if crate::panel::is_open(app) {
-        crate::panel::refresh(app);
-    }
+    crate::panel::refresh(app);
 }
 
 /// Starts recording. `hold`: keysym of the held key (push-to-talk). `ai`: the text becomes an AI

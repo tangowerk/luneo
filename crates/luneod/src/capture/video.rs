@@ -27,6 +27,7 @@ use crate::app::{App, Input, Role, Spec};
 use crate::child::Child;
 use crate::notify::{ImageHint, Request};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
 
 /// Red of the recording dot.
 pub const REC_RED: Rgba = Rgba(232, 64, 56, 255);
@@ -955,14 +956,6 @@ fn draw_pill(app: &mut App, role: &Role) {
     }
 }
 
-pub fn redraw(app: &mut App, role: &Role) {
-    match role {
-        Role::RecPill(_) => draw_pill(app, role),
-        Role::CamBubble(_) => draw_bubble(app, role),
-        _ => {}
-    }
-}
-
 /// Webcam on or off during the recording (pill button).
 pub fn toggle_camera(app: &mut App) -> Option<bool> {
     let r = app.cap.video.rec.as_ref().filter(|r| !r.finished && r.cam.is_some())?;
@@ -1147,52 +1140,51 @@ fn set_cam_rect(app: &mut App, rect: [f32; 3]) {
     }
 }
 
-/// Clicks on the pill: pause/resume, stop.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    match ev {
-        Input::Click(Role::RecPill(_), x, _) => {
-            let Some(r) = app.cap.video.rec.as_ref() else { return true };
-            let x = *x;
-            if x >= r.stop_x.0 && x < r.stop_x.1 {
-                stop(app);
-            } else if x >= r.pause_x.0 && x < r.pause_x.1 {
-                toggle_pause(app);
-            } else if x >= r.cam_x.0 && x < r.cam_x.1 {
-                toggle_camera(app);
-            }
-            true
+/// The recording's pill: time, pause and stop, the camera.
+pub static PILL: Surface = Surface {
+    draw: draw_pill,
+    pointer: |app, ev| {
+        if let Input::Click(_, x, _) = ev {
+            pill_click(app, *x);
         }
-        Input::Click(Role::CamBubble(_), x, y) => {
+    },
+    ..SILENT
+};
+
+/// The webcam's box while a recording is paused: it is dragged, the wheel resizes it.
+pub static BUBBLE: Surface = Surface { draw: draw_bubble, pointer: bubble_pointer, grabs: true, ..SILENT };
+
+fn pill_click(app: &mut App, x: f32) {
+    let Some(r) = app.cap.video.rec.as_ref() else { return };
+    if x >= r.stop_x.0 && x < r.stop_x.1 {
+        stop(app);
+    } else if x >= r.pause_x.0 && x < r.pause_x.1 {
+        toggle_pause(app);
+    } else if x >= r.cam_x.0 && x < r.cam_x.1 {
+        toggle_camera(app);
+    }
+}
+
+fn bubble_pointer(app: &mut App, ev: &Input) {
+    match ev {
+        Input::Click(_, x, y) => {
             if let Some(r) = app.cap.video.rec.as_mut() {
                 r.bubble_grab = Some((*x, *y));
             }
-            true
         }
-        // The box moves under the held pointer: Hyprland reports positions relative to wherever
-        // it has the surface at that moment, so the drag follows its global cursor position.
-        Input::Motion(Role::CamBubble(_), ..) => {
-            drag_bubble(app);
-            true
-        }
-        Input::Release(Role::CamBubble(_), ..) => {
+        // The box moves under the held pointer: positions relative to it say little, so the drag follows the global one.
+        Input::Motion(..) => drag_bubble(app),
+        Input::Release(..) => {
             drag_bubble(app);
             end_drag(app);
-            true
         }
-        Input::Scroll(Role::CamBubble(_), dy) => {
-            let Some(r) = app.cap.video.rec.as_ref() else { return true };
-            let Some((_, frame)) = area_frame(&super::outputs(app), &r.area) else { return true };
+        Input::Scroll(_, dy) => {
+            let Some(r) = app.cap.video.rec.as_ref() else { return };
+            let Some((_, frame)) = area_frame(&super::outputs(app), &r.area) else { return };
             let rect = cam_resized(frame, r.cam_rect, *dy);
             set_cam_rect(app, rect);
-            true
         }
-        Input::Enter(Role::CamBubble(_)) | Input::Leave(Role::CamBubble(_)) => true,
-        Input::Enter(Role::RecPill(_))
-        | Input::Leave(Role::RecPill(_))
-        | Input::Motion(Role::RecPill(_), ..)
-        | Input::Release(Role::RecPill(_), ..)
-        | Input::Scroll(Role::RecPill(_), _) => true,
-        _ => false,
+        _ => {}
     }
 }
 

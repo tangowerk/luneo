@@ -7,6 +7,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 use super::keep_out_of_frame;
 use crate::app::{App, Input, Role, Spec};
 use crate::search;
+use crate::surface::{SILENT, Surface};
 use crate::hits::Hits;
 
 /// Whether the monitor `out` shows no app.
@@ -86,19 +87,13 @@ pub fn recolour(app: &mut App) {
     }
 }
 
-/// Pointer events on an empty monitor: a click opens the panel there.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    match ev {
-        Input::Click(Role::Empty(o), ..) | Input::RightClick(Role::Empty(o), ..) => {
-            let o = o.clone();
-            search::open(app, Some(o));
-            true
+/// The calm surface of a monitor without apps: a click opens the panel there.
+pub static SURFACE: Surface = Surface {
+    draw: redraw,
+    pointer: |app, ev| {
+        if let Input::Click(Role::Empty(o), ..) | Input::RightClick(Role::Empty(o), ..) = ev {
+            search::open(app, Some(o.clone()));
         }
-        Input::Enter(Role::Empty(_))
-        | Input::Leave(Role::Empty(_))
-        | Input::Motion(Role::Empty(_), ..)
-        | Input::Release(Role::Empty(_), ..)
-        | Input::Scroll(Role::Empty(_), _) => true,
-        _ => false,
-    }
-}
+    },
+    ..SILENT
+};

@@ -69,7 +69,7 @@ pub fn focus_field(app: &mut App) {
     if p.area != Area::Main {
         p.area = Area::Main;
         search(app);
-        crate::panel::refresh(app);
+        crate::panel::repaint(app);
     }
 }
 
@@ -88,7 +88,7 @@ pub fn scroll(app: &mut App, dy: f32) {
 
 /// Repaints the panel after a change of the search state. Returns whether it drew.
 pub fn draw(app: &mut App) -> bool {
-    is_open(app) && crate::panel::refresh(app)
+    is_open(app) && crate::panel::repaint(app)
 }
 
 /// The main area shows the dashboard (empty query in the full search).

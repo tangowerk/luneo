@@ -21,6 +21,7 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use crate::app::{App, GlobalData, Input, Role, Spec};
 use crate::hits::Hits;
+use crate::surface::{SILENT, Surface};
 use crate::wmc::proto::luneo_live_view_v1::LuneoLiveViewV1;
 
 /// Layer namespace of the PiP surfaces.
@@ -674,19 +675,17 @@ fn close_btn(app: &mut App, src: &Src) {
     }
 }
 
-/// Pointer events on PiPs. True: they were a PiP's.
-pub fn input(app: &mut App, ev: &Input) -> bool {
-    let r = match ev {
-        Input::Enter(r) | Input::Leave(r) | Input::Motion(r, ..) | Input::Click(r, ..) | Input::Release(r, ..) => r,
-        Input::Scroll(r, ..) | Input::RightClick(r, ..) => r,
-        _ => return false,
-    };
-    let Some(src) = src_of(r) else { return false };
-    let r = r.clone();
+/// The picture-in-picture of a test monitor or an app; where a dragged one would go.
+pub static SURFACE: Surface = Surface { draw: redraw, pointer, ..SILENT };
+pub static DROP: Surface = Surface { draw: redraw_drop, ..SILENT };
+
+fn pointer(app: &mut App, ev: &Input) {
+    let Some(r) = ev.role().cloned() else { return };
+    let Some(src) = src_of(&r) else { return };
     // An agent's own pointer on a test monitor's PiP does nothing (it would open the mirror or
     // hide the person's view); on an app's it acts (window:pip is its way, this the person's).
     if matches!(src, Src::Test(_)) && crate::capture::control::input_origin(app).is_some() {
-        return true;
+        return;
     }
     match ev {
         Input::Enter(_) => set_hover(app, &src, true, None),
@@ -709,7 +708,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
                 d.y = y;
                 redraw(app, &r);
                 marker(app);
-                return true;
+                return;
             }
             let snd = sound_of(app, &src).is_some();
             set_hover(app, &src, true, btn_at(w, x, y, snd));
@@ -727,7 +726,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
             if let Some(d) = app.ui.pip.drag.take() {
                 drop_marker(app);
                 finish_drag(app, d);
-                return true;
+                return;
             }
             let w = app.surface_size(&r).map_or(0.0, |s| s.0 as f32);
             if press.is_some_and(|p| p.src == src) {
@@ -750,13 +749,14 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
         Input::Scroll(_, dy) => {
             let s = saved(app);
             let k = if *dy > 0.0 { 1.0 / WHEEL_STEP } else { WHEEL_STEP };
-            let width = ((s.width as f32 * k).round() as u32).max(MIN_W);
+            // No further than it can grow (`sync`), or the way back would be as long.
+            let half = app.surface_output(&r).map(String::from).and_then(|o| area(app, &o)).map_or(u32::MAX, |a| (a.2 / 2.0) as u32);
+            let width = ((s.width.min(half) as f32 * k).round() as u32).clamp(MIN_W, half.max(MIN_W));
             save(app, Saved { width, ..s });
             sync(app);
         }
         _ => {}
     }
-    true
 }
 
 fn set_hover(app: &mut App, src: &Src, hover: bool, over: Option<Btn>) {

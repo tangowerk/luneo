@@ -345,7 +345,7 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
     crate::frame::touch(app);
     // The panel names browser apps by their site: again once a tab is known or changed.
     if crate::panel::is_open(app) {
-        crate::panel::refresh(app);
+        crate::panel::repaint(app);
     }
 }
 

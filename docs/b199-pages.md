@@ -22,7 +22,8 @@ list only while it is open.
   events, paints and change hooks run inside `pages::with`, which parks what `pal.open` holds (the
   panel's palette), puts the page's palette there and makes the page the card's host
   (`pages::host`: the surface painted to and hit-tested). Nested calls work (a page opening another).
-- `ui::input` routes pointer events by surface and keys by the keyboard focus to their page.
+- Pointer events reach a page through its surface (`crate::surface::Surface`, one per kind of surface, in the file of the module it
+  belongs to), keys through `ui::key` by the keyboard focus.
 - `card::refresh` from outside a page repaints the panel and every shown page; equal frames
   are dropped by the image pool's fingerprint (idle with Setup open: 1 context switch / 30 s).
 - Hooks (`audio_changed`, `network_changed`, `bluetooth_changed`, `music_changed`,

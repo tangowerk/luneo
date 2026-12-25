@@ -15,7 +15,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::theme::Theme;
 use pages::{MODULES, NAV, Nav, SetupPage, heading};
 
@@ -465,7 +465,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
             if rh > 76.0 && m.name.is_some() && m.name == panel_out {
                 c.text(rx + 8.0, ry + rh - 10.0, "● panel", nf, t.active);
             }
-            hits.push(rx, ry, rw, rh, Hit::SetupMon(i));
+            hits.push(rx, ry, rw, rh, SetupHit::Mon(i));
         }
     }
     // Monitors outside the arrangement.
@@ -479,7 +479,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
         let on = i == s.mon;
         c.border(cx, cy - 10.0, tw, 20.0, 0.0, 1.0, if on { t.accent } else { t.line });
         c.text(cx + 8.0, cy, &txt, sf, if on { t.text } else { t.faint });
-        hits.push(cx, cy - 10.0, tw, 20.0, Hit::SetupMon(i));
+        hits.push(cx, cy - 10.0, tw, 20.0, SetupHit::Mon(i));
         cx += tw + 8.0;
     }
 }
@@ -895,16 +895,16 @@ fn edit_key(app: &mut App, k: &KeyIn) {
 // ---------------------------------------------------------------------------------------------
 // Mouse
 
-pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
+pub fn click(app: &mut App, hit: &SetupHit, x: f32, y: f32) {
     if let Some(p) = page(app)
-        && matches!(hit, Hit::SetupRow(_) | Hit::SetupField(_))
+        && matches!(hit, SetupHit::Row(_) | SetupHit::Field(_))
     {
         app.ui.setup.focus = Focus::List;
         (p.click)(app, hit);
         return;
     }
     match *hit {
-        Hit::SetupMon(i) => {
+        SetupHit::Mon(i) => {
             select_mon(app, i);
             let s = &mut app.ui.setup;
             s.focus = Focus::Arrange;
@@ -912,12 +912,12 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 s.drag = Some((i, x, y, x, y));
             }
         }
-        Hit::SetupNav(i) if i < NAV.len() => open_page(app, i),
-        Hit::SetupBack => {
+        SetupHit::Nav(i) if i < NAV.len() => open_page(app, i),
+        SetupHit::Back => {
             app.ui.setup.edit = None;
             app.ui.setup.focus = Focus::Nav;
         }
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             let s = &mut app.ui.setup;
             let again = s.sel == r && s.focus == Focus::List;
             s.sel = r;
@@ -927,13 +927,13 @@ pub fn click(app: &mut App, hit: &Hit, x: f32, y: f32) {
                 open_editor(app, idx);
             }
         }
-        Hit::SetupToggle(r) => {
+        SetupHit::Toggle(r) => {
             if let Some(&idx) = rows(app).get(r) {
                 app.ui.setup.sel = r;
                 open_editor(app, idx);
             }
         }
-        Hit::SetupMenu(j) => {
+        SetupHit::Menu(j) => {
             let Some(idx) = selected_idx(app) else { return };
             if let Some(Edit::Menu(items, _)) = app.ui.setup.edit.take()
                 && let Some((_, v)) = items.get(j)
@@ -1055,7 +1055,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         let txt = if ch > 0 { format!("● {ch}") } else { all.to_string() };
         let tw = c.measure(&txt, sf);
         c.text(right - tw, cy, &txt, sf, if ch > 0 { t.accent } else { t.faint });
-        hits.push(x, ny, nav_w, nav_row, Hit::SetupNav(i));
+        hits.push(x, ny, nav_w, nav_row, SetupHit::Nav(i));
         ny += nav_row;
     }
 
@@ -1073,7 +1073,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         let tw = c.measure(title, tf);
         c.text(x + w - 20.0 - tw, cy, title, tf, t.text);
         c.rect(x, y + BACK_H, w, t.border.max(1.0), t.line);
-        hits.push(x, y, bw + 40.0, BACK_H, Hit::SetupBack);
+        hits.push(x, y, bw + 40.0, BACK_H, SetupHit::Back);
         (y + BACK_H + 1.0, h - BACK_H - 1.0)
     } else {
         (y, h)
@@ -1232,7 +1232,7 @@ fn nav_split() -> usize {
 #[allow(clippy::too_many_arguments)]
 fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y: f32, w: f32, sel: bool, hits: &mut Hits) {
     let cy = y + ROW_H / 2.0;
-    hits.push(x, y, w, ROW_H, Hit::SetupRow(r));
+    hits.push(x, y, w, ROW_H, SetupHit::Row(r));
     if changed(app, o) {
         c.rrect(x + 20.0, cy - 3.0, 6.0, 6.0, 3.0, t.accent);
     }
@@ -1254,7 +1254,7 @@ fn paint_row(c: &mut Canvas, t: &Theme, app: &App, o: &Opt, r: usize, x: f32, y:
             c.border(tx, cy - th / 2.0, tw, th, t.radius.min(8.0), 1.0, if on { t.accent } else { t.line_strong });
             let kx = if on { tx + tw - 13.0 } else { tx + 3.0 };
             c.rrect(kx, cy - 5.0, 10.0, 10.0, t.radius.min(5.0), if on { t.accent } else { t.muted });
-            hits.push(tx - 4.0, y, tw + 8.0, ROW_H, Hit::SetupToggle(r));
+            hits.push(tx - 4.0, y, tw + 8.0, ROW_H, SetupHit::Toggle(r));
             right = tx - 12.0;
         }
         Kind::Pick(..) => {
@@ -1326,7 +1326,7 @@ fn paint_editor(c: &mut Canvas, t: &Theme, o: &Opt, edit: &Edit, lx: f32, lw: f3
                 }
                 let l = fit(c, label, bf, pw - 28.0);
                 c.text(px + 14.0, ry + 13.0, &l, bf, if k == *sel { t.text } else { t.muted });
-                hits.push(px, ry, pw, 26.0, Hit::SetupMenu(k));
+                hits.push(px, ry, pw, 26.0, SetupHit::Menu(k));
             }
         }
     }

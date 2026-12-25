@@ -11,7 +11,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use super::{DETAIL_H, SUB_H, Focus, fit, note, ui, upper};
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::theme::Theme;
 
 /// A row of one of luneo's own pages for the search over all settings: its index in the page's
@@ -52,8 +52,8 @@ pub struct SetupPage {
     pub left: fn(&mut App, &KeyIn) -> bool,
     /// The other keys; false: not used (typing goes to the search).
     pub key: fn(&mut App, &KeyIn) -> bool,
-    /// `Hit::SetupRow` or `Hit::SetupField`.
-    pub click: fn(&mut App, &Hit),
+    /// `SetupHit::Row` or `SetupHit::Field`.
+    pub click: fn(&mut App, &SetupHit),
     pub hint: fn(&App) -> &'static str,
     pub state: fn(&App) -> Json,
     /// Snapshot variant: "" or what follows the page's id ("-edit").

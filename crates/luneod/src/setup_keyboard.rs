@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, detail, heading};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
@@ -35,7 +35,7 @@ pub static PAGE: SetupPage = SetupPage {
     ..SetupPage::PLAIN
 };
 
-/// `Hit::SetupField(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
+/// `SetupHit::Field(row * FIELDS + k)`: k = 0 ‹, 1 ›, 2 picker entry (row = entry index).
 const FIELDS: usize = 4;
 /// xkb allows four groups.
 const MAX_LAYOUTS: usize = 4;
@@ -352,9 +352,9 @@ fn left(app: &mut App, _: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
+pub fn click(app: &mut App, hit: &SetupHit) {
     if app.ui.setup.keyboard.pick.is_some() {
-        if let Hit::SetupField(f) = *hit
+        if let SetupHit::Field(f) = *hit
             && f % FIELDS == 2
         {
             let q = app.ui.setup.keyboard.pick.as_ref().map(|p| p.query.clone()).unwrap_or_default();
@@ -368,13 +368,13 @@ pub fn click(app: &mut App, hit: &Hit) {
     }
     let list = rows(app);
     match *hit {
-        Hit::SetupRow(r) => {
+        SetupHit::Row(r) => {
             app.ui.setup.keyboard.sel = r;
             if let Some(&row @ (Row::Layout(_) | Row::Add)) = list.get(r) {
                 press(app, row);
             }
         }
-        Hit::SetupField(f) => {
+        SetupHit::Field(f) => {
             let (i, k) = (f / FIELDS, f % FIELDS);
             app.ui.setup.keyboard.sel = i;
             if let Some(&r) = list.get(i) {
@@ -446,7 +446,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
         if is_sel {
             selection(c, t, lx, ry, lw, row_h);
         }
-        hits.push(lx, ry, lw, row_h, Hit::SetupRow(i));
+        hits.push(lx, ry, lw, row_h, SetupHit::Row(i));
         let (label, what) = texts(*r);
         c.text(lx + 36.0, ly, &label, ui(t, t.fs_body, is_sel), if matches!(r, Row::Add) { t.accent } else { t.text });
         let w = fit(c, &what, sf, vx - lx - 50.0);
@@ -461,8 +461,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             let s = fit(c, v, vf, vw);
             c.text(vx + aw, ly, &s, vf, vcol);
             c.text(vx + aw + vw + 8.0, ly, "›", vf, acol);
-            hits.push(vx - 6.0, ry + 4.0, aw + 2.0, row_h - 8.0, Hit::SetupField(i * FIELDS));
-            hits.push(vx + aw + vw, ry + 4.0, aw, row_h - 8.0, Hit::SetupField(i * FIELDS + 1));
+            hits.push(vx - 6.0, ry + 4.0, aw + 2.0, row_h - 8.0, SetupHit::Field(i * FIELDS));
+            hits.push(vx + aw + vw, ry + 4.0, aw, row_h - 8.0, SetupHit::Field(i * FIELDS + 1));
         };
         match *r {
             Row::Layout(li) => {
@@ -510,7 +510,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
             c.text(px + 18.0, ey + eh / 2.0, &s, ui(t, t.fs_body, j == p.sel), t.text);
             let cw = c.measure(code, sf);
             c.text(px + pw - 18.0 - cw, ey + eh / 2.0, code, sf, t.faint);
-            hits.push(px, ey, pw, eh, Hit::SetupField(j * FIELDS + 2));
+            hits.push(px, ey, pw, eh, SetupHit::Field(j * FIELDS + 2));
         }
         if all.is_empty() {
             c.text(px + 18.0, first + eh / 2.0, "no layout matches", sf, t.faint);

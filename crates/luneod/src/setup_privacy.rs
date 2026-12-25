@@ -5,7 +5,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::hits::{Hit, Hits};
+use crate::hits::{Hits, SetupHit};
 use crate::setup::pages::{SearchRow, SetupPage, heading};
 use crate::setup::{ROW_H, SUB_H, fit, selection, ui};
 use crate::theme::Theme;
@@ -66,8 +66,8 @@ pub fn key(app: &mut App, k: &KeyIn) -> bool {
     true
 }
 
-pub fn click(app: &mut App, hit: &Hit) {
-    if let Hit::SetupRow(0) = *hit {
+pub fn click(app: &mut App, hit: &SetupHit) {
+    if let SetupHit::Row(0) = *hit {
         act(app);
     }
 }
@@ -93,7 +93,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, _h:
     let cy = ry + row_h / 2.0;
     let (ly, dy) = (cy - 10.0, cy + 12.0);
     selection(c, t, lx, ry, lw, row_h);
-    hits.push(lx, ry, lw, row_h, Hit::SetupRow(0));
+    hits.push(lx, ry, lw, row_h, SetupHit::Row(0));
     c.text(lx + 36.0, ly, "Delete personal history", ui(t, t.fs_body, true), t.text);
     let what = fit(c, "before sharing or recording the screen", sf, vx - lx - 50.0);
     c.text(lx + 36.0, dy, &what, sf, t.faint);

@@ -14,7 +14,7 @@ use crate::toasts;
 use crate::app::App;
 use crate::images::Fit;
 use crate::items::{Kind, Target, Urgency};
-use crate::hits::{Hit, Hits};
+use crate::hits::{FeedHit, Hits};
 use crate::theme::Theme;
 
 /// The header line, and the line of the folded quiet ones.
@@ -262,7 +262,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
     let clear = if small { "Clear" } else { "Clear all" };
     let cw = c.measure(clear, lf);
     c.text(x + rw - 8.0 - cw, hy, clear, lf, t.muted);
-    hits.push(x + rw - 16.0 - cw, y + 2.0, cw + 16.0, HEAD - 2.0, Hit::Frame(FHit::ItemsClear));
+    hits.push(x + rw - 16.0 - cw, y + 2.0, cw + 16.0, HEAD - 2.0, FHit::ItemsClear);
     let head = format!("Notifications · {}", v.total);
     fitted(c, x + 8.0, hy, &head, lf, rw - 28.0 - cw, t.muted);
     let (top, bottom) = (y + HEAD, y + h);
@@ -314,17 +314,17 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
             let tx = if r.pic.is_some() { ix } else { ix + ICON + 8.0 };
             let cy = ry + if r.pic.is_some() { HEAD / 2.0 } else { 7.0 + 8.0 };
             let mut right = x + rw - 6.0;
-            hits.push(x, ry, rw, l.h, Hit::Frame(FHit::Item(r.id.clone())));
+            hits.push(x, ry, rw, l.h, FHit::Item(r.id.clone()));
             if over {
                 // Under the pointer: remove, unfold.
                 if r.dismissable {
                     c.text(right - 11.0, cy, "\u{f00d}", gf, t.muted);
-                    hits.push(right - 17.0, ry, 23.0, 26.0, Hit::Frame(FHit::ItemClose(r.id.clone())));
+                    hits.push(right - 17.0, ry, 23.0, 26.0, FHit::ItemClose(r.id.clone()));
                     right -= 20.0;
                 }
                 if l.cut || r.full {
                     c.text(right - 11.0, cy, if r.full { "\u{f077}" } else { "\u{f078}" }, gf, t.muted);
-                    hits.push(right - 17.0, ry, 20.0, 26.0, Hit::Frame(FHit::ItemFold(r.id.clone())));
+                    hits.push(right - 17.0, ry, 20.0, 26.0, FHit::ItemFold(r.id.clone()));
                     right -= 20.0;
                 }
             } else {
@@ -347,7 +347,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
                     c.rrect(bx, by, bw, BTN, 6.0, t.surface);
                     c.border(bx, by, bw, BTN, 6.0, 1.0, t.line_strong);
                     c.text(bx + 7.0, by + BTN / 2.0, label, lf, if key == "delete" { t.warn } else { t.text });
-                    hits.push(bx, by, bw, BTN, Hit::Frame(FHit::ItemAct(r.id.clone(), key.clone())));
+                    hits.push(bx, by, bw, BTN, FHit::ItemAct(r.id.clone(), key.clone()));
                 }
             }
             c.set_alpha(a0);
@@ -359,7 +359,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
         let cy = ry + QUIET / 2.0;
         c.text(x + 8.0, cy, if v.quiet_open { "\u{f077}" } else { "\u{f078}" }, draw::icon(9.0), t.faint);
         fitted(c, x + 6.0 + ICON + 8.0, cy, &s, lf, rw - ICON - 20.0, t.faint);
-        hits.push(x, ry, rw, QUIET, Hit::Frame(FHit::ItemsQuiet));
+        hits.push(x, ry, rw, QUIET, FHit::ItemsQuiet);
         ry += QUIET;
     }
     c.unclip();
@@ -390,15 +390,15 @@ pub fn act(app: &mut App, out: &str, h: &FHit) {
                 fold(app, out, id);
                 return;
             }
-            crate::ui::feed_hit(app, Hit::Item(id.clone()));
+            crate::ui::feed_hit(app, FeedHit::Item(id.clone()));
             if details {
                 fold(app, out, id);
             }
         }
         FHit::ItemFold(id) => fold(app, out, id),
-        FHit::ItemAct(id, key) => crate::ui::feed_hit(app, Hit::Action(id.clone(), key.clone())),
+        FHit::ItemAct(id, key) => crate::ui::feed_hit(app, FeedHit::Action(id.clone(), key.clone())),
         FHit::ItemClose(id) => crate::ui::dismiss(app, id),
-        FHit::ItemsClear => crate::ui::feed_hit(app, Hit::ClearAll),
+        FHit::ItemsClear => crate::ui::feed_hit(app, FeedHit::ClearAll),
         FHit::ItemsQuiet => {
             let s = app.ui.frame.nots.entry(out.to_string()).or_default();
             s.quiet_open = !s.quiet_open;
