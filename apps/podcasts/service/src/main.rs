@@ -546,9 +546,10 @@ impl Pod {
             }
         }
         if !new.is_empty() {
-            // All at once: one pool of threads.
-            self.fetching = 0;
+            // All at once: one pool of threads. A refresh that runs keeps its count (its fetches still report).
+            let running = std::mem::take(&mut self.fetching);
             self.refresh(None);
+            self.fetching += running;
         }
         self.dirty = true;
         Ok(json!({ "added": new.len(), "listed": list.len() }))

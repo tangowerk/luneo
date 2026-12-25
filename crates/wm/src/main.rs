@@ -197,7 +197,9 @@ fn run(socket_name: Option<String>, execs: Vec<String>, drm: bool, headless: boo
     handle
         .insert_source(Generic::new(display, Interest::READ, Mode::Level), |_, display, wm| {
             // SAFETY: the display is not dropped while the source lives.
-            unsafe { display.get_mut().dispatch_clients(wm).expect("dispatch clients") };
+            if let Err(e) = unsafe { display.get_mut().dispatch_clients(wm) } {
+                eprintln!("luneo-wm: dispatching clients: {e}");
+            }
             Ok(PostAction::Continue)
         })
         .map_err(|e| e.to_string())?;

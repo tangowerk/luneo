@@ -128,6 +128,11 @@ pub fn config(a: &HashMap<String, String>) -> Result<Config, String> {
     } else {
         max
     };
+    // The packetizer divides by it and sizes its buffers with it: only what fits a datagram.
+    let packet_size = num("x-nv-video[0].packetSize")?;
+    if !(128..=9000).contains(&packet_size) {
+        return Err(format!("packet size {packet_size} out of range"));
+    }
     let csc = opt("x-nv-video[0].encoderCscMode", 0);
     let flags = opt("x-nv-general.featureFlags", 0);
     let enc = opt("x-ss-general.encryptionEnabled", 0);
@@ -135,7 +140,7 @@ pub fn config(a: &HashMap<String, String>) -> Result<Config, String> {
         width: num("x-nv-video[0].clientViewportWd")? as u32,
         height: num("x-nv-video[0].clientViewportHt")? as u32,
         fps: num("x-nv-video[0].maxFPS")? as u32,
-        packet_size: num("x-nv-video[0].packetSize")? as usize,
+        packet_size: packet_size as usize,
         bitrate_kbps: bitrate.max(500) as u32,
         codec: opt("x-nv-vqos[0].bitStreamFormat", 0) as u32,
         min_fec: num("x-nv-vqos[0].fec.minRequiredFecPackets")? as u32,
@@ -241,6 +246,10 @@ mod tests {
                    a=x-nv-audio.surround.numChannels:2 \na=x-nv-general.featureFlags:167 \na=x-nv-video[0].encoderCscMode:3 \n";
         let c = config(&attributes(sdp)).unwrap();
         assert_eq!((c.width, c.height, c.fps, c.packet_size, c.codec), (1920, 1080, 60, 1392, 1));
+        // The packetizer divides by the size minus its header: 16 and huge values are refused.
+        for bad in ["16", "0", "-5", "4000000000"] {
+            assert!(config(&attributes(&sdp.replace("packetSize:1392", &format!("packetSize:{bad}")))).is_err(), "{bad}");
+        }
         assert!(c.audio_encrypted);
         assert_eq!(c.csc, (1, true));
         assert_eq!(c.bitrate_kbps, 16000 - 128 - 500);

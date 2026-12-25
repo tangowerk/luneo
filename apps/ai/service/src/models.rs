@@ -15,7 +15,12 @@ pub fn list(name: &str, p: &Provider) -> Result<Vec<String>, String> {
     let base = p.url.trim_end_matches('/');
     let anthropic = p.kind == "anthropic";
     let url = if anthropic { format!("{base}/v1/models?limit=100") } else { format!("{base}/models") };
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10)))
+        .http_status_as_error(false)
+        // ureq never picks the provider by itself: without this an https URL panics.
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+        .build()
+        .into();
     let mut r = agent.get(&url);
     if let Some(k) = &key {
         r = if anthropic { r.header("x-api-key", k).header("anthropic-version", "2023-06-01") } else { r.header("authorization", &format!("Bearer {k}")) };

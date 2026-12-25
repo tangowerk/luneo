@@ -113,10 +113,11 @@ fn quick(p: &Path) -> Look {
 /// The start of a text file: valid UTF-8 (a cut last character allowed) without NUL bytes.
 pub fn text(p: &Path) -> Option<Vec<String>> {
     use std::io::Read;
-    let mut f = std::fs::File::open(p).ok()?;
-    if !f.metadata().ok()?.is_file() {
+    // Before opening: opening a FIFO nobody writes to would block the event loop.
+    if !std::fs::metadata(p).ok()?.is_file() {
         return None;
     }
+    let mut f = std::fs::File::open(p).ok()?;
     let mut buf = vec![0u8; TEXT_BYTES];
     let mut n = 0;
     while n < buf.len() {

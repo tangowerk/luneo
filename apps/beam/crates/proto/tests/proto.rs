@@ -76,6 +76,10 @@ fn vsync_layout_and_round_trip() {
     assert_eq!(v.write(&mut [0; VSYNC_LEN - 1]), Err(Error::Size));
     p[44] = 99;
     assert_eq!(Packet::parse(&p), Err(Error::Field));
+    // The pacer divides by the period: a report without one is refused.
+    let mut z = [0; VSYNC_LEN];
+    Vsync { period_ns: 0, ..v }.write(&mut z).unwrap();
+    assert_eq!(Packet::parse(&z), Err(Error::Field));
 }
 
 fn scart(name: &str) -> Scart {

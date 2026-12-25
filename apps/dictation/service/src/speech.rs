@@ -14,6 +14,8 @@ pub fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(60)))
         .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
+        // ureq never picks the provider by itself: without this an https URL panics.
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into()
 }

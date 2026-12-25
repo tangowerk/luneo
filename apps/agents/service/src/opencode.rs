@@ -172,6 +172,8 @@ fn listen(seq: u64, url: &str, password: &str, tx: &Sender<Ev>) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_connect(Some(std::time::Duration::from_secs(3)))
         .http_status_as_error(false)
+        // ureq never picks the provider by itself: without this an https URL panics.
+        .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into();
     let auth = auth(password);

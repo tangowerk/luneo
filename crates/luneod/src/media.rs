@@ -673,7 +673,7 @@ fn percent_decode(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(v);
             i += 3;
@@ -785,5 +785,9 @@ mod tests {
     fn decode() {
         assert_eq!(percent_decode("/tmp/a%20b.png"), "/tmp/a b.png");
         assert_eq!(percent_decode("/x%zz"), "/x%zz");
+        // A percent sign before a character of several bytes: no slicing inside it.
+        assert_eq!(percent_decode("/50%ä.png"), "/50%ä.png");
+        assert_eq!(percent_decode("/a%2ä"), "/a%2ä");
+        assert_eq!(percent_decode("/%C3%A4"), "/ä");
     }
 }

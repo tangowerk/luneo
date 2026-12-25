@@ -83,6 +83,8 @@ fn start(app: &mut App) -> Result<(), String> {
                 .timeout_global(Some(Duration::from_secs(15)))
                 .max_redirects(0)
                 .user_agent(concat!("luneo/", env!("CARGO_PKG_VERSION")))
+                // ureq never picks the provider by itself: without this an https URL panics.
+                .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
                 .build()
                 .into();
             while let Ok(r) = rx.recv() {

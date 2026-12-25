@@ -526,7 +526,31 @@ pub fn stop(app: &mut App) -> bool {
         // SAFETY: plain kill of our own child; luneo-rec finishes the file on SIGTERM.
         unsafe { libc::kill(r.pid as libc::pid_t, libc::SIGTERM) };
     }
+    // A helper that hangs would block every later recording: it gets a deadline.
+    if let Some(pid) = app.cap.video.rec.as_ref().map(|r| r.pid) {
+        end_after(app, pid, STOP_WAIT, libc::SIGTERM);
+    }
     true
+}
+
+/// How long luneo-rec may take to finish its file after `stop`, and to end after SIGTERM.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+const TERM_WAIT: Duration = Duration::from_secs(3);
+
+/// Signals the recorder `pid` after `wait` if it is still the running one: SIGTERM, then SIGKILL.
+fn end_after(app: &mut App, pid: u32, wait: Duration, sig: i32) {
+    let _ = app.handle().insert_source(Timer::from_duration(wait), move |_, _, app: &mut App| {
+        // Still our child (not reaped while `rec` holds it), so the number is not reused.
+        if app.cap.video.rec.as_ref().is_some_and(|r| r.pid == pid) {
+            eprintln!("luneod: luneo-rec did not end in time, signal {sig}");
+            // SAFETY: plain kill of our own child.
+            unsafe { libc::kill(pid as libc::pid_t, sig) };
+            if sig != libc::SIGKILL {
+                end_after(app, pid, TERM_WAIT, libc::SIGKILL);
+            }
+        }
+        TimeoutAction::Drop
+    });
 }
 
 /// Pauses (`pause`) or resumes the running recording. Returns the recorded time so far.

@@ -336,7 +336,8 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // Tests without a person at the keyboard (debug builds only).
     #[cfg(debug_assertions)]
     if std::env::var_os("LUNEO_AGENT_AUTOGRANT").is_some() {
-        app.cap.agent.grant(client, agent, scope);
+        let pid = crate::ipc::peer_agent_pid(app, client);
+        app.cap.agent.grant(client, agent, scope, pid);
         crate::capture::control::sync(app);
         return granted_call(app, client, req, &p.tool, args);
     }

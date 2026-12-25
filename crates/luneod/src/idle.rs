@@ -129,6 +129,9 @@ fn sync(app: &mut App) {
         }
         i.idle = [false; 4];
         cancel_recheck(app);
+        // The new notifications start from zero and send no `resumed` for the old state: without this
+        // the screens would count as off until the next full cycle (gauges off, lid inhibitor held).
+        screens_on(app);
     }
     if !want {
         return;

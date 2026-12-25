@@ -175,6 +175,10 @@ impl<'a> Packet<'a> {
                 if p.len() < VSYNC_LEN {
                     return Err(Error::Size);
                 }
+                // The pacer divides by the period.
+                if u32_at(p, 20) == 0 {
+                    return Err(Error::Field);
+                }
                 Ok(Packet::Vsync(Vsync {
                     session,
                     seq: u32_at(p, 8),
