@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use luneo_beam_proto::Mode;
 
-use crate::catalogue::{Cut, Way};
+use crate::catalogue::{Cut, Drawn, Way};
 use crate::game::Game;
 use crate::{engine, pad};
 
@@ -116,7 +116,8 @@ fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: boo
     let [x, y, w, h] = cut.map_or(way.picture, |c| c.picture);
     // The whole picture is 4:3 on the monitor; without its borders the pixels keep their shape.
     let shape = |p: [u16; 4]| f64::from(p[2]) / f64::from(p[3]);
-    let aspect = 4.0 / 3.0 * shape([x, y, w, h]) / shape(way.picture);
+    let whole = if way.drawn == Drawn::Upright { 3.0 / 4.0 } else { 4.0 / 3.0 };
+    let aspect = whole * shape([x, y, w, h]) / shape(way.picture);
     let dir = |d: &str| home.join(d).display().to_string();
     let mut s = String::from("# Written by luneo-games at every start.\n");
     let mut set = |k: &str, v: &str| {
@@ -130,7 +131,7 @@ fn config(home: &Path, options: &Path, way: &Way, cut: Option<&Cut>, resume: boo
         ("video_max_swapchain_images", "2"),
         ("video_frame_delay", "10"),
         ("video_threaded", "false"),
-        ("video_smooth", on(monitor.is_some() && all.smooth)),
+        ("video_smooth", on(if monitor.is_some() { all.smooth } else { way.drawn != Drawn::Own })),
         ("video_scale_integer", on(monitor.is_some() && all.whole)),
         ("fps_show", on(all.fps)),
         // Messages are off, but the number of frames is one.

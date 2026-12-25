@@ -273,13 +273,15 @@ fn with_geometry(text: &str, name: &str, mode: &str, g: Option<&BeamGeometry>) -
     Ok(new)
 }
 
-/// The middle of the desktop's picture tells where the TV set has its own: as a `shift`, for games of the same rate.
+/// The middle of the desktop's picture tells where the TV set has its own: as a `shift`, for games of the same rate. An
+/// arcade board's odd rate (55 Hz) takes the nearest one.
 fn shift_of(text: &str, mode: Mode) -> Option<[i16; 2]> {
     let conf = luneo_wmconf::parse(text).ok()?;
     let b = conf.beams.iter().find(|b| b.enabled)?;
     let rate = |m: Mode| (1e9 / m.period_ns() as f64).round() as i32;
-    let same = |(n, g): (&String, &BeamGeometry)| Some((Mode::from_name(n)?, *g)).filter(|(m, g)| m.is_scart() && rate(*m) == rate(mode) && g.area != [0; 4]);
-    let (m, g) = b.geometry.iter().find_map(same)?;
+    let known = |(n, g): (&String, &BeamGeometry)| Some((Mode::from_name(n)?, *g)).filter(|(m, g)| m.is_scart() && g.area != [0; 4]);
+    let far = |m: Mode| (rate(m) - rate(mode)).abs();
+    let (m, g) = b.geometry.iter().filter_map(known).min_by_key(|(m, _)| far(*m)).filter(|(m, _)| mode.name().is_none() || far(*m) == 0)?;
     let [x, y, w, h] = g.area.map(i32::from);
     let lines = m.height() as i32 / if m.height() > 300 { 2 } else { 1 };
     let mut at = [(x + w / 2 - m.width() as i32 / 2) * 720 / m.width() as i32, (y + h / 2) * lines / m.height() as i32 - lines / 2];
@@ -515,6 +517,8 @@ mod tests {
         // Its middle is 22 to the right: also for games of 60 Hz, not for those of 50.
         let m = |n| Mode::from_name(n).unwrap();
         assert_eq!((shift_of(&new, m("240p60-256")), shift_of(&new, m("288p50-256"))), (Some([22, -2]), None));
+        // A board's own rate takes the nearest geometry.
+        assert_eq!(shift_of(&new, m("384x256@55")).map(|s| s[0]), Some(22));
         // Less room in the signal there.
         assert_eq!(shift_of(&new, m("240p60")).map(|s| s[0]), Some(18));
     }

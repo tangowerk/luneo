@@ -69,8 +69,14 @@ impl Mode {
     /// The one with the largest picture over SCART.
     pub const SCART_576I50: Self = Self::PRESETS[7].1;
 
+    /// One of the presets, or `WIDTHxLINES@HZ`: a signal over SCART for a game's own size and rate ("384x256@55").
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::PRESETS.into_iter().find(|(n, _)| *n == name).map(|(_, mode)| mode)
+        Self::PRESETS.into_iter().find(|(n, _)| *n == name).map(|(_, mode)| mode).or_else(|| {
+            let (size, hz) = name.split_once('@')?;
+            let (w, h) = size.split_once('x')?;
+            let hz: f64 = hz.parse().ok()?;
+            Scart::fitting(w.parse().ok()?, h.parse().ok()?, (hz * 1000.0 + 0.5) as u32).map(Self::Scart)
+        })
     }
 
     pub fn name(self) -> Option<&'static str> {
@@ -157,6 +163,45 @@ impl Scart {
             && v3 - v2 >= 6
     }
 
+    /// The signal for a picture of this size and rate (in mHz), as near to the rate as whole lines and pixels allow. More
+    /// than 288 lines are interlaced. `None`: no TV set can show it.
+    pub fn fitting(width: u16, lines: u16, mhz: u32) -> Option<Self> {
+        const LINE_NS: u64 = 63_600;
+        // Most of a line of 52 us, so that little hides behind the edges.
+        const SEEN_NS: u64 = 49_000;
+        let interlaced = lines > 288;
+        if width % 2 != 0 || !(160..=Self::MAX_WIDTH).contains(&width) || lines > 576 || (interlaced && lines % 2 != 0) || !(47_000..=63_000).contains(&mhz) {
+            return None;
+        }
+        let v0 = if interlaced { lines / 2 } else { lines };
+        let field = 1_000_000_000_000 / mhz as u64;
+        let ns = |pixels: u16, divider: u8| pixels as u64 * divider as u64 * 1_000_000 / (Self::CRYSTAL_HZ as u64 / 1000);
+        let (mut best, mut least) = (None, u64::MAX);
+        for divider in 4..=20u8 {
+            for v3 in 240..=360u16 {
+                let half_lines = v3 as u64 * 2 + interlaced as u64;
+                let h3 = (field * 2 * (Self::CRYSTAL_HZ as u64 / 1000) / half_lines / divider as u64 + 500_000) / 1_000_000;
+                if h3 <= width as u64 || h3 > 4_000 || v3 <= v0 {
+                    continue;
+                }
+                let h3 = h3 as u16;
+                let (free, sync) = (h3 - width, (4_700 * Self::CRYSTAL_HZ as u64 / 1_000_000_000 / divider as u64) as u16);
+                let (h1, below) = (width + free.saturating_sub(sync) * 3 / 8, v3 - v0);
+                let v1 = v0 + (below * 2 / 11).max(2);
+                let s = Self { divider, interlaced, h: [width, h1, h1 + sync, h3], v: [v0, v1, v1 + 3, v3] };
+                if !s.is_safe() {
+                    continue;
+                }
+                // The width of the picture counts most, then the line's length, then the rate (all below 0.1 %).
+                let off = ns(width, divider).abs_diff(SEEN_NS) * 4 + ns(h3, divider).abs_diff(LINE_NS) + Mode::Scart(s).period_ns().abs_diff(field) / 8;
+                if off < least {
+                    (best, least) = (Some(s), off);
+                }
+            }
+        }
+        best
+    }
+
     /// Moves the picture to the right and down; every TV set needs that a bit differently. `x` counts in 1/720 of the
     /// standard's width whatever the mode, `y` in lines of a field. `None`: no room.
     pub fn shifted(&self, x: i16, y: i16) -> Option<Self> {
@@ -173,5 +218,34 @@ impl Scart {
     pub fn same_raster(&self, other: &Self) -> bool {
         let raster = |s: &Self| (s.divider, s.interlaced, s.h[0], s.h[3], s.v[0], s.v[3]);
         raster(self) == raster(other)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signals_for_a_games_own_size_and_rate() {
+        // Boards by Capcom, Namco, Sega, Irem, Midway, Neo Geo, Cave, Williams; the last ones interlaced.
+        for (w, h, hz) in [
+            (384, 240, 59.63), (288, 240, 60.0), (320, 240, 60.0), (384, 256, 55.0), (400, 254, 54.71), (304, 240, 59.18), (320, 240, 57.55), (292, 240, 60.0), (256, 256, 60.0),
+            (448, 240, 59.18), (240, 240, 60.0), (336, 240, 59.19), (720, 240, 60.0), (496, 240, 60.0), (512, 480, 60.0), (640, 480, 60.0), (720, 480, 57.55),
+        ] {
+            let name = std::format!("{w}x{h}@{hz}");
+            let m = Mode::from_name(&name).unwrap_or_else(|| panic!("{name}"));
+            let Mode::Scart(s) = m else { panic!() };
+            assert_eq!((m.width(), m.height(), s.interlaced), (w, h, h > 288), "{name}");
+            assert!(s.is_safe(), "{name}");
+            let real = 1e9 / m.period_ns() as f64;
+            assert!((real / hz - 1.0).abs() < 0.002, "{name}: {real}");
+            let seen = w as f64 * s.divider as f64 / 54.0;
+            assert!((44.0..54.0).contains(&seen), "{name}: {seen} us");
+            assert!(s.shifted(6, 1).is_some() && s.shifted(-6, -1).is_some(), "{name}: no room to move {s:?}");
+        }
+        for bad in ["384x240", "384x240@70", "383x240@60", "800x600@60", "0x0@0", "384x240@nan", "384x240@-60", "x@", "99999999x1@60", "320x288@60"] {
+            assert!(Mode::from_name(bad).is_none(), "{bad}");
+        }
+        assert_eq!(Mode::from_name("240p60-384").and_then(Mode::name), Some("240p60-384"));
     }
 }

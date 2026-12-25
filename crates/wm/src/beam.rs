@@ -185,7 +185,9 @@ pub fn widths(wm: &Wm, output: &Output) -> Vec<i32> {
     let areas = b.conf.geometry.values().map(|g| g.area[2] as usize).filter(|w| *w > 0);
     let modes = Mode::PRESETS.iter().map(|(_, m)| m).filter(|m| m.is_scart()).map(|m| m.width());
     let render = Some(b.conf.render[0] as usize).filter(|w| *w > 0);
-    let mut all: Vec<i32> = areas.chain(modes).chain(render).map(|w| (w as f64 / scale).round() as i32).collect();
+    // A game's own size isn't among the presets.
+    let now = Mode::from_name(&b.conf.mode).map(|m| m.width());
+    let mut all: Vec<i32> = areas.chain(modes).chain(now).chain(render).map(|w| (w as f64 / scale).round() as i32).collect();
     all.sort_unstable_by(|a, b| b.cmp(a));
     all.dedup();
     all

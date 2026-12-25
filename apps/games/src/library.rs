@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalogue::Norm;
 use crate::game::Game;
-use crate::{retroarch, state_dir, steam};
+use crate::{arcade, retroarch, state_dir, steam};
 
 /// `games.toml` beside luneo.toml.
 #[derive(Debug, Clone, Deserialize)]
@@ -94,12 +94,26 @@ pub struct Played {
     /// Fills the monitor instead of being a window there.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub full: bool,
-    /// A Steam game on the TV set: those are on the monitor otherwise.
+    /// A Steam game or an upright arcade game on the TV set: those are on the monitor otherwise.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub tv: bool,
+    /// What an arcade game's board drew at the last start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board: Option<arcade::Board>,
     /// How a Steam game is shown there.
     #[serde(skip_serializing_if = "Look::is_default")]
     pub look: Look,
+}
+
+impl Played {
+    /// `prefers`: it is there unless the TV set was chosen.
+    pub fn on_monitor(&self, prefers: bool) -> bool {
+        if prefers { !self.tv } else { self.monitor }
+    }
+
+    pub fn put_on(&mut self, monitor: bool, prefers: bool) {
+        if prefers { self.tv = !monitor } else { self.monitor = monitor }
+    }
 }
 
 /// A Steam game's picture on the TV set.
@@ -250,6 +264,15 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Whether it is played on the monitor.
+    pub fn monitor(&self) -> bool {
+        self.played.on_monitor(self.prefers_monitor())
+    }
+
+    pub fn prefers_monitor(&self) -> bool {
+        self.steam.is_some() || arcade::upright(self.game.system, &self.game.name)
+    }
+
     /// Whether it can be started now.
     pub fn here(&self) -> bool {
         self.steam.as_ref().is_none_or(|s| matches!(s.state, steam::State::Ready { .. }))
@@ -267,6 +290,12 @@ pub fn title(name: &str) -> String {
         _ => main.to_string(),
     };
     rest.map_or(main.clone(), |r| format!("{main} - {r}"))
+}
+
+/// The title of a file's game, for what only knows the path.
+pub fn title_of(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    title(&crate::catalogue::by_folder(path).map_or(name.to_string(), |s| arcade::full(s, &name)))
 }
 
 /// All files below `dir`, at most `depth` folders down.
@@ -314,7 +343,7 @@ fn retro(conf: &Conf, played: &mut BTreeMap<PathBuf, Played>) -> Vec<Entry> {
             let played = played.remove(&game.path).unwrap_or_default();
             game.norm = played.norm.filter(|n| game.system.way(*n).is_some()).unwrap_or(game.norm);
             let saved = states.join(game.system.folder).join(format!("{}.state.auto", game.name)).is_file();
-            Entry { title: title(&game.name), played, saved, steam: None, game }
+            Entry { title: title(&arcade::full(game.system, &game.name)), played, saved, steam: None, game }
         })
         .collect()
 }
@@ -353,6 +382,11 @@ pub fn add(conf: &Conf, from: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&tmp);
         format!("{}: {e}", game.name)
     })?;
+    // A variant has only the parts that differ.
+    let main = arcade::versions(&game.name).into_iter().next().filter(|m| game.system.id == arcade::ID && *m != game.name);
+    if let Some(from) = main.map(|m| from.with_file_name(format!("{m}.zip"))).filter(|f| f.is_file() && !dir.join(f.file_name().unwrap_or_default()).exists()) {
+        add(conf, &from)?;
+    }
     Ok(to)
 }
 

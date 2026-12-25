@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use crate::arcade;
 use crate::catalogue::{self, Norm, System};
 
 #[derive(Debug, Clone)]
@@ -21,9 +22,11 @@ impl Game {
         let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let system = match system {
             Some(id) => catalogue::by_id(id).ok_or_else(|| format!("unknown system {id:?}"))?,
+            // Its parts have all kinds of names, so the folder goes first.
+            None if file.to_ascii_lowercase().ends_with(".zip") && catalogue::by_folder(&path).is_some_and(|s| s.id == arcade::ID) => catalogue::by_folder(&path).ok_or("")?,
             None if file.to_ascii_lowercase().ends_with(".zip") => {
                 let names = zip_names(&path).map_err(|e| format!("{file}: {e}"))?;
-                names.iter().find_map(|n| catalogue::by_type(n)).ok_or_else(|| format!("{file}: no game of a known system inside"))?
+                names.iter().find_map(|n| catalogue::by_type(n)).or_else(|| arcade_by_name(&path)).ok_or_else(|| format!("{file}: no game of a known system inside"))?
             }
             None => catalogue::by_type(&file)
                 .filter(|_| !file.to_ascii_lowercase().ends_with(".bin") || is_megadrive(&path))
@@ -37,6 +40,10 @@ impl Game {
         let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         Ok(Game { path, name, system, norm })
     }
+}
+
+fn arcade_by_name(path: &Path) -> Option<&'static System> {
+    arcade::table().contains_key(path.file_stem()?.to_str()?).then(|| catalogue::by_id(arcade::ID))?
 }
 
 /// Many things are called .bin.

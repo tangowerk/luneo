@@ -22,6 +22,17 @@ pub struct Way {
     pub fixed: &'static [(&'static str, &'static str)],
     /// The same without what lies around the game's own picture.
     pub cut: Option<Cut>,
+    pub drawn: Drawn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Drawn {
+    /// Pixel for pixel on the TV set.
+    Own,
+    /// No mode has this size: softened.
+    Scaled,
+    /// Scaled, and turned by a quarter: higher than wide.
+    Upright,
 }
 
 #[derive(Debug)]
@@ -132,8 +143,8 @@ pub const SYSTEMS: &[System] = &[
         covers: "Nintendo_-_Nintendo_Entertainment_System",
         types: &["nes", "unf", "unif", "fds"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-256", picture: [0, 24, 256, 240], audio_ms: 48, fixed: NES_PAL, cut: Some(Cut { picture: [8, 32, 240, 224], fixed: NES_CUT, tv: true }) }),
-        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: NES_NTSC, cut: Some(Cut { picture: [8, 8, 240, 224], fixed: NES_CUT, tv: true }) }),
+        pal: Some(Way { mode: "288p50-256", picture: [0, 24, 256, 240], audio_ms: 48, fixed: NES_PAL, cut: Some(Cut { picture: [8, 32, 240, 224], fixed: NES_CUT, tv: true }), drawn: Drawn::Own }),
+        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: NES_NTSC, cut: Some(Cut { picture: [8, 8, 240, 224], fixed: NES_CUT, tv: true }), drawn: Drawn::Own }),
         first: &[
             ("nestopia_blargg_ntsc_filter", "disabled"),
             ("nestopia_palette", "royaltea"),
@@ -157,6 +168,7 @@ pub const SYSTEMS: &[System] = &[
             audio_ms: 48,
             fixed: &[("snes9x_overscan", "disabled"), ("snes9x_region", "pal")],
             cut: Some(Cut { picture: [0, 32, 256, 224], fixed: &[("snes9x_overscan", "enabled")], tv: false }),
+            drawn: Drawn::Own,
         }),
         ntsc: Some(Way {
             mode: "240p60-256",
@@ -164,6 +176,7 @@ pub const SYSTEMS: &[System] = &[
             audio_ms: 32,
             fixed: &[("snes9x_overscan", "enabled"), ("snes9x_region", "ntsc")],
             cut: None,
+            drawn: Drawn::Own,
         }),
         first: &[("snes9x_blargg", "disabled"), ("snes9x_hires_blend", "disabled")],
         does: &[
@@ -204,6 +217,7 @@ pub const SYSTEMS: &[System] = &[
                 ("vice_manual_crop_bottom", "0"),
             ],
             cut: Some(Cut { picture: [0, 43, 320, 200], fixed: &[("vice_manual_crop_top", "35"), ("vice_manual_crop_bottom", "37")], tv: true }),
+            drawn: Drawn::Own,
         }),
         ntsc: None,
         first: &[
@@ -238,8 +252,8 @@ pub const SYSTEMS: &[System] = &[
         covers: "Sega_-_Mega_Drive_-_Genesis",
         types: &["md", "gen", "smd", "bin"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 32, 320, 224], fixed: SEGA_CUT, tv: false }) }),
-        ntsc: Some(Way { mode: "240p60-320", picture: [0, 0, 320, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 8, 320, 224], fixed: SEGA_CUT, tv: false }) }),
+        pal: Some(Way { mode: "288p50-320", picture: [0, 0, 320, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 32, 320, 224], fixed: SEGA_CUT, tv: false }), drawn: Drawn::Own }),
+        ntsc: Some(Way { mode: "240p60-320", picture: [0, 0, 320, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 8, 320, 224], fixed: SEGA_CUT, tv: false }), drawn: Drawn::Own }),
         first: SEGA_FIRST,
         does: &[
             ("A", Does::Pad(1)),
@@ -263,8 +277,8 @@ pub const SYSTEMS: &[System] = &[
         covers: "Sega_-_Master_System_-_Mark_III",
         types: &["sms"],
         prefers: Norm::Ntsc,
-        pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 48, 256, 192], fixed: SEGA_CUT, tv: false }) }),
-        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 24, 256, 192], fixed: SEGA_CUT, tv: false }) }),
+        pal: Some(Way { mode: "288p50-256", picture: [0, 0, 256, 288], audio_ms: 48, fixed: SEGA_PAL, cut: Some(Cut { picture: [0, 48, 256, 192], fixed: SEGA_CUT, tv: false }), drawn: Drawn::Own }),
+        ntsc: Some(Way { mode: "240p60-256", picture: [0, 0, 256, 240], audio_ms: 32, fixed: SEGA_NTSC, cut: Some(Cut { picture: [0, 24, 256, 192], fixed: SEGA_CUT, tv: false }), drawn: Drawn::Own }),
         first: SEGA_FIRST,
         does: &[("Button 1", Does::Pad(0)), ("Button 2", Does::Pad(8)), ("Pause", Does::Pad(3))],
         pad: ["Button 1", "Button 2", NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, NOTHING, "Pause"],
@@ -280,9 +294,9 @@ pub const SYSTEMS: &[System] = &[
         types: &["lha", "adf", "adz", "dms", "ipf", "hdf", "hdz"],
         prefers: Norm::Pal,
         // Hires pixels, so low and high resolution fill the same screen; at the rate of 13.5 MHz they have nearly the Amiga's shape.
-        pal: Some(Way { mode: "288p50", picture: [0, 0, 720, 287], audio_ms: 48, fixed: AMIGA_PAL, cut: None }),
+        pal: Some(Way { mode: "288p50", picture: [0, 0, 720, 287], audio_ms: 48, fixed: AMIGA_PAL, cut: None, drawn: Drawn::Own }),
         // The core has 242 lines: the last two hang over rather than squeezing the picture.
-        ntsc: Some(Way { mode: "240p60", picture: [0, 0, 720, 242], audio_ms: 32, fixed: AMIGA_NTSC, cut: None }),
+        ntsc: Some(Way { mode: "240p60", picture: [0, 0, 720, 242], audio_ms: 32, fixed: AMIGA_NTSC, cut: None, drawn: Drawn::Own }),
         first: &[("puae_statusbar_startup", "disabled"), ("puae_floppy_speed", "100"), ("puae_analogmouse", "both")],
         does: &[
             ("Fire", Does::Pad(0)),
@@ -312,6 +326,49 @@ pub const SYSTEMS: &[System] = &[
             ("kick39106.A1200", "Kickstart 3.0 (A1200)", false),
         ],
     },
+    System {
+        id: crate::arcade::ID,
+        name: "Arcade",
+        core: "fbneo",
+        folder: "FinalBurn Neo",
+        covers: "FBNeo_-_Arcade_Games",
+        // Zip files that only their folder or FBNeo's list tell apart.
+        types: &[],
+        prefers: Norm::Ntsc,
+        pal: None,
+        // Stands for all: the board itself says how it draws (`arcade::way`).
+        ntsc: Some(Way { mode: "240p60-384", picture: [0, 8, 384, 224], audio_ms: 48, fixed: crate::arcade::FIXED, cut: None, drawn: Drawn::Own }),
+        first: &[],
+        does: &[
+            ("Button 1", Does::Pad(0)),
+            ("Button 2", Does::Pad(8)),
+            ("Button 3", Does::Pad(1)),
+            ("Button 4", Does::Pad(9)),
+            ("Button 5", Does::Pad(10)),
+            ("Button 6", Does::Pad(11)),
+            ("Button 7", Does::Pad(12)),
+            ("Button 8", Does::Pad(13)),
+            ("Coin", Does::Pad(2)),
+            ("Start", Does::Pad(3)),
+        ],
+        // FBNeo's own order: with six buttons punches are X, Y, LB and kicks A, B, RB.
+        pad: ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Button 7", "Button 8", "Coin", "Start"],
+        keys: "",
+        files: &[
+            ("fbneo/neogeo.zip", "Neo Geo", false),
+            ("fbneo/pgm.zip", "PolyGame Master", false),
+            ("fbneo/nmk004.zip", "NMK sound chip", false),
+            ("fbneo/midssio.zip", "Midway sound board", false),
+            ("fbneo/ym2608.zip", "Yamaha sound chip", false),
+            ("fbneo/cchip.zip", "Taito C-Chip", false),
+            ("fbneo/decocass.zip", "Data East cassettes", false),
+            ("fbneo/bubsys.zip", "Konami Bubble System", false),
+            ("fbneo/isgsm.zip", "ISG Selection Master", false),
+            ("fbneo/namcoc69.zip", "Namco C69", false),
+            ("fbneo/namcoc70.zip", "Namco C70", false),
+            ("fbneo/namcoc75.zip", "Namco C75", false),
+        ],
+    },
 ];
 
 pub fn by_id(id: &str) -> Option<&'static System> {
@@ -322,6 +379,24 @@ pub fn by_id(id: &str) -> Option<&'static System> {
 pub fn by_type(name: &str) -> Option<&'static System> {
     let kind = name.rsplit_once('.')?.1.to_ascii_lowercase();
     SYSTEMS.iter().find(|s| s.types.contains(&kind.as_str()))
+}
+
+/// The system a folder's name tells ("Super Nintendo", "SNES", "Nintendo - Super Nintendo Entertainment System").
+pub fn by_folder(p: &std::path::Path) -> Option<&'static System> {
+    const NAMES: &[(&str, &[&str])] = &[
+        ("arcade", &["arcade", "fbneo", "finalburn neo"]),
+        ("snes", &["snes", "super nintendo", "super nes", "superfamicom", "super famicom"]),
+        ("nes", &["nes", "nintendo entertainment system", "famicom"]),
+        ("c64", &["c64", "commodore 64", "commodore - 64"]),
+        ("megadrive", &["mega drive", "megadrive", "genesis"]),
+        ("amiga", &["amiga"]),
+        ("mastersystem", &["master system", "mastersystem", "sms"]),
+    ];
+    p.ancestors().skip(1).filter_map(|d| d.file_name()).find_map(|d| {
+        let d = d.to_string_lossy().to_lowercase();
+        let has = |n: &str| if n.len() < 4 || n == "snes" { d.split(|c: char| !c.is_alphanumeric()).any(|w| w == n) } else { d.contains(n) };
+        NAMES.iter().find(|(_, l)| l.iter().any(|n| has(n))).and_then(|(id, _)| by_id(id))
+    })
 }
 
 /// The norm as the usual names tell it: "Game (Europe) (Rev 1)". `None`: nothing there, or both.
@@ -375,6 +450,21 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), n);
+    }
+
+    #[test]
+    fn systems_from_folders() {
+        for (p, id) in [
+            ("/nas/Roms/SNES/x.zip", Some("snes")),
+            ("/nas/Nintendo - Super Nintendo Entertainment System/U/x.zip", Some("snes")),
+            ("/nas/Nintendo - Nintendo Entertainment System/x.zip", Some("nes")),
+            ("/nas/Sega - Mega Drive - Genesis/x.zip", Some("megadrive")),
+            ("/nas/Commodore - 64/x.zip", Some("c64")),
+            ("/nas/FBNeo - Arcade Games/x.zip", Some("arcade")),
+            ("/nas/Business/x.zip", None),
+        ] {
+            assert_eq!(by_folder(std::path::Path::new(p)).map(|s| s.id), id, "{p}");
+        }
     }
 
     #[test]

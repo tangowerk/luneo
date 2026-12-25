@@ -9,6 +9,7 @@
 //! `luneo-games retroarch`     RetroArch's own menu, for its settings
 //! `luneo-games systems`       lists the systems
 
+mod arcade;
 mod catalogue;
 mod covers;
 mod debug;
@@ -21,6 +22,7 @@ mod launch;
 mod library;
 mod menu;
 mod pad;
+mod probe;
 mod procs;
 mod retroarch;
 mod screen;
@@ -166,23 +168,32 @@ fn retroarch_menu() -> Result<(), String> {
 fn start(a: &Args, dry: bool) -> Result<(), String> {
     let file = a.file.as_deref().ok_or(USAGE)?;
     let known = file.canonicalize().ok().and_then(|p| library::played().remove(&p)).unwrap_or_default();
-    let monitor = a.monitor || (known.monitor && a.screen.is_none());
     let game = Game::open(file, a.system.as_deref(), a.norm.or(known.norm))?;
-    let way = game.system.way(game.norm).ok_or("no such norm")?;
     let core = retroarch::core(game.system.core);
+    let missing = if core.is_some() && !dry { engine::files(game.system, &library::Conf::load().unwrap_or_default().collections()) } else { Vec::new() };
+    let title = library::title(&arcade::full(game.system, &game.name));
+    let board = match &core {
+        Some(core) if game.system.id == arcade::ID => Some(arcade::board(core, &title, &game.name, &game.path)?),
+        _ => None,
+    };
+    let own = board.as_ref().map(arcade::way);
+    let way = own.as_ref().or(game.system.way(game.norm)).ok_or("no such norm")?;
+    let monitor = a.monitor || (a.screen.is_none() && known.on_monitor(board.is_some_and(|b| b.upright)));
     if dry {
         println!("{}: {} {:?}, {}, picture {:?}", game.name, game.system.name, game.norm, way.mode, way.picture);
         println!("core: {}", core.as_deref().map_or("missing".into(), |p| p.display().to_string()));
         return Ok(());
     }
     let core = core.ok_or_else(|| format!("The core for {} is missing. The game's page can download it.", game.system.name))?;
-    let missing = engine::files(game.system, &library::Conf::load().unwrap_or_default().collections());
     if !missing.is_empty() {
         return Err(format!("{} needs {}: put the file into {}.", game.system.name, missing.join(" and "), retroarch::home().join("system").display()));
     }
     let state = state_dir();
     std::fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
     let _lock = alone(&state)?;
+    if board.is_some() {
+        library::change(&game.path, |p| p.board = board)?;
+    }
     menu_signals();
     let cut = way.cut(known.cut, monitor);
     let config = |rate| retroarch::prepare(&state, &game, way, cut, a.resume, rate);
@@ -192,6 +203,9 @@ fn start(a: &Args, dry: bool) -> Result<(), String> {
         let mut running = library::Running::begin(&game, true)?;
         screen::to_output("retroarch", output.clone(), known.full);
         return play(Some((&core, &game.path)), &config, None, Some((&mut running, output)));
+    }
+    if board.is_some() && !geometry::fresh_wm() {
+        return Err("luneo was updated: games of this kind need `luneo restart-wm` once before the TV set can show them.".into());
     }
     let config = config(None)?;
     let screen = screen::Screen::switch(luneo_wmconf::default_path(), &state, a.screen.as_deref(), way.mode)?;
@@ -228,7 +242,7 @@ fn play(game: Option<(&Path, &Path)>, config: &Path, screen: Option<&str>, mut o
     let mut child = cmd.spawn().map_err(|e| format!("retroarch: {e}"))?;
     let ends = wait::Ends::of(child.id() as i32);
     let mut asked: Option<Instant> = None;
-    let title = game.map(|g| library::title(&g.1.file_stem().unwrap_or_default().to_string_lossy())).unwrap_or_default();
+    let title = game.map(|g| library::title_of(g.1)).unwrap_or_default();
     // RetroArch pauses itself: its sound ends cleanly.
     let mut rests = false;
     loop {
@@ -300,6 +314,7 @@ fn main() -> ExitCode {
         "retroarch" => retroarch_menu(),
         "steam" => it.next().and_then(|a| a.parse().ok()).ok_or(USAGE.into()).and_then(launch::run),
         "menu" => menu::run(it),
+        "probe" => probe::run(it),
         "geometry" => geometry::run(it),
         "lag" => lag::run(it),
         "run" | "show" => args(it).and_then(|a| start(&a, command == "show")),

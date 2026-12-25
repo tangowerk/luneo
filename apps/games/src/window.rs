@@ -22,7 +22,7 @@ use crate::pad::{self, BUTTONS, NOTHING};
 use crate::engine::{self, Index, Settings, State};
 use crate::library::Phase;
 use crate::steam::{self, State as Steam};
-use crate::{covers, debug, launch, procs, program, retroarch, screen};
+use crate::{arcade, covers, debug, launch, procs, program, retroarch, screen};
 
 const NARROW: f32 = 700.0;
 const SIDE_W: f32 = 320.0;
@@ -83,7 +83,7 @@ enum Hit {
     /// Without the borders?
     Cut(PathBuf, bool),
     /// Moves the picture of a mode; by nothing: back to the middle.
-    Move(&'static str, [i16; 2]),
+    Move(String, [i16; 2]),
     /// Change the buttons for all games of the system?
     PadAll(bool),
     PadOpen(usize),
@@ -152,6 +152,10 @@ struct Games {
     finding: bool,
     /// The files of the collections, once somebody searched.
     collected: Option<Arc<Vec<PathBuf>>>,
+    /// File names of the arcade games among them.
+    boards: Arc<HashSet<String>>,
+    /// The list of arcade games is on its way, or didn't come.
+    naming: bool,
     collecting: bool,
     adding: HashSet<PathBuf>,
     /// Added since the last typing: stay where they were clicked, so the rows don't move under the pointer.
@@ -242,6 +246,18 @@ fn tags(name: &str) -> String {
     all.filter(|g| g.chars().any(char::is_alphanumeric)).collect::<Vec<_>>().join(" · ")
 }
 
+/// "Capcom · 1991", of an arcade game.
+fn made(name: &str) -> String {
+    arcade::table().get(name).map_or(String::new(), |i| [i.maker.as_str(), &i.year].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "))
+}
+
+/// What stands under a game's title: "Europe · En, Fr", of an arcade game "Capcom · 1991 · World 910522".
+fn about(s: &System, name: &str) -> String {
+    let table = arcade::table();
+    let Some(i) = table.get(name).filter(|_| s.id == arcade::ID) else { return tags(name) };
+    [made(name), tags(&i.title)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
 fn doing(n: &Now) -> &'static str {
     match n.phase {
         Phase::Starts => "Starting",
@@ -272,7 +288,7 @@ impl Games {
     fn new(page: Page) -> Games {
         Games {
             conf: Conf::default(), list: Vec::new(), ready: false, now: None, tv: None, pad_all: false, pad_open: None, starting: None, ask: None, engine: Engine::default(), fetching: HashSet::new(), installing: false, wanted: HashSet::new(), loads: HashMap::new(), agreed: HashMap::new(), stopping: HashSet::new(), watching: false, settings: engine::settings(), sort: (Sort::Last, false), page, trail: Vec::new(), find: Input::new(1), finding: false,
-            collected: None, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, want: None, pads: None, padded: false, pointed: None, follow: false, hits: Hits::default(),
+            collected: None, boards: Arc::default(), naming: false, collecting: false, adding: HashSet::new(), added: HashSet::new(), scroll: 0.0, max: 0.0, cells: Vec::new(), sel: None, want: None, pads: None, padded: false, pointed: None, follow: false, hits: Hits::default(),
             hover: None, press: None, note: None, note_at: Instant::now(), ticking: false,
         }
     }
@@ -303,6 +319,7 @@ impl Games {
             }
             (a.list, a.tv) = (list, Some(tv));
             a.agree();
+            a.names(cx);
             a.set_now(now);
             if !std::mem::replace(&mut a.ready, true) {
                 a.covers(cx);
@@ -374,7 +391,7 @@ impl Games {
 
     fn covers(&self, cx: &Cx<Self>) {
         let want: Vec<(&'static System, String)> =
-            self.list.iter().filter(|e| e.steam.is_none()).map(|e| (e.game.system, e.game.name.clone())).filter(|(s, n)| covers::wanted(s, n)).collect();
+            self.list.iter().filter(|e| e.steam.is_none()).map(|e| (e.game.system, e.game.name.clone())).filter(|(s, n)| covers::wanted(s, n) && (s.id != arcade::ID || arcade::table().contains_key(n))).collect();
         if want.is_empty() || std::env::var_os("LUNEO_GAMES_OFFLINE").is_some() {
             return;
         }
@@ -399,6 +416,22 @@ impl Games {
                     }
                 }
             }
+        });
+    }
+
+    /// Fetches the titles of arcade games when there are any.
+    fn names(&mut self, cx: &mut Cx<Self>) {
+        let any = || self.list.iter().any(|e| e.game.system.id == arcade::ID) || self.conf.collections().iter().any(|c| catalogue::by_folder(&c.join("x")).is_some_and(|s| s.id == arcade::ID));
+        if self.naming || std::env::var_os("LUNEO_GAMES_OFFLINE").is_some() || !arcade::wanted() || !any() {
+            return;
+        }
+        self.naming = true;
+        cx.spawn(arcade::fetch, |a: &mut Games, cx, r| match r {
+            Ok(()) => {
+                (a.naming, a.ready) = (false, false);
+                a.reload(cx);
+            }
+            Err(e) => eprintln!("luneo-games: titles of arcade games: {e}"),
         });
     }
 
@@ -457,9 +490,15 @@ impl Games {
         }
         self.collecting = true;
         let dirs = self.conf.collections();
-        cx.spawn(move || library::collected(&dirs), |a: &mut Games, cx, l| {
+        let read = move || {
+            let all = library::collected(&dirs);
+            let boards = all.iter().filter(|p| catalogue::by_folder(p).is_some_and(|s| s.id == arcade::ID));
+            let boards: HashSet<String> = boards.filter_map(|p| Some(p.file_stem()?.to_string_lossy().into_owned())).collect();
+            (all, boards)
+        };
+        cx.spawn(read, |a: &mut Games, cx, (l, boards)| {
             a.collecting = false;
-            a.collected = Some(Arc::new(l));
+            (a.collected, a.boards) = (Some(Arc::new(l)), Arc::new(boards));
             cx.redraw();
         });
     }
@@ -549,8 +588,7 @@ impl Games {
                 a.adding.remove(&p);
                 match r {
                     Ok(to) => {
-                        let name = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                        a.say(cx, format!("{} added", library::title(&name)));
+                        a.say(cx, format!("{} added", library::title_of(&to)));
                         a.added.insert(to.canonicalize().unwrap_or(to));
                         // Its cover is fetched with the next list.
                         a.ready = false;
@@ -568,6 +606,7 @@ impl Games {
             Hit::ClearFind => self.clear_find(),
             Hit::Go(p) => {
                 self.go(p);
+                self.look_for_versions(cx);
                 if self.page == Page::Engine {
                     self.look(cx, true);
                 }
@@ -706,16 +745,17 @@ impl Games {
                 }
             }
             Hit::Screen(p, monitor) => {
-                if let Err(e) = library::change(&p, |x| if steam::id(&p).is_some() { x.tv = !monitor } else { x.monitor = monitor }) {
+                let prefers = self.entry(&p).map_or(steam::id(&p).is_some(), Entry::prefers_monitor);
+                if let Err(e) = library::change(&p, |x| x.put_on(monitor, prefers)) {
                     return self.say(cx, e);
                 }
                 if let Some(e) = self.list.iter_mut().find(|e| e.game.path == p) {
-                    if e.steam.is_some() { e.played.tv = !monitor } else { e.played.monitor = monitor }
+                    e.played.put_on(monitor, prefers);
                 }
             }
             Hit::Move(mode, by) => {
-                let [x, y] = screen::place(mode);
-                match screen::set_place(mode, if by == [0, 0] { by } else { [x + by[0], y + by[1]] }) {
+                let [x, y] = screen::place(&mode);
+                match screen::set_place(&mode, if by == [0, 0] { by } else { [x + by[0], y + by[1]] }) {
                     Ok(true) => {}
                     Ok(false) => self.say(cx, "The TV signal has no more room on that side.".into()),
                     Err(e) => self.say(cx, e),
@@ -990,7 +1030,7 @@ impl Games {
 
     fn cover(&self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, r: [f32; 4], s: &System, name: &str) {
         let p = covers::path(s, name);
-        draw_cover(cx, c, t, r, p.exists().then_some(&p), &library::title(name));
+        draw_cover(cx, c, t, r, p.exists().then_some(&p), &library::title(&arcade::full(s, name)));
     }
 
     /// The columns right of the title that have room: heading, width, order.
@@ -1064,7 +1104,7 @@ impl Games {
             c.text(at, y + 42.0, s, sf, if runs { t.accent } else { t.ok });
             at += c.measure(s, sf) + 8.0;
         }
-        let mut under = vec![g.system.name.to_string(), e.steam.as_ref().map_or_else(|| tags(&g.name), |s| if here && s.state == (Steam::Ready { update: false }) { String::new() } else { self.waits(s) })];
+        let mut under = vec![g.system.name.to_string(), e.steam.as_ref().map_or_else(|| about(g.system, &g.name), |s| if here && s.state == (Steam::Ready { update: false }) { String::new() } else { self.waits(s) })];
         if cols.is_empty() && e.played.last > 0 {
             under.insert(1, when(e.played.last));
         }
@@ -1076,10 +1116,9 @@ impl Games {
                 "Last played" => when(e.played.last),
                 "Time" if e.played.secs < 60 => "–".into(),
                 "Time" => span(e.played.secs),
-                "Norm" if e.steam.is_some() => "–".into(),
+                "Norm" if e.steam.is_some() || g.system.id == arcade::ID => "–".into(),
                 "Norm" => norm_name(g.norm).into(),
-                _ if e.steam.is_some() => if e.played.tv { "TV set" } else { "Monitor" }.into(),
-                _ => if e.played.monitor { "Monitor" } else { "TV set" }.into(),
+                _ => if e.monitor() { "Monitor" } else { "TV set" }.into(),
             };
             c.text(x, y + ROW / 2.0, &s, sf, if s == "never" || s == "–" { t.faint } else { t.muted });
             x += cw;
@@ -1158,6 +1197,7 @@ impl Games {
             return self.steam_page(cx, c, t, k, &e, &s, narrow);
         }
         let g = &e.game;
+        let board = g.system.id == arcade::ID;
         // A window as low as a TV set's picture: a small cover, or the buttons would be below the edge.
         let low = k.bottom - k.top < 560.0;
         let narrow = narrow && !low;
@@ -1177,7 +1217,7 @@ impl Games {
             None => format!("played {}, {} in all", ago(e.played.last), span(e.played.secs)),
         };
         let bf = ui(t, t.fs_body, false);
-        let line = fit(c, &format!("{} · {} · {state}", g.system.name, norm_name(g.norm)), bf, w);
+        let line = fit(c, &format!("{} · {} · {state}", g.system.name, if board { made(&g.name) } else { norm_name(g.norm).into() }), bf, w);
         c.text(x, y + 30.0, &line, bf, t.muted);
         y += 56.0;
         // The program for this system.
@@ -1213,9 +1253,11 @@ impl Games {
         k.y = (k.y + ch).max(y + 60.0) + 12.0;
         label(c, t, k, "Settings for this game");
         let later = |s: &str| if runs.is_some() { "Takes effect at the next start".to_string() } else { s.to_string() };
-        let monitor = e.played.monitor;
+        let monitor = e.monitor();
         let why = match (monitor, self.tv) {
             (false, Some(false)) => "The TV set isn't on",
+            (false, _) if board && e.prefers_monitor() => "Upright: smaller, in the middle",
+            (false, _) if board => "With the board's own lines and rate",
             (false, _) => "With the console's own pixels",
             (true, _) => "As large as fits",
         };
@@ -1237,13 +1279,15 @@ impl Games {
             Norm::Pal => g.system.pal.as_ref(),
             Norm::Ntsc => g.system.ntsc.as_ref(),
         };
-        if let Some(mode) = way.map(|w| w.mode).filter(|_| !monitor) {
-            let [x, y] = screen::place(mode);
+        // A board says its mode at its first start.
+        let mode = if board { e.played.board.map(|b| arcade::on_tv(&b).0) } else { way.map(|w| w.mode.to_string()) };
+        if let Some(mode) = mode.filter(|_| !monitor) {
+            let [x, y] = screen::place(&mode);
             // Sideways in 1/720 of the width: 3 is a pixel of the widest ones.
             let mut moves: Vec<_> =
-                [("←", [-3, 0]), ("→", [3, 0]), ("↑", [0, -1]), ("↓", [0, 1])].map(|(s, by)| (s.to_string(), false, Hit::Move(mode, by))).into();
+                [("←", [-3, 0]), ("→", [3, 0]), ("↑", [0, -1]), ("↓", [0, 1])].map(|(s, by)| (s.to_string(), false, Hit::Move(mode.clone(), by))).into();
             if [x, y] != [0, 0] {
-                moves.insert(0, ("Reset".into(), false, Hit::Move(mode, [0, 0])));
+                moves.insert(0, ("Reset".into(), false, Hit::Move(mode.clone(), [0, 0])));
             }
             self.setting(c, t, k, "Picture position", &format!("{x}, {y} · for all games of this size"), &moves);
         }
@@ -1251,12 +1295,55 @@ impl Games {
             let cuts = [(false, "Shown"), (true, "Cut off")].map(|(v, s)| (s.to_string(), e.played.cut == v, Hit::Cut(g.path.clone(), v)));
             self.setting(c, t, k, "Borders", &later("What lies around the game's picture"), &cuts);
         }
+        if board {
+            self.versions(c, t, k, g);
+        }
         self.setting(c, t, k, "Controller", &later("What the buttons do"), &[("Change".into(), false, Hit::Go(Page::Pad(g.path.clone())))]);
         label(c, t, k, "File");
         let shown = path.strip_prefix(crate::home()).map_or(path.display().to_string(), |r| format!("~/{}", r.display()));
         let shown = fit(c, &shown, ui(t, t.fs_small, false), k.w - 20.0);
         c.text(k.x + 10.0, k.y + 6.0, &shown, ui(t, t.fs_small, false), t.muted);
         k.y += 24.0;
+    }
+
+    /// The page of an arcade game shows its variants in the collection.
+    fn look_for_versions(&mut self, cx: &mut Cx<Self>) {
+        if let Page::Game(p) = &self.page
+            && self.entry(p).is_some_and(|e| e.game.system.id == arcade::ID && arcade::versions(&e.game.name).len() > 1)
+        {
+            self.collect(cx);
+        }
+    }
+
+    /// Variants of an arcade game (region, revision) that are here or in the collection.
+    fn versions(&mut self, c: &mut Canvas, t: &Theme, k: &mut Col, g: &crate::game::Game) {
+        let file = |n: &str| self.collected.as_ref()?.iter().find(|p| p.file_stem().is_some_and(|s| s == n) && catalogue::by_folder(p).is_some_and(|s| s.id == arcade::ID)).cloned();
+        let here = library::title(&arcade::full(g.system, &g.name));
+        let one = |n: String| {
+            let hit = match self.list.iter().find(|e| e.game.system.id == arcade::ID && e.game.name == n) {
+                Some(e) => Hit::Go(Page::Game(e.game.path.clone())),
+                None => Hit::Add(file(&n)?),
+            };
+            let full = arcade::full(g.system, &n);
+            // "World 910522"; a variant can have a title of its own.
+            let (title, tags) = (library::title(&full), tags(&full));
+            let name = if tags.is_empty() { title } else if title == here { tags } else { format!("{title} · {tags}") };
+            Some((if matches!(hit, Hit::Add(_)) { format!("Add {name}") } else { name }, n == g.name, hit))
+        };
+        let all: Vec<_> = arcade::versions(&g.name).into_iter().filter_map(one).collect();
+        if all.len() < 2 {
+            return;
+        }
+        label(c, t, k, "Versions");
+        let mut x = k.x + 10.0;
+        for (name, on, hit) in all {
+            let w = c.measure(&name, ui(t, 13.0, false)) + 28.0;
+            if x > k.x + 10.0 && x + w > k.x + k.w - 10.0 {
+                (x, k.y) = (k.x + 10.0, k.y + 38.0);
+            }
+            x += self.pill(c, t, x, k.y, &name, on, hit) + 8.0;
+        }
+        k.y += 48.0;
     }
 
     /// The buttons for the game that runs; how wide they are.
@@ -1389,6 +1476,7 @@ impl Games {
             self.typed(cx);
         } else if let Some(e) = page.strip_prefix("game:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
             self.page = Page::Game(e.game.path.clone());
+            self.look_for_versions(cx);
         } else if page == "retroarch" {
             self.click(cx, Hit::Go(Page::Engine));
         } else if let Some(e) = page.strip_prefix("pad:").and_then(|q| self.list.iter().find(|e| library::matches(&e.title, q))) {
@@ -1545,18 +1633,18 @@ impl Games {
         let rw = c.measure(right, f);
         c.text(k.x + k.w - rw - 16.0, y + ROW / 2.0, right, f, if right == "Add" { t.accent } else { t.muted });
         let bf = ui(t, t.fs_body, false);
-        let shown = fit(c, &library::title(name), bf, k.w - rw - 130.0);
+        let full = arcade::full(s, name);
+        let shown = fit(c, &library::title(&full), bf, k.w - rw - 130.0);
         c.text(k.x + 86.0, y + 22.0, &shown, bf, t.text);
-        let tags = name.find(['(', '[']).map_or("", |i| &name[i..]);
         let sf = ui(t, t.fs_small, false);
-        let under = fit(c, &format!("{} {tags}", s.name), sf, k.w - rw - 130.0);
+        let under = fit(c, &if s.id == arcade::ID { format!("{} · {}", s.name, about(s, name)) } else { format!("{} {}", s.name, name.find(['(', '[']).map_or("", |i| &name[i..])) }, sf, k.w - rw - 130.0);
         c.text(k.x + 86.0, y + 42.0, &under, sf, t.muted);
         self.hits.push([k.x, y, k.w, ROW], hit);
     }
 
     fn find_page(&mut self, cx: &Cx<Self>, c: &mut Canvas, t: &Theme, k: &mut Col) {
         let q = self.find.text().to_string();
-        let mine: Vec<Entry> = self.list.iter().filter(|e| !self.added.contains(&e.game.path)).filter(|e| library::matches(&e.game.name, &q) || library::matches(&e.title, &q)).cloned().collect();
+        let mine: Vec<Entry> = self.list.iter().filter(|e| !self.added.contains(&e.game.path)).filter(|e| library::matches(&e.game.name, &q) || library::matches(&e.title, &q) || (e.game.system.id == arcade::ID && library::matches(&arcade::words(&e.game.name), &q))).cloned().collect();
         if !mine.is_empty() {
             label(c, t, k, "Your games");
             for e in &mine {
@@ -1569,14 +1657,22 @@ impl Games {
             return lines(c, t, k, "Search a collection too?", "Drop its folder on this window. Files dropped here are added at once.");
         }
         label(c, t, k, "In your collection");
+        if self.naming {
+            lines(c, t, k, "", "The titles of the arcade games are on their way: until then only their file names are found.");
+        }
         let Some(all) = self.collected.clone() else {
             return lines(c, t, k, "Reading the collection …", "Only the first time after opening this window.");
         };
         let mut n = 0;
-        for p in all.iter().filter(|p| p.file_name().is_some_and(|f| library::matches(&f.to_string_lossy(), &q))) {
+        let boards = self.boards.clone();
+        for p in all.iter() {
             let name = p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let board = boards.contains(&name) && catalogue::by_folder(p).is_some_and(|s| s.id == arcade::ID);
+            if !(if board { arcade::shown(&name, &boards) && library::matches(&arcade::words(&name), &q) } else { library::matches(&p.file_name().unwrap_or_default().to_string_lossy(), &q) }) {
+                continue;
+            }
             // A zip's system: from its folder's name; the file itself decides when it is added.
-            let Some(s) = catalogue::by_type(&p.to_string_lossy()).or_else(|| by_folder(p)) else { continue };
+            let Some(s) = catalogue::by_type(&p.to_string_lossy()).or_else(|| catalogue::by_folder(p)) else { continue };
             n += 1;
             if n > MOST {
                 return lines(c, t, k, "", "More found. Type another word.");
@@ -1657,9 +1753,8 @@ impl Games {
         c.rrect(x, y, bw, bh, 18.0, t.surface_2);
         c.border(x, y, bw, bh, 18.0, 1.0, t.line_strong);
         self.hits.push([x, y, bw, bh], Hit::Question);
-        let file = now.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let runs = self.entry(&now.path).cloned();
-        let title = runs.as_ref().map_or(library::title(&file), |e| e.title.clone());
+        let title = runs.as_ref().map_or_else(|| library::title_of(&now.path), |e| e.title.clone());
         let mut left = x + 24.0;
         if let Some(e) = &runs {
             self.cover_of(cx, c, t, [left, y + 24.0, 93.0, 70.0], e);
@@ -1703,7 +1798,7 @@ impl Games {
         c.rect(0.0, y, w, 1.0, t.line);
         self.hits.push([0.0, y, w, BAR_H], Hit::Go(Page::Game(now.path.clone())));
         let mut x = 20.0;
-        let mut name = library::title(&now.path.file_stem().unwrap_or_default().to_string_lossy());
+        let mut name = library::title_of(&now.path);
         if let Some(e) = self.entry(&now.path).cloned() {
             self.cover_of(cx, c, t, [x, y + 15.0, 61.0, 46.0], &e);
             name = e.title;
@@ -1755,23 +1850,6 @@ fn sort(list: &mut [Entry], (by, turned): (Sort, bool)) {
     if turned {
         list.reverse();
     }
-}
-
-/// The system a folder's name tells ("Super Nintendo", "SNES", "Nintendo - Super Nintendo Entertainment System").
-fn by_folder(p: &Path) -> Option<&'static System> {
-    const NAMES: &[(&str, &[&str])] = &[
-        ("snes", &["snes", "super nintendo", "super nes", "superfamicom", "super famicom"]),
-        ("nes", &["nes", "nintendo entertainment system", "famicom"]),
-        ("c64", &["c64", "commodore 64", "commodore - 64"]),
-        ("megadrive", &["mega drive", "megadrive", "genesis"]),
-        ("amiga", &["amiga"]),
-        ("mastersystem", &["master system", "mastersystem", "sms"]),
-    ];
-    p.ancestors().skip(1).filter_map(|d| d.file_name()).find_map(|d| {
-        let d = d.to_string_lossy().to_lowercase();
-        let has = |n: &str| if n.len() < 4 || n == "snes" { d.split(|c: char| !c.is_alphanumeric()).any(|w| w == n) } else { d.contains(n) };
-        NAMES.iter().find(|(_, l)| l.iter().any(|n| has(n))).and_then(|(id, _)| catalogue::by_id(id))
-    })
 }
 
 /// The picture, else a tile with the first letters.
@@ -2141,20 +2219,6 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn systems_from_folders() {
-        for (p, id) in [
-            ("/nas/Roms/SNES/x.zip", Some("snes")),
-            ("/nas/Nintendo - Super Nintendo Entertainment System/U/x.zip", Some("snes")),
-            ("/nas/Nintendo - Nintendo Entertainment System/x.zip", Some("nes")),
-            ("/nas/Sega - Mega Drive - Genesis/x.zip", Some("megadrive")),
-            ("/nas/Commodore - 64/x.zip", Some("c64")),
-            ("/nas/Business/x.zip", None),
-        ] {
-            assert_eq!(by_folder(Path::new(p)).map(|s| s.id), id, "{p}");
-        }
-    }
 
     #[test]
     fn arrows_go_by_place() {

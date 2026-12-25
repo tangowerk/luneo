@@ -40,6 +40,20 @@
   resolution doubled. The core draws 287 (PAL) and 242 (NTSC) lines, the viewport has to have the same.
 - Controller: LT/RT are the mouse buttons, both sticks move the mouse, View shows a keyboard (copy protection questions), Y is "up" for jumping.
 
+## Arcade (`arcade.rs`, `probe.rs`)
+- Core FBNeo, zip files with short names ("sf2.zip"). A zip is an arcade game by its folder's name (`by_folder`: arcade, fbneo), else by FBNeo's list when nothing else is known inside.
+- Titles, year, maker, variants, upright or not: FBNeo's own list (15 MB from github.com/libretro/FBNeo, `dats/`), fetched when there are arcade games or a collection of
+  them, kept as `arcade.tsv` in the state folder, renewed after 60 days. The search looks at title, maker, year and file name and shows main versions; the
+  variants in the collection are on the game's page ("Versions"). Adding a variant copies its main version too: it may only hold what differs.
+- What a board draws comes from the core: `luneo-games probe CORE FILE` (a process of its own: a damaged file may crash the core) loads the game and prints size, rate and
+  rotation. FBNeo doesn't refuse a game with missing parts, it shows a page of 640x480 about it: the launcher tells it by the list's size.
+- The mode is the board's own: `WIDTHxLINES@HZ` ("384x256@55"), for which `Scart::fitting` (luneo-beam-proto) computes a signal within the receiver's safe limits; the
+  receiver gets whole timings and knows no names. 47 to 63 Hz, up to 288 lines, about 480 interlaced; other sizes are scaled to 720x480. A luneo-wm from before knows only
+  names: the launcher then asks for `luneo restart-wm`.
+- Upright games are on the monitor unless the TV set is chosen (`tv` in `played.json`); there 3:4 in the middle of 240 lines, softened.
+- Picture position: per mode; without one the nearest rate's geometry counts. The page offers it after the first start (`board` in `played.json`).
+- Buttons are FBNeo's own order: six buttons are X, Y, LB (punches) and A, B, RB (kicks); View is the coin, Menu starts.
+
 ## Xbox button
 - luneod (`guide.rs`) listens to BTN_MODE alone (EVIOCSMASK: nothing else wakes it) and opens the Games window; `[app.games] guide_button`, Setup → Features. While the app is off nothing listens; a game that runs ends.
   While one of our games runs it opens the menu over the game (SIGUSR1 to the launcher); other full screen games keep it. Steam reads the controller too: its "Guide Button Focuses Steam" has to be off.

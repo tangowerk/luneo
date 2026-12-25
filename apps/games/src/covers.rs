@@ -12,10 +12,10 @@ const AGENT: &str = concat!("luneo/", env!("CARGO_PKG_VERSION"));
 /// The list of names and a cover that wasn't found are asked for again after this.
 const STALE: Duration = Duration::from_secs(30 * 86_400);
 
-fn agent() -> ureq::Agent {
+fn agent(limit: Duration) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(40)))
+        .timeout_global(Some(limit))
         .user_agent(AGENT)
         .tls_config(TlsConfig::builder().provider(TlsProvider::NativeTls).root_certs(RootCerts::PlatformVerifier).build())
         .build()
@@ -23,7 +23,11 @@ fn agent() -> ureq::Agent {
 }
 
 pub fn get(url: &str) -> Result<Vec<u8>, String> {
-    let mut r = agent().get(url).call().map_err(|e| e.to_string())?;
+    get_within(url, Duration::from_secs(40))
+}
+
+pub fn get_within(url: &str, limit: Duration) -> Result<Vec<u8>, String> {
+    let mut r = agent(limit).get(url).call().map_err(|e| e.to_string())?;
     r.body_mut().with_config().limit(24 << 20).read_to_vec().map_err(|e| e.to_string())
 }
 
@@ -94,7 +98,7 @@ pub fn fetch(s: &System, name: &str) -> Result<bool, String> {
     std::fs::create_dir_all(to.parent().unwrap_or(&to)).map_err(|e| e.to_string())?;
     let all = names(s)?;
     let none = || std::fs::write(to.with_extension("none"), "").map(|()| false).map_err(|e| e.to_string());
-    let Some(found) = best(&all, name) else { return none() };
+    let Some(found) = best(&all, &crate::arcade::full(s, name)) else { return none() };
     let url = |n: &str| format!("https://raw.githubusercontent.com/libretro-thumbnails/{}/master/Named_Boxarts/{}", s.covers, encoded(n));
     let mut b = get(&url(&format!("{found}.png")))?;
     // Links in the collection arrive as the name they point to.
