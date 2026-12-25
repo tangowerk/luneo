@@ -96,10 +96,6 @@ fn snapshot_with(app: &App, detail: bool, all_settings: bool) -> String {
     if let Some(ai) = cfg.get_mut("ai").and_then(Json::as_object_mut) {
         ai.remove("providers");
     }
-    // Hyprland's settings mean nothing on luneo-wm (Take 9 #55: agents read them as current).
-    if let Some(o) = cfg.as_object_mut() {
-        o.remove("hypr");
-    }
     let defaults = json!(crate::config::Config::default());
     let changed = diff(&cfg, &defaults);
     if all_settings {

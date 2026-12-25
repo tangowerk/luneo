@@ -1,7 +1,7 @@
 //! Setup → luneo-wm → Window rules (W8, C-10): luneo-wm's `[[window_rule]]` entries (crates/wmconf):
 //! a list with Space to switch a rule on or off, Delete to remove it, Enter to edit it in a form of
 //! simple rows (name, app_id and title as whole-string regexes, output, fullscreen,
-//! floating, size, Super keys, tearing, blur, enabled). A new rule can be filled from the focused or another open window.
+//! floating, size, Super keys, tearing, blur, terminal, enabled). A new rule can be filled from the focused or another open window.
 //! Every change goes through the `wm.rules` action (journal, `luneo undo` puts a removed rule back
 //! where it was); the rule is built as a `luneo_wmconf::WindowRule`, so a bad regex or size is an
 //! inline error and nothing is written.
@@ -193,11 +193,12 @@ enum F {
     SuperKeys,
     Tearing,
     Blur,
+    Terminal,
     Enabled,
     Buttons,
 }
 
-const FIELDS: [F; 13] = [
+const FIELDS: [F; 14] = [
     F::Name,
     F::AppId,
     F::Title,
@@ -209,6 +210,7 @@ const FIELDS: [F; 13] = [
     F::SuperKeys,
     F::Tearing,
     F::Blur,
+    F::Terminal,
     F::Enabled,
     F::Buttons,
 ];
@@ -237,6 +239,7 @@ fn label(f: F) -> &'static str {
         F::SuperKeys => "Super keys",
         F::Tearing => "Tearing",
         F::Blur => "Blur behind",
+        F::Terminal => "Terminal",
         F::Enabled => "Enabled",
         F::Buttons => "",
     }
@@ -260,6 +263,7 @@ struct Form {
     super_keys: Option<SuperKeys>,
     tearing: Option<bool>,
     blur: Option<bool>,
+    terminal: Option<bool>,
     enabled: bool,
     field: usize,
     /// Choice on the Fill from window line.
@@ -303,6 +307,7 @@ impl Form {
                 v => tri(v),
             },
             F::Blur => tri(self.blur),
+            F::Terminal => tri(self.terminal),
             F::Enabled => if self.enabled { "yes" } else { "no" }.into(),
             _ => String::new(),
         }
@@ -388,6 +393,11 @@ fn summary(r: &WindowRule) -> String {
     }
     if r.blur == Some(true) {
         fx.push("blur behind".into());
+    }
+    match r.terminal {
+        Some(true) => fx.push("terminal".into()),
+        Some(false) => fx.push("no terminal".into()),
+        None => {}
     }
     let fx = if fx.is_empty() { "no effect".to_string() } else { fx.join(", ") };
     format!("{} → {fx}", m.join(" · "))
@@ -476,6 +486,7 @@ fn form_for(app: &App, i: Option<usize>) -> Form {
         super_keys: r.and_then(|r| r.super_keys),
         tearing: r.and_then(|r| r.tearing),
         blur: r.and_then(|r| r.blur),
+        terminal: r.and_then(|r| r.terminal),
         enabled: r.is_none_or(|r| r.enabled),
         windows: windows(app),
         outputs,
@@ -539,6 +550,7 @@ fn form_rule(f: &Form, taken: &[&str]) -> Result<WindowRule, (F, String)> {
         super_keys: f.super_keys,
         tearing: f.tearing,
         blur: f.blur,
+        terminal: f.terminal,
     })
 }
 
@@ -575,6 +587,7 @@ fn cycle(f: &mut Form, field: F, d: i64) {
         F::Floating => f.floating = tri(f.floating),
         F::Tearing => f.tearing = tri(f.tearing),
         F::Blur => f.blur = tri(f.blur),
+        F::Terminal => f.terminal = tri(f.terminal),
         F::SuperKeys => {
             let i = SUPER.iter().position(|x| *x == f.super_keys).unwrap_or(0) as i64;
             f.super_keys = SUPER[(i + d).rem_euclid(SUPER.len() as i64) as usize];
@@ -616,7 +629,7 @@ fn form_key(app: &mut App, k: &KeyIn) {
         Keysym::Left | Keysym::Right if !matches!(field, F::Name | F::AppId | F::Title | F::Size) => {
             cycle(&mut f, field, if k.sym == Keysym::Right { 1 } else { -1 });
         }
-        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::SuperKeys | F::Tearing | F::Blur | F::Enabled) => cycle(&mut f, field, 1),
+        Keysym::space if matches!(field, F::Fullscreen | F::Floating | F::SuperKeys | F::Tearing | F::Blur | F::Terminal | F::Enabled) => cycle(&mut f, field, 1),
         Keysym::Return | Keysym::KP_Enter if field == F::FromWindow => fill_from_window(app, &mut f),
         Keysym::Return | Keysym::KP_Enter if field == F::Buttons && f.button == 1 => {
             note(app, "", false);
@@ -755,6 +768,7 @@ pub fn hint(app: &App) -> &'static str {
             F::Fullscreen | F::Floating | F::Enabled => "space or ←→ change · ↑↓ line · enter save · esc cancel",
             F::Tearing => "a fullscreen game that asks for it shows frames at once (may tear) · space or ←→ change",
             F::Blur => "the desktop background shows blurred where the window is translucent · space or ←→ change",
+            F::Terminal => "copy and paste with Super send Ctrl+Shift+C/V to a terminal · space or ←→ change",
             F::SuperKeys => "who gets Super combinations while the app holds back shortcuts · space or ←→ change",
             F::Buttons => "←→ choose · enter · esc cancel",
             _ => "type · ↑↓ line · enter save · esc cancel",

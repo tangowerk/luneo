@@ -41,6 +41,7 @@ fn rule_of(name: &str, app_id: &str) -> WindowRule {
         super_keys: None,
         tearing: None,
         blur: None,
+        terminal: None,
     }
 }
 

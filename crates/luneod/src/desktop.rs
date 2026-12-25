@@ -139,12 +139,12 @@ fn pan_step(app: &mut App, i: u32, n: u32, from: (f64, f64), to: (f64, f64)) {
 // ---------------------------------------------------------------------------------------------
 // Universal copy / paste
 
-/// Super+C/V/X/A: Ctrl+C/V/X/A to the focused surface, Ctrl+Shift+C/V in terminals (the class
-/// rules that tag a terminal decide).
+/// Super+C/V/X/A: Ctrl+C/V/X/A to the focused surface, Ctrl+Shift+C/V in terminals (the ones luneo knows, or a
+/// `[[window_rule]]` with `terminal`).
 pub fn universal(app: &mut App, what: &str) -> Result<String, String> {
     let st = &app.core.wm;
-    let rules = app.core.config.hypr.get("window_rule");
-    let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::has_terminal_tag(&w.app_id, rules));
+    let rules = &app.core.config.window_rule;
+    let terminal = st.windows.iter().find(|w| w.id == st.focus.0).is_some_and(|w| crate::launch::has_terminal_tag(&w.app_id, &w.title, rules));
     // A picture goes to a coding agent with Ctrl+V: the terminal pastes text only.
     let terminal = terminal && !(what == "paste" && crate::clipboard::picture_for_agent(app));
     let (key, mods) = universal_keys(what, terminal)?;

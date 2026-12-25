@@ -160,7 +160,7 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
         crate::apptheme::sync(app);
         crate::browser::theme::sync(app);
     }
-    let hypr_changed = old.hypr != app.core.config.hypr || old.bind != app.core.config.bind;
+    let binds_changed = old.bind != app.core.config.bind;
     if old.power != app.core.config.power {
         crate::power::config_changed(app);
     }
@@ -171,7 +171,7 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
     let focus_changed = old.focus.gray != app.core.config.focus.gray
         || old.focus.dark != app.core.config.focus.dark
         || old.theme.name != app.core.config.theme.name;
-    if (hypr_changed || focus_changed) && app.core.ipc.is_some() {
+    if (binds_changed || focus_changed) && app.core.ipc.is_some() {
         crate::setup_keys::config_changed(app);
         crate::setup::lists_config_changed(app);
     }

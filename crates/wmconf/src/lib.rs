@@ -11,9 +11,8 @@
 //! - `[focus]`: grey/darker inactive windows and the focus flash (B-152); luneod's section too
 //!   (Setup → Desktop → Focus), its other keys are left to luneod.
 //!
-//! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup, the
-//! migration from `[hypr]`). Only these sections are read: every other section of the file is
-//! ignored, an unknown key inside one of the first four is an error naming the key and its line.
+//! luneo-wm reads these sections itself (it works without luneod); luneod writes them (Setup).
+//! Only these sections are read: every other section of the file is ignored, an unknown key inside one of the first four is an error naming the key and its line.
 //!
 //! [`binds`]: luneo-wm's own key bindings (not in the file), one list for luneo-wm and luneod.
 
@@ -495,6 +494,10 @@ pub struct WindowRule {
     /// the desktop background, not the windows behind it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<bool>,
+    /// The window is a terminal (true) or not (false) for luneod's universal copy and paste (Super+C/V send
+    /// Ctrl+Shift+C/V to a terminal). Unset: the terminals luneo knows by app_id. luneo-wm itself doesn't use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<bool>,
 }
 
 /// `super_keys` of a window rule.

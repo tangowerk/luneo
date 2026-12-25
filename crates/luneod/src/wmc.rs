@@ -5,7 +5,7 @@
 //! - nothing about where a window goes: luneo-wm opens it on the active workspace or where a
 //!   `[[window_rule]]` says (R2, 2026-12-16: no placing by folder any more);
 //! - key bindings: luneo's binds that run a luneo command or a program (`luneo = …`,
-//!   `exec = …` in [hypr] binds) are registered with luneo-wm and run here when pressed; of the
+//!   `exec = …`) are registered with luneo-wm and run here when pressed; of the
 //!   Hyprland dispatchers (`dsp = …`) those that mean something on luneo-wm (close, workspace
 //!   numbers, focus directions, next/previous, Alt+Tab, floating, fullscreen) do the same on
 //!   luneo-wm; the mouse binds that move and resize windows (Super+left/right button) become

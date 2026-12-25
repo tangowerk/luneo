@@ -1,6 +1,6 @@
 //! luneo-wm's own sections of luneo.toml (W8, docs/w8-luneo-wm.md): `[[output]]`, `[input]`,
 //! `[look]` and `[[window_rule]]`, parsed by the shared crate luneo-wmconf. luneo-wm only reads
-//! the file (luneod writes it: Setup, the migration from `[hypr]`) and works without luneod.
+//! the file (luneod writes it: Setup) and works without luneod.
 //!
 //! The file is `$LUNEO_CONFIG`, else `$XDG_CONFIG_HOME/luneo/luneo.toml` (luneod's path). Its
 //! folder is watched with inotify (an editor's or luneod's atomic rename counts as well as a

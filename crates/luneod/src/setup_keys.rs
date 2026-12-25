@@ -145,7 +145,7 @@ fn is_unbind(b: &Table) -> bool {
     b.get("unbind").and_then(Value::as_bool) == Some(true)
 }
 
-/// Rebuilds the rows from luneo's defaults and the user's `[[bind]]` (+ legacy `[[hypr.bind]]` not yet moved).
+/// Rebuilds the rows from luneo's defaults and the user's `[[bind]]`.
 pub fn load(app: &mut App) {
     if app.ui.setup.keys.layout.is_none()
         && let Some(text) = app.keymap.as_deref()

@@ -57,26 +57,16 @@ fn leaf_cwd(pid: i64) -> Option<PathBuf> {
     leaf(&children(), pid).into_iter().rev().find_map(cwd).filter(|d| d.is_dir())
 }
 
-/// The class pattern of luneo's former Hyprland rule `terminal-tag`.
-const TERMINAL_TAG_CLASS: &str = r"(Alacritty|kitty|com.mitchellh.ghostty|foot|org\.codeberg\.dnkl\.foot|wezterm|TUI\..*)";
+/// App ids that are terminals besides [`TERMINALS`] (other spellings, TUI apps started as `TUI.<name>`).
+const TERMINAL_CLASS: &str = r"(Alacritty|kitty|com.mitchellh.ghostty|foot|org\.codeberg\.dnkl\.foot|wezterm|TUI\..*)";
 
-/// Whether a window of this class carries Hyprland's `terminal` tag: the `terminal-tag` rule of the
-/// defaults (unless `[[hypr.window_rule]]` of that name replaces or disables it) or a rule of the
-/// user's that adds the tag by class. luneo-wm has no tags and asks this instead (desktop.key);
-/// `rules` is `[hypr] window_rule` of luneo.toml.
-pub fn has_terminal_tag(class: &str, rules: Option<&toml::Value>) -> bool {
-    let full = |pat: &str| regex_lite::Regex::new(&format!("^(?:{pat})$")).is_ok_and(|r| r.is_match(class));
-    let rules = rules.and_then(toml::Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    let named = |r: &toml::Value| r.get("name").and_then(toml::Value::as_str) == Some("terminal-tag");
-    let mut tagged = !rules.iter().any(named) && full(TERMINAL_TAG_CLASS);
-    for r in rules.iter().filter(|r| r.get("enabled").and_then(toml::Value::as_bool) != Some(false)) {
-        let adds = r.get("tag").and_then(toml::Value::as_str).is_some_and(|t| t.trim_start_matches('+') == "terminal");
-        let pat = r.get("match").and_then(|m| m.get("class")).and_then(toml::Value::as_str);
-        if adds && pat.is_some_and(full) {
-            tagged = true;
-        }
+/// Whether a window is a terminal for universal copy and paste (desktop.key): the first enabled `[[window_rule]]`
+/// that matches it and sets `terminal` decides, else the terminals luneo knows by app_id.
+pub fn has_terminal_tag(app_id: &str, title: &str, rules: &[luneo_wmconf::WindowRule]) -> bool {
+    if let Some(t) = rules.iter().filter(|r| r.applies(app_id, title)).find_map(|r| r.terminal) {
+        return t;
     }
-    tagged || is_terminal(class)
+    regex_lite::Regex::new(&format!("^(?:{TERMINAL_CLASS})$")).is_ok_and(|r| r.is_match(app_id)) || is_terminal(app_id)
 }
 
 pub fn is_terminal(class: &str) -> bool {
@@ -169,26 +159,25 @@ mod tests {
     #[test]
     fn terminal_tag_classes() {
         for c in ["kitty", "foot", "org.codeberg.dnkl.foot", "wezterm", "TUI.btop", "Alacritty"] {
-            assert!(has_terminal_tag(c, None), "{c}");
+            assert!(has_terminal_tag(c, "", &[]), "{c}");
         }
         for c in ["firefox", "TUI", "my-kitty", "footprint"] {
-            assert!(!has_terminal_tag(c, None), "{c}");
+            assert!(!has_terminal_tag(c, "", &[]), "{c}");
         }
     }
 
     #[test]
-    fn user_rules_add_replace_or_disable_the_tag() {
-        let rules = |s: &str| s.parse::<toml::Table>().unwrap().remove("window_rule").unwrap();
-        let add = rules("[[window_rule]]\nname = 'mine'\ntag = '+terminal'\nmatch = { class = 'my-term.*' }");
-        assert!(has_terminal_tag("my-term-2", Some(&add)));
-        assert!(has_terminal_tag("kitty", Some(&add)), "defaults stay");
-        let other = rules("[[window_rule]]\nname = 'x'\ntag = '+big'\nmatch = { class = 'my-term.*' }");
-        assert!(!has_terminal_tag("my-term", Some(&other)));
-        let replaced = rules("[[window_rule]]\nname = 'terminal-tag'\ntag = '+terminal'\nmatch = { class = 'only-this' }");
-        assert!(has_terminal_tag("only-this", Some(&replaced)));
-        assert!(!has_terminal_tag("TUI.btop", Some(&replaced)), "replaced rule: no default pattern");
-        let off = rules("[[window_rule]]\nname = 'terminal-tag'\nenabled = false");
-        assert!(!has_terminal_tag("TUI.btop", Some(&off)));
+    fn window_rules_add_or_take_the_tag() {
+        let rules = |s: &str| luneo_wmconf::parse(s).unwrap().window_rules;
+        let add = rules("[[window_rule]]\nname = 'mine'\nterminal = true\nmatch = { app_id = 'my-term.*' }");
+        assert!(has_terminal_tag("my-term-2", "", &add));
+        assert!(has_terminal_tag("kitty", "", &add), "the known ones stay");
+        assert!(!has_terminal_tag("firefox", "", &add));
+        let off = rules("[[window_rule]]\nname = 'no'\nterminal = false\nmatch = { app_id = 'TUI\\..*' }");
+        assert!(!has_terminal_tag("TUI.btop", "", &off));
+        assert!(has_terminal_tag("kitty", "", &off));
+        let disabled = rules("[[window_rule]]\nname = 'mine'\nenabled = false\nterminal = true\nmatch = { app_id = 'my-term' }");
+        assert!(!has_terminal_tag("my-term", "", &disabled));
     }
 
     use super::*;

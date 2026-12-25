@@ -62,10 +62,6 @@ pub struct Config {
     pub updates: UpdatesCfg,
     /// Extra app templates (`[[template]]`): rendered with the theme palette on every theme change.
     pub template: Vec<TemplateCfg>,
-    /// The former Hyprland config: only `[[hypr.bind]]` (binds.rs) and the terminal tags of `[[hypr.window_rule]]`
-    /// (desktop.rs) are still read. Nothing is taken over from it any more (the migrations went 2026-12-25).
-    #[schemars(with = "serde_json::Map<String, Json>")]
-    pub hypr: toml::Table,
     /// Key binds (`[[bind]]`, W9-0): the user's deviations from luneo's defaults
     /// (assets/binds.toml); an entry on the same keys replaces luneo's, `unbind = true` removes it.
     #[schemars(with = "Vec<serde_json::Map<String, Json>>")]
@@ -93,9 +89,6 @@ pub struct Config {
 /// `ai::mcp::sensitive`); the tests below fail when a section or a command-like field is added
 /// without being classified here.
 pub const STARTS_PROGRAMS: &[&str] = &[
-    // The former Hyprland config: `[[hypr.bind]]` still counts as binds (binds::user) and the
-    // one-shot migrations move `[[hypr.exec]]`/`[hypr.env]` into autostart and env.
-    "hypr",
     // Key binds: `exec` runs a shell command, `luneo` a luneo command.
     "bind",
     // Commands run at login.
@@ -133,6 +126,7 @@ pub const RETIRED: &[(&str, &str)] = &[
     ("background.path", "no wallpaper any more: luneo's surface is the desktop (B-199)"),
     ("background.enabled", "luneo's surface is always there, no other wallpaper program (B-199)"),
     ("panel.dim_pct", "nothing darkens any more: pickers are small popups over the app (B-199 2c)"),
+    ("hypr", "the former Hyprland section is read by nothing any more: remove it (a terminal luneo doesn't know: [[window_rule]] with terminal = true)"),
     ("panel.shared", "pickers are small popups that hold the keyboard; a click beside one closes it (B-199 2c)"),
     ("desktop.frame", "luneo's frame is always there: the panel and the app list are luneo's desktop (B-199 2b)"),
     ("agents.tasks_root", "no agent lanes any more: luneo accompanies sessions, it doesn't run tasks (B-189)"),
@@ -641,7 +635,6 @@ mod tests {
         ("app", "the features: on/off, numbers and texts (Manifest::check_table); where a text is an address the app is private, closed to agents"),
         ("updates", "check interval; never runs pacman on its own"),
         ("template", "reload: a shell command"),
-        ("hypr", "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind", "key binds: exec and luneo run commands"),
         ("autostart", "commands run at login"),
         ("env", "variables for every started program"),
@@ -649,7 +642,7 @@ mod tests {
         ("input", "luneo-wm keyboard and pointer"),
         ("look", "luneo-wm look"),
         ("beam", "TV sets in the network: get a screen and sound (sensitive in ai::mcp)"),
-        ("window_rule", "luneo-wm rules: match, workspace, output, fullscreen, floating, size; no commands"),
+        ("window_rule", "luneo-wm rules: match, output, fullscreen, floating, size, terminal; no commands"),
     ];
 
     #[test]
@@ -745,7 +738,6 @@ mod tests {
         ("desktop.pip_corner", false, "a corner name"),
         ("desktop.terminal", true, "the program luneo runs for shells and terminal apps"),
         ("files.roots[]", false, "folders searched by name"),
-        ("hypr.*", true, "the former Hyprland config (ignored, kept for the migrations)"),
         ("bind[].*", true, "key binds: exec runs a shell command, luneo a luneo command"),
         ("autostart[].*", true, "commands run at login"),
         ("env.*", true, "variables for every started program"),
@@ -809,10 +801,10 @@ mod tests {
 
     #[test]
     fn program_keys_and_their_parents() {
-        for k in ["hypr", "hypr.workspace_rule", "hypr.exec", "template", "desktop", "desktop.terminal", "ai", "ai.providers.x.command", ""] {
+        for k in ["env", "env.PATH", "autostart", "template", "desktop", "desktop.terminal", "ai", "ai.providers.x.command", ""] {
             assert!(starts_programs(k), "{k}");
         }
-        for k in ["desktop.zoom_step", "hyprx", "ai.language", "theme.name", "window_rule"] {
+        for k in ["desktop.zoom_step", "envx", "hypr.exec", "ai.language", "theme.name", "window_rule"] {
             assert!(!starts_programs(k), "{k}");
         }
     }
@@ -925,29 +917,32 @@ mod tests {
     }
 
     #[test]
-    fn set_binds_writes_bind_section_and_takes_legacy_along() {
-        let text = "[hypr.general]\ngaps_in = 2\n\n[[hypr.bind]]\nkeys = \"SUPER + W\"\nexec = \"old\"\n\n[[hypr.bind]]\nkeys = \"SUPER + K\"\nexec = \"k\"\n\n[panel]\nbattery_low = 20\n";
+    fn set_binds_writes_the_bind_section() {
+        let text = "[[bind]]\nkeys = \"SUPER + K\"\nexec = \"k\"\n\n[panel]\nbattery_low = 20\n";
         let ch = vec![("super + w".to_string(), Some(vec![serde_json::json!({ "exec": "new", "desc": "N" })]))];
         let (new, olds) = set_binds(text, &ch).unwrap();
-        assert_eq!(olds, vec![Some(vec![serde_json::json!({ "exec": "old" })])]);
+        assert_eq!(olds, vec![None]);
         let c = Config::parse(&new).unwrap();
-        assert_eq!(c.bind.len(), 1);
-        assert_eq!(c.bind[0]["exec"].as_str(), Some("new"));
-        assert_eq!(c.bind[0]["keys"].as_str(), Some("super + w"));
-        let legacy = crate::binds::list(&c.hypr["bind"]);
-        assert_eq!(legacy.len(), 1, "only the changed keys leave [[hypr.bind]]");
-        assert!(new.trim_end().ends_with("desc = \"N\"\nexec = \"new\""), "new section at the end:\n{new}");
-        // Second change: into the existing section, then removal.
+        assert_eq!(c.bind.len(), 2);
+        assert_eq!(c.bind[1]["exec"].as_str(), Some("new"));
+        assert_eq!(c.bind[1]["keys"].as_str(), Some("super + w"));
+        // Second change: on keys that have an entry, then removal.
         let (new2, olds2) = set_binds(&new, &[("SUPER + K".into(), Some(vec![serde_json::json!({ "unbind": true })]))]).unwrap();
         assert_eq!(olds2, vec![Some(vec![serde_json::json!({ "exec": "k" })])]);
         let c2 = Config::parse(&new2).unwrap();
         assert_eq!(c2.bind.len(), 2);
-        assert!(!c2.hypr.contains_key("bind"));
-        assert_eq!(c2.hypr["general"]["gaps_in"].as_integer(), Some(2), "[hypr] keeps the rest");
         let (new3, _) = set_binds(&new2, &[("SUPER + W".into(), None), ("SUPER + K".into(), None)]).unwrap();
         let c3 = Config::parse(&new3).unwrap();
         assert!(c3.bind.is_empty());
         assert!(!new3.contains("[[bind]]"));
+    }
+
+    #[test]
+    fn the_hyprland_section_is_retired() {
+        let text = "[hypr.general]\ngaps_in = 2\n\n[[hypr.bind]]\nkeys = \"SUPER + W\"\nexec = \"old\"\n\n[panel]\nbattery_low = 20\n";
+        let c = Config::parse(text).expect("an older file still loads");
+        assert!(c.bind.is_empty(), "nothing under [hypr] is read");
+        assert!(dead_keys(text).iter().any(|(k, _)| k == "hypr"));
     }
 
     #[test]

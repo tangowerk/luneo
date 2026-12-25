@@ -48,13 +48,9 @@ pub fn luneo_bin() -> String {
         .map_or_else(|| "luneo".into(), |p| p.to_string_lossy().into_owned())
 }
 
-/// The user's entries: `[[bind]]`, then `[[hypr.bind]]` on keys `[[bind]]` doesn't name.
+/// The user's entries: `[[bind]]`.
 pub fn user(cfg: &crate::config::Config) -> Vec<Table> {
-    let mut out = cfg.bind.clone();
-    let taken: Vec<String> = out.iter().filter_map(norm).collect();
-    let legacy = cfg.hypr.get("bind").map(list).unwrap_or_default();
-    out.extend(legacy.into_iter().filter(|b| norm(b).is_none_or(|k| !taken.contains(&k))));
-    out
+    cfg.bind.clone()
 }
 
 /// `defaults` with `user` applied: user entries on keys K replace every default on K (in the
@@ -117,16 +113,5 @@ mod tests {
         let m = merge(&d, &u);
         let keys: Vec<String> = m.iter().map(|b| format!("{}={}", b["keys"].as_str().unwrap(), b.get("exec").and_then(Value::as_str).unwrap_or("-"))).collect();
         assert_eq!(keys, ["SUPER + E=e", "super+w=y"]);
-    }
-
-    #[test]
-    fn new_section_before_legacy() {
-        let cfg = crate::config::Config::parse(
-            "[[bind]]\nkeys = 'SUPER + W'\nexec = 'new'\n\n[[hypr.bind]]\nkeys = 'super + w'\nexec = 'old'\n\n[[hypr.bind]]\nkeys = 'SUPER + K'\nexec = 'k'\n",
-        )
-        .unwrap();
-        let u = user(&cfg);
-        let ex: Vec<&str> = u.iter().map(|b| b["exec"].as_str().unwrap()).collect();
-        assert_eq!(ex, ["new", "k"]);
     }
 }

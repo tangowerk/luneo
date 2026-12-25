@@ -156,10 +156,9 @@ effort = "low"
 luneo-wm (luneo's own compositor) reads its own sections of luneo.toml: `[[output]]` (mode,
 position, scale, VRR per monitor), `[input]` (keyboard layout, key repeat, touchpad and pointer),
 `[look]` (gaps, rounded corners, dimming, fade) and `[[window_rule]]` (app_id/title regexes →
-workspace, output, fullscreen, floating, size, `blur = true` behind a see-through window); Setup → luneo-wm has the pages Look, Window rules and
-Input for them. luneod filled them once from an older luneo's `[hypr]` section (backup
-`luneo.toml.pre-w8`; before going back to a luneod older than W8, which rejects the new
-sections: `cp luneo.toml.pre-w8 luneo.toml && rm luneo.toml.pre-w8`); reference and migration table: [w8-luneo-wm.md](w8-luneo-wm.md) "Config".
+output, fullscreen, floating, size, `blur = true` behind a see-through window, `terminal = true` for a terminal luneo
+doesn't know); Setup → luneo-wm has the pages Look, Window rules and Input for them. An older file's `[hypr]` section is
+read by nothing any more (`luneo doctor` names it: remove it); reference: [w8-luneo-wm.md](w8-luneo-wm.md) "Config".
 ```toml
 [[output]]
 name = "eDP-1"
@@ -188,8 +187,7 @@ backend = "auto"          # "gles" (the GPU), "pixman" (the CPU); auto: the GPU 
 ## Key binds
 Binds: luneo's defaults are in `assets/binds.toml` (Super+Space opens the panel); change them
 in Setup → Keys or under `[[bind]]` in luneo.toml (an entry on the same keys replaces luneo's,
-`unbind = true` removes it). Binds from before 0.2 under `[[hypr.bind]]` are moved to `[[bind]]`
-once (backup `luneo.toml.pre-w9`).
+`unbind = true` removes it).
 
 ## Themes
 There is no wallpaper (B-199): luneod draws one calm luneo surface per output from the theme
@@ -239,7 +237,7 @@ keyboard, so terminals paste it too), Ctrl+C only copies, Del deletes an entry.
 `[clipboard] history = false` turns it off; `luneo run clipboard.clear --yes` empties it.
 
 **Copy** and **Paste** among the symbols under the frame's clock press the copy or paste key in the window
-you were working in (Ctrl+Shift+C/V in terminals, Ctrl+C/V elsewhere).
+you were working in (Ctrl+Shift+C/V in terminals, Ctrl+C/V elsewhere; a terminal luneo doesn't know: a window rule with `terminal = true`).
 Emoji: `luneo panel emoji` (Super+Ctrl+E) searches English and German CLDR keywords
 (`assets/emoji`, built by `scripts/gen-emoji.py`; Unicode License v3) and inserts the emoji the
 same way, marked sensitive. Colour emoji render everywhere (Noto Color Emoji).

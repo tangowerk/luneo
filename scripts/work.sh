@@ -109,9 +109,19 @@ install_from() {
         return 0
     fi
     # Installed last: $GITDIR/luneo-installed. A new version of luneo_wm_v1 needs the new luneo-wm first.
+    # Until that luneo-wm (its pid, kept in luneo-wm-pending) is gone, every later install leaves luneod alone too:
+    # a new luneod against the old luneo-wm dies.
     last=$(cat "$GITDIR/luneo-installed" 2>/dev/null || true)
+    wmpid=$(pgrep -o -x -u "$(id -u)" luneo-wm || true)
     opt=
-    if [ -n "$last" ] && ! git -C "$MAIN" diff --quiet "$last" main -- protocols/luneo-wm-v1.xml; then opt=--no-restart; fi
+    if [ -n "$last" ] && ! git -C "$MAIN" diff --quiet "$last" main -- protocols/luneo-wm-v1.xml; then
+        opt=--no-restart
+        echo "$wmpid" > "$GITDIR/luneo-wm-pending"
+    elif [ -n "$wmpid" ] && [ "$(cat "$GITDIR/luneo-wm-pending" 2>/dev/null || true)" = "$wmpid" ]; then
+        opt=--no-restart
+    else
+        rm -f "$GITDIR/luneo-wm-pending"
+    fi
     (cd "$1" && scripts/install-user.sh --no-build $opt > "$GITDIR/luneo-install.log" 2>&1) || { tail -20 "$GITDIR/luneo-install.log"; die "the installation failed"; }
     git -C "$MAIN" rev-parse main > "$GITDIR/luneo-installed"
     if [ -n "$opt" ]; then

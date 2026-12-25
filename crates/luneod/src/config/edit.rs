@@ -386,9 +386,7 @@ pub fn set_flicker_filter(text: &str, name: &str, value: Option<luneo_wmconf::Fl
 
 /// Replaces the user's `[[bind]]` entries on each key combination (compared normalised, so
 /// "super + w" is "SUPER + W"): Some(list) writes those entries where the first old one was (or at
-/// the end), None removes them. Entries on the same keys still in `[[hypr.bind]]` (a config the
-/// pre-w9 migration hasn't moved) are removed too and count as old entries when `[[bind]]` had
-/// none. Returns the new text and the old entries of each change.
+/// the end), None removes them. Returns the new text and the old entries of each change.
 /// Entries per key combination (None: none of the user's).
 pub type BindEntries = Option<Vec<Json>>;
 
@@ -401,8 +399,6 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
         }
     };
     let mut tables = tables_of(doc.get("bind"), "bind")?;
-    let mut legacy = tables_of(doc.get("hypr").and_then(|h| h.get("bind")), "hypr.bind")?;
-    let legacy_len = legacy.len();
     let norm = |t: &toml_edit::Table| t.get("keys").and_then(Item::as_str).map(crate::binds::norm_keys);
     // Old entries without their keys: they are keys.bind entries again (its undo).
     let as_json = |t: &toml_edit::Table| {
@@ -416,12 +412,8 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
         }
         let hits = |ts: &[toml_edit::Table]| -> Vec<usize> { (0..ts.len()).filter(|&i| norm(&ts[i]).as_deref() == Some(want.as_str())).collect() };
         let hit = hits(&tables);
-        let old_hit = hits(&legacy);
-        let old: Vec<Json> = if hit.is_empty() { old_hit.iter().map(|&i| as_json(&legacy[i])).collect() } else { hit.iter().map(|&i| as_json(&tables[i])).collect() };
+        let old: Vec<Json> = hit.iter().map(|&i| as_json(&tables[i])).collect();
         olds.push((!old.is_empty()).then_some(old));
-        for &i in old_hit.iter().rev() {
-            legacy.remove(i);
-        }
         let at = hit.first().copied().unwrap_or(tables.len());
         for &i in hit.iter().rev() {
             tables.remove(i);
@@ -453,18 +445,6 @@ pub fn set_binds(text: &str, changes: &[(String, BindEntries)]) -> Result<(Strin
         }
         Item::ArrayOfTables(arr)
     };
-    if legacy.len() != legacy_len
-        && let Some(hypr) = doc.get_mut("hypr").and_then(Item::as_table_like_mut)
-    {
-        if legacy.is_empty() {
-            hypr.remove("bind");
-        } else {
-            hypr.insert("bind", arr(legacy));
-        }
-        if hypr.is_empty() {
-            doc.as_table_mut().remove("hypr");
-        }
-    }
     if tables.is_empty() {
         doc.as_table_mut().remove("bind");
     } else {

@@ -470,7 +470,7 @@ pub const POWER: [&str; 4] = ["system.logout", "system.reboot", "system.shutdown
 /// ones that redirect data or control luneo.
 const SENSITIVE_KEYS: &[&str] = &["ai", "dictation", "notify.rule", "palette.web_search", "beam"];
 
-/// A key that is sensitive, lies inside one, or contains one (`hypr` holds `hypr.exec`: setting
+/// A key that is sensitive, lies inside one, or contains one (`desktop` holds `desktop.terminal`: setting
 /// or removing the parent changes the child too).
 fn sensitive_key(key: &str) -> bool {
     crate::config::starts_programs(key) || crate::config::key_touches(key, SENSITIVE_KEYS) || crate::optional::private_key(key)
@@ -492,8 +492,8 @@ pub fn sensitive(call: &Call) -> bool {
             Ok(t) => target_asks(&t),
             Err(_) => !t.is_null(),
         }),
-        // keyboard.layout writes only kb_layout/kb_variant/kb_options ([hypr.input] or [input]): XKB
-        // names, which can't start a program (config::KEYBOARD_LAYOUT_KEYS).
+        // keyboard.layout writes only kb_layout/kb_variant/kb_options ([input]): XKB names, which can't
+        // start a program.
         "config.set" | "config.unset" => {
             let key = call.params.get("key").and_then(|k| k.as_str()).unwrap_or("");
             sensitive_key(key)
@@ -1107,7 +1107,7 @@ mod confirm_tests {
 
     #[test]
     fn what_asks_first() {
-        assert!(sensitive(&c("config.set", json!({ "key": "hypr.autostart", "value": [] }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "env.PATH", "value": "/x" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "ai.providers.x.url", "value": "http://x" }))));
         assert!(sensitive(&c("keys.bind", json!({}))));
         // Sends a screen and sound to a device in the network.
@@ -1118,18 +1118,15 @@ mod confirm_tests {
         assert!(!sensitive(&c("config.set", json!({ "key": "panel.visualizer", "value": true }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "aim", "value": 1 }))));
         // Parents of a sensitive key hold it: setting or removing them changes it too.
-        let autostart = json!({ "autostart": [{ "cmd": "x" }] });
-        assert!(sensitive(&c("config.set", json!({ "key": "hypr", "value": autostart }))));
-        assert!(sensitive(&c("config.unset", json!({ "key": "hypr" }))));
+        assert!(sensitive(&c("config.set", json!({ "key": "env", "value": { "PATH": "/x" } }))));
+        assert!(sensitive(&c("config.unset", json!({ "key": "env" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "notify", "value": { "rule": [] } }))));
         assert!(sensitive(&c("config.unset", json!({ "key": " notify " }))));
         assert!(sensitive(&c("config.set", json!({ "key": "", "value": 1 }))));
         assert!(!sensitive(&c("config.set", json!({ "key": "notify.dnd", "value": true }))));
-        assert!(!sensitive(&c("config.set", json!({ "key": "hyprx", "value": 1 }))));
-        // Anything under [hypr] can start programs (workspace rules' on_created_empty, exec binds …).
-        let rule = json!([{ "workspace": "9", "on_created_empty": "kitty" }]);
-        assert!(sensitive(&c("config.set", json!({ "key": "hypr.workspace_rule", "value": rule }))));
-        assert!(sensitive(&c("config.set", json!({ "key": "hypr.misc.disable_logo", "value": true }))));
+        assert!(!sensitive(&c("config.set", json!({ "key": "envx", "value": 1 }))));
+        // The retired Hyprland section starts nothing any more.
+        assert!(!sensitive(&c("config.set", json!({ "key": "hypr.misc.disable_logo", "value": true }))));
         assert!(sensitive(&c("config.set", json!({ "key": "desktop.terminal", "value": "x" }))));
         assert!(sensitive(&c("config.set", json!({ "key": "bind", "value": [{ "keys": "SUPER + J", "exec": "x" }] }))));
         assert!(sensitive(&c("config.unset", json!({ "key": "desktop" }))));
@@ -1145,7 +1142,7 @@ mod confirm_tests {
         assert!(!sensitive(&item(json!({ "window": "0x1" }))));
         assert!(sensitive(&item(json!({ "command": "true" }))));
         assert!(sensitive(&item(json!({ "open": "/tmp/x" }))));
-        assert!(sensitive(&item(json!({ "run": ["config.set", { "key": "hypr.exec", "value": [] }] }))));
+        assert!(sensitive(&item(json!({ "run": ["config.set", { "key": "autostart", "value": [] }] }))));
         assert!(sensitive(&item(json!({ "run": ["app.run", { "command": "true" }] }))));
         assert!(!sensitive(&item(json!({ "run": ["audio.volume", { "value": 10 }] }))));
         assert!(sensitive(&item(json!({ "bogus": 1 }))));
