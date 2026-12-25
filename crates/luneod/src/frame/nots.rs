@@ -273,8 +273,11 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
     let tf = panel::ui(t, 12.0, true);
     let gf = panel::icon(11.0);
     let mut ry = top - scroll;
-    for (r, l) in v.rows.iter().zip(&l.rows) {
+    for (i, (r, l)) in v.rows.iter().zip(&l.rows).enumerate() {
         if ry + l.h >= top && ry < bottom {
+            if i > 0 {
+                c.rect(x + 6.0, ry, rw - 12.0, 1.0, t.line);
+            }
             let over = v.hover.as_deref() == Some(r.id.as_str());
             if over {
                 c.rrect(x, ry, rw, l.h, 8.0, t.surface_2);
