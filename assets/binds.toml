@@ -245,12 +245,12 @@ luneo = "run panel.ask"
 [[bind]]
 keys = "SUPER + P"
 desc = "Picture-in-picture of the focused app"
-luneo = "run window.pip"
+luneo = "run app.pip"
 
 [[bind]]
 keys = "SUPER + SHIFT + M"
 desc = "Mirror monitors on or off"
-luneo = "run display.mirror_toggle"
+luneo = "run monitor.mirror_toggle"
 
 [[bind]]
 keys = "CTRL + ALT + DELETE"
@@ -338,37 +338,37 @@ exec = "google-chrome-stable"
 [[bind]]
 keys = "SUPER + C"
 desc = "Universal copy"
-luneo = "run desktop.key what=copy"
+luneo = "run clipboard.key what=copy"
 
 [[bind]]
 keys = "SUPER + V"
 desc = "Universal paste"
-luneo = "run desktop.key what=paste"
+luneo = "run clipboard.key what=paste"
 
 [[bind]]
 keys = "SUPER + X"
 desc = "Universal cut"
-luneo = "run desktop.key what=cut"
+luneo = "run clipboard.key what=cut"
 
 [[bind]]
 keys = "SUPER + A"
 desc = "Select all"
-luneo = "run desktop.key what=all"
+luneo = "run clipboard.key what=all"
 
 # Zoom on the keys right of 0 (German layout: ´ in, ß out, 0 reset).
 [[bind]]
 keys = "SUPER + CTRL + code:21"
 desc = "Zoom in"
-luneo = "run desktop.zoom step=in"
+luneo = "run system.zoom step=in"
 repeating = true
 
 [[bind]]
 keys = "SUPER + CTRL + code:20"
 desc = "Zoom out"
-luneo = "run desktop.zoom step=out"
+luneo = "run system.zoom step=out"
 repeating = true
 
 [[bind]]
 keys = "SUPER + CTRL + code:19"
 desc = "Reset zoom"
-luneo = "run desktop.zoom step=reset"
+luneo = "run system.zoom step=reset"

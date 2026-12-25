@@ -259,7 +259,7 @@
     </request>
 
     <request name="set_zoom" since="9">
-      <description summary="magnify an output around the pointer (desktop.zoom, A-12)">
+      <description summary="magnify an output around the pointer (system.zoom, A-12)">
         factor: how much bigger the output's picture is drawn (1.0: off; at most 20; less than 1
         counts as 1). The picture is scaled around the pointer: the point under the pointer stays
         where it is and the view's top-left on the output is pointer × (1 − 1/factor), like
