@@ -11,7 +11,9 @@ A new term goes in here first; one that isn't used any more moves to the last se
 | **app list** | The part of the frame that lists every app, the same on all monitors |
 | **gauges** | Half circles under the clock: CPU, RAM, GPU |
 | **limits** | What an agent's subscription has left (5 hours, week), at the top of the Agents window |
-| **notes** | Short texts of an app or general ones, behind the Notes status chip |
+| **notes** | Markdown texts of a project, an app or neither; the Notes window has all, the Notes status chip those of the app in front |
+| **inbox** | The folder of notes that belong to no project or app yet |
+| **quick note** | The small popup of Super+N |
 | **browser controls** | The symbols in the entry of the website app in front: back, forward, reload, bookmark, address, tabs |
 | **status chips** | The row of symbols under the frame's clock: System menu, audio, network, Bluetooth, battery, a download, Notes, Copy, Paste |
 | **app area** | The rest of the monitor, beside the frame: here apps show |

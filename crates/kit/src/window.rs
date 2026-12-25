@@ -247,6 +247,8 @@ pub struct Cx<A: App> {
     /// Of the latest press or key: copying and dragging need it.
     serial: u32,
     shape: Shape,
+    /// Set before the window was there.
+    early_title: std::cell::RefCell<Option<String>>,
     clicks: (u32, u32, Instant, (f32, f32)),
     window: Option<Shell>,
     viewport: Option<wp_viewport::WpViewport>,
@@ -488,8 +490,11 @@ impl<A: App> Cx<A> {
     }
 
     pub fn set_title(&self, title: &str) {
-        if let Some(Shell::Window(w)) = &self.window {
-            w.set_title(title);
+        match &self.window {
+            Some(Shell::Window(w)) => w.set_title(title),
+            // The app may know it before there is a window (its data came first).
+            None => *self.early_title.borrow_mut() = Some(title.to_string()),
+            _ => {}
         }
     }
 
@@ -928,6 +933,7 @@ fn connect<A: App>(o: &Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, Strin
         enter_serial: 0,
         serial: 0,
         shape: Shape::Default,
+        early_title: Default::default(),
         clicks: (0, 0, Instant::now(), (0.0, 0.0)),
         window: None,
         viewport: None,
@@ -987,7 +993,7 @@ pub fn run<A: App>(o: Options, make: impl FnOnce(&mut Cx<A>) -> Result<A, String
         let xdg = XdgShell::bind(globals, &qh).map_err(|_| "compositor lacks xdg-shell")?;
         let w = xdg.create_window(surface, WindowDecorations::RequestServer, &qh);
         w.set_app_id(app_id);
-        w.set_title(title);
+        w.set_title(win.cx.early_title.take().unwrap_or(title));
         let fixed = win.fixed();
         w.set_min_size(fixed.or(min));
         w.set_max_size(fixed);
@@ -1371,6 +1377,15 @@ impl<A: App> OutputHandler for Win<A> {
     fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
 }
 
+/// Whether something of the compositor's waits to be read.
+fn unread(k: &wl_keyboard::WlKeyboard) -> bool {
+    use std::os::fd::AsRawFd;
+    let Some(b) = k.backend().upgrade() else { return false };
+    let mut p = libc::pollfd { fd: b.poll_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    // SAFETY: one valid pollfd, zero timeout.
+    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+}
+
 impl<A: App> SeatHandler for Win<A> {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seat_state
@@ -1381,7 +1396,13 @@ impl<A: App> SeatHandler for Win<A> {
             self.cx.data_dev = self.cx.data_mgr.as_ref().map(|m| m.get_data_device(qh, &seat));
         }
         if cap == Capability::Keyboard && self.keyboard.is_none() {
-            let repeat = Box::new(|w: &mut Win<A>, _: &wl_keyboard::WlKeyboard, e: KeyEvent| w.app.key(&mut w.cx, &e, true));
+            // After a slow frame the repeat timer fires before the key's release, which still waits unread: letters nobody
+            // typed. A key really held repeats on the next tick.
+            let repeat = Box::new(|w: &mut Win<A>, k: &wl_keyboard::WlKeyboard, e: KeyEvent| {
+                if !unread(k) {
+                    w.app.key(&mut w.cx, &e, true);
+                }
+            });
             match self.seat_state.get_keyboard_with_repeat(qh, &seat, None, self.cx.handle.clone(), repeat) {
                 Ok(k) => self.keyboard = Some(k),
                 Err(e) => eprintln!("{}: keyboard: {e}", self.cx.app_id),

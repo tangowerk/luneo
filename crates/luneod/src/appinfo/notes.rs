@@ -201,6 +201,8 @@ fn folder_for(s: &Store, key: &str) -> Result<String, String> {
 /// `app:<app id>`.
 pub fn app_key(app: &mut App, id: u32) -> String {
     match crate::frame::key(app, id) {
+        // The Notes window itself has none of its own.
+        Some(k) if k == "app:luneo-notes" => GENERAL.into(),
         Some(k) if k.starts_with("dir:") => k["dir:".len()..].to_string(),
         Some(k) if !k.is_empty() => k,
         _ => {

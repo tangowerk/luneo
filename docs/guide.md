@@ -37,7 +37,7 @@ live in `~/.config/luneo/luneo.toml` (reloaded on save) and most of them in Setu
   Super+Shift+←/→ swaps them, Super+−/+ moves the divider, Super+T floats an app, Super+W
   closes it, Super+P keeps its picture in a corner while you use another (picture-in-picture;
   corner and width: Setup → Picture-in-picture & zoom). A terminal's app is its project folder: the Notes symbol under
-  the clock shows its notes and checklist first, then general ones and those of the other apps; a click on a note edits it
+  the clock shows its notes and checklist first, then the inbox; a click opens one in the Notes window, Super+N writes a quick one
   ([b199-stage.md](b199-stage.md)).
 - **Super alone** opens the panel, and so does the top left screen corner (hot corners: Setup → Panel). The frame
   stays visible: clock, status chips (System menu, audio, network, Bluetooth, battery, notes, copy, paste), agent dots,
@@ -121,6 +121,7 @@ action, key bind or process. A fresh install starts with that page.
 |---|---|
 | Games | Retro games through RetroArch, and Steam's ([games.md](games.md)) |
 | Music | Any player, a queue, YouTube search ([b100-music.md](b100-music.md)) |
+| Notes | Notes of your projects and everything else, as Markdown files; Super+N ([notes.md](notes.md)) |
 | Podcasts | Feeds, downloads, playback ([podcasts.md](podcasts.md)) |
 | Chats | WhatsApp ([b116-whatsapp.md](b116-whatsapp.md)) |
 | Printers | Printers and their queues |

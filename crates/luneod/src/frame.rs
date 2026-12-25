@@ -972,7 +972,8 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
         let (name, mut sub, icon) = identity(app, w);
         let key = crate::appinfo::notes::app_key(app, w.id);
         let n = crate::appinfo::notes::notes_of(app, &key);
-        let notes = n.notes.len() + usize::from(n.list.is_some());
+        // The Notes window says nothing of the inbox.
+        let notes = if key == crate::appinfo::notes::GENERAL { 0 } else { n.notes.len() + usize::from(n.list.is_some()) };
         let tabs = if crate::browser::is_browser(app, w) { crate::browser::tabs_of(app, w.id).len() } else { 0 };
         // The entry's right side says how many tabs it has.
         if let Some(t) = sub.strip_suffix(&format!(" · {tabs} tabs")) {

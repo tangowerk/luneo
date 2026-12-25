@@ -75,6 +75,7 @@ The rule is: no code of an app in luneod. These are the exceptions; a new one ne
 | Recording | `capture/video.rs` | The compositor lets only luneod's children capture; pill, marker and toast belong to capturing. The recorder is luneo-rec |
 | Network displays | `stream.rs`, `stream/`, `netdisp.rs` | Making displays and the person's input. The host is luneo-stream |
 | Editor | `capture/edit.rs` | Opens it on what was just captured |
+| Notes | `appinfo/{notes,note}.rs` | Only luneod knows the app in front and its project, shows them in the frame, and decides what an agent may read |
 | Games | `guide.rs`, a few lines of Setup | The controller's guide button works over every window |
 | Beam | the action, and in luneo-wm `beam.rs`, `beam_sound.rs`, `priority.rs` | It sends the compositor's own frames |
 | Music, Printers | their names in the tools for agents | – |

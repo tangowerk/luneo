@@ -109,6 +109,8 @@ Type "setup" in the panel for every setting, including the AI provider. Everythi
 | `apps/agents/service` | `luneo-lookout` | Reads what the coding agents' sessions do (Claude Code, opencode, agy, Codex, Pi) |
 | `apps/music/window` | `luneo-music` | The Music window: what plays (any player), queue, YouTube search, visualizer |
 | `apps/music/service` | `luneo-tunes` | Music service: YouTube search and playback with yt-dlp and mpv; runs only while needed |
+| `apps/notes/window` | `luneo-notes` | The Notes window and the quick note (Super+N) |
+| `apps/notes/store` | | The notes folder: Markdown files, trash, search |
 | `apps/podcasts/window` | `luneo-podcasts` | The Podcasts window |
 | `apps/podcasts/service` | `luneo-pod` | Podcast service: feeds, downloads, playback with mpv; runs only while needed |
 | `crates/kit` | | App kit: window, input, clipboard, drags, images and text fields of luneo's own apps |

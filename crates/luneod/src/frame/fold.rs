@@ -60,8 +60,8 @@ fn note_rows(app: &mut App, out: &str) -> Vec<Row> {
         let name = super::name_of(app, &w);
         (crate::appinfo::notes::app_key(app, w.id), name)
     });
-    // A window that doesn't say what it is keeps no notes.
-    let front = front.filter(|(k, _)| k != "app:");
+    // A window that doesn't say what it is keeps no notes, and the Notes window has them all.
+    let front = front.filter(|(k, _)| k != "app:" && k != GENERAL);
     let mut of = front.into_iter().collect::<Vec<_>>();
     of.push((GENERAL.to_string(), "Inbox".to_string()));
     rows(of.into_iter().map(|(k, name)| (crate::appinfo::notes::notes_of(app, &k), k, name)).collect())

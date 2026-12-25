@@ -134,9 +134,13 @@ pub fn replied(app: &mut App, nid: u32, text: &str) -> bool {
 fn front(app: &mut App) -> Json {
     let output = crate::wmc::active_output(app);
     let id = app.core.wm.focus.0;
-    let w = crate::wmc::window(&app.core.wm, id).filter(|w| !w.app_id.is_empty() && w.app_id != "luneo-notes").cloned();
+    let w = crate::wmc::window(&app.core.wm, id).filter(|w| !w.app_id.is_empty()).cloned();
     let Some(w) = w else { return json!({ "output": output }) };
-    json!({ "key": crate::appinfo::notes::app_key(app, id), "name": crate::frame::name_of(app, &w), "output": output })
+    let key = crate::appinfo::notes::app_key(app, id);
+    if key == crate::appinfo::notes::GENERAL {
+        return json!({ "output": output });
+    }
+    json!({ "key": key, "name": crate::frame::name_of(app, &w), "output": output })
 }
 
 /// The `app.…` methods. None: answered later.

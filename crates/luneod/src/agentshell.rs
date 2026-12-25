@@ -46,8 +46,7 @@ fn refuse(msg: impl Into<String>) -> Error {
 pub fn may_run(app: &mut App, client: u64, call: &mut Call) -> Result<Option<String>, Error> {
     let who = caller(app, client);
     if !matches!(who, Caller::Free)
-        && let Some(pid) = crate::ipc::peer_pid(app, client).and_then(crate::events::agent_above)
-        && crate::appinfo::notes::own_project(pid, call)
+        && own_notes(app, client, call)
     {
         return Ok(Some(match who {
             Caller::Granted { agent, .. } => agent,
@@ -69,6 +68,12 @@ pub fn may_run(app: &mut App, client: u64, call: &mut Call) -> Result<Option<Str
             Ok(Some(agent))
         }
     }
+}
+
+/// Whether `call` needs no grant because it is about the notes of the project the client's coding agent works in.
+pub fn own_notes(app: &App, client: u64, call: &mut Call) -> bool {
+    let agent = crate::ipc::peer_pid(app, client).and_then(crate::events::agent_above);
+    agent.is_some_and(|pid| crate::appinfo::notes::own_project(pid, call))
 }
 
 /// Whether the caller sees everything (`None`: yes) or only the structure.

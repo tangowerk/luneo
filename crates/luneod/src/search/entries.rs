@@ -737,12 +737,13 @@ pub(super) fn note_entries(app: &mut App, text: &str) -> Vec<Entry> {
         e.warn = true;
         return vec![e];
     };
+    let whose = if key == crate::appinfo::notes::GENERAL { "the inbox" } else { key.strip_prefix("app:").unwrap_or(&key) };
     if !text.is_empty() {
         let call = Call { name: "app.note".into(), params: json!({ "text": text, "app": key }) };
-        return vec![Entry::new(Kind::Action, "note:new", format!("Note: {text}"), format!("enter pins it on {key}"), Run::Call(call))];
+        return vec![Entry::new(Kind::Action, "note:new", format!("Note: {text}"), format!("enter keeps it for {whose}"), Run::Call(call))];
     }
     let mut out =
-        vec![Entry::new(Kind::Action, "note:new", format!("Pin a note on {key}"), "type the note after +, enter pins it", Run::None)];
+        vec![Entry::new(Kind::Action, "note:new", format!("New note for {whose}"), "type it after +, enter keeps it", Run::None)];
     for (i, n) in crate::appinfo::notes::notes_of(app, &key).notes.iter().enumerate() {
         let call = Call { name: "notes.open".into(), params: json!({ "note": n.id }) };
         let mut e = Entry::new(Kind::Action, &format!("note:{}", n.id), n.title.clone(), "enter opens the note", Run::Call(call));

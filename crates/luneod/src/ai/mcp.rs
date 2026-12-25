@@ -241,11 +241,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     // The notes of the project the agent works in: reading them and adding one needs no grant.
     if let Some(info) = &action
         && !app.cap.agent.revoked.contains(&client)
-        && local_agent(app, client).is_some()
-        && let Some(pid) = crate::ipc::peer_agent_pid(app, client)
     {
         let mut call = Call { name: info.name.clone(), params: args.clone() };
-        if crate::appinfo::notes::own_project(pid, &mut call) {
+        if crate::agentshell::own_notes(app, client, &mut call) {
             return match actions::by_agent(|| actions::run(app, call, false, false, true)) {
                 Ok(r) => text(format!("{}\n{}", r.effect, r.state), false),
                 Err(e) => text(format!("error: {}", e.message), true),
