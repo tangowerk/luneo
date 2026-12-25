@@ -16,7 +16,7 @@ use toml::{Table, Value};
 use crate::app::{App, KeyIn};
 use crate::binds::norm_keys;
 use crate::keymap::{self, Layout};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
 
@@ -229,7 +229,7 @@ pub fn load(app: &mut App) {
 }
 
 fn query(app: &App) -> String {
-    app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
+    app.ui.search.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
 /// The text of a bind's action: `luneo panel`, `$ kitty`, `window.close { … }`.
@@ -561,7 +561,7 @@ pub fn captured(app: &mut App, mods: u32, keysym: u32, code: u32) {
         Captured::Ended => note(app, "no key pressed: recording ended", false),
         Captured::Cancelled | Captured::Again => note(app, "", false),
     }
-    crate::card::refresh(app);
+    crate::panel::refresh(app);
 }
 
 #[derive(Debug, PartialEq)]
@@ -715,7 +715,7 @@ fn form_key(app: &mut App, k: &KeyIn) {
             Ok(()) => {
                 note(app, &format!("{} saved", caps_text(app, &f.keys)), false);
                 // Show the saved bind even if the filter no longer matches it.
-                if let Some(p) = app.ui.pal.open.as_mut() {
+                if let Some(p) = app.ui.search.open.as_mut() {
                     p.query.clear();
                     p.cursor = 0;
                 }

@@ -302,7 +302,7 @@ fn caller(app: &App, client: u64) -> Result<Who, String> {
             && found.as_ref().is_none_or(|f| f.agent == a.command())
             && let Some(proc) = Proc::of(pid as i32)
         {
-            let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|d| crate::wsdir::tilde(&d)).unwrap_or_default();
+            let dir = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|d| crate::folders::tilde(&d)).unwrap_or_default();
             found = Some(Who { proc, agent: a.command().into(), dir });
         }
         match super::ppid(pid).filter(|p| *p > 1) {
@@ -383,7 +383,7 @@ fn ends(path: &Path, of: &[&str]) -> bool {
 
 /// The whole path of a picture or video that can be shown.
 fn picture(p: &str) -> Result<String, String> {
-    let path = crate::wsdir::expand(p);
+    let path = crate::folders::expand(p);
     if !path.is_absolute() {
         return Err(format!("image {p:?}: an absolute path, please"));
     }
@@ -412,7 +412,7 @@ fn page(p: &str) -> Result<String, String> {
     if ["http://", "https://"].iter().any(|s| p.starts_with(s) && p.len() > s.len()) {
         return Ok(p.into());
     }
-    let path = crate::wsdir::expand(p);
+    let path = crate::folders::expand(p);
     if !path.is_absolute() || !ends(&path, &["html", "htm"]) || !path.is_file() {
         return Err(format!("open {p:?}: an http(s) address or the absolute path of an HTML file"));
     }
@@ -640,7 +640,7 @@ pub fn brief(app: &App, pid: i64) -> Json {
 /// Opens the windows of the views that wait for their terminal, where a monitor shows it now. True: one opened.
 fn open_due(app: &mut App) -> bool {
     // The panel has the keyboard: once it is closed.
-    if app.core.agents.views.due.is_empty() || crate::card::is_open(app) {
+    if app.core.agents.views.due.is_empty() || crate::panel::is_open(app) {
         return false;
     }
     let mut opened = false;
@@ -689,8 +689,8 @@ pub fn open(app: &mut App, id: u64, dry: bool) -> Result<String, String> {
         app.core.agents.views.due.retain(|d| *d != id);
         app.core.agents.views.back.retain(|b| b.0 != id);
     }
-    if !dry && crate::card::is_open(app) {
-        crate::card::close(app);
+    if !dry && crate::panel::is_open(app) {
+        crate::panel::close(app);
     }
     if dry { effect(app, id).map(|e| format!("would open {e}")) } else { start(app, id, true) }
 }

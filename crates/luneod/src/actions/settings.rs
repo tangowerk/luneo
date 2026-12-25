@@ -184,10 +184,10 @@ pub(super) struct KeysListParams {
 
 pub(super) fn keys_list(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let p: KeysListParams = params(p)?;
-    crate::card::load_lookup(app);
+    crate::panel::load_lookup(app);
     let words: Vec<String> = p.query.unwrap_or_default().to_lowercase().split_whitespace().map(String::from).collect();
     let mut rows = Vec::new();
-    for g in &app.ui.card.lookup {
+    for g in &app.ui.panel.lookup {
         for r in &g.rows {
             let keys = r.keys.join(" ");
             let mut hay = format!("{} {} {keys} {}", g.name, r.name, r.combo.as_deref().unwrap_or("")).to_lowercase();
@@ -432,7 +432,7 @@ pub(super) fn keys_bind(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
 
 pub(super) fn config_set(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: ConfigSetParams = params(p)?;
-    // Slots come only from the journal: a tool, the palette or IPC can't place entries with one.
+    // Slots come only from the journal: a tool, the search or IPC can't place entries with one.
     let slot = p.slot.filter(|_| undoing());
     // An undo's value is the file's own: never unquoted.
     let value = if slot.is_some() { p.value } else { unquote(p.value) };

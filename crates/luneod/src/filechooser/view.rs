@@ -83,11 +83,11 @@ pub fn show(app: &mut App) {
 }
 
 fn f(t: &crate::theme::Theme, px: f32, strong: bool) -> Font {
-    crate::panel::ui(t, px.max(3.0), strong)
+    crate::draw::ui(t, px.max(3.0), strong)
 }
 
 fn fit(c: &mut Canvas, s: &str, font: Font, w: f32) -> String {
-    crate::panel::fit(c, s, font, w.max(0.0))
+    crate::draw::fit(c, s, font, w.max(0.0))
 }
 
 /// `s` shortened to `w` at (x, cy); returns its width.
@@ -169,7 +169,7 @@ pub fn draw(app: &mut App) {
         c.rect(0.0, HEAD, w, 1.0, t.line);
         // Path line.
         let cy = HEAD + CRUMBS / 2.0;
-        let path = if d.recent { "Recent".to_string() } else { crate::wsdir::tilde(&d.dir) };
+        let path = if d.recent { "Recent".to_string() } else { crate::folders::tilde(&d.dir) };
         let found = d.shown.len() - d.nlocal;
         let count = format!(
             "{} items{}{}{}",
@@ -272,7 +272,7 @@ pub fn draw(app: &mut App) {
             // Entries from elsewhere say where they are.
             if let Some(dir) = e.at.as_ref().and_then(|p| p.parent()) {
                 let wx = lx + PAD + 22.0 + used + 10.0;
-                put(c, wx, cy, &crate::wsdir::tilde(dir), small, nw - used - 10.0, t.faint);
+                put(c, wx, cy, &crate::folders::tilde(dir), small, nw - used - 10.0, t.faint);
             }
             if !e.dir {
                 let s = model::size_text(e.size);
@@ -329,7 +329,7 @@ pub fn draw(app: &mut App) {
             }
             meta(c, "Modified", model::time_text(e.mtime, now));
             if let Some(dir) = e.at.as_ref().and_then(|p| p.parent()) {
-                meta(c, "Folder", crate::wsdir::tilde(dir));
+                meta(c, "Folder", crate::folders::tilde(dir));
             }
             if !pickable(d, e) && !e.dir {
                 put(c, bx, y + 7.0, "Not of the chosen type", small, iw, t.warn);
@@ -464,7 +464,7 @@ pub fn draw(app: &mut App) {
             c.border(ax, ay, aw, ah, 0.0, 1.0, t.warn);
             let head = if paths.len() == 1 { "Replace the existing file?".to_string() } else { format!("Replace {} existing files?", paths.len()) };
             c.text(ax + 16.0, ay + 24.0, &head, bold, t.text);
-            let names: Vec<String> = paths.iter().take(3).map(|p| crate::wsdir::tilde(p)).collect();
+            let names: Vec<String> = paths.iter().take(3).map(|p| crate::folders::tilde(p)).collect();
             for (k, n) in names.iter().enumerate() {
                 put(c, ax + 16.0, ay + 52.0 + k as f32 * 16.0, n, small, aw - 32.0, t.muted);
             }
@@ -651,7 +651,7 @@ fn overwrite(app: &mut App) {
     let targets: Vec<std::path::PathBuf> = match d.req.kind {
         Kind::Save => {
             let n = d.name.text.trim();
-            vec![if n.starts_with(['~', '/']) { crate::wsdir::expand(n) } else { d.dir.join(n) }]
+            vec![if n.starts_with(['~', '/']) { crate::folders::expand(n) } else { d.dir.join(n) }]
         }
         _ => d.req.files.iter().filter_map(|f| f.file_name()).map(|n| d.dir.join(n)).collect(),
     };
@@ -716,7 +716,7 @@ fn key(app: &mut App, k: &KeyIn) {
         }
         Keysym::l if k.ctrl => {
             d.focus = Focus::List;
-            let p = crate::wsdir::tilde(&d.dir);
+            let p = crate::folders::tilde(&d.dir);
             d.q = if p == "/" { p } else { format!("{p}/") };
             return draw(app);
         }
@@ -800,7 +800,7 @@ fn preview_path(app: &mut App) {
         Some(i) => (&q[..=i], &q[i + 1..]),
         None => (q.as_str(), ""),
     };
-    let p = crate::wsdir::expand(dir.trim_end_matches('/'));
+    let p = crate::folders::expand(dir.trim_end_matches('/'));
     let p = if dir == "/" { std::path::PathBuf::from("/") } else { p };
     // A path leaves Recent and the search's hits.
     app.ui.fc.find.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

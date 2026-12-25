@@ -313,7 +313,7 @@ pub fn focus_window_quiet(app: &mut App, id: u32) {
 }
 
 /// Focuses a window for whoever runs the action: quietly for an agent (MCP), as the person's
-/// choice otherwise (palette, binds, the panel).
+/// choice otherwise (search, binds, the panel).
 pub fn focus_window_for(app: &mut App, id: u32) {
     if crate::actions::for_agent() { focus_window_quiet(app, id) } else { focus_window(app, id) }
 }
@@ -741,9 +741,9 @@ impl Dispatch2<Wm, App> for GlobalData {
                     return;
                 }
                 st.workspaces.sort_by(|a, b| (&a.home, a.slot).cmp(&(&b.home, b.slot)));
-                crate::card::stage_changed(app);
-                if crate::card::is_open(app) {
-                    crate::card::refresh_soon(app);
+                crate::panel::stage_changed(app);
+                if crate::panel::is_open(app) {
+                    crate::panel::refresh_soon(app);
                 }
                 crate::ipc::broadcast(app, "wm.changed", json!(null));
                 crate::events::wm_changed(app);

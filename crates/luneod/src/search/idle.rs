@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 
-use super::{Entry, Kind, Mode, Palette, call};
+use super::{Entry, Kind, Mode, Search, call};
 use crate::app::App;
 use serde_json::json;
 
@@ -69,15 +69,15 @@ impl Idle {
 
 /// Moves the selection. False: there is nothing that way.
 pub fn step(app: &mut App, step: Step) -> bool {
-    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    let Some(p) = app.ui.search.open.as_mut() else { return false };
     let Some(to) = p.idle.next(step) else { return false };
     p.idle.sel = to;
     true
 }
 
 /// The apps used most and latest; a new user's gaps are filled with browser, files and terminal.
-fn apps(app: &App, p: &Palette) -> Vec<Entry> {
-    let Some(fr) = app.ui.pal.frecency.as_ref() else { return Vec::new() };
+fn apps(app: &App, p: &Search) -> Vec<Entry> {
+    let Some(fr) = app.ui.search.frecency.as_ref() else { return Vec::new() };
     let known = |e: &&Entry| e.kind == Kind::App;
     let mut v: Vec<(f32, &Entry)> = p.base.iter().filter(known).map(|e| (fr.score(&e.key), e)).filter(|(s, _)| *s > 0.0).collect();
     v.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -120,7 +120,7 @@ fn when(unix: u64) -> String {
 fn file(u: &Used) -> Option<Entry> {
     let (path, dir, last) = u;
     let name = path.file_name()?.to_string_lossy().into_owned();
-    let folder = path.parent().map(|d| crate::wsdir::label(&d.to_string_lossy())).unwrap_or_default();
+    let folder = path.parent().map(|d| crate::folders::label(&d.to_string_lossy())).unwrap_or_default();
     let p = path.to_string_lossy();
     let mut e = Entry::new(Kind::File, format!("file:{p}"), name, folder, call("file.open", json!({ "path": p })));
     e.glyph = Some(if *dir { "\u{f024b}" } else { "\u{f0214}" });
@@ -130,17 +130,17 @@ fn file(u: &Used) -> Option<Entry> {
 
 /// Fills the open panel's idle view and asks for the recent files.
 pub fn load(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_none_or(|p| p.mode != Mode::All) {
+    if app.ui.search.open.as_ref().is_none_or(|p| p.mode != Mode::All) {
         return;
     }
     fill(app);
     if !app.core.config.panel.recent_files {
         return;
     }
-    let own: Vec<(String, u32, u64)> = app.ui.pal.frecency.as_ref().map(|f| f.uses("file:")).unwrap_or_default();
+    let own: Vec<(String, u32, u64)> = app.ui.search.frecency.as_ref().map(|f| f.uses("file:")).unwrap_or_default();
     crate::files::background(app, move || crate::filechooser::recent::latest(own, FILES), |app, v| {
-        if app.ui.pal.recent != v {
-            app.ui.pal.recent = v;
+        if app.ui.search.recent != v {
+            app.ui.search.recent = v;
             fill(app);
             super::draw(app);
         }
@@ -148,13 +148,13 @@ pub fn load(app: &mut App) {
 }
 
 fn fill(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     let mut list = apps(app, p);
     let n = list.len();
     if app.core.config.panel.recent_files {
-        list.extend(app.ui.pal.recent.iter().filter_map(file));
+        list.extend(app.ui.search.recent.iter().filter_map(file));
     }
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         let sel = p.idle.sel.min(list.len().saturating_sub(1));
         let (narrow, no_files) = (p.idle.narrow.clone(), p.idle.no_files.clone());
         p.idle = Idle { list, apps: n, sel, narrow, no_files };
@@ -163,19 +163,19 @@ fn fill(app: &mut App) {
 
 /// Opens the selected tile or file.
 pub fn run_selected(app: &mut App) {
-    let Some(e) = app.ui.pal.open.as_ref().and_then(|p| p.idle.list.get(p.idle.sel)).cloned() else { return };
+    let Some(e) = app.ui.search.open.as_ref().and_then(|p| p.idle.list.get(p.idle.sel)).cloned() else { return };
     if super::run(app, &e, false) {
         super::close(app);
     }
 }
 
 pub fn run_at(app: &mut App, i: usize) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.area = super::Area::Main;
         p.idle.sel = i;
     }
     run_selected(app);
-    crate::card::refresh(app);
+    crate::panel::refresh(app);
 }
 
 #[cfg(test)]

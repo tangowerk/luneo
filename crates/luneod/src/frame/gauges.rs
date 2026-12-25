@@ -10,8 +10,8 @@ use calloop::timer::{TimeoutAction, Timer};
 use luneo_render::Canvas;
 
 use super::{PAD, fitted};
+use crate::draw;
 use crate::app::{App, Role};
-use crate::panel;
 use crate::theme::Theme;
 
 const TICK: Duration = Duration::from_secs(5);
@@ -128,7 +128,7 @@ pub fn height(small: bool) -> f32 {
 pub fn paint(c: &mut Canvas, t: &Theme, v: &View, y: f32, w: f32, small: bool) {
     let cell = (w - 2.0 * PAD) / v.0.len().max(1) as f32;
     let (r, ring, fs) = if small { (10.5, 3.0, 10.0) } else { (15.0, 4.0, 11.5) };
-    let (vf, nf) = (panel::num(t, fs, false), panel::ui(t, if small { 9.0 } else { 10.0 }, false));
+    let (vf, nf) = (draw::num(t, fs, false), draw::ui(t, if small { 9.0 } else { 10.0 }, false));
     let base = y + r + ring / 2.0 + 1.0;
     let pi = std::f32::consts::PI;
     for (i, g) in v.0.iter().enumerate() {

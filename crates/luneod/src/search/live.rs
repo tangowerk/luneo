@@ -3,7 +3,7 @@
 use super::*;
 
 /// Bluetooth devices as entries: in the Bluetooth mode (`mode`) paired and nearby ones grouped,
-/// in the full palette only paired ones.
+/// in the full search only paired ones.
 pub(super) fn bt_devices(app: &App, mode: bool) -> Vec<Entry> {
     let Some(b) = app.core.bluetooth.as_ref().filter(|b| b.adapter.as_ref().is_some_and(|a| a.powered)) else { return Vec::new() };
     let mut v = Vec::new();
@@ -193,7 +193,7 @@ fn wifi_state(active: &[crate::network::Active]) -> String {
 }
 
 /// The network mode (`mode`): the Wi-Fi row, active connections, saved ones, networks in
-/// range. In the full palette (`!mode`) saved connections only (Enter connects/disconnects).
+/// range. In the full search (`!mode`) saved connections only (Enter connects/disconnects).
 pub(super) fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
     let mut v = Vec::new();
     let Some(n) = &app.core.network else {
@@ -331,7 +331,7 @@ pub(super) fn net_entries(app: &App, mode: bool) -> Vec<Entry> {
     v
 }
 
-/// Audio changed (PipeWire): refresh an open audio mode or the card's tile.
+/// Audio changed (PipeWire): refresh an open audio mode or the panel's tile.
 pub fn audio_changed(app: &mut App) {
     crate::pages::also(app, Mode::Audio, audio_changed_here);
     audio_changed_here(app);
@@ -341,10 +341,10 @@ pub(super) fn audio_changed_here(app: &mut App) {
     if !is_open(app) {
         return;
     }
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Audio) {
+    if app.ui.search.open.as_ref().is_some_and(|p| p.mode == Mode::Audio) {
         mode_changed(app);
     }
-    crate::card::refresh_soon(app);
+    crate::panel::refresh_soon(app);
 }
 
 /// Network changed: refresh an open network mode.
@@ -354,25 +354,25 @@ pub fn network_changed(app: &mut App) {
 }
 
 pub(super) fn network_changed_here(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Network) {
+    if app.ui.search.open.as_ref().is_some_and(|p| p.mode == Mode::Network) {
         mode_changed(app);
-        crate::card::refresh_soon(app);
+        crate::panel::refresh_soon(app);
     }
 }
 
 /// Rebuilds the rows of an open live mode, keeping the selection on the same entry.
 pub(super) fn mode_changed(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     if !p.mode.live() || p.sub.is_some() || p.secret.is_some() {
         return;
     }
     let sel_key = selected(p).map(|e| e.key.clone());
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
-    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+    if let (Some(k), Some(p)) = (sel_key, app.ui.search.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
@@ -382,17 +382,17 @@ pub(super) fn mode_changed(app: &mut App) {
 /// The browser's bookmarks or history arrived (B-199 step 4b): an open search has them too,
 /// keeping the selected row.
 pub fn pages_changed(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     if p.mode != Mode::All || p.sub.is_some() || p.secret.is_some() {
         return;
     }
     let sel_key = selected(p).map(|e| e.key.clone());
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
-    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+    if let (Some(k), Some(p)) = (sel_key, app.ui.search.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
@@ -408,21 +408,21 @@ pub fn bluetooth_changed(app: &mut App) {
 }
 
 pub(super) fn bluetooth_changed_here(app: &mut App) {
-    let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
-    if mode == Mode::Bluetooth && app.ui.pal.open.as_ref().is_some_and(|p| p.sub.is_none()) {
-        let sel_key = app.ui.pal.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
+    let Some(mode) = app.ui.search.open.as_ref().map(|p| p.mode) else { return };
+    if mode == Mode::Bluetooth && app.ui.search.open.as_ref().is_some_and(|p| p.sub.is_none()) {
+        let sel_key = app.ui.search.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
         let base = build_base(app);
-        if let Some(p) = app.ui.pal.open.as_mut() {
+        if let Some(p) = app.ui.search.open.as_mut() {
             p.base = base;
         }
         search(app);
-        if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+        if let (Some(k), Some(p)) = (sel_key, app.ui.search.open.as_mut())
             && let Some(i) = p.results.iter().position(|e| e.key == k)
         {
             p.sel = i;
         }
     }
-    crate::card::refresh_soon(app);
+    crate::panel::refresh_soon(app);
 }
 
 /// Tile text of the network: "Wired", "Home · ▂▄▆·", "Wi-Fi off", "disconnected" (+ VPN).
@@ -450,7 +450,7 @@ pub(super) fn network_summary(app: &App) -> (String, bool) {
 
 /// Entry `i` of the shown list (sub-menu or results).
 pub(super) fn entry_at(app: &App, i: usize) -> Option<Entry> {
-    let p = app.ui.pal.open.as_ref()?;
+    let p = app.ui.search.open.as_ref()?;
     match &p.sub {
         Some(s) => s.items.get(i).cloned(),
         None => p.results.get(i).cloned(),
@@ -491,7 +491,7 @@ pub(super) fn level_at(app: &mut App, i: usize, x: f32, bx: f32, bw: f32) -> boo
 
 /// A press on a volume bar: selects the row, sets the level there and starts a drag.
 pub fn level_press(app: &mut App, i: usize, x: f32, bx: f32, bw: f32) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.area = Area::Main;
         match &mut p.sub {
             Some(s) => s.sel = i,
@@ -504,17 +504,17 @@ pub fn level_press(app: &mut App, i: usize, x: f32, bx: f32, bw: f32) {
 }
 
 pub fn level_dragging(app: &App) -> bool {
-    app.ui.pal.open.as_ref().is_some_and(|p| p.level_drag.is_some())
+    app.ui.search.open.as_ref().is_some_and(|p| p.level_drag.is_some())
 }
 
 /// Pointer moved while a bar is held (the caller repaints, coalesced).
 pub fn level_drag_motion(app: &mut App, x: f32) {
-    let Some((i, bx, bw)) = app.ui.pal.open.as_ref().and_then(|p| p.level_drag) else { return };
+    let Some((i, bx, bw)) = app.ui.search.open.as_ref().and_then(|p| p.level_drag) else { return };
     level_at(app, i, x, bx, bw);
 }
 
 pub fn level_drag_end(app: &mut App) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.level_drag = None;
     }
     draw(app);

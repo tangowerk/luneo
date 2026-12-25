@@ -14,7 +14,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::config::ProviderCfg;
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
@@ -95,7 +95,7 @@ pub fn typed_model(app: &mut App, provider: &str, model: String) {
     if set(app, &format!("ai.providers.{provider}.model"), json!(model)) {
         app.ui.setup.ai.tests.remove(provider);
     }
-    crate::card::refresh(app);
+    crate::panel::refresh(app);
 }
 
 /// A provider's address typed in the panel (`u`): its model list is another one then.
@@ -105,7 +105,7 @@ pub fn typed_address(app: &mut App, provider: &str, url: String) {
         app.ui.setup.ai.models.remove(provider);
         want_models(app, provider);
     }
-    crate::card::refresh(app);
+    crate::panel::refresh(app);
 }
 
 fn providers(app: &App) -> Vec<(String, ProviderCfg)> {
@@ -198,7 +198,7 @@ pub(crate) fn background<T: Send + 'static>(app: &mut App, job: impl FnOnce() ->
             && let Some(f) = done.take()
         {
             f(app, v);
-            crate::card::refresh(app);
+            crate::panel::refresh(app);
         }
     });
     if ok.is_ok() {
@@ -216,7 +216,7 @@ fn check_keys(app: &mut App) {
     app.ui.setup.ai.keys_checked = true;
     let told = |app: &mut App, r: Result<Json, String>| {
         app.ui.setup.ai.chats = r.ok().and_then(|n| n.as_u64()).map(|n| n as usize);
-        crate::card::refresh(app);
+        crate::panel::refresh(app);
     };
     let _ = crate::ai::count_chats(app, told);
     let names: Vec<String> = providers(app).into_iter().filter(|(_, p)| p.key && p.kind != "claude-code").map(|(n, _)| n).collect();
@@ -228,7 +228,7 @@ fn check_keys(app: &mut App) {
             let found = v["error"].as_str().map_or_else(|| Ok(v["has"] == true), |e| Err(e.to_string()));
             app.ui.setup.ai.keys.insert(n, found);
         }
-        crate::card::refresh(app);
+        crate::panel::refresh(app);
     });
     // Its service comes up with the first provider: asked again at the next look.
     app.ui.setup.ai.keys_checked = r.is_ok();
@@ -274,7 +274,7 @@ fn want_models(app: &mut App, name: &str) {
             set(app, &format!("ai.providers.{n}.model"), json!(m));
         }
         crate::ai::window::models_arrived(app);
-        crate::card::refresh(app);
+        crate::panel::refresh(app);
     });
     if r.is_err() {
         app.ui.setup.ai.fetching = None;
@@ -315,7 +315,7 @@ fn test(app: &mut App, name: &str) {
             }
             let r = r.map(|t| (t.replace('\n', " "), started.elapsed().as_millis()));
             a.tests.insert(n, (Instant::now(), r));
-            crate::card::refresh(app);
+            crate::panel::refresh(app);
         },
     );
     if let Err(e) = r {
@@ -404,14 +404,14 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
         (Row::Provider(n), Keysym::Left | Keysym::Right) => step_model(app, n, if k == Keysym::Right { 1 } else { -1 }),
         (Row::Provider(n), Keysym::m) => {
             let cur = app.core.config.ai.providers.get(n).map(|p| p.model.clone()).unwrap_or_default();
-            crate::palette::ask_model(app, n, &cur);
+            crate::search::ask_model(app, n, &cur);
         }
         (Row::Provider(n), Keysym::u) => {
             let cur = app.core.config.ai.providers.get(n).map(|p| (p.kind.clone(), p.url.clone())).unwrap_or_default();
             if cur.0 == "claude-code" {
                 note(app, "Claude Code runs on this computer, it has no address", false);
             } else {
-                crate::palette::ask_address(app, n, &cur.1);
+                crate::search::ask_address(app, n, &cur.1);
             }
         }
         (Row::Provider(n), Keysym::space | Keysym::d) => {
@@ -425,7 +425,7 @@ fn act(app: &mut App, r: &Row, k: Keysym) {
                 if app.core.config.ai.providers.get(n).is_some_and(|p| !p.key) {
                     set(app, &format!("ai.providers.{n}.key"), json!(true));
                 }
-                crate::palette::ask_secret_key(app, n);
+                crate::search::ask_secret_key(app, n);
                 app.ui.setup.ai.keys_checked = false;
             }
         }

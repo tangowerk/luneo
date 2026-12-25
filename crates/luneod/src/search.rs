@@ -1,10 +1,10 @@
-//! Search and modes of the panel card (M11a; the former command palette): one search-first
+//! Search and modes of the panel (M11a; the former command palette): one search-first
 //! list over apps, windows, key binds, actions and settings, plus the prefixes `=`
 //! (calculator), `>` (shell command: Enter in a terminal, Ctrl+Enter in the background with
 //! failures as a notice), `?` (web search) and `<` (ask the AI: the main area becomes the
 //! conversation, see [`crate::ai`]).
 //!
-//! The card ([`crate::card`]) owns the surface and the layout; this module owns the query
+//! The panel ([`crate::panel`]) owns the surface and the layout; this module owns the query
 //! (with a cursor), the entries and the main area's list. Enter runs the default of the
 //! selected entry, Tab opens its sub-actions, irreversible actions need a second Enter. Theme
 //! entries preview live while selected. Ranking: fuzzy score (nucleo) plus frecency; matched
@@ -23,7 +23,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::frecency::{self, Frecency};
 use crate::items::{Item, Kind as ItemKind, Urgency};
-use crate::panel::{self, Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 use crate::{actions, apps, calc, spawn, ui};
 
@@ -85,7 +85,7 @@ pub enum Kind {
     Sound,
     /// A network connection or Wi-Fi in range (M11c network mode).
     Net,
-    /// The same entry in the full palette (tagged).
+    /// The same entry in the full search (tagged).
     System,
     /// A described key bind (Enter replays it); lookup rows without a bind (prefixes,
     /// overlay keys) only inform.
@@ -125,7 +125,7 @@ impl Kind {
         }
     }
 
-    /// Heading of the kind's group in the full palette's search results (B-079); empty: no
+    /// Heading of the kind's group in the full search's results (B-079); empty: no
     /// heading (calculator, shell, web, AI lines stay on top as they are).
     fn group(self) -> &'static str {
         match self {
@@ -193,13 +193,13 @@ pub enum Run {
     Emoji(String),
     /// Opens a system menu list (`audio`, `mirror`, `scale:<monitor>`) as the sub-menu.
     Menu(String),
-    /// Replays a key combination (`SUPER+Return`) once the card has let go of the keyboard.
+    /// Replays a key combination (`SUPER+Return`) once the panel has let go of the keyboard.
     Bind(String),
     /// Nothing to run (invalid input; the detail says why).
     None,
 }
 
-/// What the palette lists.
+/// What the search lists.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Mode {
     /// Everything: apps, windows, actions, settings.
@@ -212,7 +212,7 @@ pub enum Mode {
     Emoji,
     /// System menu: power, toggles, audio output, displays.
     Menu,
-    /// Every key bind, palette prefix and overlay key (F1).
+    /// Every key bind, search prefix and overlay key (F1).
     Keys,
     /// Setup (M12b, crate::setup).
     Setup,
@@ -222,7 +222,7 @@ pub enum Mode {
     Audio,
     /// Wi-Fi, wired and VPN connections (M11c, crate::network).
     Network,
-    /// A folder for a workspace or a window (B-159, palette/dirs.rs): workspaces, recent folders,
+    /// A folder for a workspace or a window (B-159, search/dirs.rs): workspaces, recent folders,
     /// repositories, a typed path.
     Folder,
 }
@@ -368,7 +368,7 @@ struct Sub {
     scroll: usize,
 }
 
-/// Where the card's keyboard selection is (M11a).
+/// Where the panel's keyboard selection is (M11a).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Area {
     /// The main list (results, modes, the dashboard's recent list).
@@ -380,15 +380,15 @@ pub enum Area {
     Right,
 }
 
-/// The open card's search and main area (the card is open exactly while this exists).
-impl Palette {
+/// The open panel's search and main area (the panel is open exactly while this exists).
+impl Search {
     /// Footer message (text, is error); None clears it.
     pub fn set_note(&mut self, n: Option<(String, bool)>) {
         self.note = n;
     }
 }
 
-pub struct Palette {
+pub struct Search {
     pub query: String,
     /// Cursor in the query (byte offset on a char boundary).
     pub cursor: usize,
@@ -397,7 +397,7 @@ pub struct Palette {
     pub left_sel: usize,
     /// List rows that fit the main area (set while painting).
     pub rows: Cell<usize>,
-    /// The mode was entered from inside the card (F1, a menu entry): Esc returns to the search.
+    /// The mode was entered from inside the panel (F1, a menu entry): Esc returns to the search.
     back: bool,
     /// Keys mode opened with F1 from this view: its keys come first, Esc goes back to it.
     help_from: Option<(Mode, crate::viewkeys::ViewKeys)>,
@@ -433,14 +433,14 @@ pub struct Palette {
     pub idle: idle::Idle,
 }
 
-impl Palette {
+impl Search {
     /// Selected row of the shown list.
     pub fn sel(&self) -> usize {
         self.sub.as_ref().map_or(self.sel, |s| s.sel)
     }
 
-    pub(crate) fn new(output: Option<String>) -> Palette {
-        Palette {
+    pub(crate) fn new(output: Option<String>) -> Search {
+        Search {
             query: String::new(),
             cursor: 0,
             area: Area::Main,
@@ -470,29 +470,29 @@ impl Palette {
     }
 }
 
-/// Builds the palette state for `mode` and `query` without showing the card (offscreen
+/// Builds the search state for `mode` and `query` without showing the panel (offscreen
 /// snapshots); [`snapshot_end`] drops it again.
 /// The open panel's search text.
 pub fn query_of(app: &App) -> String {
-    app.ui.pal.open.as_ref().map(|p| p.query.clone()).unwrap_or_default()
+    app.ui.search.open.as_ref().map(|p| p.query.clone()).unwrap_or_default()
 }
 
 pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
-    if app.ui.pal.frecency.is_none() {
-        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    if app.ui.search.frecency.is_none() {
+        app.ui.search.frecency = Some(Frecency::open(frecency::default_path()));
     }
-    if app.ui.pal.apps.refresh() {
+    if app.ui.search.apps.refresh() {
         crate::browser::warm::apps_changed(app);
     }
     app.refresh_icon_theme();
-    let mut pal = Palette::new(None);
-    pal.mode = mode;
-    app.ui.pal.open = Some(Box::new(pal));
+    let mut fresh = Search::new(None);
+    fresh.mode = mode;
+    app.ui.search.open = Some(Box::new(fresh));
     if mode == Mode::Setup {
         crate::setup::enter(app);
     }
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
         p.query = query.into();
         p.cursor = p.query.len();
@@ -501,7 +501,7 @@ pub fn snapshot_begin(app: &mut App, mode: Mode, query: &str) {
 }
 
 pub fn snapshot_end(app: &mut App) {
-    let big = app.ui.pal.open.take().is_some_and(|p| matches!(p.mode, Mode::Clipboard | Mode::Emoji));
+    let big = app.ui.search.open.take().is_some_and(|p| matches!(p.mode, Mode::Clipboard | Mode::Emoji));
     if big {
         app.clip.unload();
         // SAFETY: malloc_trim only releases free heap memory.
@@ -509,10 +509,10 @@ pub fn snapshot_end(app: &mut App) {
     }
 }
 
-/// Palette state that outlives one opening.
+/// Search state that outlives one opening.
 #[derive(Default)]
 pub struct State {
-    pub open: Option<Box<Palette>>,
+    pub open: Option<Box<Search>>,
     pub(crate) apps: apps::Index,
     pub(crate) frecency: Option<Frecency>,
     /// What the folder mode places (B-159): set before it opens.
@@ -525,16 +525,16 @@ pub struct State {
 
 impl ui::Ui {
     pub fn pal_apps_refresh(&mut self) {
-        self.pal.apps.refresh();
+        self.search.apps.refresh();
     }
 
     pub fn pal_app(&self, id: &str) -> Option<&apps::Entry> {
-        self.pal.apps.get(id)
+        self.search.apps.get(id)
     }
 
     /// The app a window class, app id or app name belongs to.
     pub fn pal_app_for(&self, class: &str) -> Option<&apps::Entry> {
-        self.pal.apps.for_class(class)
+        self.search.apps.for_class(class)
     }
 }
 
@@ -542,7 +542,7 @@ impl ui::Ui {
 // Open / close
 
 pub fn is_open(app: &App) -> bool {
-    app.ui.pal.open.is_some()
+    app.ui.search.open.is_some()
 }
 
 pub fn open(app: &mut App, output: Option<String>) {
@@ -551,12 +551,12 @@ pub fn open(app: &mut App, output: Option<String>) {
 
 /// The entry the pickers start on: what is shown now.
 fn select_current(app: &mut App) {
-    let Some(mode) = app.ui.pal.open.as_ref().map(|p| p.mode) else { return };
+    let Some(mode) = app.ui.search.open.as_ref().map(|p| p.mode) else { return };
     let cur = match mode {
         Mode::Themes => Some(format!("theme:{}", app.theme_id)),
         _ => None,
     };
-    if let (Some(cur), Some(p)) = (cur, app.ui.pal.open.as_mut())
+    if let (Some(cur), Some(p)) = (cur, app.ui.search.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == cur)
     {
         p.sel = i;
@@ -564,7 +564,7 @@ fn select_current(app: &mut App) {
     }
 }
 
-/// Opens the card in `mode` (an open card switches to it, on its output).
+/// Opens the panel in `mode` (an open panel switches to it, on its output).
 pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
     if crate::optional::gone_mode(mode) {
         return;
@@ -575,12 +575,12 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         return crate::pages::open(app, mode, output);
     }
     if crate::pages::hosting(app).is_some() {
-        // Asked from inside a luneo app (its palette is in `pal.open`): the panel opens
+        // Asked from inside a luneo app (its search is in `search.open`): the panel opens
         // once the page's event is done.
         let _ = app.handle().insert_idle(move |app| open_mode(app, output, mode));
         return;
     }
-    if let Some(p) = app.ui.pal.open.as_ref() {
+    if let Some(p) = app.ui.search.open.as_ref() {
         if p.output == output {
             if p.mode != mode {
                 switch_mode(app, mode, false);
@@ -591,33 +591,33 @@ pub fn open_mode(app: &mut App, output: Option<String>, mode: Mode) {
         hide(app);
     }
     let t0 = Instant::now();
-    if app.ui.pal.frecency.is_none() {
-        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    if app.ui.search.frecency.is_none() {
+        app.ui.search.frecency = Some(Frecency::open(frecency::default_path()));
     }
-    app.ui.pal.apps.refresh();
+    app.ui.search.apps.refresh();
     app.refresh_icon_theme();
-    crate::card::load_lookup(app);
-    app.ui.pal.open = Some(Box::new(Palette::new(output.clone())));
+    crate::panel::load_lookup(app);
+    app.ui.search.open = Some(Box::new(Search::new(output.clone())));
     init_page(app, mode);
     idle::load(app);
-    crate::card::open(app, output);
+    crate::panel::open(app, output);
     if std::env::var_os("LUNEO_DEBUG").is_some() {
-        eprintln!("luneod: card open in {:?}", t0.elapsed());
+        eprintln!("luneod: panel open in {:?}", t0.elapsed());
     }
 }
 
-/// Fills the fresh palette in `pal.open` for `mode` (the panel, a picker or a luneo app).
+/// Fills the fresh search in `search.open` for `mode` (the panel, a picker or a luneo app).
 pub fn init_page(app: &mut App, mode: Mode) {
-    if app.ui.pal.frecency.is_none() {
-        app.ui.pal.frecency = Some(Frecency::open(frecency::default_path()));
+    if app.ui.search.frecency.is_none() {
+        app.ui.search.frecency = Some(Frecency::open(frecency::default_path()));
     }
-    app.ui.pal.apps.refresh();
+    app.ui.search.apps.refresh();
     app.refresh_icon_theme();
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.mode = mode;
     }
     if mode == Mode::Keys {
-        crate::card::load_lookup(app);
+        crate::panel::load_lookup(app);
     }
     if mode == Mode::Setup {
         crate::setup::enter(app);
@@ -629,29 +629,29 @@ pub fn init_page(app: &mut App, mode: Mode) {
         crate::network::mode(app, true);
     }
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
     select_current(app);
 }
 
-/// Switches the open card to `mode` in place (`back`: Esc returns to the full search).
+/// Switches the open panel to `mode` in place (`back`: Esc returns to the full search).
 /// F1: the Keys list, led by the keys of the view it was pressed in; Esc returns there.
 pub fn show_keys(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     if p.mode == Mode::Keys {
         return;
     }
     let (mode, area) = (p.mode, p.area);
     let from = crate::viewkeys::current(mode, area).map(|v| (mode, v));
     switch_mode(app, Mode::Keys, true);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.help_from = from;
     }
     // The entries were built before help_from was set.
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
@@ -660,12 +660,12 @@ pub fn show_keys(app: &mut App) {
 
 fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     restore_previews(app);
-    let was_clip = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Clipboard);
-    let was_setup = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Setup);
+    let was_clip = app.ui.search.open.as_ref().is_some_and(|p| p.mode == Mode::Clipboard);
+    let was_setup = app.ui.search.open.as_ref().is_some_and(|p| p.mode == Mode::Setup);
     if was_clip && mode != Mode::Clipboard {
         app.clip.unload();
     }
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.mode = mode;
         p.help_from = None;
         p.back = back && mode != Mode::All;
@@ -690,7 +690,7 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     }
     crate::network::mode(app, mode == Mode::Network);
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
@@ -700,14 +700,14 @@ fn switch_mode(app: &mut App, mode: Mode, back: bool) {
     draw(app);
 }
 
-/// Closes the card.
+/// Closes the panel.
 pub fn close(app: &mut App) {
     hide(app);
 }
 
-/// Puts back the theme the open palette previewed.
+/// Puts back the theme the open search previewed.
 fn restore_previews(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     let from = p.preview_from.take();
     if let Some((t, id)) = from {
         app.theme_id = id;
@@ -715,13 +715,13 @@ fn restore_previews(app: &mut App) {
     }
 }
 
-/// Drops the palette state (restoring a previewed theme) and lets the card fade out.
+/// Drops the search state (restoring a previewed theme) and lets the panel fade out.
 pub fn hide(app: &mut App) {
-    if app.ui.pal.open.is_none() {
+    if app.ui.search.open.is_none() {
         return;
     }
     restore_previews(app);
-    let Some(mut p) = app.ui.pal.open.take() else { return };
+    let Some(mut p) = app.ui.search.open.take() else { return };
     crate::agents::views::panel_closed(app);
     if p.mode == Mode::Network || crate::pages::hosting(app) == Some(Mode::Network) {
         crate::network::mode(app, false);
@@ -732,7 +732,7 @@ pub fn hide(app: &mut App) {
     if p.mode == Mode::Clipboard {
         app.clip.unload();
     }
-    app.ui.pal.dir_for = None;
+    app.ui.search.dir_for = None;
     let big_list = matches!(p.mode, Mode::Clipboard | Mode::Emoji);
     // Only what the fade-out shows is kept.
     p.base = Vec::new();
@@ -743,12 +743,12 @@ pub fn hide(app: &mut App) {
         // SAFETY: malloc_trim only releases free heap memory.
         unsafe { libc::malloc_trim(0) };
     }
-    crate::card::closed(app, p);
+    crate::panel::closed(app, p);
 }
 
 /// Replaces the query (MCP `panel_show` with `query`).
 pub fn set_query(app: &mut App, q: &str) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.all = false;
     }
     let q = q.to_string();
@@ -759,16 +759,16 @@ pub fn set_query(app: &mut App, q: &str) {
 
 /// Sends the query's AI request (`< …`) like Enter would.
 pub fn submit_ai(app: &mut App) -> Result<(), String> {
-    let q = app.ui.pal.open.as_ref().map(|p| p.query.clone()).ok_or("the panel is not open")?;
+    let q = app.ui.search.open.as_ref().map(|p| p.query.clone()).ok_or("the panel is not open")?;
     let text = q.trim_start().strip_prefix('<').map(str::trim).filter(|t| !t.is_empty()).ok_or("no AI request in the input")?;
     let text = text.to_string();
     crate::ai::window::ask(app, &text)
 }
 
 /// Runs the query's shell command (`> …`) like Enter (terminal) or Ctrl+Enter (`background`)
-/// would; the card closes like after the key.
+/// would; the panel closes like after the key.
 pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
-    let p = app.ui.pal.open.as_ref().ok_or("the panel is not open")?;
+    let p = app.ui.search.open.as_ref().ok_or("the panel is not open")?;
     let e = p
         .results
         .iter()
@@ -779,8 +779,8 @@ pub fn submit_shell(app: &mut App, background: bool) -> Result<(), String> {
         close(app);
         return Ok(());
     }
-    // A failure is shown as the card's note.
-    Err(app.ui.pal.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
+    // A failure is shown as the panel's note.
+    Err(app.ui.search.open.as_ref().and_then(|p| p.note.as_ref().map(|n| n.0.clone())).unwrap_or_else(|| "not run".into()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -798,17 +798,17 @@ pub(crate) fn ran(app: &mut App, ckey: &str) {
 
 fn bump(app: &mut App, key: &str) {
     if !key.is_empty()
-        && let Some(f) = app.ui.pal.frecency.as_mut()
+        && let Some(f) = app.ui.search.frecency.as_mut()
     {
         f.bump(key);
-        if let Some(q) = app.ui.pal.asked.take() {
+        if let Some(q) = app.ui.search.asked.take() {
             f.picked(&q, key);
         }
     }
 }
 
 pub(crate) fn set_note(app: &mut App, text: impl Into<String>, error: bool) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.note = Some((text.into(), error));
     }
 }
@@ -857,9 +857,9 @@ pub(crate) fn url_encode(s: &str) -> String {
     out
 }
 
-/// Runs an entry. Returns whether the palette should close.
+/// Runs an entry. Returns whether the search should close.
 fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
-    app.ui.pal.asked = app.ui.pal.open.as_ref().and_then(|p| rank::learnable(p, &e.key));
+    app.ui.search.asked = app.ui.search.open.as_ref().and_then(|p| rank::learnable(p, &e.key));
     let run = if alt && e.kind == Kind::Shell { e.alt.clone().unwrap_or(e.run.clone()) } else { e.run.clone() };
     let result: Result<bool, String> = match run {
         Run::None => {
@@ -868,7 +868,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         Run::Clip(id) => crate::clipboard::use_entry(app, id, !alt).map(|_| true),
         Run::Menu(_) => {
             let items = sub_actions(e, app);
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.area = Area::Main;
                 if items.is_empty() {
                     p.note = Some(("nothing to choose".into(), true));
@@ -881,12 +881,12 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         }
         Run::Emoji(s) => crate::clipboard::put_text(app, &s, !alt).map(|_| true),
         Run::Bind(combo) => {
-            // Replayed once the card has closed and the keyboard focus is back.
-            crate::card::replay_bind(app, combo);
+            // Replayed once the panel has closed and the keyboard focus is back.
+            crate::panel::replay_bind(app, combo);
             Ok(true)
         }
         Run::Complete(s) => {
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.cursor = s.len();
                 p.query = s;
                 p.sub = None;
@@ -908,7 +908,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             return false;
         }
         Run::SecretInput(provider) => {
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.query.clear();
                 p.cursor = 0;
                 p.sub = None;
@@ -919,7 +919,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         }
         Run::WifiPassword(ssid) => {
             let w = app.core.network.as_ref().and_then(|n| n.wifis.iter().find(|w| w.ssid == ssid).cloned());
-            if let (Some(w), Some(p)) = (w, app.ui.pal.open.as_mut()) {
+            if let (Some(w), Some(p)) = (w, app.ui.search.open.as_mut()) {
                 p.query.clear();
                 p.cursor = 0;
                 p.sub = None;
@@ -938,7 +938,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
         }
         // A bookmark or history page opens in the browser app whose address is being edited
         // (Ctrl+Enter: as an app of its own).
-        Run::Url(url) => match app.ui.pal.open.as_ref().and_then(|p| p.nav) {
+        Run::Url(url) => match app.ui.search.open.as_ref().and_then(|p| p.nav) {
             Some(win) if !alt && matches!(e.kind, Kind::Bookmark | Kind::History) && crate::browser::navigate(app, win, &url) => {
                 crate::wmc::focus_window(app, win);
                 Ok(true)
@@ -959,7 +959,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             if class == Some(Class::Irreversible) {
                 // B-215 step 2: the approval popup asks (power, luneo-wm restart, what can't be undone).
                 let effect = actions::run(app, c.clone(), true, false, false).map(|r| r.effect).unwrap_or_else(|e| e.message);
-                let from = match app.ui.pal.open.as_ref().map(|p| p.mode) {
+                let from = match app.ui.search.open.as_ref().map(|p| p.mode) {
                     Some(Mode::Menu) => format!("from the System menu · {}", e.title),
                     _ => format!("from the search · {}", e.title),
                 };
@@ -968,18 +968,18 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
             }
             // A previewed theme becomes the real one.
             if c.name == "config.set" && c.params["key"] == "theme.name"
-                && let Some(p) = app.ui.pal.open.as_mut()
+                && let Some(p) = app.ui.search.open.as_mut()
             {
                 p.preview_from = None;
             }
-            // Focusing a window needs the keyboard back from the card first.
+            // Focusing a window needs the keyboard back from the panel first.
             if matches!(c.name.as_str(), "window.focus" | "app.show") {
                 if let Err(e) = actions::run(app, c.clone(), true, false, false) {
                     set_note(app, e.message, true);
                     return false;
                 }
                 bump(app, &e.key);
-                crate::card::close_then(app, c);
+                crate::panel::close_then(app, c);
                 return false;
             }
             // A capture from the panel must not show the panel: close it first.
@@ -1011,7 +1011,7 @@ fn run(app: &mut App, e: &Entry, alt: bool) -> bool {
 // ---------------------------------------------------------------------------------------------
 // Input
 
-fn selected(p: &Palette) -> Option<&Entry> {
+fn selected(p: &Search) -> Option<&Entry> {
     match &p.sub {
         Some(s) => s.items.get(s.sel),
         None => p.results.get(p.sel),
@@ -1020,7 +1020,7 @@ fn selected(p: &Palette) -> Option<&Entry> {
 
 /// Theme preview follows the selection.
 fn sync_preview(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     let want: Option<String> = selected(p).and_then(|e| match &e.run {
         Run::Call(c) if c.name == "config.set" && c.params["key"] == "theme.name" && matches!(e.kind, Kind::Setting | Kind::Theme) => {
             c.params["value"].as_str().map(str::to_string)
@@ -1037,14 +1037,14 @@ fn sync_preview(app: &mut App) {
             cfg.theme.name = name.clone();
             let Ok(t) = cfg.theme() else { return };
             let orig = from.unwrap_or_else(|| (app.theme, app.theme_id.clone()));
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.preview_from = Some(orig);
             }
             app.theme_id = name;
             app.set_theme(t);
         }
         (None, Some((t, id))) => {
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.preview_from = None;
             }
             app.theme_id = id;
@@ -1055,7 +1055,7 @@ fn sync_preview(app: &mut App) {
 }
 
 fn move_sel(app: &mut App, d: i64) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     let rows = p.rows.get().max(1);
     let (sel, scroll, n) = match &mut p.sub {
         Some(s) => (&mut s.sel, &mut s.scroll, s.items.len()),
@@ -1092,7 +1092,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         return;
     }
     let in_page = crate::pages::hosting(app).is_some();
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     let in_sub = p.sub.is_some();
     let rows = p.rows.get().max(1) as i64;
     match k.sym {
@@ -1167,7 +1167,7 @@ pub fn key(app: &mut App, k: KeyIn) {
                 return;
             } else if let Some(e) = p.results.get(p.sel).cloned() {
                 let items = sub_actions(&e, app);
-                if let Some(p) = app.ui.pal.open.as_mut()
+                if let Some(p) = app.ui.search.open.as_mut()
                     && !items.is_empty()
                 {
                     p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
@@ -1190,13 +1190,13 @@ pub fn key(app: &mut App, k: KeyIn) {
             // Shift+Enter means only "new line" in luneo (2026-12-11).
             if run(app, &e, k.ctrl) {
                 // The entry switched the mode (Music, Setup …): stay in it.
-                if app.ui.pal.open.as_ref().is_some_and(|p| p.mode != mode_before) {
+                if app.ui.search.open.as_ref().is_some_and(|p| p.mode != mode_before) {
                     draw(app);
                     return;
                 }
                 // Live modes stay: their rows show connecting / the new volume and the result.
                 if live {
-                    if let Some(p) = app.ui.pal.open.as_mut() {
+                    if let Some(p) = app.ui.search.open.as_mut() {
                         p.sub = None;
                         p.note = None;
                     }
@@ -1233,11 +1233,11 @@ pub fn key(app: &mut App, k: KeyIn) {
                 let sel = p.sel;
                 app.clip.remove(id);
                 let base = build_base(app);
-                if let Some(p) = app.ui.pal.open.as_mut() {
+                if let Some(p) = app.ui.search.open.as_mut() {
                     p.base = base;
                 }
                 search(app);
-                if let Some(p) = app.ui.pal.open.as_mut() {
+                if let Some(p) = app.ui.search.open.as_mut() {
                     p.sel = sel.min(p.results.len().saturating_sub(1));
                     let (s, mut sc) = (p.sel, p.scroll);
                     follow(&s, &mut sc, p.rows.get().max(1));
@@ -1280,7 +1280,7 @@ pub fn key(app: &mut App, k: KeyIn) {
         eprintln!("luneod: key {:?}: input+search {:?}, preview {:?}, draw {:?}", k_sym, t1 - t0, t2 - t1, t2.elapsed());
     }
     if drew
-        && let Some(p) = app.ui.pal.open.as_mut()
+        && let Some(p) = app.ui.search.open.as_mut()
     {
         let us = t0.elapsed().as_micros() as u64;
         p.key_us = (us, p.key_us.1.max(us));
@@ -1289,7 +1289,7 @@ pub fn key(app: &mut App, k: KeyIn) {
 
 /// Row `i` of the shown list as (key, title, group, selected), for panel refs (main list only:
 /// not in a sub menu).
-pub fn row_info(p: &Palette, i: usize) -> Option<(String, String, String, bool)> {
+pub fn row_info(p: &Search, i: usize) -> Option<(String, String, String, bool)> {
     // A row's actions (Tab): `sub:<key>` refs (Take 9 #59: the Agents app's "Jump in / Watch its
     // test monitor …" had none).
     if let Some(sub) = &p.sub {
@@ -1303,12 +1303,12 @@ pub fn row_info(p: &Palette, i: usize) -> Option<(String, String, String, bool)>
 
 /// Runs action `i` of the selected row (the panel lists them beside the hits).
 pub fn run_action(app: &mut App, i: usize) {
-    let Some(e) = app.ui.pal.open.as_ref().and_then(|p| p.results.get(p.sel)).cloned() else { return };
+    let Some(e) = app.ui.search.open.as_ref().and_then(|p| p.results.get(p.sel)).cloned() else { return };
     let items = sub_actions(&e, app);
     if i >= items.len() {
         return;
     }
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.area = Area::Main;
         p.sub = Some(Sub { title: e.title, items, sel: i, scroll: 0 });
         p.note = None;
@@ -1317,14 +1317,14 @@ pub fn run_action(app: &mut App, i: usize) {
 }
 
 /// The selected hit and its actions' names, for the column beside the hits.
-pub fn hit_actions(app: &App, p: &Palette) -> Option<(String, Vec<String>)> {
+pub fn hit_actions(app: &App, p: &Search) -> Option<(String, Vec<String>)> {
     let e = p.results.get(p.sel).filter(|_| p.sub.is_none())?;
     let v: Vec<String> = sub_actions(e, app).into_iter().map(|a| a.title).collect();
     (!v.is_empty()).then(|| (e.title.clone(), v))
 }
 
 pub fn click_row(app: &mut App, i: usize) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     p.area = Area::Main;
     {
         // Pickers: a click on another row only selects it (the preview follows, like ↑↓);
@@ -1346,8 +1346,8 @@ pub fn click_row(app: &mut App, i: usize) {
 
 /// State for `introspect`.
 pub fn state(app: &App) -> Json {
-    match app.ui.pal.open.as_deref() {
-        None => json!({ "open": false, "apps": app.ui.pal.apps.apps.len() }),
+    match app.ui.search.open.as_deref() {
+        None => json!({ "open": false, "apps": app.ui.search.apps.apps.len() }),
         Some(p) => json!({
             "open": true,
             "query": p.query,
@@ -1368,7 +1368,7 @@ pub fn state(app: &App) -> Json {
             })),
             "note": p.note.as_ref().map(|n| &n.0),
             "preview": p.preview_from.is_some(),
-            "apps": app.ui.pal.apps.apps.len(),
+            "apps": app.ui.search.apps.apps.len(),
             "key_us": { "last": p.key_us.0, "max": p.key_us.1 },
             "secret_input": p.secret.as_ref().map(|s| match s {
                 Secret::ApiKey(p) => format!("api key {p}"),
@@ -1380,7 +1380,7 @@ pub fn state(app: &App) -> Json {
     }
 }
 
-/// Feeds keys to the open card (IPC `panel.type`, tests): text, or `<down>` style names
+/// Feeds keys to the open panel (IPC `panel.type`, tests): text, or `<down>` style names
 /// (`<lt>` types a literal `<`).
 pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
     if !is_open(app) {
@@ -1422,12 +1422,12 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
                 "space" => Keysym::space,
                 "ins" => Keysym::Insert,
                 "lt" => {
-                    crate::card::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
+                    crate::panel::key(app, KeyIn { sym: Keysym::less, text: Some("<".into()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
                     continue;
                 }
                 _ => return Err(format!("unknown key <{name}>")),
             };
-            crate::card::key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A'), logo: mods.contains('M'), code: 0 });
+            crate::panel::key(app, KeyIn { sym, text: None, ctrl: mods.contains('C'), shift: mods.contains('S'), alt: mods.contains('A'), logo: mods.contains('M'), code: 0 });
             if !is_open(app) {
                 return Ok(());
             }
@@ -1435,7 +1435,7 @@ pub fn type_keys(app: &mut App, keys: &str) -> Result<(), String> {
         }
         let ch = rest.chars().next().unwrap_or(' ');
         rest = &rest[ch.len_utf8()..];
-        crate::card::key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
+        crate::panel::key(app, KeyIn { sym: Keysym::new(ch as u32), text: Some(ch.to_string()), ctrl: false, shift: false, alt: false, logo: false, code: 0 });
         if !is_open(app) {
             return Ok(());
         }

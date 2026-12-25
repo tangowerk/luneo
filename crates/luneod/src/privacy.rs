@@ -1,7 +1,7 @@
 //! Setup → Privacy (B-201): one button deletes the personal history luneo keeps or reaches, so a
 //! screen shared or recorded afterwards shows none of it: Chrome's browsing history (through
 //! luneo's extension; bookmarks stay), what the search learned from use (frecency), the clipboard
-//! history, notifications, the palette's AI conversation and the ended agent sessions the Agents
+//! history, notifications, the search's AI conversation and the ended agent sessions the Agents
 //! app lists. Settings, bookmarks, files and the agents' own transcripts stay.
 
 use crate::app::App;
@@ -14,7 +14,7 @@ pub fn clear(app: &mut App) -> Vec<String> {
     } else {
         "Chrome's history: the extension isn't connected (open Chrome and try again)".to_string()
     });
-    let uses = match app.ui.pal.frecency.as_mut() {
+    let uses = match app.ui.search.frecency.as_mut() {
         Some(f) => f.clear(),
         None => crate::frecency::Frecency::open(crate::frecency::default_path()).clear(),
     };

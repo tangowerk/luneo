@@ -29,7 +29,7 @@ use super::wl::{Shot, Source};
 use super::{Area, Out};
 use crate::app::{App, Input, Role, Spec};
 use crate::notify::{ImageHint, Request};
-use crate::panel::Hits;
+use crate::hits::Hits;
 
 /// Red of the recording dot.
 pub const REC_RED: Rgba = Rgba(232, 64, 56, 255);
@@ -125,7 +125,7 @@ pub fn draw_cam_box(c: &mut luneo_render::Canvas, t: &crate::theme::Theme, x: f3
     c.rrect(x, y, w, h, r, t.surface.with_alpha(0.82));
     c.border(x, y, w, h, r, 2.0, t.accent);
     // Material Design glyph of the Nerd Font: video.
-    let gf = crate::panel::icon((h * 0.28).clamp(14.0, 40.0));
+    let gf = crate::draw::icon((h * 0.28).clamp(14.0, 40.0));
     let gw = c.measure("\u{f0567}", gf);
     let f = Font { family: t.font_ui, size: t.fs_small, weight: 400 };
     let label = "Camera";
@@ -1041,7 +1041,7 @@ fn draw_pill(app: &mut App, role: &Role) {
         let cy = h / 2.0;
         // Material Design glyphs of the Nerd Font: play / pause.
         let glyph = if paused { "\u{f040a}" } else { "\u{f03e4}" };
-        let gf = crate::panel::icon(18.0);
+        let gf = crate::draw::icon(18.0);
         let gw = c.measure(glyph, gf);
         c.text(bx + (BTN - gw) / 2.0, cy, glyph, gf, t.text);
         c.rrect(bx + BTN + BTN / 2.0 - 5.5, cy - 5.5, 11.0, 11.0, 2.0, REC_RED);

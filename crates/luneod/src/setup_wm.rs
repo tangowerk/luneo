@@ -10,7 +10,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
 
@@ -450,7 +450,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, nav: &str, lx: f32, y: f32, l
             "Alone on an ultrawide, an app keeps this shape, as high as the screen allows, centred.",
             "Laptop and 16:9 screens stay as they are · two windows tile as usual",
         ),
-        R_GAP | R_GAP_OUT => ("Space between the two apps of a dual view; the outer gap lies along the card area's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
+        R_GAP | R_GAP_OUT => ("Space between the two apps of a dual view; the outer gap lies along the app area's edges.", "0 … 200 px · Shift+←→ in steps of 10"),
         R_ROUNDING => ("Fullscreen windows are never rounded.", "Shift+←→ in steps of 5"),
         R_FULLSCREEN => (
             "Keeps its place: alone the single app's size, else its half of the dual view. Games, X windows and rules cover the screen.",

@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
@@ -191,7 +191,7 @@ fn fallback(app: &App, mime: &str) -> Option<String> {
 }
 
 fn installed(app: &App, id: &str) -> bool {
-    app.ui.pal.apps.get(id).is_some() || crate::notify::data_dirs().iter().any(|d| d.join("applications").join(id).is_file())
+    app.ui.search.apps.get(id).is_some() || crate::notify::data_dirs().iter().any(|d| d.join("applications").join(id).is_file())
 }
 
 /// Files luneo writes: the user's mimeapps.list, and the desktop-specific one if it exists.
@@ -299,7 +299,7 @@ pub fn cat(id: &str) -> Option<&'static Cat> {
 fn candidates(app: &App, c: &Cat) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = app
         .ui
-        .pal
+        .search
         .apps
         .apps
         .iter()
@@ -317,7 +317,7 @@ fn candidates(app: &App, c: &Cat) -> Vec<(String, String)> {
 
 /// The app's name; hidden entries (NoDisplay, not in the index) are read from their file.
 fn name_of(app: &App, id: &str) -> String {
-    if let Some(a) = app.ui.pal.apps.get(id) {
+    if let Some(a) = app.ui.search.apps.get(id) {
         return a.name.clone();
     }
     let file = crate::notify::data_dirs().into_iter().map(|d| d.join("applications").join(id)).find(|f| f.is_file());
@@ -329,7 +329,7 @@ fn name_of(app: &App, id: &str) -> String {
 /// Installed terminals: (binary, name).
 fn terminals(app: &App) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = Vec::new();
-    for a in app.ui.pal.apps.apps.iter().filter(|a| a.terminal) {
+    for a in app.ui.search.apps.apps.iter().filter(|a| a.terminal) {
         let bin = crate::spawn::program_of(&crate::apps::exec_line(&a.exec));
         let bin = bin.rsplit('/').next().unwrap_or(&bin).to_string();
         if !bin.is_empty() && !v.iter().any(|(b, _)| *b == bin) {
@@ -367,7 +367,7 @@ pub fn select(app: &mut App, i: usize) {
 
 pub fn load(app: &mut App, nav: &str) {
     if nav == "apps" {
-        app.ui.pal.apps.refresh();
+        app.ui.search.apps.refresh();
     }
 }
 
@@ -538,7 +538,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, lx: f32, y: f32, lw: f32, h: 
                 let n = candidates(app, cat).len();
                 match current(app, cat.mimes[0]) {
                     Some(id) => {
-                        let term = app.ui.pal.apps.get(&id).is_some_and(|a| a.term_app);
+                        let term = app.ui.search.apps.get(&id).is_some_and(|a| a.term_app);
                         let d = if term { "runs in a terminal".to_string() } else { format!("{n} app{} can open these", if n == 1 { "" } else { "s" }) };
                         (name_of(app, &id), d, true)
                     }

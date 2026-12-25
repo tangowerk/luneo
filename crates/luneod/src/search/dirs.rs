@@ -1,7 +1,7 @@
 //! The panel's folder mode (B-159; B-199): picks the project folder an app works in (a
 //! terminal's identity, window.folder). Empty: the folders other apps work in, home, then the
 //! repositories under ~/projects; typing filters them; a path (`~/…`, `/…`) lists that folder's
-//! folders, Tab completes the selected one. Opened by the palette entry and
+//! folders, Tab completes the selected one. Opened by the search entry and
 //! `panel.show mode=folder window=`.
 
 use std::path::Path;
@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::{Entry, Kind, Mode, call, draw, open_mode, search, switch_mode};
 use crate::app::App;
-use crate::wsdir;
+use crate::folders;
 
 /// Folders listed for a typed path.
 const MAX_TYPED: usize = 40;
@@ -27,11 +27,11 @@ pub enum DirFor {
 pub fn open_folders(app: &mut App, output: Option<String>, what: DirFor) {
     let output = output.or_else(|| app.output.clone());
     // A panel on another output closes first (that forgets its target).
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.output != output) {
+    if app.ui.search.open.as_ref().is_some_and(|p| p.output != output) {
         super::hide(app);
     }
-    app.ui.pal.dir_for = Some(what);
-    let same = app.ui.pal.open.as_ref().is_some_and(|p| p.mode == Mode::Folder);
+    app.ui.search.dir_for = Some(what);
+    let same = app.ui.search.open.as_ref().is_some_and(|p| p.mode == Mode::Folder);
     if same {
         // Another target in the open mode: build its rows again.
         switch_mode(app, Mode::Folder, false);
@@ -58,7 +58,7 @@ pub(super) fn palette_entries(app: &App) -> Vec<Entry> {
 /// The target, the focused app when none was given (`panel.show mode=folder`).
 fn target(app: &App) -> Option<DirFor> {
     let st = &app.core.wm;
-    let t = app.ui.pal.dir_for.unwrap_or(DirFor::WinFolder(st.focus.0));
+    let t = app.ui.search.dir_for.unwrap_or(DirFor::WinFolder(st.focus.0));
     let DirFor::WinFolder(id) = t;
     st.windows.iter().any(|w| w.id == id).then_some(t)
 }
@@ -83,8 +83,8 @@ fn pick(t: DirFor, dir: &str) -> super::Run {
 }
 
 fn dir_entry(t: DirFor, dir: &str, detail: String) -> Entry {
-    let mut e = Entry::new(Kind::File, format!("dir:{dir}"), wsdir::label(dir), detail, pick(t, dir))
-        .hay(wsdir::label(dir));
+    let mut e = Entry::new(Kind::File, format!("dir:{dir}"), folders::label(dir), detail, pick(t, dir))
+        .hay(folders::label(dir));
     e.glyph = Some(GLYPH_DIR);
     e.tag = Some("folder");
     e
@@ -94,7 +94,7 @@ fn dir_entry(t: DirFor, dir: &str, detail: String) -> Entry {
 pub(super) fn entries(app: &mut App) -> Vec<Entry> {
     let t = target(app);
     let h = hint(app, t);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.dir_hint = h;
     }
     let Some(t) = t else { return Vec::new() };
@@ -116,9 +116,9 @@ fn list(app: &mut App, t: DirFor) -> Vec<Entry> {
         seen.push(d);
     }
     // Home and the repositories under ~/projects.
-    if !seen.iter().any(|s| s == wsdir::HOME) {
-        v.push(dir_entry(t, wsdir::HOME, "your home folder".into()));
-        seen.push(wsdir::HOME.into());
+    if !seen.iter().any(|s| s == folders::HOME) {
+        v.push(dir_entry(t, folders::HOME, "your home folder".into()));
+        seen.push(folders::HOME.into());
     }
     for d in repos() {
         if !seen.contains(&d) {
@@ -131,14 +131,14 @@ fn list(app: &mut App, t: DirFor) -> Vec<Entry> {
 
 /// The folders right under ~/projects, repositories first then by name (`~` form).
 fn repos() -> Vec<String> {
-    let base = wsdir::expand("~/projects");
+    let base = folders::expand("~/projects");
     let Ok(rd) = std::fs::read_dir(&base) else { return Vec::new() };
     let mut v: Vec<(bool, String)> = rd
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            (!name.starts_with('.')).then(|| (!e.path().join(".git").exists(), wsdir::tilde(&e.path())))
+            (!name.starts_with('.')).then(|| (!e.path().join(".git").exists(), folders::tilde(&e.path())))
         })
         .collect();
     v.sort();
@@ -158,7 +158,7 @@ pub(super) fn typed(app: &App, q: &str) -> Option<Vec<Entry>> {
 /// The folders a typed path names for `t`, the typed folder itself first.
 fn typed_for(t: DirFor, q: &str) -> Vec<Entry> {
     let mut v = Vec::new();
-    let full = wsdir::expand(q);
+    let full = folders::expand(q);
     let (parent, part) = if q.ends_with('/') || q == "~" {
         (full.clone(), String::new())
     } else {
@@ -166,7 +166,7 @@ fn typed_for(t: DirFor, q: &str) -> Vec<Entry> {
         (full.parent().map(Path::to_path_buf).unwrap_or_else(|| full.clone()), part)
     };
     if full.is_dir() {
-        let d = wsdir::tilde(&full);
+        let d = folders::tilde(&full);
         v.push(dir_entry(t, &d, detail(&full, "this folder")));
     }
     let lp = part.to_lowercase();
@@ -183,7 +183,7 @@ fn typed_for(t: DirFor, q: &str) -> Vec<Entry> {
         .collect();
     kids.sort_by_key(|k| k.0.to_lowercase());
     for (_, path) in kids.into_iter().take(MAX_TYPED) {
-        let d = wsdir::tilde(&path);
+        let d = folders::tilde(&path);
         v.push(dir_entry(t, &d, detail(&path, "folder")));
     }
     if v.is_empty() {
@@ -196,9 +196,9 @@ fn typed_for(t: DirFor, q: &str) -> Vec<Entry> {
 
 /// A folder's row detail: a folder inside a repository goes to the repository's workspace.
 fn detail(path: &Path, plain: &str) -> String {
-    let root = wsdir::root(path);
+    let root = folders::root(path);
     if root != path {
-        format!("{plain} · part of {}", wsdir::label(&wsdir::tilde(&root)))
+        format!("{plain} · part of {}", folders::label(&folders::tilde(&root)))
     } else if path.join(".git").exists() {
         format!("{plain} · repository")
     } else {
@@ -209,11 +209,11 @@ fn detail(path: &Path, plain: &str) -> String {
 /// Tab: the selected row's folder into the field, ready for its subfolders. False when the row
 /// is no folder.
 pub(super) fn complete(app: &mut App) -> bool {
-    let Some(p) = app.ui.pal.open.as_mut() else { return false };
-    let Some(dir) = p.results.get(p.sel).and_then(|e| e.key.strip_prefix("dir:")).filter(|d| wsdir::is_dir(d)) else {
+    let Some(p) = app.ui.search.open.as_mut() else { return false };
+    let Some(dir) = p.results.get(p.sel).and_then(|e| e.key.strip_prefix("dir:")).filter(|d| folders::is_dir(d)) else {
         return false;
     };
-    let q = if dir == wsdir::HOME { "~/".to_string() } else { format!("{}/", dir.trim_end_matches('/')) };
+    let q = if dir == folders::HOME { "~/".to_string() } else { format!("{}/", dir.trim_end_matches('/')) };
     p.cursor = q.len();
     p.query = q;
     p.all = false;

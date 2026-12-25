@@ -13,7 +13,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml::{Table, Value};
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
 
@@ -196,7 +196,7 @@ pub fn config_changed(app: &mut App, nav: &str) {
 }
 
 fn query(app: &App) -> String {
-    app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
+    app.ui.search.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
 /// Display text of a TOML value: strings bare, the rest inline TOML.
@@ -384,7 +384,7 @@ fn form_key(app: &mut App, nav: &str, k: &KeyIn) {
         Keysym::Return | Keysym::KP_Enter => match save(app, nav, &f) {
             Ok(key) => {
                 note(app, &format!("{} saved", key), false);
-                if let Some(p) = app.ui.pal.open.as_mut() {
+                if let Some(p) = app.ui.search.open.as_mut() {
                     p.query.clear();
                     p.cursor = 0;
                 }

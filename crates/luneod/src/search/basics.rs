@@ -14,7 +14,7 @@ pub fn key_stored(app: &mut App, provider: &str, result: Result<(), String>) {
 
 /// Ctrl+V text arrived: into the API key field (trimmed) or the query (first line).
 pub(super) fn pasted(app: &mut App, t: String) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     if matches!(p.secret, Some(Secret::Wifi(_))) {
         // A password may have meaningful spaces inside; only the line break goes.
         p.query.push_str(t.trim_end_matches(['\r', '\n']));
@@ -32,7 +32,7 @@ pub(super) fn pasted(app: &mut App, t: String) {
 
 /// Tab goes to the AI's window with what is typed; → at the end of the field shows the hit's actions. True: handled.
 pub(super) fn field_key(app: &mut App, k: &KeyIn) -> bool {
-    let Some(p) = app.ui.pal.open.as_ref() else { return false };
+    let Some(p) = app.ui.search.open.as_ref() else { return false };
     if p.mode != Mode::All || p.sub.is_some() || p.secret.is_some() || p.area != Area::Main {
         return false;
     }
@@ -47,7 +47,7 @@ pub(super) fn field_key(app: &mut App, k: &KeyIn) -> bool {
             if items.is_empty() {
                 return false;
             }
-            if let Some(p) = app.ui.pal.open.as_mut() {
+            if let Some(p) = app.ui.search.open.as_mut() {
                 p.sub = Some(Sub { title: e.title.clone(), items, sel: 0, scroll: 0 });
                 p.note = None;
             }
@@ -59,23 +59,23 @@ pub(super) fn field_key(app: &mut App, k: &KeyIn) -> bool {
 
 /// The AI's window, with what is typed here.
 pub fn to_ai(app: &mut App) {
-    let q = app.ui.pal.open.as_ref().map(|p| p.query.trim_start().trim_start_matches('<').to_string()).unwrap_or_default();
+    let q = app.ui.search.open.as_ref().map(|p| p.query.trim_start().trim_start_matches('<').to_string()).unwrap_or_default();
     crate::ai::window::open_with(app, &q);
 }
 
 /// A click on the search field: the keyboard goes there.
 pub fn focus_field(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     if p.area != Area::Main {
         p.area = Area::Main;
         search(app);
-        crate::card::refresh(app);
+        crate::panel::refresh(app);
     }
 }
 
 /// Mouse wheel: scrolls the list by rows.
 pub fn scroll(app: &mut App, dy: f32) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     p.wheel += dy;
     let steps = (p.wheel / ROW_H).trunc() as i32;
     if steps == 0 {
@@ -86,13 +86,13 @@ pub fn scroll(app: &mut App, dy: f32) {
     draw(app);
 }
 
-/// Repaints the card after a change of the palette state. Returns whether it drew.
+/// Repaints the panel after a change of the search state. Returns whether it drew.
 pub fn draw(app: &mut App) -> bool {
-    is_open(app) && crate::card::refresh(app)
+    is_open(app) && crate::panel::refresh(app)
 }
 
 /// The main area shows the dashboard (empty query in the full search).
-pub fn dashboard(p: &Palette) -> bool {
+pub fn dashboard(p: &Search) -> bool {
     p.mode == Mode::All && p.query.is_empty() && p.sub.is_none() && p.secret.is_none()
 }
 

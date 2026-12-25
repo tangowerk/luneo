@@ -35,7 +35,7 @@ pub fn focused(app: &App) -> bool {
 pub fn last_app(app: &App) -> Option<(String, String)> {
     let w = crate::wmc::recent_window(&app.core.wm, |a| a != WINDOW)?;
     // The app's name, a website app's title, not a raw id (os-tester 0.7.0 F8: "chrome-iokb…").
-    let named = app.ui.pal.apps.for_class(&w.app_id).map(|e| e.name.clone()).filter(|n| !n.is_empty());
+    let named = app.ui.search.apps.for_class(&w.app_id).map(|e| e.name.clone()).filter(|n| !n.is_empty());
     let label = match named {
         Some(n) => n,
         None if w.app_id.is_empty() || w.app_id.starts_with("chrome-") || w.app_id.starts_with(crate::pages::APP_ID_PREFIX) => w.title.clone(),

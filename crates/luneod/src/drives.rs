@@ -211,8 +211,8 @@ fn schedule(app: &mut App) {
                 }
             }
         }
-        if crate::card::is_open(app) {
-            crate::card::refresh(app);
+        if crate::panel::is_open(app) {
+            crate::panel::refresh(app);
         }
         TimeoutAction::Drop
     });

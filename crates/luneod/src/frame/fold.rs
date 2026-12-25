@@ -4,9 +4,10 @@
 use luneo_render::{Canvas, Rgba};
 
 use super::{FHit, I_NOTE, ITEMS_MAX, PAD, TAB_H, WEB_ROW, WebView, fitted, paint_tab_menu, paint_tabs};
+use crate::draw;
 use crate::app::{App, Role};
 use crate::appinfo::notes::{ARCHIVE, GENERAL, Notes};
-use crate::panel::{self, Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 const EDGE: f32 = 5.0;
@@ -169,7 +170,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, h: f32, scr
         View::Notes(rows) => paint_notes(c, t, rows, [ix, y + EDGE, iw, h - 2.0 * EDGE], scroll, hits),
         View::Tabs(wv) => {
             let mut cy = y + EDGE;
-            let (tf, gf) = (panel::ui(t, 12.0, false), panel::icon(10.0));
+            let (tf, gf) = (draw::ui(t, 12.0, false), draw::icon(10.0));
             for (g, label, hit, col) in web_lines(wv, t, small) {
                 let my = cy + TAB_H / 2.0;
                 let gw = c.measure(g, gf);
@@ -189,8 +190,8 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, y: f32, h: f32, scr
 /// A click on a note opens it, one on "New note" writes one there.
 fn paint_notes(c: &mut Canvas, t: &Theme, rows: &[Row], [x, top, w, h]: [f32; 4], scroll: f32, hits: &mut Hits) {
     let bottom = top + h;
-    let (f, gf) = (panel::ui(t, 12.0, false), panel::icon(11.0));
-    let lf = panel::ui(t, t.fs_label, false);
+    let (f, gf) = (draw::ui(t, 12.0, false), draw::icon(11.0));
+    let lf = draw::ui(t, t.fs_label, false);
     c.clip(x, top, w, h);
     let mut y = top - scroll;
     for r in rows {

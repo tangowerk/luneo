@@ -17,7 +17,7 @@ pub fn on() -> bool {
 struct Audit {
     /// Per role: (frames equal to the one before, frames).
     paints: BTreeMap<String, (u32, u32)>,
-    /// Who asked for the coming paint (`card::refresh` callers), and the same frames per asker.
+    /// Who asked for the coming paint (`panel::refresh` callers), and the same frames per asker.
     cause: Option<&'static std::panic::Location<'static>>,
     same_by: BTreeMap<String, u32>,
     since: Option<Instant>,

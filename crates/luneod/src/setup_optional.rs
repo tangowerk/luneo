@@ -6,7 +6,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::optional::{self, Line, Manifest, Setting};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;

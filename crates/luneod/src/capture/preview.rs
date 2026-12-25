@@ -26,7 +26,7 @@ use super::agent::resample;
 use super::wl::Shot;
 use crate::app::{App, GlobalData, Role, Spec};
 use crate::wmc::proto::luneo_live_view_v1::{self as lv, LuneoLiveViewV1};
-use crate::panel::Hits;
+use crate::hits::Hits;
 
 /// A lane's mirror is a normal app (luneo-wm floats `luneo-preview`, and the panel hides
 /// floating apps).
@@ -369,7 +369,7 @@ pub fn redraw(app: &mut App, r: &Role) {
         };
         let room = w - (10.0 + tw + 12.0);
         if room > 40.0 {
-            let state = crate::panel::fit(c, state, f, room);
+            let state = crate::draw::fit(c, state, f, room);
             c.text(10.0 + tw + 12.0, cy, &state, f, col);
         }
         if taken {
@@ -437,7 +437,7 @@ fn redraw_mirror_live(app: &mut App, name: &str) {
         };
         let room = w - (10.0 + tw + 12.0) - if taken { BACK_W + 12.0 } else { 0.0 };
         if room > 40.0 {
-            let state = crate::panel::fit(c, state, f, room);
+            let state = crate::draw::fit(c, state, f, room);
             c.text(10.0 + tw + 12.0, cy, &state, f, col);
         }
         if taken {
@@ -472,7 +472,7 @@ fn set_taken(app: &mut App, name: &str, taken: bool) {
     if app.is_mapped(&role(name)) {
         redraw(app, &role(name));
     }
-    crate::card::refresh_soon(app);
+    crate::panel::refresh_soon(app);
 }
 
 /// Whether the person has taken test monitor `name` over (its agent's input is refused).

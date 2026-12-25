@@ -169,11 +169,11 @@ pub(super) fn window_folder(app: &mut App, p: Json, dry: bool) -> Result<Outcome
     let to = if dir.is_empty() {
         None
     } else {
-        let full = crate::wsdir::expand(dir);
+        let full = crate::folders::expand(dir);
         if !full.is_dir() {
             return Err(Error::new(code::INVALID_PARAMS, format!("no folder {dir}")));
         }
-        Some(crate::wsdir::tilde(&crate::wsdir::root(&full)))
+        Some(crate::folders::tilde(&crate::folders::root(&full)))
     };
     let old = app.ui.appinfo.folders.manual.get(&id).cloned().unwrap_or_default();
     let label = wm_label(app, id);

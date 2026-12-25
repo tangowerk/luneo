@@ -125,7 +125,7 @@ fn draw(app: &mut App) {
         let ink = t.text;
         c.rrect(0.0, 0.0, w, h, 8.0, t.surface);
         c.border(0.5, 0.5, w - 1.0, h - 1.0, 8.0, 2.0, t.accent);
-        let f = crate::panel::ui(&t, 13.0, false);
+        let f = crate::draw::ui(&t, 13.0, false);
         let lay = Layout::build(&e.f.text, w - 2.0 * PAD, |s| c.measure(s, f));
         // Keep the cursor's line in view.
         let line = lay.line_of(e.f.cur);
@@ -151,8 +151,8 @@ fn draw(app: &mut App) {
         let y = TOP + (line - top) as f32 * STEP;
         c.rect(PAD + lay.x_of(e.f.cur) - 0.5, y - 9.0, 1.5, 18.0, ink);
         let hint = if e.id.is_some() { "ctrl+enter keeps · esc drops · empty removes" } else { "ctrl+enter pins · esc drops" };
-        let hf = crate::panel::ui(&t, t.fs_label, false);
-        let hint = crate::panel::fit(c, hint, hf, w - 2.0 * PAD);
+        let hf = crate::draw::ui(&t, t.fs_label, false);
+        let hint = crate::draw::fit(c, hint, hf, w - 2.0 * PAD);
         c.text(PAD, h - 14.0, &hint, hf, t.faint);
         done = Some((top, lay));
         Default::default()

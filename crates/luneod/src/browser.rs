@@ -218,7 +218,7 @@ pub fn tell_active(app: &mut App) {
 /// Privacy, B-201). False: the extension isn't connected, Chrome's history stays.
 pub fn clear_history(app: &mut App) -> bool {
     app.ui.browser.pages.history.clear();
-    crate::palette::pages_changed(app);
+    crate::search::pages_changed(app);
     if !app.ui.browser.connected {
         return false;
     }
@@ -344,8 +344,8 @@ pub fn event(app: &mut App, client: u64, msg: Json) {
     match_windows(app);
     crate::frame::touch(app);
     // The panel names browser apps by their site: again once a tab is known or changed.
-    if crate::card::is_open(app) {
-        crate::card::refresh(app);
+    if crate::panel::is_open(app) {
+        crate::panel::refresh(app);
     }
 }
 

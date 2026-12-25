@@ -1,4 +1,4 @@
-//! Items of the info panel's column: `needs` (deviations that last until their source clears
+//! The notifications luneo keeps, for the panel and the frame: `needs` (deviations that last until their source clears
 //! them: agent waiting, battery low …) and `notice` (dismissable; notifications later).
 //! Kept in memory only. Every change bumps `rev`, so surfaces know when to repaint.
 

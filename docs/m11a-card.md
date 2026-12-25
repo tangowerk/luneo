@@ -1,4 +1,6 @@
-# M11a – the panel (code: card.rs)
+# M11a – the panel (code: panel.rs)
+
+Written when the panel was called card: today `card.rs` is `panel.rs`, `palette.rs` is `search.rs`, and the old `panel.rs` is `toasts.rs`, `draw.rs` and `hits.rs`.
 
 Decisions: SPEC 2026-12-04 (layout redesign, M11 mockup layout A, M11a gaps). Built in one session together with
 B-007 (cursor, paste at the cursor, match highlighting).

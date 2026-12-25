@@ -42,7 +42,7 @@ use xkbcommon::xkb;
 
 use super::agent::{self, Reply, Src};
 use crate::app::{App, GlobalData, Input, Role, Spec};
-use crate::panel::Hits;
+use crate::hits::Hits;
 
 pub(crate) mod vout;
 pub use vout::forget as forget_test_output;
@@ -380,7 +380,7 @@ struct In {
 enum After {
     Output(String),
     Window(String),
-    /// Where keyboard input went: the palette's output while it holds the keyboard, else the
+    /// Where keyboard input went: the search's output while it holds the keyboard, else the
     /// active window's monitor.
     Focused,
     /// No input (wait): the monitor of the newest image.
@@ -401,7 +401,7 @@ fn after_output(app: &App, after: &After) -> Option<String> {
         After::Window(_) => None,
         After::Focused => app
             .ui
-            .pal
+            .search
             .open
             .as_ref()
             .and_then(|p| p.output.clone())
@@ -1970,7 +1970,7 @@ fn focus_for_keys(app: &mut App, addr: &str) -> Result<bool, String> {
     if super::wmlayout::active_window(app).as_deref() == Some(addr) {
         return Ok(true);
     }
-    if crate::card::is_open(app) {
+    if crate::panel::is_open(app) {
         return Err("not done: luneo's panel is open and holds the keyboard; close it (panel_hide) before sending keys to a window".into());
     }
     let id = u32::from_str_radix(addr.trim_start_matches("0x"), 16).map_err(|_| format!("no window {addr}"))?;
@@ -1991,7 +1991,7 @@ fn frame_for_keys(app: &mut App, addr: Option<&str>) {
 }
 
 fn frame_for_keys_now(app: &mut App, addr: Option<&str>) {
-    if !crate::optional::switch(app, "access", "show_pointer") || crate::card::is_open(app) {
+    if !crate::optional::switch(app, "access", "show_pointer") || crate::panel::is_open(app) {
         return;
     }
     let Some(addr) = addr.map(str::to_string).or_else(|| super::wmlayout::active_window(app)) else { return };
@@ -2222,8 +2222,8 @@ pub fn sync(app: &mut App) {
     marks.sort();
     if marks != app.cap.ctl.column_marks {
         app.cap.ctl.column_marks = marks;
-        if crate::card::is_open(app) {
-            crate::card::refresh(app);
+        if crate::panel::is_open(app) {
+            crate::panel::refresh(app);
         }
     }
     if let Some(t) = app.cap.ctl.expiry_timer.take() {
@@ -2272,7 +2272,7 @@ fn teardown(app: &mut App) {
     }
 }
 
-/// Kill switch: every grant ends and its connection is never asked again; a running palette AI
+/// Kill switch: every grant ends and its connection is never asked again; a running search AI
 /// request is cancelled with its processes. Returns how many agents were stopped.
 pub fn stop(app: &mut App) -> usize {
     if crate::ai::is_busy(app) {
@@ -2414,7 +2414,7 @@ fn act_text(app: &App, tool: &str, args: &Json) -> (String, Option<String>) {
         .or_else(|| args["output"].as_str().or(args["monitor"].as_str()).filter(|o| !o.is_empty()).map(str::to_string))
         .or_else(|| {
             // A ref: the monitor its spot lies on.
-            let (x, y) = crate::card::ref_point(app, args["ref"].as_str()?).ok()?;
+            let (x, y) = crate::panel::ref_point(app, args["ref"].as_str()?).ok()?;
             super::outputs(app).into_iter().find(|o| o.contains(x, y)).map(|o| o.name)
         })
         .or_else(|| {
@@ -2676,7 +2676,7 @@ fn draw_pill(app: &mut App, role: &Role) {
         c.rrect(dx - 4.0, y1 - 4.0, 8.0, 8.0, 4.0, dot_col);
         let tx = 42.0;
         let right = w - 22.0 - if chip { cw + 6.0 } else { 0.0 };
-        let who = crate::panel::fit(c, &view.who, pill_name_font(&t), (right - tx) * 0.6);
+        let who = crate::draw::fit(c, &view.who, pill_name_font(&t), (right - tx) * 0.6);
         let nw = c.text(tx, y1, &who, pill_name_font(&t), if active { t.text } else { t.muted });
         c.text(tx + nw + 10.0, y1, view.status(), pill_font(&t), if active { t.muted } else { t.faint });
         let (cmd, what) = view.second();
@@ -2685,7 +2685,7 @@ fn draw_pill(app: &mut App, role: &Role) {
             let col = if view.fresh && active { t.accent } else { t.muted };
             x2 += c.text(x2, y2, &cmd, pill_cmd_font(&t), col) + 10.0;
         }
-        let rest = crate::panel::fit(c, &what, pill_font(&t), right - x2);
+        let rest = crate::draw::fit(c, &what, pill_font(&t), right - x2);
         c.text(x2, y2, &rest, pill_font(&t), if view.cmd.is_some() && view.fresh && active { t.text } else { t.faint });
         let mut hits = Hits::default();
         if chip {
@@ -2693,7 +2693,7 @@ fn draw_pill(app: &mut App, role: &Role) {
             let (cx, cy) = (w - cw - 14.0, (h - ch) / 2.0);
             c.rrect(cx, cy, cw, ch, ch / 2.0, t.surface_hi);
             c.text(cx + 14.0, h / 2.0, PREVIEW_CHIP, pill_font(&t), t.text);
-            hits.push(cx, 0.0, cw, h, crate::panel::Hit::Preview);
+            hits.push(cx, 0.0, cw, h, crate::hits::Hit::Preview);
         }
         hits
     });
@@ -2803,7 +2803,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(r @ Role::AgentPill(_), x, y) => {
             // The preview button brings hidden test monitor previews back; anywhere else stops.
-            if app.hits(r).and_then(|h| h.at(*x, *y)) == Some(&crate::panel::Hit::Preview) {
+            if app.hits(r).and_then(|h| h.at(*x, *y)) == Some(&crate::hits::Hit::Preview) {
                 super::preview::show_hidden(app);
             } else {
                 stop(app);

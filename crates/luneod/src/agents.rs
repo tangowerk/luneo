@@ -144,7 +144,7 @@ pub struct State {
     /// A list came since the connection is there: what changes from now on is news.
     told: bool,
     /// The panel is open; whether the service was told that somebody watches.
-    card: bool,
+    panel: bool,
     look: bool,
     /// The subscription limits the agents report, as the service last read them (the window shows them).
     limits: Json,
@@ -216,14 +216,14 @@ fn heard(app: &mut App, v: &Json) {
 }
 
 /// The panel opened or closed: while it shows, what the sessions do is read every second.
-pub fn card(app: &mut App, open: bool) {
-    app.core.agents.card = open;
+pub fn panel(app: &mut App, open: bool) {
+    app.core.agents.panel = open;
     look(app);
 }
 
 /// The window came or went, or the panel did.
 fn look(app: &mut App) {
-    let want = app.core.agents.card || crate::ipc::wants_only(app, ID);
+    let want = app.core.agents.panel || crate::ipc::wants_only(app, ID);
     if want != app.core.agents.look && link::up(app, &LOOKOUT) {
         app.core.agents.look = want;
         link::send(app, &LOOKOUT, json!({ "cmd": "look", "on": want }));
@@ -308,8 +308,8 @@ fn take(app: &mut App, list: Vec<Session>, news: bool) {
 
 /// What shows the sessions' states has news.
 fn shown_changed(app: &mut App) {
-    if crate::card::is_open(app) {
-        crate::card::refresh(app);
+    if crate::panel::is_open(app) {
+        crate::panel::refresh(app);
     }
     tell(app);
     crate::appinfo::changed(app);
@@ -345,7 +345,7 @@ fn view(app: &App) -> Json {
             })
         })
         .collect();
-    let day = crate::panel::day_start_ms();
+    let day = crate::toasts::day_start_ms();
     // An agent that restarted itself in the same folder (agy after "trust this folder?") is one
     // session, not an ended one and a new one (Take 10 #94).
     let replaced = |e: &Ended| app.core.agents.list.iter().any(|s| s.agent == e.agent && s.dir == e.dir && s.started + 60_000 >= e.at && s.started <= e.at + 60_000);
@@ -359,7 +359,7 @@ fn view(app: &App) -> Json {
         .map(|e| json!({ "label": e.agent.label(), "project": project(&e.dir), "dir": e.dir, "started": e.started, "at": e.at, "last": e.last }))
         .collect();
     let agents: Vec<Json> = Agent::all().filter(|a| a.program().is_some()).map(|a| json!({ "agent": a.command(), "label": a.label() })).collect();
-    let folders: Vec<String> = project_dirs(app).iter().map(|d| crate::wsdir::tilde(d)).collect();
+    let folders: Vec<String> = project_dirs(app).iter().map(|d| crate::folders::tilde(d)).collect();
     json!({ "sessions": sessions, "ended": ended, "agents": agents, "folders": folders, "limits": app.core.agents.limits.as_array().cloned().unwrap_or_default() })
 }
 
@@ -392,9 +392,9 @@ pub fn project_of(s: &Session) -> &str {
 pub fn new_session(app: &mut App, agent: &Agent, dir: &std::path::Path, dry: bool) -> Result<String, String> {
     let prog = agent.program().ok_or_else(|| format!("{} isn't installed", agent.label()))?;
     if !dir.is_dir() {
-        return Err(format!("no folder {}", crate::wsdir::tilde(dir)));
+        return Err(format!("no folder {}", crate::folders::tilde(dir)));
     }
-    let effect = format!("new {} session in {}", agent.label(), crate::wsdir::tilde(dir));
+    let effect = format!("new {} session in {}", agent.label(), crate::folders::tilde(dir));
     if dry {
         return Ok(format!("would open a {effect}"));
     }
@@ -407,7 +407,7 @@ pub fn new_session(app: &mut App, agent: &Agent, dir: &std::path::Path, dry: boo
 /// Folders a new session can start in: the projects under the setting `project_root`, most recently
 /// changed first, the focused app's folder (if any) first of all.
 pub fn project_dirs(app: &App) -> Vec<PathBuf> {
-    let root = crate::wsdir::expand(&crate::optional::text(app, ID, "project_root").unwrap_or_default());
+    let root = crate::folders::expand(&crate::optional::text(app, ID, "project_root").unwrap_or_default());
     let mut v: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
@@ -562,10 +562,10 @@ fn subject<'a>(title: &'a str, project: &str) -> &'a str {
 /// Opens the mirror of the session's test monitor: a luneo app of its own (watch, take over).
 pub fn mirror(app: &mut App, pid: i64) {
     let Some(mon) = app.core.agents.list.iter().find(|s| s.pid == pid).and_then(|s| monitor(app, s)) else {
-        crate::palette::set_note(app, "this session has no test monitor", true);
+        crate::search::set_note(app, "this session has no test monitor", true);
         return;
     };
-    crate::card::close(app);
+    crate::panel::close(app);
     crate::capture::preview::open_mirror(app, &mon);
 }
 
@@ -619,7 +619,7 @@ fn sound(app: &mut App) {
 pub fn attend(app: &mut App, pid: i64) {
     let Some(id) = views::open_of(app, pid).map(|v| v.id) else { return jump(app, pid) };
     if let Err(e) = views::open(app, id, false) {
-        crate::palette::set_note(app, &e, true);
+        crate::search::set_note(app, &e, true);
     }
 }
 
@@ -627,12 +627,12 @@ pub fn attend(app: &mut App, pid: i64) {
 pub fn jump(app: &mut App, pid: i64) {
     find_windows(app);
     let Some(w) = app.core.agents.list.iter().find(|s| s.pid == pid).and_then(|s| s.window.clone()) else {
-        crate::palette::set_note(app, "no window found for this session", true);
+        crate::search::set_note(app, "no window found for this session", true);
         return;
     };
-    // Focusing needs the keyboard back from the card first; window.focus flies there.
+    // Focusing needs the keyboard back from the panel first; window.focus flies there.
     let call = Call { name: "window.focus".into(), params: json!({ "address": w }) };
-    crate::card::close_then(app, call);
+    crate::panel::close_then(app, call);
 }
 
 /// Messages luneo typed into session `s` while it was working, in the same turn (its state
@@ -645,7 +645,7 @@ fn queued(app: &App, s: &Session) -> usize {
     app.core.agents.sent.iter().filter(|m| m.pid == s.pid && m.phase == Phase::Working && m.at >= s.since && now.saturating_sub(m.at) < 600_000).count()
 }
 
-/// For desktop:agents (the palette AI and MCP): the coding-agent sessions with their window,
+/// For desktop:agents (the search AI and MCP): the coding-agent sessions with their window,
 /// and what agents did on this desktop lately (their tool calls, their undoable changes).
 pub fn report(app: &App, limit: usize) -> Json {
     let now = crate::journal::now_ms();
@@ -682,7 +682,7 @@ pub fn report(app: &App, limit: usize) -> Json {
                 "test_monitor": monitor(app, s),
                 "model": s.detail.model, "last_text": s.detail.last, "branch": s.detail.branch,
                 "sent_by_luneo": sent,
-                "queued_shown_on_card": queued(app, s),
+                "queued_shown_on_panel": queued(app, s),
             })
         })
         .collect();

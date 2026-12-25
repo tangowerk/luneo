@@ -1,10 +1,10 @@
 //! luneod's side of `luneo mcp`: the MCP tool list and tool calls (`mcp.tools`, `mcp.call`).
 //!
 //! `luneo mcp` is a thin stdio proxy; everything is decided here. A call carries the AI session
-//! id when the palette's claude-code provider started the proxy (`LUNEO_SESSION`): its changes
-//! then join the request's undo group and its steps show in the palette (no confirmations: the
+//! id when the search's claude-code provider started the proxy (`LUNEO_SESSION`): its changes
+//! then join the request's undo group and its steps show in the search (no confirmations: the
 //! request was the permission). Any other caller is an external agent: read-only tools are free,
-//! everything else needs one grant per connection, asked in the palette (declined after 60 s).
+//! everything else needs one grant per connection, asked in the search (declined after 60 s).
 //! After that nothing asks again except logout, reboot and shutdown; reversible changes go to the
 //! journal one entry per call (with the agent's name as origin) and the pill shows each action.
 
@@ -123,7 +123,7 @@ fn text(t: impl Into<String>, is_error: bool) -> Option<Result<Json, Error>> {
 /// luneo's own binary and sits in the process group of one of those runs (each is its own group
 /// leader; Claude Code starts its MCP servers in its group, wrappers in between change nothing).
 /// Programs the AI's Bash tool starts are in that group too, but aren't luneo.
-/// Some(true): it serves the current palette session; Some(false): an earlier one (its calls end
+/// Some(true): it serves the current search session; Some(false): an earlier one (its calls end
 /// there). None: any other client, whatever it says about itself.
 fn panel_connection(app: &App, client: u64) -> Option<bool> {
     let runs = super::runs(app);
@@ -166,7 +166,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if panel.is_none() && !crate::optional::part("access") {
         return text("The user has switched Desktop access off (luneo: Setup → Features): no access to the desktop.", true);
     }
-    // The palette's own AI always gets the core profile, whatever its proxy says.
+    // The search's own AI always gets the core profile, whatever its proxy says.
     let profile = match panel {
         Some(_) => Ok(super::surface::Profile::Core),
         None => super::surface::Profile::parse(p.profile.as_deref()),
@@ -195,7 +195,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         let head = super::scope::status(app, client);
         return text(format!("{head}\n{}", super::desktop_state_view(app, all, &view, client)), false);
     }
-    // Notification texts are private (codes, messages): the palette's own AI and agents whose
+    // Notification texts are private (codes, messages): the search's own AI and agents whose
     // access covers them.
     if p.tool == READ_NOTES && (panel == Some(true) || app.cap.agent.scope(client).is_some_and(|s| s.private_reads())) {
         return text(super::notifications(app), false);
@@ -234,7 +234,7 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
     if action.is_none() && !agent_tool_ && p.tool != READ_NOTES && p.tool != Scope::ACCESS_TOOL {
         return text(format!("unknown tool {}", p.tool), true);
     }
-    // The palette's own claude-code request: submitting it was the user's permission.
+    // The search's own claude-code request: submitting it was the user's permission.
     if let Some(live) = panel {
         return session_tool(app, client, req, &p.tool, args, action, live);
     }
@@ -245,9 +245,9 @@ pub fn call(app: &mut App, client: u64, req: u64, params: Json) -> Option<Result
         // Right after an agent's click the panel may be reopening or repainting: wait for it.
         if info.name == "panel.rows" {
             let get = |app: &App| {
-                if crate::card::rows(app).is_empty() { Err(String::new()) } else { Ok(()) }
+                if crate::panel::rows(app).is_empty() { Err(String::new()) } else { Ok(()) }
             };
-            crate::card::settled(app, get, move |app, _| {
+            crate::panel::settled(app, get, move |app, _| {
                 let r = actions::run(app, Call { name: "panel.rows".into(), params: args }, false, false, true);
                 let v = match r {
                     Ok(r) => json!({ "text": format!("{}\n{}", r.effect, r.state), "is_error": false }),
@@ -381,12 +381,12 @@ fn use_remembered(app: &mut App, client: u64, agent: Option<&str>) {
     crate::capture::control::sync(app);
 }
 
-/// An agent's typed request reaches the palette through the compositor a moment after its
+/// An agent's typed request reaches the search through the compositor a moment after its
 /// keyboard call returned: right after agent input, give the AI that long to start.
 const AI_START_GRACE: Duration = Duration::from_millis(1500);
 
-/// panel:ai_wait: replies once the palette's AI has settled (or after `secs`).
-/// Requests of the palette's own conversation so far, and whether one is running.
+/// panel:ai_wait: replies once the search's AI has settled (or after `secs`).
+/// Requests of the search's own conversation so far, and whether one is running.
 fn palette_turns(app: &App) -> ((u64, usize), bool) {
     let s = app.core.ai.session.as_ref();
     (s.map_or((0, 0), |s| (s.id, s.turns.len())), super::is_busy(app))
@@ -458,7 +458,7 @@ fn guest_blocked(name: &str) -> bool {
     actions::guest_refuses(name)
 }
 
-/// Actions that keep their confirmation under a grant and in the palette AI (restart_wm closes every
+/// Actions that keep their confirmation under a grant and in the search AI (restart_wm closes every
 /// app, like a logout).
 pub const POWER: [&str; 4] = ["system.logout", "system.reboot", "system.shutdown", "system.restart_wm"];
 
@@ -517,7 +517,7 @@ pub fn ai_must_ask(call: &Call) -> bool {
     POWER.contains(&call.name.as_str())
         || call.name == "app.run"
         || sensitive(call)
-        // Closing one window is the palette's everyday request and only touches that window: no question.
+        // Closing one window is the search's everyday request and only touches that window: no question.
         || (call.name != "window.close" && actions::find(&call.name).is_some_and(|d| d.class == Class::Irreversible))
 }
 
@@ -628,12 +628,12 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
         return text("internal error: no timer for waiting on the app's sound", true);
     }
     // Going to a window or an app: the panel would stay on top of it and hold the keyboard. Close it first, focus a moment later.
-    if matches!(info.name.as_str(), "window.focus" | "app.show") && crate::card::is_open(app) {
+    if matches!(info.name.as_str(), "window.focus" | "app.show") && crate::panel::is_open(app) {
         // A call that fails (a closed window, place 9 of 2) leaves the panel as it was (Take 9 #70).
         if let Err(e) = actions::by_agent(|| actions::run(app, call.clone(), true, info.class == Class::Irreversible, true)) {
             return text(format!("error: {}", e.message), true);
         }
-        crate::card::close(app);
+        crate::panel::close(app);
         let t = calloop::timer::Timer::from_duration(std::time::Duration::from_millis(150));
         let mut pending = Some((call, agent, info.class == Class::Irreversible));
         let ok = app.handle().insert_source(t, move |_, _, app: &mut App| {
@@ -745,7 +745,7 @@ pub fn granted_call(app: &mut App, client: u64, req: u64, tool: &str, mut args: 
     }
 }
 
-/// A tool call of the palette's own claude-code request (`live`: its session still runs).
+/// A tool call of the search's own claude-code request (`live`: its session still runs).
 fn session_tool(
     app: &mut App,
     client: u64,
@@ -756,7 +756,7 @@ fn session_tool(
     live: bool,
 ) -> Option<Result<Json, Error>> {
     use crate::capture::{clip, control, launch, testmon, watch};
-    // Locked screen or a password dialog: no actions at all, also for the palette's own AI.
+    // Locked screen or a password dialog: no actions at all, also for the search's own AI.
     if let Some(why) = control::sealed(app) {
         return text(format!("not done: {why}"), true);
     }
@@ -822,7 +822,7 @@ fn session_input(app: &mut App, client: u64, req: u64, tool: &str, mut args: Jso
         s.input_client = Some(client);
     }
     if !reads {
-        crate::card::step_aside(app);
+        crate::panel::step_aside(app);
     }
     // The user just pressed Enter in the panel: wait for their input to pause instead of failing.
     if crate::capture::control::is_tool(tool) && args.get("wait_idle").is_none_or(Json::is_null) {
@@ -884,7 +884,7 @@ pub fn agent_tool(app: &mut App, client: u64, req: u64, tool: &str, args: Json) 
     }
 }
 
-/// An external agent's irreversible call: the palette asks the user.
+/// An external agent's irreversible call: the search asks the user.
 fn external_confirm(app: &mut App, client: u64, req: u64, mut call: Call, agent: String) -> Option<Result<Json, Error>> {
     // The call's own reason (optional) says more than the connection's.
     let own = call.params.as_object_mut().and_then(|m| m.remove("reason")).and_then(|r| r.as_str().map(str::to_string));

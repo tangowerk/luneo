@@ -1,4 +1,4 @@
-//! Action registry: every user-visible change goes through here (CLI, keybinds, later palette,
+//! Action registry: every user-visible change goes through here (CLI, keybinds, later search,
 //! AI and MCP). Each action declares its class; reversible ones return their inverse, which the
 //! journal keeps for `undo`; irreversible ones need `confirm`. Every action supports `dry_run`.
 
@@ -11,7 +11,7 @@ use serde_json::{Value as Json, json};
 use crate::app::App;
 use crate::audio::{Level, Target};
 use crate::osd::{OsdKind, OsdState};
-use crate::{config, daemon, ipc, items, palette, spawn, status, ui};
+use crate::{config, daemon, ipc, items, search, spawn, status, ui};
 
 mod agents;
 mod ai;
@@ -300,7 +300,7 @@ struct PanelParams {
     output: Option<String>,
     /// What opens: all (default: the panel with search, often used apps, recent files and notifications),
     /// menu (the System menu: power, switches, audio, displays), the pickers clipboard (history), emoji or folder (a
-    /// window's folder: window) as a small card over the focused app, or a luneo app (its own
+    /// window's folder: window) as a small popup over the focused app, or a luneo app (its own
     /// window in the app list): themes, keys (key binds), setup, bluetooth, audio (outputs,
     /// inputs, apps with volume), network (Wi-Fi, wired, VPN), music (YouTube search and player;
     /// the query searches), chats or agents (the coding-agent sessions with their test monitors).
@@ -392,10 +392,10 @@ fn panel_app(app: &mut App, p: &PanelParams, toggle: bool, dry: bool) -> Option<
     }))
 }
 
-fn panel_mode(p: &PanelParams) -> Result<palette::Mode, Error> {
+fn panel_mode(p: &PanelParams) -> Result<search::Mode, Error> {
     match p.mode.as_deref() {
-        None => Ok(palette::Mode::All),
-        Some(m) => palette::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, agents, folder or an app of Setup → Features, got {m:?}"))),
+        None => Ok(search::Mode::All),
+        Some(m) => search::Mode::parse(m).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("mode: expected all, themes, clipboard, emoji, menu, keys, setup, bluetooth, audio, network, music, agents, folder or an app of Setup → Features, got {m:?}"))),
     }
 }
 
@@ -415,45 +415,45 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     if submit && !shell && t.strip_prefix('<').is_none_or(|q| q.trim().is_empty()) {
         return Err(Error::new(code::INVALID_PARAMS, "submit works only for AI requests (\"< …\") and shell commands (\"> …\"); press Enter with keyboard:press for other entries"));
     }
-    if submit && mode != palette::Mode::All {
+    if submit && mode != search::Mode::All {
         return Err(Error::new(code::INVALID_PARAMS, "submit needs mode all"));
     }
-    if p.page.is_some() && mode != palette::Mode::Setup {
+    if p.page.is_some() && mode != search::Mode::Setup {
         return Err(Error::new(code::INVALID_PARAMS, "page needs mode setup"));
     }
-    if p.window.is_some() && mode != palette::Mode::Folder {
+    if p.window.is_some() && mode != search::Mode::Folder {
         return Err(Error::new(code::INVALID_PARAMS, "window needs mode folder"));
     }
     let dir_for = match &p.window {
-        Some(w) => Some(palette::DirFor::WinFolder(wm_id(app, w)?)),
+        Some(w) => Some(search::DirFor::WinFolder(wm_id(app, w)?)),
         None => None,
     };
     let page = p.page.clone().unwrap_or_else(|| "desktop".into());
-    if mode == palette::Mode::Setup && !crate::setup::has_page(&page) {
+    if mode == search::Mode::Setup && !crate::setup::has_page(&page) {
         return Err(Error::new(code::INVALID_PARAMS, format!("page {page:?}: no such setup page")));
     }
     if !dry {
         // An agent always lands on a known page (the user's last one may be a page where keys
         // act, e.g. Delete removes a fingerprint).
-        if mode == palette::Mode::Setup {
+        if mode == search::Mode::Setup {
             crate::setup::preselect(app, &page);
         }
         crate::corners::explicit_open(app);
-        if mode == palette::Mode::Folder {
-            let t = dir_for.unwrap_or(palette::DirFor::WinFolder(app.core.wm.focus.0));
-            palette::open_folders(app, p.output, t);
+        if mode == search::Mode::Folder {
+            let t = dir_for.unwrap_or(search::DirFor::WinFolder(app.core.wm.focus.0));
+            search::open_folders(app, p.output, t);
         } else {
-            palette::open_mode(app, p.output, mode);
+            search::open_mode(app, p.output, mode);
         }
         // Setup: text left in the field would hide the page asked for (typing searches).
         let fill = |app: &mut App| {
-            if p.query.is_some() || mode == palette::Mode::Setup {
-                palette::set_query(app, &query);
+            if p.query.is_some() || mode == search::Mode::Setup {
+                search::set_query(app, &query);
             }
-            // The search over all settings builds its rows as the text changes (typing does this in card).
-            if mode == palette::Mode::Setup {
+            // The search over all settings builds its rows as the text changes (typing does this in panel).
+            if mode == search::Mode::Setup {
                 crate::setup::query_changed(app);
-                crate::card::refresh(app);
+                crate::panel::refresh(app);
             }
         };
         if crate::pages::is_page(mode) {
@@ -462,9 +462,9 @@ fn panel_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
             fill(app);
         }
         if submit && shell {
-            palette::submit_shell(app, p.background.unwrap_or(false)).map_err(failed)?;
+            search::submit_shell(app, p.background.unwrap_or(false)).map_err(failed)?;
         } else if submit {
-            palette::submit_ai(app).map_err(failed)?;
+            search::submit_ai(app).map_err(failed)?;
         }
     }
     let effect = match (submit, p.query.is_some()) {

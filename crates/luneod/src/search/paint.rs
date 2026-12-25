@@ -1,6 +1,7 @@
-//! Drawing the card's list, input line, previews and footer.
+//! Drawing the panel's list, input line, previews and footer.
 
 use super::*;
+use crate::draw;
 
 pub(super) fn ui_font(t: &Theme, size: f32, strong: bool) -> Font {
     Font { family: t.font_ui, size, weight: if strong { t.weight_strong } else { 400 } }
@@ -142,7 +143,7 @@ pub(super) fn row(c: &mut Canvas, t: &Theme, e: &Entry, x: f32, y: f32, w: f32, 
                     c.image(lx, cy - ICON / 2.0, ICON, ICON, r, k);
                 }
             }
-            None => panel::app_icon(c, t, lx, cy - ICON / 2.0, ICON, e.icon, &e.title),
+            None => draw::app_icon(c, t, lx, cy - ICON / 2.0, ICON, e.icon, &e.title),
         }
         lx += ICON + 12.0;
     }
@@ -193,13 +194,13 @@ pub const MIC_W: f32 = 40.0;
 /// The search field in the box (x, y, w, h): glyph, mode chip, query with its cursor, hints, and
 /// with `mic` (dictation on) the microphone at the right end (`Some(true)`: recording into it).
 #[allow(clippy::too_many_arguments)]
-pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>) {
+pub fn paint_input(c: &mut Canvas, t: &Theme, p: &Search, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>) {
     paint_input_caret(c, t, p, x, y, w, h, mic, true)
 }
 
-/// `caret`: the field takes typed text (false while another input of the card has it, e.g. a chat's).
+/// `caret`: the field takes typed text (false while another input of the panel has it, e.g. a chat's).
 #[allow(clippy::too_many_arguments)]
-pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Palette, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>, caret: bool) {
+pub fn paint_input_caret(c: &mut Canvas, t: &Theme, p: &Search, x: f32, y: f32, w: f32, h: f32, mic: Option<bool>, caret: bool) {
     if let Some(rec) = mic {
         let (mx, cy) = (x + w - MIC_W, y + h / 2.0);
         let gf = Font { family: crate::theme::ICON_FONT, size: 18.0, weight: 400 };
@@ -351,7 +352,7 @@ pub(crate) fn main_section(c: &mut Canvas, t: &Theme, x: f32, y: f32, title: &st
 pub fn paint_main(
     c: &mut Canvas,
     t: &Theme,
-    p: &Palette,
+    p: &Search,
     x: f32,
     y: f32,
     w: f32,
@@ -420,8 +421,8 @@ pub fn paint_main(
     }
 }
 
-/// Footer of the card for the palette state: (hint, note, count).
-pub fn footer(p: &Palette, area: Area) -> (String, Option<(String, bool)>, String) {
+/// Footer of the panel for the search state: (hint, note, count).
+pub fn footer(p: &Search, area: Area) -> (String, Option<(String, bool)>, String) {
     let note = p.note.clone();
     let rows = p.rows.get().max(1);
     let (items, scroll) = match &p.sub {

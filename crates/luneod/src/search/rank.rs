@@ -144,7 +144,7 @@ pub(super) fn files_at(fits: &[Fit], q: &str, rows: usize) -> usize {
 }
 
 /// The query as its choice is remembered; None: not remembered (prefixes, long texts, secrets).
-pub(super) fn learnable(p: &Palette, key: &str) -> Option<String> {
+pub(super) fn learnable(p: &Search, key: &str) -> Option<String> {
     let q = p.query.trim();
     let plain = p.mode == Mode::All && p.secret.is_none() && !q.starts_with(['=', '>', '?', '<', '@', '+']);
     let ok = plain && !q.is_empty() && q.chars().count() <= 24 && p.base.iter().any(|e| e.key == key);

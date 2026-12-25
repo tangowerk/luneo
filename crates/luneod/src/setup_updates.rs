@@ -6,7 +6,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use crate::updates;
@@ -100,7 +100,7 @@ fn start(app: &mut App) {
     }
     // The panel holds the keyboard: it closes first, so the terminal maps with the focus and
     // gets pacman's questions and the password.
-    crate::palette::close(app);
+    crate::search::close(app);
     if let Err(e) = updates::run(app) {
         eprintln!("luneod: update not started: {e}");
         let msg = format!("Update not started: {e}");

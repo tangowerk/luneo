@@ -409,9 +409,9 @@ pub fn with_ref(app: &mut App, mut args: Json, reply: Reply, then: impl FnOnce(&
             return reply(app, Err("give either ref or x, y".into()));
         }
         let r2 = rs.clone();
-        return crate::card::settled(
+        return crate::panel::settled(
             app,
-            move |app| crate::card::ref_point(app, &r2),
+            move |app| crate::panel::ref_point(app, &r2),
             move |app, r| match r {
                 Ok((x, y)) => {
                     if let Some(o) = args.as_object_mut() {

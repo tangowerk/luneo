@@ -4,8 +4,8 @@
 //! PNG stays in `$XDG_RUNTIME_DIR/luneo-agent/` (no memory held) for `screen_zoom`, which crops
 //! it at full resolution. Every image remembers where its pixels came from ([`Map`]), so input
 //! tools (M8f, `control.rs`) can take coordinates in image pixels. External agents need a grant
-//! per MCP connection (asked in the palette, covers seeing and controlling, valid until the
-//! connection ends or [`GRANT_IDLE`] unused); the palette's own AI needs none.
+//! per MCP connection (asked in the search, covers seeing and controlling, valid until the
+//! connection ends or [`GRANT_IDLE`] unused); the search's own AI needs none.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

@@ -26,9 +26,10 @@ use dbus::message::MatchRule;
 use dbus::{Message, MessageType};
 use luneo_render::{Canvas, Rgba};
 
+use crate::draw;
 use crate::app::App;
 use crate::frame::FHit;
-use crate::panel::{self, Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 const NAME: &str = "org.kde.StatusNotifierWatcher";
@@ -497,8 +498,8 @@ fn text(p: &PropMap, k: &str) -> String {
 
 fn describe(app: &mut App, uid: u32, p: &PropMap) {
     // Names and icons come from the desktop entries, which nothing may have read yet.
-    if app.ui.pal.apps.apps.is_empty() {
-        app.ui.pal.apps.refresh();
+    if app.ui.search.apps.apps.is_empty() {
+        app.ui.search.apps.refresh();
     }
     let pix = p.get("IconPixmap").and_then(|v| pixels(&*v.0));
     let hash = pix.as_ref().map(|r| {
@@ -637,7 +638,7 @@ const FEW: usize = 4;
 fn identity(app: &App, i: &Item) -> (String, Option<String>) {
     // Chromium's programs all say chrome_status_icon_1.
     let id = if i.id.starts_with("chrome_status_icon") { "" } else { i.id.as_str() };
-    let apps = &app.ui.pal.apps;
+    let apps = &app.ui.search.apps;
     let e = apps.for_class(id).or_else(|| apps.for_class(&i.program)).or_else(|| apps.for_class(&i.title));
     let name = e.map(|e| e.name.clone()).filter(|n| !n.is_empty());
     let name = name.or_else(|| [&i.title, &i.tip, &i.program, &i.id].into_iter().find(|s| !s.is_empty()).cloned()).unwrap_or_else(|| "Unknown app".into());
@@ -668,7 +669,7 @@ fn same(app: &App, i: &Item, w: &crate::wmc::Window) -> bool {
         return false;
     }
     let eq = |s: &str| !s.is_empty() && s.eq_ignore_ascii_case(&w.app_id);
-    let apps = &app.ui.pal.apps;
+    let apps = &app.ui.search.apps;
     eq(&i.program) || eq(&i.id) || apps.for_class(&w.app_id).is_some_and(|a| [&i.id, &i.program].into_iter().any(|s| apps.for_class(s).is_some_and(|b| a.id == b.id)))
 }
 
@@ -749,13 +750,13 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: 
     if v.rows.is_empty() {
         return;
     }
-    let lf = panel::ui(t, t.fs_label, false);
+    let lf = draw::ui(t, t.fs_label, false);
     c.text(x + 8.0, y + HEAD / 2.0, "Background apps", lf, t.muted);
     let n = v.rows.len().to_string();
     let nw = c.measure(&n, lf);
     c.text(x + w - 8.0 - nw, y + HEAD / 2.0, &n, lf, t.faint);
     let mut y = y + HEAD;
-    let nf = panel::ui(t, 12.0, false);
+    let nf = draw::ui(t, 12.0, false);
     for r in &v.rows[..v.shown] {
         if r.hover {
             c.rrect(x, y, w, ROW, 8.0, t.surface_2);
@@ -768,7 +769,7 @@ pub fn paint(app: &App, c: &mut Canvas, t: &Theme, v: &View, x: f32, y: f32, w: 
             c.rrect(tx + TILE - 5.0, ty - 2.0, 7.0, 7.0, 3.5, t.accent);
         }
         let nx = x + 48.0;
-        let s = panel::fit(c, &r.name, nf, x + w - 8.0 - nx);
+        let s = draw::fit(c, &r.name, nf, x + w - 8.0 - nx);
         c.text(nx, y + ROW / 2.0, &s, nf, if r.hover { t.text } else { t.muted });
         hits.push(x, y, w, ROW, Hit::Frame(FHit::Tray(r.uid)));
         y += ROW;
@@ -800,14 +801,14 @@ pub fn paint_menu(c: &mut Canvas, t: &Theme, v: &View, w: f32, top: f32, bottom:
     c.border(x, y, w, h, 10.0, 1.0, t.line_strong);
     // Nothing below it takes a click.
     hits.push(x, y, w, h, Hit::Frame(FHit::TrayMenu));
-    let f = panel::ui(t, 12.0, false);
+    let f = draw::ui(t, 12.0, false);
     let cy = y + 5.0 + LINE / 2.0;
     let mut tx = x + 12.0;
     if m.back {
-        tx += c.text(tx, cy, "\u{f053}", panel::icon(9.0), t.muted) + 8.0;
+        tx += c.text(tx, cy, "\u{f053}", draw::icon(9.0), t.muted) + 8.0;
         hits.push(x, y, w, head, Hit::Frame(FHit::TrayBack));
     }
-    let title = panel::fit(c, &m.title, f, x + w - 12.0 - tx);
+    let title = draw::fit(c, &m.title, f, x + w - 12.0 - tx);
     c.text(tx, cy, &title, f, t.muted);
     c.rect(x + 8.0, y + head + 1.0, w - 16.0, 1.0, t.line);
     let (from, to) = (y + head + 4.0, y + h - 6.0);
@@ -829,12 +830,12 @@ pub fn paint_menu(c: &mut Canvas, t: &Theme, v: &View, w: f32, top: f32, bottom:
         }
         let mut right = x + w - 12.0;
         if let Some(g) = if *sub { Some("\u{f054}") } else { on.then_some("\u{f00c}") } {
-            let gf = panel::icon(9.0);
+            let gf = draw::icon(9.0);
             right -= c.measure(g, gf);
             c.text(right, cy, g, gf, if *on { t.accent } else { t.muted });
             right -= 6.0;
         }
-        let s = panel::fit(c, label, f, right - x - 12.0);
+        let s = draw::fit(c, label, f, right - x - 12.0);
         c.text(x + 12.0, cy, &s, f, if *enabled { t.text } else { t.faint });
         if *enabled {
             hits.push(x + 4.0, y, w - 8.0, LINE, Hit::Frame(FHit::TrayEntry(*id)));

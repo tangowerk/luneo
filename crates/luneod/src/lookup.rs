@@ -1,5 +1,5 @@
 //! Lookup section of the panel's side column (M10): every described key bind, grouped,
-//! plus palette prefixes and capture overlay keys. Typing filters; Enter on a bind replays its
+//! plus search prefixes and capture overlay keys. Typing filters; Enter on a bind replays its
 //! key combination through the virtual keyboard once the panel has let go of the keyboard.
 
 use serde::Deserialize;

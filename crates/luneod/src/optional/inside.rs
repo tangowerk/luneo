@@ -7,7 +7,7 @@ use serde_json::Value as Json;
 
 use super::{Manifest, all, is_on, known, wanted};
 use crate::app::App;
-use crate::palette::Mode;
+use crate::search::Mode;
 
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]

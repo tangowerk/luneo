@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde_json::{Value as Json, json};
 
 use crate::app::App;
-use crate::{actions, palette};
+use crate::{actions, search};
 pub use look::{View, desktop_state, desktop_state_view, notifications, snapshot, snapshot_detail};
 pub use mind::*;
 
@@ -185,7 +185,7 @@ fn find_apps(app: &mut App, query: &str) -> String {
     app.ui.pal_apps_refresh();
     let q = query.to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
-    let mut hits: Vec<String> = palette::app_list(app)
+    let mut hits: Vec<String> = search::app_list(app)
         .into_iter()
         .filter(|a| {
             let hay = format!("{} {} {} {} {}", a.name, a.generic, a.comment, a.keywords, a.id).to_lowercase();
@@ -217,7 +217,7 @@ fn resolve_app(app: &mut App, args: &mut Json) {
         return;
     }
     let want = id.trim_end_matches(".desktop").to_lowercase();
-    let list = palette::app_list(app);
+    let list = search::app_list(app);
     let best = list
         .iter()
         .find(|a| a.name.to_lowercase() == want || a.id.trim_end_matches(".desktop").to_lowercase() == want)

@@ -43,7 +43,7 @@ item (`b*`). Older notes describe the state of their day; the guide describes to
 - [M3b: daemon skeleton (2026-12-02)](m3b-daemon.md)
 - [M4: info panel, toasts, marker (2026-12-02)](m4-panel.md)
 - [M5a: command palette (2026-12-02)](m5a-palette.md)
-- [M11a – the panel (code: card.rs)](m11a-card.md)
+- [M11a – the panel (code: panel.rs)](m11a-card.md)
 - [M11b – workspaces + windows overview (2026-12-05)](m11b-overview.md)
 - [M11c – Network and audio quick settings](m11c-network-audio.md)
 - [M11c – Bluetooth](m11c-bluetooth.md)

@@ -184,7 +184,7 @@ pub fn apply_config(app: &mut App, mut cfg: Config, text: String) {
     // A shown Setup (panel or luneo app) reads its values from the config: a change from
     // elsewhere (`luneo set`, MCP, an edited file) shows at once. Unchanged frames are skipped.
     if app.core.ipc.is_some() {
-        crate::card::refresh(app);
+        crate::panel::refresh(app);
     }
 }
 

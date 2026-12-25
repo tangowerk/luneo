@@ -12,7 +12,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, KeyIn, Role, Spec};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::textedit::Field;
 use crate::theme::Theme;
 use luneo_render::{Canvas, Rgba};
@@ -107,8 +107,8 @@ pub fn is_open(app: &App) -> bool {
 /// Opens the popup for browser app `win` on `output` (None: the active monitor).
 pub fn open(app: &mut App, kind: Kind, win: u32, output: Option<String>) {
     let Some(output) = output.or_else(|| crate::wmc::active_output(app)) else { return };
-    if crate::palette::is_open(app) {
-        crate::palette::close(app);
+    if crate::search::is_open(app) {
+        crate::search::close(app);
     }
     let orig = match kind {
         Kind::Address => crate::browser::tab_of(app, win).map(|(_, t)| t.url.clone()).unwrap_or_default(),
@@ -306,7 +306,7 @@ fn run(app: &mut App, i: usize, ctrl: bool) {
     let url = match row.go {
         Go::Tab(id) => return crate::wmc::show_app(app, id, &output, false),
         Go::Url(u) => u,
-        Go::Search(q) => app.core.config.palette.web_search.replace("{q}", &crate::palette::url_encode(&q)),
+        Go::Search(q) => app.core.config.palette.web_search.replace("{q}", &crate::search::url_encode(&q)),
     };
     // Ctrl+L: here, Ctrl+Enter a new app; Ctrl+T: a new tab, Ctrl+Enter a new app.
     let r = match (kind, ctrl) {
@@ -415,7 +415,7 @@ pub fn images_loaded(app: &mut App) {
 
 /// Paints the popup at (M, M) and returns its height.
 fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits) -> f32 {
-    use crate::panel::{fit, icon, ui};
+    use crate::draw::{fit, icon, ui};
     let mut groups = 0;
     let mut last = "";
     for r in &p.rows {
@@ -444,7 +444,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     let mut right = x0 + w - PAD;
     if p.kind == Kind::New {
         let tag = "new tab";
-        let kf = crate::panel::num(t, 11.0, false);
+        let kf = crate::draw::num(t, 11.0, false);
         let tw = c.measure(tag, kf) + 10.0;
         right -= tw;
         c.border(right, cy - 8.0, tw, 16.0, 4.0, 1.0, t.line_strong);
@@ -478,7 +478,7 @@ fn paint(app: &App, c: &mut Canvas, t: &Theme, p: &Pop, w: f32, hits: &mut Hits)
     let gf = ui(t, 10.5, false);
     let rf = ui(t, 12.0, false);
     let df = ui(t, t.fs_label, false);
-    let kf = crate::panel::num(t, 11.0, false);
+    let kf = crate::draw::num(t, 11.0, false);
     if !p.rows.is_empty() {
         y += 2.0;
     }

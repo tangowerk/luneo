@@ -17,7 +17,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, KeyIn, Role, Spec};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 
 const KEEP_FOR: Duration = Duration::from_secs(15);
 const KEEP_W: f32 = 440.0;

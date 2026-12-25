@@ -98,8 +98,8 @@ pub fn set(app: &mut App, start: Option<u8>, stop: u8, dry: bool) -> Result<Stri
             // Replace the last result so this one toasts again.
             app.core.items.remove(ITEM);
             crate::status::add_item(app, it);
-            if crate::card::is_open(app) {
-                crate::card::refresh(app);
+            if crate::panel::is_open(app) {
+                crate::panel::refresh(app);
             }
         })),
     );

@@ -129,7 +129,7 @@ pub fn monitors(app: &App) -> Vec<Monitor> {
     wm_monitors(app)
 }
 
-/// luneo-wm's outputs that are on, in Hyprland's shape (the palette's scale menu, set_scale).
+/// luneo-wm's outputs that are on, in Hyprland's shape (the search's scale menu, set_scale).
 fn wm_monitors(app: &App) -> Vec<Monitor> {
     let active = crate::wmc::active_output(app);
     crate::wmout::outputs(app)

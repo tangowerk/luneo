@@ -648,9 +648,9 @@ fn active_state(app: &mut App, path: &str, state: u32, reason: u32) {
         let why = if why.is_empty() { "the connection failed" } else { why };
         toast(app, &format!("Couldn't connect to {}", f.name), why);
         // Toasts stay hidden under the open panel (only the sound plays): say it there too.
-        crate::palette::set_note(app, format!("Couldn't connect to {}: {why}", f.name), true);
+        crate::search::set_note(app, format!("Couldn't connect to {}: {why}", f.name), true);
     } else {
-        crate::palette::set_note(app, format!("connected to {}", f.name), false);
+        crate::search::set_note(app, format!("connected to {}", f.name), false);
     }
     update_matching(app);
     schedule_now(app);
@@ -692,7 +692,7 @@ fn reread(app: &mut App) {
     if refresh(app).is_err() {
         return;
     }
-    crate::palette::network_changed(app);
+    crate::search::network_changed(app);
 }
 
 /// The connection or network called `q`: a saved connection's name or uuid, or an SSID in

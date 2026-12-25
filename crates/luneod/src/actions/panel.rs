@@ -174,28 +174,28 @@ pub(super) fn panel_toggle(app: &mut App, p: Json, dry: bool) -> Result<Outcome,
         // A luneo app: the toggle closes it when it has the keyboard, else shows it.
         let close = crate::pages::focused(app) == Some(mode);
         if !dry {
-            if close { crate::pages::close(app, mode) } else { palette::open_mode(app, p.output, mode) }
+            if close { crate::pages::close(app, mode) } else { search::open_mode(app, p.output, mode) }
         }
         let effect = format!("{} {}", crate::pages::title(mode), if close { "closed" } else { "opened" });
         return Ok(Outcome { effect, inverse: None, key: None, state: json!({ "open": !close }) });
     }
-    let open = !palette::is_open(app) || crate::card::elsewhere(app) || app.ui.pal.open.as_ref().is_some_and(|x| x.mode != mode);
+    let open = !search::is_open(app) || crate::panel::elsewhere(app) || app.ui.search.open.as_ref().is_some_and(|x| x.mode != mode);
     // Shared mode with a window holding the keyboard: the toggle focuses the panel instead.
-    if !open && crate::card::wants_keyboard(app) {
+    if !open && crate::panel::wants_keyboard(app) {
         if !dry {
-            crate::card::take_keyboard(app);
+            crate::panel::take_keyboard(app);
         }
         return Ok(Outcome { effect: "panel focused".into(), inverse: None, key: None, state: json!({ "open": true }) });
     }
     if !dry {
-        if open { palette::open_mode(app, p.output, mode) } else { palette::close(app) }
+        if open { search::open_mode(app, p.output, mode) } else { search::close(app) }
     }
     Ok(Outcome { effect: if open { "panel opened" } else { "panel closed" }.into(), inverse: None, key: None, state: json!({ "open": open }) })
 }
 
 pub(super) fn panel_rows(app: &mut App, p: Json, _dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
-    let rows = crate::card::rows(app);
+    let rows = crate::panel::rows(app);
     if rows.is_empty() {
         return Err(Error::new(code::INVALID_PARAMS, "nothing of luneo's is clickable now: the panel is closed, no luneo app has the keyboard and no frame shows (panel:show opens the panel)"));
     }
@@ -214,7 +214,7 @@ pub(super) fn panel_ask(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Er
 pub(super) fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let _: Empty = params(p)?;
     if !dry {
-        palette::close(app);
+        search::close(app);
     }
     Ok(Outcome { effect: "panel closed".into(), inverse: None, key: None, state: Json::Null })
 }
@@ -222,9 +222,9 @@ pub(super) fn panel_hide(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
 pub(super) fn panel_type(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: TypeParams = params(p)?;
     if !dry {
-        palette::type_keys(app, &p.keys).map_err(failed)?;
+        search::type_keys(app, &p.keys).map_err(failed)?;
     }
-    Ok(Outcome { effect: format!("typed {:?}", p.keys), inverse: None, key: None, state: palette::state(app) })
+    Ok(Outcome { effect: format!("typed {:?}", p.keys), inverse: None, key: None, state: search::state(app) })
 }
 
 pub(super) fn osd_show(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
@@ -293,7 +293,7 @@ pub(super) fn item_add(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Err
                 };
                 effect.push_str(&format!(" (toast on {o}{moved} {how})"));
             }
-            None if crate::card::is_open(app) => effect.push_str(" (no toast: the panel is open, the item is in its list)"),
+            None if crate::panel::is_open(app) => effect.push_str(" (no toast: the panel is open, the item is in its list)"),
             None if !urgent && app.core.config.notify.dnd => effect.push_str(" (no toast: do not disturb is on; urgency urgent shows anyway)"),
             None if !urgent && crate::games::quiet(app) => effect.push_str(" (no toast: game mode keeps it quiet)"),
             None => effect.push_str(" (no toast: an unchanged item or a quieter replacement)"),

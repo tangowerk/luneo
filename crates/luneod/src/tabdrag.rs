@@ -6,7 +6,7 @@
 
 use crate::app::{App, Role};
 use crate::frame::FHit;
-use crate::panel::Hit;
+use crate::hits::Hit;
 
 /// A press on a row becomes a drag once the pointer moved this far (px).
 const DRAG_START: f32 = 6.0;
@@ -159,7 +159,7 @@ fn target(app: &App, out: &str, win: u32, x: f32, y: f32) -> Option<Target> {
 }
 
 /// The list's entries top to bottom with their rows' rectangles (an entry's FHit::App regions joined).
-fn entries(hits: &crate::panel::Hits) -> Vec<(u32, [f32; 4])> {
+fn entries(hits: &crate::hits::Hits) -> Vec<(u32, [f32; 4])> {
     let mut out: Vec<(u32, [f32; 4])> = Vec::new();
     for (r, h) in hits.regions() {
         let Hit::Frame(FHit::App(w)) = h else { continue };
@@ -194,8 +194,8 @@ pub fn release(app: &mut App, out: &str) -> bool {
     let press = app.ui.tabdrag.press.take();
     let Some(d) = app.ui.tabdrag.drag.take() else {
         let Some((_, win, ..)) = press else { return false };
-        if crate::palette::is_open(app) {
-            crate::card::close(app);
+        if crate::search::is_open(app) {
+            crate::panel::close(app);
         }
         crate::wmc::show_tab(app, win);
         return true;

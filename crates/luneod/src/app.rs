@@ -56,7 +56,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{ext_idle_notification_v1, 
 
 use crate::daemon::Core;
 use crate::osd::{self, OsdState, Phase};
-use crate::panel::Hits;
+use crate::hits::Hits;
 use crate::theme::{FONT_FILES, Theme};
 use crate::ui::{self, Ui};
 
@@ -73,11 +73,11 @@ type Timeline = wp_linux_drm_syncobj_timeline_v1::WpLinuxDrmSyncobjTimelineV1;
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     Osd,
-    /// Full-output surface under the card: dims the desktop, a click on it closes the card.
+    /// Full-output surface under the panel: dims the desktop, a click on it closes the panel.
     Catcher,
     Toast,
-    /// The panel card (search, dashboard, modes) on the focused monitor (M11a).
-    Card,
+    /// The panel (search, dashboard, modes) on the focused monitor (M11a).
+    Panel,
     /// Desktop background of an output.
     Background(String),
     /// Capture selection overlay of an output (M8e).
@@ -126,7 +126,7 @@ pub enum Role {
     DualTag(String),
     /// The drop zone of an app dragged from the frame's list, over an output's app area.
     DualDrop(String),
-    /// The calm surface of a monitor without apps (crate::card::empty).
+    /// The calm surface of a monitor without apps (crate::panel::empty).
     Empty(String),
 }
 
@@ -385,7 +385,7 @@ pub struct App {
     /// Serial of the last left-button press (starts drags).
     pub press_serial: u32,
     pub cap: crate::capture::Cap,
-    /// Name of the theme shown (config's, or the one the palette previews).
+    /// Name of the theme shown (config's, or the one the search previews).
     pub theme_id: String,
 }
 
@@ -795,7 +795,7 @@ impl App {
     }
 
     /// Re-targets a pointer position that lies outside its surface. Hyprland keeps pointer
-    /// focus on a layer surface with exclusive keyboard focus (panel in keyboard mode, palette),
+    /// focus on a layer surface with exclusive keyboard focus (panel in keyboard mode, search),
     /// so clicks on the column, on other luneo surfaces or beside the panel all arrive there
     /// with coordinates outside it. Returns the luneo surface under the point (the catcher,
     /// which covers the output, last), or the input unchanged.
@@ -1312,7 +1312,7 @@ impl App {
             self.images_dirty = true;
             let t = self.handle.insert_source(Timer::from_duration(IMAGE_BATCH), |_, _, app: &mut App| {
                 app.images_dirty = false;
-                for role in [Role::Card, Role::Toast] {
+                for role in [Role::Panel, Role::Toast] {
                     if app.is_mapped(&role) {
                         app.redraw(&role);
                     }
@@ -1373,7 +1373,7 @@ impl App {
         }
     }
 
-    /// The icon theme may have changed (palette open, theme switch): drop themed icons.
+    /// The icon theme may have changed (search open, theme switch): drop themed icons.
     pub fn refresh_icon_theme(&mut self) {
         if !self.images.refresh_theme() {
             return;
@@ -1958,7 +1958,7 @@ impl KeyboardHandler for App {
     // Only the person's keyboard (`self.keyboard`) drives luneo's UI. A luneo-wm test seat's
     // keyboard (capture::testseat) reaches luneod only for its surfaces on that test output, and
     // there are none that take keys yet: its focus is tracked apart (`test_kb_role`) and its keys
-    // are dropped, so they never land in the person's panel, palette or focus (B-12 review).
+    // are dropped, so they never land in the person's panel, search or focus (B-12 review).
     fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, kb: &wl_keyboard::WlKeyboard, s: &wl_surface::WlSurface, _: u32, _: &[u32], _: &[Keysym]) {
         if !self.persons_keyboard(kb) {
             self.test_kb_role = self.role_of(s);

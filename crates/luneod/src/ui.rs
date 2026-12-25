@@ -1,5 +1,5 @@
-//! Toasts, the card's feed interaction (notification menu, inline reply, activation) and the
-//! routing of pointer and keyboard input to the card ([`crate::card`]) and toasts.
+//! Toasts, the panel's feed interaction (notification menu, inline reply, activation) and the
+//! routing of pointer and keyboard input to the panel ([`crate::panel`]) and toasts.
 
 use std::time::{Duration, Instant};
 
@@ -9,11 +9,14 @@ use serde_json::json;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use crate::draw;
+use crate::toasts;
 use crate::app::{App, Input, KeyIn, Role, Spec};
 use crate::items::{Kind, Target, Urgency};
 use crate::osd::{self, Phase};
-use crate::panel::{self, Hit, RowUi};
-use crate::{actions, card, ipc, palette};
+use crate::hits::Hit;
+use crate::toasts::RowUi;
+use crate::{actions, ipc, panel, search};
 
 /// After hovering a toast, it stays at least this long.
 const TOAST_AFTER_HOVER: Duration = Duration::from_secs(2);
@@ -63,7 +66,7 @@ pub struct Ui {
     pub digest: crate::notify::digest::State,
     /// Quiet notifications shown one by one instead of folded into one line (B-060).
     pub quiet_open: bool,
-    /// Selected feed row (index into the sorted items) while the card's selection is there.
+    /// Selected feed row (index into the sorted items) while the panel's selection is there.
     pub sel: Option<usize>,
     toasts: Vec<Toast>,
     /// The monitor an agent asked the next toast for (panel:item_add / notify:send `output`).
@@ -75,13 +78,13 @@ pub struct Ui {
     /// A new toast stack waits up to [`TOAST_IMAGE_WAIT`] for its images (B-010).
     toast_wait: Option<RegistrationToken>,
     toast_waited: bool,
-    pub pal: palette::State,
+    pub search: search::State,
     /// luneo apps (B-199 2b): pages as toplevels of their own.
     pub pages: crate::pages::State,
     pub dual: crate::dualview::State,
     pub tabdrag: crate::tabdrag::State,
     pub browser: crate::browser::State,
-    pub card: card::State,
+    pub panel: panel::State,
     /// Setup mode of the panel (M12b).
     pub setup: crate::setup::State,
     menu: Option<Menu>,
@@ -92,9 +95,9 @@ pub struct Ui {
     /// Keyboard selection in the agents block (inside Area::Right, above the feed).
     pub agent_sel: Option<usize>,
 
-    /// The notifications' place in the card (wheel) and their first shown row.
+    /// The notifications' place in the panel (wheel) and their first shown row.
     pub feed_rect: std::cell::Cell<[f32; 4]>,
-    pub feed: crate::panel::FeedScroll,
+    pub feed: crate::toasts::FeedScroll,
     /// Open "Keep this display setting?" question (M12c).
     pub keep: Option<crate::monitors::Keep>,
     /// Bluetooth pairing question (M11c).
@@ -149,7 +152,7 @@ pub fn frame_feed(app: &App) -> (Vec<&crate::items::Item>, Vec<&crate::items::It
 }
 
 fn split_items(app: &App, together: bool, agents: bool) -> (Vec<&crate::items::Item>, Vec<&crate::items::Item>) {
-    // A waiting agent has its own row above the notifications (card/front.rs).
+    // A waiting agent has its own row above the notifications (panel/front.rs).
     let waits = |i: &crate::items::Item| {
         app.core.agents.list.iter().any(|s| s.phase == crate::agents::Phase::NeedsYou && i.id == crate::agents::item_id(s.pid))
     };
@@ -180,13 +183,13 @@ pub fn fold_selected(app: &App) -> bool {
 
 pub fn toggle_quiet(app: &mut App) {
     app.ui.quiet_open = !app.ui.quiet_open;
-    card::items_changed(app);
+    panel::items_changed(app);
 }
 
 /// Repaint after configure / scale change.
 pub fn redraw(app: &mut App, role: &Role) {
     match role {
-        Role::Card | Role::Catcher => card::redraw(app),
+        Role::Panel | Role::Catcher => panel::redraw(app),
         Role::Toast => toast_frame(app),
         Role::Corner(..) => crate::corners::redraw(app, role),
         Role::FrameList(_) => crate::frame::redraw(app, role),
@@ -194,7 +197,7 @@ pub fn redraw(app: &mut App, role: &Role) {
         Role::DualTag(_) | Role::DualDrop(_) => crate::dualview::redraw(app, role),
         Role::AppPip(_) => crate::pip::redraw(app, role),
         Role::PipDrop(_) => crate::pip::redraw_drop(app, role),
-        Role::Empty(_) => crate::card::empty::redraw(app, role),
+        Role::Empty(_) => crate::panel::empty::redraw(app, role),
         // A (re)configured saver paints at once; the timer keeps it going.
         Role::Saver(n) => crate::saver::configured(app, &n.clone()),
         Role::FileChooser(..) => crate::filechooser::configured(app),
@@ -234,14 +237,14 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
     }
     app.ui.toasts.retain(|t| items.get(&t.id).is_some());
     if let Some(id) = new
-        && !card::is_open(app)
+        && !panel::is_open(app)
         && let Some(it) = app.core.items.get(id)
     {
         let urgent = it.urgency == Urgency::Urgent;
         // Do not disturb holds every toast but urgent ones; notifications decide that in
         // notify::show, items (agents, system notices) here.
         if !urgent && it.notif.is_none() && crate::games::quiet(app) {
-            card::items_changed(app);
+            panel::items_changed(app);
             sync_toasts(app);
             ipc::broadcast(app, "items", json!(app.core.items.all()));
             return;
@@ -252,7 +255,7 @@ pub fn items_changed(app: &mut App, new: Option<&str>) {
         app.ui.toasts.insert(0, Toast { id: id.to_string(), until });
         app.ui.toasts.truncate(app.core.config.panel.toast_max.max(1) as usize);
     }
-    card::items_changed(app);
+    panel::items_changed(app);
     sync_toasts(app);
     let list = json!(app.core.items.all());
     ipc::broadcast(app, "items", list);
@@ -273,7 +276,7 @@ pub fn toast_on(app: &App, id: &str) -> Option<String> {
     app.ui.toasts.iter().any(|t| t.id == id).then(|| app.surface_output(&Role::Toast).map(String::from).or(app.output.clone()).unwrap_or_default())
 }
 
-/// Removes all toasts (the card opened).
+/// Removes all toasts (the panel opened).
 pub fn clear_toasts(app: &mut App) {
     app.ui.toasts.clear();
     sync_toasts(app);
@@ -281,19 +284,19 @@ pub fn clear_toasts(app: &mut App) {
 
 fn toast_spec(app: &mut App, output: Option<String>) -> Spec {
     let t = app.theme;
-    let (x, y) = panel::toast_box(&t);
+    let (x, y) = toasts::toast_box(&t);
     let ids: Vec<String> = app.ui.toasts.iter().map(|t| t.id.clone()).collect();
     let scale = app.output_scale(output.as_deref());
     let h = app.measure(scale, |app, c| {
         let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
-        panel::paint_toasts(c, &t, &items, x, y, 1.0).0
+        toasts::paint_toasts(c, &t, &items, x, y, 1.0).0
     });
-    let (_, _, below) = panel::shadow_room(&t);
+    let (_, _, below) = draw::shadow_room(&t);
     Spec {
         layer: Layer::Overlay,
         anchor: Anchor::TOP | Anchor::RIGHT,
-        size: (panel::column_surface_w(&t), (y + h + below.max(t.motion.enter_y)).ceil() as u32),
-        margin: [panel::toast_top(&t) as i32, 0, 0, 0],
+        size: (toasts::column_surface_w(&t), (y + h + below.max(t.motion.enter_y)).ceil() as u32),
+        margin: [toasts::toast_top(&t) as i32, 0, 0, 0],
         keyboard: KeyboardInteractivity::None,
         input: true,
         namespace: "luneo-toast",
@@ -317,7 +320,7 @@ fn sync_toasts(app: &mut App) {
     if app.ui.toasts.is_empty() {
         let visible = !matches!(app.ui.toast_phase, Phase::Hidden | Phase::Leaving(_));
         if visible {
-            if app.is_mapped(&Role::Toast) && !card::is_open(app) {
+            if app.is_mapped(&Role::Toast) && !panel::is_open(app) {
                 app.ui.toast_phase = Phase::Leaving(app.anim_start());
                 toast_frame(app);
             } else {
@@ -418,11 +421,11 @@ fn toast_frame(app: &mut App) {
         p => p,
     };
     let vis = osd::progress(&t, phase, now);
-    let (x, y) = panel::toast_box(&t);
+    let (x, y) = toasts::toast_box(&t);
     let ids: Vec<String> = app.ui.toasts.iter().map(|t| t.id.clone()).collect();
     let drawn = app.present(&Role::Toast, |app, c, _, _| {
         let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
-        panel::paint_toasts(c, &t, &items, x, y, vis).1
+        toasts::paint_toasts(c, &t, &items, x, y, vis).1
     });
     if !drawn {
         return;
@@ -481,11 +484,11 @@ fn remove_toast(app: &mut App, id: &str) {
 // ---------------------------------------------------------------------------------------------
 // Hooks
 
-/// The active media player or its track changed: the card's media row follows.
+/// The active media player or its track changed: the panel's media row follows.
 pub fn media_changed(app: &mut App) {
     crate::frame::touch(app);
     crate::media::tell(app);
-    card::refresh(app);
+    panel::refresh(app);
 }
 
 /// The active player's position or volume moved (a tick a second while playing): the frame's
@@ -497,11 +500,11 @@ pub fn media_progress(app: &mut App) {
 
 pub fn status_changed(app: &mut App) {
     crate::frame::touch(app);
-    card::refresh(app);
+    panel::refresh(app);
 }
 
 pub fn theme_changed(app: &mut App) {
-    card::theme_changed(app);
+    panel::theme_changed(app);
     if !app.ui.toasts.is_empty() {
         sync_toasts(app);
     }
@@ -512,7 +515,7 @@ pub fn theme_changed(app: &mut App) {
 /// The compositor closed one of our surfaces.
 pub fn closed(app: &mut App, role: &Role) {
     match role {
-        Role::Card | Role::Catcher => card::surface_closed(app),
+        Role::Panel | Role::Catcher => panel::surface_closed(app),
         Role::Toast => {
             app.ui.toasts.clear();
             app.ui.toast_phase = Phase::Hidden;
@@ -580,7 +583,7 @@ pub fn exec_app(app: &App, cmd: &str, id: Option<&str>) -> Result<(), String> {
 }
 
 pub fn activate_and_close(app: &mut App, id: &str) {
-    // Details fold out in place: the card and the toast stay.
+    // Details fold out in place: the panel and the toast stay.
     if app.core.items.expand(id) {
         let shown = app.ui.toasts.iter().any(|t| t.id == id);
         items_changed(app, None);
@@ -599,7 +602,7 @@ pub fn activate_and_close(app: &mut App, id: &str) {
                 }
                 items_changed(app, None);
             }
-            card::close(app);
+            panel::close(app);
         }
         Ok(false) => {}
         Err(e) => eprintln!("luneod: item {id}: {e}"),
@@ -613,7 +616,7 @@ pub fn dismiss(app: &mut App, id: &str) {
     }
 }
 
-/// A click on the card's feed (media, needs, notifications).
+/// A click on the panel's feed (media, needs, notifications).
 pub fn feed_hit(app: &mut App, h: Hit) {
     match h {
         Hit::Item(id) => {
@@ -641,7 +644,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::Reply(id) => start_reply(app, &id),
         Hit::Link(url) => {
             open_link(app, &url);
-            card::close(app);
+            panel::close(app);
         }
         Hit::Menu(i) => {
             if let Some(m) = &mut app.ui.menu {
@@ -654,7 +657,7 @@ pub fn feed_hit(app: &mut App, h: Hit) {
         Hit::KeepYes | Hit::KeepRevert => {}
         Hit::ApproveYes | Hit::ApproveNo | Hit::ApproveLater | Hit::ApproveScope | Hit::ApproveRemember | Hit::ApprovePick(_) | Hit::AddrRow(_) => {}
     }
-    card::refresh(app);
+    panel::refresh(app);
 }
 
 fn open_link(app: &mut App, url: &str) {
@@ -685,16 +688,16 @@ pub fn start_reply(app: &mut App, id: &str) {
     if !can_reply(app, id) {
         return;
     }
-    if !card::is_open(app) {
-        palette::open(app, None);
+    if !panel::is_open(app) {
+        search::open(app, None);
     }
-    if let Some(p) = app.ui.pal.open.as_mut() {
-        p.area = palette::Area::Right;
+    if let Some(p) = app.ui.search.open.as_mut() {
+        p.area = search::Area::Right;
     }
     app.ui.sel = feed(app).iter().position(|i| i.id == id);
     app.ui.menu = None;
     app.ui.reply = Some((id.to_string(), String::new()));
-    card::refresh(app);
+    panel::refresh(app);
 }
 
 /// Opens the menu of the selected notification: Open, its actions, Reply, Mute app, Dismiss.
@@ -713,7 +716,7 @@ pub fn open_menu(app: &mut App, id: &str) {
     }
     entries.push(("Dismiss".into(), MenuEntry::Dismiss));
     app.ui.menu = Some(Menu { id: id.to_string(), entries, sel: 0 });
-    card::refresh(app);
+    panel::refresh(app);
 }
 
 fn run_menu(app: &mut App) {
@@ -725,7 +728,7 @@ fn run_menu(app: &mut App) {
             if let Err(e) = crate::notify::invoke(app, &m.id, &key) {
                 eprintln!("luneod: {e}");
             }
-            card::refresh(app);
+            panel::refresh(app);
         }
         MenuEntry::Reply => start_reply(app, &m.id),
         MenuEntry::Mute(name) => {
@@ -734,7 +737,7 @@ fn run_menu(app: &mut App) {
             if let Err(e) = actions::run(app, c, false, false, true) {
                 eprintln!("luneod: mute: {}", e.message);
             }
-            card::refresh(app);
+            panel::refresh(app);
         }
         MenuEntry::Dismiss => dismiss(app, &m.id),
     }
@@ -745,7 +748,7 @@ pub fn dictate_reply(app: &mut App, text: &str) -> bool {
     let Some((id, t)) = app.ui.reply.clone() else { return false };
     let sep = if t.is_empty() || t.ends_with(char::is_whitespace) { "" } else { " " };
     app.ui.reply = Some((id, format!("{t}{sep}{}", text.trim())));
-    card::refresh(app);
+    panel::refresh(app);
     true
 }
 
@@ -766,12 +769,12 @@ pub fn reply_send_soon(app: &mut App) -> bool {
             if let Some(r) = app.ui.reply_send.as_mut() {
                 r.0 = left;
             }
-            card::refresh(app);
+            panel::refresh(app);
             return TimeoutAction::ToDuration(Duration::from_secs(1));
         }
         app.ui.reply_send = None;
         // Only while the panel still shows it (closing the panel stops the countdown).
-        if !card::is_open(app) {
+        if !panel::is_open(app) {
             return TimeoutAction::Drop;
         }
         if let Some((id, text)) = app.ui.reply.take().filter(|r| !r.1.trim().is_empty()) {
@@ -779,13 +782,13 @@ pub fn reply_send_soon(app: &mut App) -> bool {
                 eprintln!("luneod: reply: {e}");
             }
         }
-        card::refresh(app);
+        panel::refresh(app);
         TimeoutAction::Drop
     }) else {
         return false;
     };
     app.ui.reply_send = Some((REPLY_SEND_S, tok));
-    card::refresh(app);
+    panel::refresh(app);
     true
 }
 
@@ -802,7 +805,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
     if app.ui.reply_send.is_some() {
         stop_reply_send(app);
         if k.sym != Keysym::Escape {
-            card::refresh(app);
+            panel::refresh(app);
             return true;
         }
     }
@@ -828,7 +831,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
         Keysym::v | Keysym::V if k.ctrl => crate::clipboard::read_text(app, move |app, p| {
             if let Some(r) = app.ui.reply.as_mut().filter(|r| r.0 == id) {
                 r.1.push_str(&p);
-                card::refresh(app);
+                panel::refresh(app);
             }
         }),
         _ => {
@@ -839,7 +842,7 @@ pub fn reply_key(app: &mut App, k: &KeyIn) -> bool {
             app.ui.reply = Some((id, text + &typed));
         }
     }
-    card::refresh(app);
+    panel::refresh(app);
     true
 }
 
@@ -857,7 +860,7 @@ pub fn menu_key(app: &mut App, k: &KeyIn) -> bool {
         }
         _ => return true,
     }
-    card::refresh(app);
+    panel::refresh(app);
     true
 }
 
@@ -880,7 +883,7 @@ pub fn input(app: &mut App, ev: Input) {
     if crate::frame::input(app, &ev) {
         return;
     }
-    if crate::card::empty::input(app, &ev) {
+    if crate::panel::empty::input(app, &ev) {
         return;
     }
     // An open question has the keys, also those that arrive while a luneo app still has the keyboard: before the pages, or
@@ -892,14 +895,14 @@ pub fn input(app: &mut App, ev: Input) {
         crate::approve::key(app, k);
         return;
     }
-    // A luneo app's events run the card's handlers with the page as their host.
+    // A luneo app's events run the panel's handlers with the page as their host.
     if crate::pages::hosting(app).is_none()
         && let Some(mode) = crate::pages::event_page(app, &ev)
     {
         if matches!(ev, Input::Click(..) | Input::RightClick(..)) {
             app.ui.pages.press = Some(mode);
         }
-        let ev = crate::pages::as_card(ev);
+        let ev = crate::pages::as_panel(ev);
         crate::pages::with(app, mode, |app| input(app, ev));
         return;
     }
@@ -923,25 +926,25 @@ pub fn input(app: &mut App, ev: Input) {
             }
             schedule_toast_expiry(app);
         }
-        Input::Click(Role::Catcher, ..) => card::close(app),
-        Input::Click(Role::Card, x, y) => card::click(app, x, y),
-        Input::RightClick(Role::Card, x, y) => card::right_click(app, x, y),
-        Input::Motion(Role::Card, x, y) if crate::setup::dragging(app) => {
+        Input::Click(Role::Catcher, ..) => panel::close(app),
+        Input::Click(Role::Panel, x, y) => panel::click(app, x, y),
+        Input::RightClick(Role::Panel, x, y) => panel::right_click(app, x, y),
+        Input::Motion(Role::Panel, x, y) if crate::setup::dragging(app) => {
             crate::setup::drag_motion(app, x, y);
-            card::refresh_soon(app);
+            panel::refresh_soon(app);
         }
         Input::Release(_, x, y) if crate::setup::dragging(app) => {
             crate::setup::drag_end(app, x, y);
-            card::refresh(app);
+            panel::refresh(app);
         }
-        Input::Motion(Role::Card, x, _) if crate::palette::level_dragging(app) => {
-            crate::palette::level_drag_motion(app, x);
-            card::refresh_soon(app);
+        Input::Motion(Role::Panel, x, _) if crate::search::level_dragging(app) => {
+            crate::search::level_drag_motion(app, x);
+            panel::refresh_soon(app);
         }
-        Input::Release(..) if crate::palette::level_dragging(app) => crate::palette::level_drag_end(app),
-        Input::Motion(Role::Card, x, y) => card::hover(app, x, y),
-        Input::Leave(Role::Card) => card::hover(app, -1.0, -1.0),
-        Input::Scroll(Role::Card, dy) => card::scroll(app, dy),
+        Input::Release(..) if crate::search::level_dragging(app) => crate::search::level_drag_end(app),
+        Input::Motion(Role::Panel, x, y) => panel::hover(app, x, y),
+        Input::Leave(Role::Panel) => panel::hover(app, -1.0, -1.0),
+        Input::Scroll(Role::Panel, dy) => panel::scroll(app, dy),
         Input::Click(ref r @ Role::Approve(_), x, y) => crate::approve::click(app, &r.clone(), x, y),
         Input::Release(Role::Approve(_), ..) => crate::approve::pointer_up(app),
         Input::Leave(Role::Approve(_)) | Input::Enter(Role::Approve(_)) | Input::Motion(Role::Approve(_), ..) | Input::Scroll(Role::Approve(_), _) => {}
@@ -957,7 +960,7 @@ pub fn input(app: &mut App, ev: Input) {
         }
         Input::Click(ref r @ Role::Keep(_), x, y) => crate::monitors::keep_click(app, &r.clone(), x, y),
         Input::Enter(Role::Keep(_)) | Input::Leave(Role::Keep(_)) | Input::Motion(Role::Keep(_), ..) | Input::Release(Role::Keep(_), ..) | Input::Scroll(Role::Keep(_), _) => {}
-        Input::Key(k) if card::is_open(app) => card::key(app, k),
+        Input::Key(k) if panel::is_open(app) => panel::key(app, k),
         Input::Click(Role::Toast, x, y) => {
             let h = app.hits(&Role::Toast).and_then(|h| h.at(x, y)).cloned();
             match h {
@@ -994,7 +997,7 @@ pub fn input(app: &mut App, ev: Input) {
     }
 }
 
-/// Renders the card (each mode), toasts and the media OSD offscreen as
+/// Renders the panel (each mode), toasts and the media OSD offscreen as
 /// PAM files into `dir` (visual checks while the screen is off). Returns the file names.
 pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -> Result<Vec<String>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -1009,19 +1012,19 @@ pub fn snapshot(app: &mut App, dir: &std::path::Path, scale: f32, query: &str) -
         files.push(file);
         Ok(())
     };
-    for (file, px) in card::snapshot(app, scale, query)? {
+    for (file, px) in panel::snapshot(app, scale, query)? {
         save(file, px)?;
     }
     let ids: Vec<String> = app.core.items.sorted().iter().take(3).map(|i| i.id.clone()).collect();
     if !ids.is_empty() {
-        let (x, y) = panel::toast_box(&t);
+        let (x, y) = toasts::toast_box(&t);
         let h = app.measure(scale, |app, c| {
             let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
-            panel::paint_toasts(c, &t, &items, x, y, 1.0).0
+            toasts::paint_toasts(c, &t, &items, x, y, 1.0).0
         });
-        let px = app.snapshot_with(panel::column_surface_w(&t) as f32, y + h + 40.0, scale, |app, c| {
+        let px = app.snapshot_with(toasts::column_surface_w(&t) as f32, y + h + 40.0, scale, |app, c| {
             let items: Vec<_> = ids.iter().filter_map(|id| app.core.items.get(id)).collect();
-            panel::paint_toasts(c, &t, &items, x, y, 1.0);
+            toasts::paint_toasts(c, &t, &items, x, y, 1.0);
         })?;
         save(format!("toast-{name}.pam"), px)?;
     }
@@ -1043,12 +1046,12 @@ pub fn toast_ids(app: &App) -> Vec<String> {
 /// State for `introspect`.
 pub fn state(app: &App) -> serde_json::Value {
     json!({
-        "panel": card::state(app),
+        "panel": panel::state(app),
         "pages": crate::pages::state(app),
         "dual": crate::dualview::state(app),
         "tabdrag": crate::tabdrag::state(app),
         "browser": crate::browser::state(app),
-        "search": palette::state(app),
+        "search": search::state(app),
         "toasts": app.ui.toasts.iter().map(|t| &t.id).collect::<Vec<_>>(),
         "approve": crate::approve::state(app),
     })

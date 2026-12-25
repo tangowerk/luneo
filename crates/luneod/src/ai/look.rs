@@ -36,7 +36,7 @@ pub fn snapshot_detail(app: &App) -> String {
 }
 
 /// Desktop state for external agents (`desktop_state` over MCP): the detailed snapshot plus
-/// luneo's own surfaces and the palette AI.
+/// luneo's own surfaces and the search AI.
 pub fn desktop_state(app: &App, all_settings: bool) -> String {
     let mut s = snapshot_with(app, true, all_settings);
     s.push_str(&ui_summary(app));
@@ -380,7 +380,7 @@ pub fn notifications(app: &App) -> String {
 
 /// luneo's own surfaces: the panel, toasts.
 fn ui_summary(app: &App) -> String {
-    let pal = match app.ui.pal.open.as_deref() {
+    let pal = match app.ui.search.open.as_deref() {
         Some(p) => format!(
             "open on {} (mode {}, input {:?})",
             p.output.as_deref().unwrap_or("?"),

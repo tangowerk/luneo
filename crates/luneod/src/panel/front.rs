@@ -5,10 +5,12 @@
 
 use luneo_render::Canvas;
 
-use super::{Geo, View, card_box, hits_extend, hover_overlay};
+use super::{Geo, View, panel_box, hits_extend, hover_overlay};
+use crate::draw;
+use crate::toasts;
 use crate::app::App;
-use crate::palette::{self, Area, Mode, Palette};
-use crate::panel::{self, Hit, Hits};
+use crate::search::{self, Area, Mode, Search};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 const FIELD_H: f32 = 64.0;
@@ -82,37 +84,37 @@ fn wish(app: &App, s: &crate::agents::Session) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, app: &App, start: usize) -> Hits {
+pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Search, v: &View, app: &App, start: usize) -> Hits {
     let mut hits = Hits::default();
     let (x, w) = (g.x + PAD, g.w - 2.0 * PAD);
     let mic = crate::dictate::mic(app);
     // The field, and the way to the AI's window.
     let tabs = if p.mode == Mode::All && crate::optional::part("ai") { ai_button(c, t, x + w, g.y, &mut hits) } else { 0.0 };
     let fw = w - tabs;
-    palette::paint_input(c, t, p, x - 8.0, g.y, fw + 8.0, FIELD_H, mic);
+    search::paint_input(c, t, p, x - 8.0, g.y, fw + 8.0, FIELD_H, mic);
     hits.push(x, g.y, fw, FIELD_H, Hit::Search);
     if mic.is_some() {
-        hits.push(x + fw - palette::MIC_W, g.y + 4.0, palette::MIC_W, FIELD_H - 8.0, Hit::Mic);
+        hits.push(x + fw - search::MIC_W, g.y + 4.0, search::MIC_W, FIELD_H - 8.0, Hit::Mic);
     }
     c.rect(g.x, g.y + FIELD_H, g.w, t.border.max(1.0), t.line);
     let top = g.y + FIELD_H + 12.0;
     let fy = g.y + g.h - FOOT_H;
     let h = fy - top - 8.0;
-    if palette::dashboard(p) {
+    if search::dashboard(p) {
         idle(c, t, app, p, v, x, top, w, h, &mut hits);
     } else {
-        let actions = if w >= 1000.0 && p.mode == Mode::All { palette::hit_actions(app, p) } else { None };
+        let actions = if w >= 1000.0 && p.mode == Mode::All { search::hit_actions(app, p) } else { None };
         let lw = if actions.is_some() { w - ACTIONS_W - 32.0 } else { w };
-        palette::paint_main(c, t, p, x - 8.0, top - 4.0, lw + 8.0, h + 4.0, &mut hits);
+        search::paint_main(c, t, p, x - 8.0, top - 4.0, lw + 8.0, h + 4.0, &mut hits);
         if let Some((title, list)) = actions {
             let ax = x + lw + 32.0;
             c.rect(ax - 16.0, top, 1.0, h, t.line);
             head(c, t, &title, ax, top, ACTIONS_W);
-            let f = panel::ui(t, t.fs_body, false);
+            let f = draw::ui(t, t.fs_body, false);
             let n = (((h - 26.0) / FILE_H).floor().max(1.0) as usize).min(list.len());
             for (i, a) in list.iter().take(n).enumerate() {
                 let ry = top + 26.0 + i as f32 * FILE_H;
-                let s = panel::fit(c, a, f, ACTIONS_W);
+                let s = draw::fit(c, a, f, ACTIONS_W);
                 c.text(ax, ry + FILE_H / 2.0, &s, f, t.muted);
                 hits.push(ax - 10.0, ry, ACTIONS_W + 10.0, FILE_H, Hit::RowAction(i));
             }
@@ -120,28 +122,28 @@ pub(super) fn paint(c: &mut Canvas, t: &Theme, g: &Geo, p: &Palette, v: &View, a
     }
     // The footer: keys, or what just happened.
     c.rect(g.x, fy, g.w, t.border.max(1.0), t.line);
-    let (hint, note, count) = palette::footer(p, p.area);
-    let ff = panel::ui(t, t.fs_small, false);
+    let (hint, note, count) = search::footer(p, p.area);
+    let ff = draw::ui(t, t.fs_small, false);
     let (s, col) = match note {
         Some((s, err)) => (s, if err { t.warn } else { t.accent }),
         None => (hint, t.faint),
     };
     // More rows than fit: which ones show.
-    let count = if palette::dashboard(p) { String::new() } else { count };
+    let count = if search::dashboard(p) { String::new() } else { count };
     let cw = c.measure(&count, ff);
     c.text(x + w - cw, fy + FOOT_H / 2.0, &count, ff, t.muted);
-    let s = panel::fit(c, &s, ff, w - cw - 16.0);
+    let s = draw::fit(c, &s, ff, w - cw - 16.0);
     c.text(x, fy + FOOT_H / 2.0, &s, ff, col);
     hover_overlay(c, t, app, &hits);
-    card_box(c, t, g, start, &mut hits);
-    panel::leave(c);
+    panel_box(c, t, g, start, &mut hits);
+    draw::leave(c);
     hits
 }
 
 /// "AI" at the field's right end; returns the room it takes.
 fn ai_button(c: &mut Canvas, t: &Theme, right: f32, y: f32, hits: &mut Hits) -> f32 {
     const H: f32 = 28.0;
-    let (f, kf) = (panel::ui(t, t.fs_small, false), panel::num(t, t.fs_small, false));
+    let (f, kf) = (draw::ui(t, t.fs_small, false), draw::num(t, t.fs_small, false));
     let (lw, kw) = (c.measure("AI", f), c.measure("tab", kf));
     let (bw, by) = (lw + kw + 34.0, y + (FIELD_H - H) / 2.0);
     let bx = right - bw;
@@ -153,14 +155,14 @@ fn ai_button(c: &mut Canvas, t: &Theme, right: f32, y: f32, hits: &mut Hits) -> 
 }
 
 fn head(c: &mut Canvas, t: &Theme, title: &str, x: f32, y: f32, w: f32) {
-    let f = panel::ui(t, t.fs_label, false);
-    let s = panel::fit(c, &panel::label(t, title), f, w);
+    let f = draw::ui(t, t.fs_label, false);
+    let s = draw::fit(c, &draw::label(t, title), f, w);
     c.text(x, y + 9.0, &s, f, t.muted);
 }
 
 /// The columns before anything is typed: apps, files (if there is room), what came in.
 #[allow(clippy::too_many_arguments)]
-fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Search, v: &View, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
     let id = &p.idle;
     let files = id.list.len() > id.apps && w >= 900.0;
     let n = if files { 3.0 } else { 2.0 };
@@ -177,8 +179,8 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
     // Often used apps.
     head(c, t, "Often used", x, y, cw);
     let top = y + 26.0;
-    let tw = (cw - TILE_GAP * (palette::idle::COLS as f32 - 1.0)) / palette::idle::COLS as f32;
-    let f = panel::ui(t, t.fs_small, false);
+    let tw = (cw - TILE_GAP * (search::idle::COLS as f32 - 1.0)) / search::idle::COLS as f32;
+    let f = draw::ui(t, t.fs_small, false);
     let row_h = ((h - 26.0) / id.apps.max(1) as f32).clamp(28.0, FILE_H);
     for (i, e) in id.list[..id.apps].iter().enumerate().filter(|_| narrow) {
         let ry = top + i as f32 * row_h;
@@ -193,13 +195,13 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
         if !e.icon.is_some_and(|k| c.image(x, my - size / 2.0, size, size, 5.0, k)) {
             crate::frame::tile(app, c, t, x, my - size / 2.0, size, None, &e.title);
         }
-        let s = panel::fit(c, &e.title, f, cw - size - 10.0);
+        let s = draw::fit(c, &e.title, f, cw - size - 10.0);
         c.text(x + size + 10.0, my, &s, f, if on { t.text } else { t.muted });
         hits.push(x - 10.0, ry, cw + 20.0, row_h, Hit::Idle(i));
     }
     for (i, e) in id.list[..id.apps].iter().enumerate().filter(|_| !narrow) {
-        let tx = x + (i % palette::idle::COLS) as f32 * (tw + TILE_GAP);
-        let ty = top + (i / palette::idle::COLS) as f32 * (TILE_H + TILE_GAP);
+        let tx = x + (i % search::idle::COLS) as f32 * (tw + TILE_GAP);
+        let ty = top + (i / search::idle::COLS) as f32 * (TILE_H + TILE_GAP);
         let on = sel == Some(i);
         c.rrect(tx, ty, tw, TILE_H, r, if on { t.surface_hi } else { t.surface_2 });
         c.border(tx, ty, tw, TILE_H, r, 1.0, if on { t.line_strong } else { t.line });
@@ -207,7 +209,7 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
         if !e.icon.is_some_and(|k| c.image(ix, ty + 14.0, 32.0, 32.0, 6.0, k)) {
             crate::frame::tile(app, c, t, ix, ty + 14.0, 32.0, None, &e.title);
         }
-        let s = panel::fit(c, &e.title, f, tw - 12.0);
+        let s = draw::fit(c, &e.title, f, tw - 12.0);
         let sw = c.measure(&s, f);
         c.text(tx + (tw - sw) / 2.0, ty + 64.0, &s, f, if on { t.text } else { t.muted });
         hits.push(tx, ty, tw, TILE_H, Hit::Idle(i));
@@ -216,7 +218,7 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
     if files {
         c.rect(cx - gap / 2.0, y, 1.0, h, t.line);
         head(c, t, "Recent files", cx, y, cw);
-        let bf = panel::ui(t, t.fs_body, false);
+        let bf = draw::ui(t, t.fs_body, false);
         for (i, e) in id.list.iter().enumerate().skip(id.apps) {
             let ry = top + (i - id.apps) as f32 * FILE_H;
             if ry + FILE_H > y + h + 4.0 {
@@ -227,14 +229,14 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
                 c.rrect(cx - 10.0, ry, cw + 20.0, FILE_H, r, t.surface_hi);
             }
             let my = ry + FILE_H / 2.0;
-            c.text(cx, my, e.glyph.unwrap_or(""), panel::icon(16.0), if on { t.accent } else { t.muted });
+            c.text(cx, my, e.glyph.unwrap_or(""), draw::icon(16.0), if on { t.accent } else { t.muted });
             let ww = c.measure(&e.group, f);
             c.text(cx + cw - ww, my, &e.group, f, t.faint);
             let room = cw - 30.0 - ww - 16.0;
-            let name = panel::fit(c, &e.title, bf, room);
+            let name = draw::fit(c, &e.title, bf, room);
             let nw = c.text(cx + 30.0, my, &name, bf, t.text);
             if room - nw > 60.0 {
-                let d = panel::fit(c, &e.detail, f, room - nw - 12.0);
+                let d = draw::fit(c, &e.detail, f, room - nw - 12.0);
                 c.text(cx + 30.0 + nw + 12.0, my, &d, f, t.faint);
             }
             hits.push(cx - 10.0, ry, cw + 20.0, FILE_H, Hit::Idle(i));
@@ -247,9 +249,9 @@ fn idle(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: 
 
 /// What needs the user (waiting agents) above the notifications.
 #[allow(clippy::too_many_arguments)]
-fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
-    let f = panel::ui(t, t.fs_small, false);
-    let bf = panel::ui(t, t.fs_body, false);
+fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Search, v: &View, x: f32, y: f32, w: f32, h: f32, hits: &mut Hits) {
+    let f = draw::ui(t, t.fs_small, false);
+    let bf = draw::ui(t, t.fs_body, false);
     let mut cy = y;
     let waits = waiting_at(app);
     if !waits.is_empty() {
@@ -264,9 +266,9 @@ fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32,
             let since = ago(s.since);
             let sw = c.measure(&since, f);
             c.text(x + w - sw, cy + 16.0, &since, f, t.faint);
-            let who = panel::fit(c, &format!("{} · {}", crate::agents::project_of(s), crate::agents::harness(s)), bf, w - 36.0 - sw);
+            let who = draw::fit(c, &format!("{} · {}", crate::agents::project_of(s), crate::agents::harness(s)), bf, w - 36.0 - sw);
             c.text(x + 20.0, cy + 16.0, &who, bf, t.text);
-            let what = panel::fit(c, &wish(app, s), f, w - 20.0);
+            let what = draw::fit(c, &wish(app, s), f, w - 20.0);
             c.text(x + 20.0, cy + 36.0, &what, f, t.muted);
             hits.push(x - 10.0, cy, w + 20.0, AGENT_H, Hit::Agent(s.pid));
             cy += AGENT_H;
@@ -291,7 +293,7 @@ fn incoming(c: &mut Canvas, t: &Theme, app: &App, p: &Palette, v: &View, x: f32,
     let (fx, fw) = (x - t.pad, w + 2.0 * t.pad);
     let sel = if p.area == Area::Right { v.sel } else { None };
     let mut fhits = Hits::default();
-    panel::paint_feed(c, t, &items, sel, fx, cy - t.pad * 0.5, fw, room, &v.ru, &app.ui.feed, &mut fhits);
+    toasts::paint_feed(c, t, &items, sel, fx, cy - t.pad * 0.5, fw, room, &v.ru, &app.ui.feed, &mut fhits);
     hits_extend(hits, fhits);
     app.ui.feed_rect.set([fx, cy, fw, room]);
 }

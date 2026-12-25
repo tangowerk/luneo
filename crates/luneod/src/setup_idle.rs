@@ -9,7 +9,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
 use crate::config::{IdleTimes, ScreensaverCfg};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
@@ -219,8 +219,8 @@ fn step<T: PartialEq + Copy + Ord>(list: &[T], cur: T, d: i64) -> T {
 
 fn change(app: &mut App, r: Row, d: i64) {
     let Some(key) = key_of(r) else {
-        // Show now: the card goes first (the screensaver ends at the first input).
-        crate::card::close_then(app, luneo_proto::Call { name: "screensaver.show".into(), params: json!({}) });
+        // Show now: the panel goes first (the screensaver ends at the first input).
+        crate::panel::close_then(app, luneo_proto::Call { name: "screensaver.show".into(), params: json!({}) });
         return;
     };
     let v = match r {

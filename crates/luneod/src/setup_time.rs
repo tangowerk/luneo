@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;
@@ -157,7 +157,7 @@ fn run(app: &mut App, args: &[&str], what: &str, zone_change: bool) {
             if code == Some(0) {
                 if zone_change {
                     reload_zone();
-                    crate::card::clock_changed(app);
+                    crate::panel::clock_changed(app);
                 }
                 note(app, &format!("{what_done}: done"), false);
             } else {
@@ -166,7 +166,7 @@ fn run(app: &mut App, args: &[&str], what: &str, zone_change: bool) {
                 note(app, &msg, true);
             }
             app.ui.setup.time.info = Some(read());
-            crate::card::refresh(app);
+            crate::panel::refresh(app);
         }),
     );
     match r {

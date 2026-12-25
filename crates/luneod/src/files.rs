@@ -100,7 +100,7 @@ pub fn query_changed(app: &mut App, q: &str) {
     if let Some(c) = st.cache.as_ref().filter(|c| c.at.elapsed() < CACHE_FOR && refines(&c.words, &words)) {
         st.hits = rank(&c.cands, &words);
         st.searching = false;
-        crate::palette::files_ready(app);
+        crate::search::files_ready(app);
         return;
     }
     st.searching = true;
@@ -125,7 +125,7 @@ pub fn query_changed(app: &mut App, q: &str) {
             app.ui.files.cache = (complete && cands.len() <= CACHE_MAX).then(|| Cache { words, cands: Arc::new(cands), at: Instant::now() });
             app.ui.files.walked = walked;
             app.ui.files.searching = false;
-            crate::palette::files_ready(app);
+            crate::search::files_ready(app);
         });
         TimeoutAction::Drop
     });

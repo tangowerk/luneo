@@ -686,7 +686,7 @@ fn changed(app: &mut App, old: Vec<Device>) {
 
 /// UI refresh without toasts.
 fn changed_quiet(app: &mut App) {
-    crate::palette::bluetooth_changed(app);
+    crate::search::bluetooth_changed(app);
     crate::frame::touch(app);
 }
 
@@ -807,7 +807,7 @@ pub fn discover(app: &mut App, on: bool, tied: bool) {
                 .handle()
                 .insert_source(Timer::from_duration(Duration::from_secs(1)), |_, _, app: &mut App| {
                     let tied = app.core.bluetooth.as_ref().is_some_and(|b| b.discover_tied);
-                    let open = !tied || crate::pages::is_open(app, crate::palette::Mode::Bluetooth);
+                    let open = !tied || crate::pages::is_open(app, crate::search::Mode::Bluetooth);
                     let over = app.core.bluetooth.as_ref().and_then(|b| b.discover_until).is_none_or(|u| Instant::now() >= u);
                     if !open || over {
                         if let Some(b) = app.core.bluetooth.as_mut() {

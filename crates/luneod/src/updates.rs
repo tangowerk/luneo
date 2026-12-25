@@ -822,7 +822,7 @@ fn ended(app: &mut App, before: Vec<Pkg>, st: JobState) {
     }
     save(app);
     check(app, Why::Page);
-    crate::card::refresh(app);
+    crate::panel::refresh(app);
 }
 
 pub fn state(app: &App) -> Json {

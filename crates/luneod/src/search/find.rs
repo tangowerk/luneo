@@ -58,7 +58,7 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     // An address opens as an app of its own (B-199 step 4); editing a browser app's address, it
     // opens in that app first.
     if let Some(u) = crate::browser::address(qt) {
-        if let Some(win) = app.ui.pal.open.as_ref().and_then(|p| p.nav) {
+        if let Some(win) = app.ui.search.open.as_ref().and_then(|p| p.nav) {
             let mut e = Entry::new(Kind::Web, "web:here", u.clone(), "open here", Run::Navigate(win, u.clone()));
             e.order = 0;
             out.push(e);
@@ -108,7 +108,7 @@ pub(super) fn dynamic(app: &mut App, q: &str) -> Vec<Entry> {
     let mut best: Option<(u32, String)> = None;
     let mut keys: Vec<String> = config_keys(app).into_iter().map(|(k, _)| k).collect();
     keys.push("theme.name".into());
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         let pat = Pattern::parse(&head, CaseMatching::Ignore, Normalization::Smart);
         let mut buf = Vec::new();
         for k in keys {
@@ -162,11 +162,11 @@ pub(super) fn checked(app: &mut App, kind: Kind, key: &str, title: &str, call: R
 
 /// Ranks the base entries for the query and prepends the dynamic ones.
 pub(super) fn search(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     let q = p.query.clone();
     let all = p.mode == Mode::All;
     crate::files::query_changed(app, if all { &q } else { "" });
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     let picker = p.mode != Mode::All;
     // Folder mode: a typed path lists that folder's folders instead of filtering.
     let typed = if p.mode == Mode::Folder { dirs::typed(app, &q) } else { None };
@@ -178,9 +178,9 @@ pub(super) fn search(app: &mut App) {
     };
     let prefixed = path
         || (!picker && (matches!(q.trim_start().chars().next(), Some('=' | '>' | '?' | '<' | '@' | '+'))));
-    // The AI provider for "Ask the AI" (B-208 step 2), read before the palette is borrowed.
-    let fr = app.ui.pal.frecency.as_ref();
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    // The AI provider for "Ask the AI" (B-208 step 2), read before the search is borrowed.
+    let fr = app.ui.search.frecency.as_ref();
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     let mut scored: Vec<(f32, usize)> = Vec::new();
     let mut fits: Vec<rank::Fit> = Vec::new();
     if prefixed {
@@ -362,10 +362,10 @@ pub(super) fn word_hl(title: &str, word: &str) -> Vec<u32> {
 /// Files found for the current query arrived: show them, keeping the selected row, the first one too:
 /// what Enter runs doesn't change under the user's hand.
 pub fn files_ready(app: &mut App) {
-    let Some(p) = app.ui.pal.open.as_ref().filter(|p| p.mode == Mode::All) else { return };
+    let Some(p) = app.ui.search.open.as_ref().filter(|p| p.mode == Mode::All) else { return };
     let key = p.results.get(p.sel).map(|e| e.key.clone());
     search(app);
-    if let Some(p) = app.ui.pal.open.as_mut()
+    if let Some(p) = app.ui.search.open.as_mut()
         && let Some(i) = key.and_then(|k| p.results.iter().position(|e| e.key == k))
     {
         p.sel = i;
@@ -373,7 +373,7 @@ pub fn files_ready(app: &mut App) {
     draw(app);
 }
 
-/// Search results of the full palette under group headings (Apps, Windows, Keys …): groups in the
+/// Search results of the full search under group headings (Apps, Windows, Keys …): groups in the
 /// order of their best hit, ranking kept inside each; entries without a group stay first.
 pub(super) fn grouped(results: Vec<Entry>) -> Vec<Entry> {
     let mut order: Vec<String> = Vec::new();
@@ -427,7 +427,7 @@ pub(super) fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
                 if crate::agents::monitor(app, s).is_some() {
                     v.push(sub("Watch its test monitor", Run::Call(Call { name: "session.mirror".into(), params: json!({ "pid": pid }) })));
                 }
-                let dir = crate::wsdir::expand(&s.dir);
+                let dir = crate::folders::expand(&s.dir);
                 v.push(sub("Open its folder", Run::Call(Call { name: "file.open".into(), params: json!({ "path": dir, "folder": true }) })));
                 for a in crate::optional::Agent::all().filter(|a| a.program().is_some()) {
                     let call = Call { name: "session.new".into(), params: json!({ "agent": a.command(), "dir": s.dir }) };
@@ -439,7 +439,7 @@ pub(super) fn sub_actions(e: &Entry, app: &App) -> Vec<Entry> {
             let id = c.params["id"].as_str().unwrap_or_default().to_string();
             v.push(sub("Open or focus", e.run.clone()));
             v.push(sub("Open a new window", Run::Call(launch(&id, None, false))));
-            if let Some(a) = app.ui.pal.apps.get(&id) {
+            if let Some(a) = app.ui.search.apps.get(&id) {
                 for (aid, name) in &a.actions {
                     v.push(sub(name, Run::Call(launch(&id, Some(aid), false))));
                 }

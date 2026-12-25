@@ -12,7 +12,7 @@ pub(super) fn edit(app: &mut App, f: impl FnOnce(&mut String)) {
 
 /// Changes query and cursor together; a changed query searches again.
 pub(super) fn edit_at(app: &mut App, f: impl FnOnce(&mut String, &mut usize)) {
-    let Some(p) = app.ui.pal.open.as_mut() else { return };
+    let Some(p) = app.ui.search.open.as_mut() else { return };
     let before = p.query.clone();
     let mut cur = p.cursor.min(p.query.len());
     f(&mut p.query, &mut cur);
@@ -35,7 +35,7 @@ pub fn insert_text(app: &mut App, text: &str) {
 
 /// Opens the panel's hidden input for `provider`'s API key (Setup → AI); Enter stores it in the keyring.
 pub fn ask_secret_key(app: &mut App, provider: &str) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.query.clear();
         p.cursor = 0;
         p.sub = None;
@@ -47,7 +47,7 @@ pub fn ask_secret_key(app: &mut App, provider: &str) {
 
 /// Opens the panel's input for a model name of `provider`, prefilled with `current`.
 pub fn ask_model(app: &mut App, provider: &str, current: &str) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.query = current.to_string();
         p.cursor = p.query.len();
         p.sub = None;
@@ -59,7 +59,7 @@ pub fn ask_model(app: &mut App, provider: &str, current: &str) {
 
 /// Opens the panel's input for the address of an AI provider (Setup → AI, `u`).
 pub fn ask_address(app: &mut App, provider: &str, current: &str) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.query = current.to_string();
         p.cursor = p.query.len();
         p.sub = None;
@@ -71,7 +71,7 @@ pub fn ask_address(app: &mut App, provider: &str, current: &str) {
 
 /// Whether the panel asks for a password (dictation stays out of it).
 pub fn secret_open(app: &App) -> bool {
-    app.ui.pal.open.as_ref().is_some_and(|p| p.secret.is_some())
+    app.ui.search.open.as_ref().is_some_and(|p| p.secret.is_some())
 }
 
 /// Dictated text into the open panel, by where the panel is:
@@ -84,7 +84,7 @@ pub fn dictate_into(app: &mut App, text: &str) {
     if crate::ui::dictate_reply(app, text) {
         return;
     }
-    let Some(p) = app.ui.pal.open.as_ref() else { return };
+    let Some(p) = app.ui.search.open.as_ref() else { return };
     if p.secret.is_some() {
         return;
     }
@@ -109,7 +109,7 @@ pub fn dictate_into(app: &mut App, text: &str) {
 /// Sends what a dictation wrote into the search field, like Enter: an AI request (`< …`).
 /// Searches stay (Enter would run their first result). Returns what was sent.
 pub fn dictation_send(app: &mut App) -> Option<&'static str> {
-    let p = app.ui.pal.open.as_ref()?;
+    let p = app.ui.search.open.as_ref()?;
     if p.mode != Mode::All || p.secret.is_some() || p.sub.is_some() {
         return None;
     }
@@ -190,7 +190,7 @@ pub(super) fn delete_word(s: &mut String) {
 /// clear it, Ctrl+C copies it and Ctrl+V replaces it. Other keys drop the selection and go on
 /// as usual. True: handled.
 pub(super) fn select_all_key(app: &mut App, k: &KeyIn) -> bool {
-    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    let Some(p) = app.ui.search.open.as_mut() else { return false };
     if p.secret.is_some() || p.sub.is_some() {
         p.all = false;
         return false;
@@ -256,8 +256,8 @@ pub(super) fn selected_text(q: &str) -> &str {
 
 /// Keys while an API key is typed. True: handled.
 pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
-    let Some(secret) = app.ui.pal.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
-    let Some(p) = app.ui.pal.open.as_mut() else { return false };
+    let Some(secret) = app.ui.search.open.as_ref().and_then(|p| p.secret.clone()) else { return false };
+    let Some(p) = app.ui.search.open.as_mut() else { return false };
     match k.sym {
         Keysym::Escape => {
             p.secret = None;
@@ -302,7 +302,7 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
                         Ok(()) => set_note(app, format!("connecting to {} …", w.ssid), false),
                         // Refused before it was sent (too short …): the prompt stays for another try.
                         Err(e) => {
-                            if let Some(p) = app.ui.pal.open.as_mut() {
+                            if let Some(p) = app.ui.search.open.as_mut() {
                                 p.secret = Some(Secret::Wifi(w.clone()));
                             }
                             set_note(app, e, true);
@@ -325,7 +325,7 @@ pub(super) fn secret_key(app: &mut App, k: &KeyIn) -> bool {
         }
     }
     // A secret is only appended to and cut from the end: the cursor stays there.
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.cursor = p.query.len();
     }
     true

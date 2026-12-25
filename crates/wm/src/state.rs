@@ -69,7 +69,7 @@ impl ClientData for ClientState {
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
 
-/// Namespace of luneo's panel (luneod, card.rs).
+/// Namespace of luneo's panel (luneod, panel.rs).
 const PANEL: &str = "luneo-panel";
 
 pub struct Wm {

@@ -1,4 +1,4 @@
-//! xdg-activation tokens for what luneod starts on luneo-wm (B-07): a launch from the palette, a
+//! xdg-activation tokens for what luneod starts on luneo-wm (B-07): a launch from the search, a
 //! bind or the MCP's app:exec passes `XDG_ACTIVATION_TOKEN` to the child, a notification click
 //! sends `ActivationToken` before `ActionInvoked`, so the new or raised window gets the focus.
 //! luneo-wm accepts luneod's tokens without an input serial (crates/wm activation.rs: valid for

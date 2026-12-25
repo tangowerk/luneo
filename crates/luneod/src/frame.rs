@@ -21,10 +21,11 @@ use calloop::timer::{TimeoutAction, Timer};
 use luneo_render::{Canvas, Rgba};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use crate::draw;
 use crate::app::{App, Input, Role, Spec};
-use crate::palette::Mode;
+use crate::search::Mode;
 use crate::theme::Theme;
-use crate::panel::{self, Hit, Hits};
+use crate::hits::{Hit, Hits};
 
 /// Width of the app list; on monitors narrower than [`SMALL_BELOW`] the small one.
 mod gauges;
@@ -644,7 +645,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     }
     {
         let wifi_off = app.core.network.as_ref().is_some_and(|n| n.radio.iface.is_some() && !n.radio.enabled);
-        let (g, text, bad, _vpn) = panel::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
+        let (g, text, bad, _vpn) = draw::net_chip(app.core.sysbus.as_ref().map(|s| &s.state), wifi_off);
         chips.push(chip("network", "Network", g, text, false, bad));
         if let Some(b) = app.core.bluetooth.as_ref() {
             let powered = b.adapter.as_ref().is_some_and(|a| a.powered);
@@ -658,7 +659,7 @@ fn top_view(app: &App, output: &str) -> TopView {
     }
     if let Some(b) = app.core.sysbus.as_ref().and_then(|s| s.state.battery.as_ref()) {
         let low = !b.plugged && b.percent <= 15;
-        chips.push(chip("battery", "Battery", &panel::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
+        chips.push(chip("battery", "Battery", &draw::battery_icon(b.percent, b.charging), format!("{} %", b.percent), false, low));
     }
     // Browser downloads: running ones with their progress, a finished one for a minute.
     let ds = crate::browser::pages::shown_downloads(app);
@@ -780,10 +781,10 @@ pub(crate) fn identity(app: &mut App, w: &crate::wmc::Window) -> (String, String
         return id;
     }
     // Nothing else reads the desktop entries before the panel opens: the tiles were letters till then.
-    if app.ui.pal.apps.apps.is_empty() {
-        app.ui.pal.apps.refresh();
+    if app.ui.search.apps.apps.is_empty() {
+        app.ui.search.apps.refresh();
     }
-    let entry = app.ui.pal.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
+    let entry = app.ui.search.apps.for_class(&w.app_id).map(|e| (e.name.clone(), e.icon.clone()));
     // luneo's own tools have no desktop entry: an icon every theme has (os-tester 0.7.0 F7).
     let own = match w.app_id.as_str() {
         id => crate::optional::by_window(id).map(|m| m.glyph.clone()),
@@ -976,7 +977,7 @@ fn list_view(app: &mut App, output: &str) -> Vec<AppView> {
 
 /// Text cut to `max` with an ellipsis; returns its width.
 fn fitted(c: &mut Canvas, x: f32, cy: f32, s: &str, f: luneo_render::Font, max: f32, col: Rgba) -> f32 {
-    let s = panel::fit(c, s, f, max);
+    let s = draw::fit(c, s, f, max);
     c.text(x, cy, &s, f, col)
 }
 
@@ -1004,7 +1005,7 @@ pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f
     // luneo's own things name a character of the icon font.
     if let Some(g) = icon.filter(|i| i.chars().next().is_some_and(|c| c as u32 >= 0xf0000)) {
         c.rrect(x, y, size, size, r, mix(t.accent, 0.16));
-        let f = panel::icon((size * 0.6).round());
+        let f = draw::icon((size * 0.6).round());
         let w = c.measure(g, f);
         c.text(x + (size - w) / 2.0, y + size / 2.0, g, f, t.accent);
         return;
@@ -1017,7 +1018,7 @@ pub(crate) fn tile(app: &App, c: &mut Canvas, t: &Theme, x: f32, y: f32, size: f
     let col = mono_colour(name);
     c.rrect(x, y, size, size, r, mix(col, 0.16));
     let letter: String = name.chars().find(|ch| ch.is_alphanumeric()).map(|ch| ch.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    let f = panel::ui(t, (size * 0.47).round(), true);
+    let f = draw::ui(t, (size * 0.47).round(), true);
     let w = c.measure(&letter, f);
     c.text(x + (size - w) / 2.0, y + size / 2.0, &letter, f, col);
 }
@@ -1045,9 +1046,9 @@ fn paint_col(app: &App, c: &mut Canvas, t: &Theme, top: &TopView, v: &[AppView],
 fn paint_head(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hits: &mut Hits) {
     let cy = PAD + CLOCK_H / 2.0;
     let x0 = PAD + 4.0;
-    let tw = c.text(x0, cy, &v.time, panel::num(t, 22.0, true), if t.accent_figures { t.accent } else { t.text });
+    let tw = c.text(x0, cy, &v.time, draw::num(t, 22.0, true), if t.accent_figures { t.accent } else { t.text });
     let (day, rest) = v.date.split_once(' ').unwrap_or((v.date.as_str(), ""));
-    let df = panel::ui(t, t.fs_label, false);
+    let df = draw::ui(t, t.fs_label, false);
     let dx = x0 + tw + 10.0;
     // The chip under the pointer says here what it is and its value.
     // The agent dots likewise. A chip's value takes the dots' room too.
@@ -1149,7 +1150,7 @@ fn paint_dots(c: &mut Canvas, t: &Theme, v: &TopView, right: f32, room: f32) -> 
     }
     if shown < n {
         let (x, y) = at(shown);
-        let f = panel::ui(t, t.fs_label, false);
+        let f = draw::ui(t, t.fs_label, false);
         let pw = c.measure("+", f);
         c.text(x + (d - pw) / 2.0, y, "+", f, t.muted);
     }
@@ -1179,7 +1180,7 @@ fn agents_text(all: &[Dot]) -> (String, String) {
 #[allow(clippy::too_many_arguments)]
 fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout, list_h: f32, compact: bool, scroll: f32, w: f32, hits: &mut Hits) {
     let ly = lay.sec_y;
-    let lf = panel::ui(t, t.fs_label, false);
+    let lf = draw::ui(t, t.fs_label, false);
     c.text(PAD + 8.0, ly, "Apps", lf, t.muted);
     let count = v.len().to_string();
     let cw = c.measure(&count, lf);
@@ -1188,8 +1189,8 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
     let h = top + list_h;
     c.clip(0.0, top, w, (h - top).max(0.0));
     let mut y = top - scroll;
-    let nf = panel::ui(t, 13.0, false);
-    let subf = panel::ui(t, t.fs_label, false);
+    let nf = draw::ui(t, 13.0, false);
+    let subf = draw::ui(t, t.fs_label, false);
     for a in v {
         if y + ROW_H >= top && y < h {
             let (x0, rw) = (PAD, w - 2.0 * PAD);
@@ -1246,7 +1247,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                 let tabs = a.tabs > 1;
                 let (s, g) = if !tabs { (a.notes.to_string(), I_NOTE) } else if compact { (a.tabs.to_string(), "") } else { (format!("{} tabs", a.tabs), "") };
                 if tabs || a.notes > 0 {
-                    let mf = panel::icon(11.0);
+                    let mf = draw::icon(11.0);
                     let sw = c.measure(&s, subf);
                     let gw = if g.is_empty() { 0.0 } else { c.measure(g, mf).max(11.0) + 5.0 };
                     let mx = x0 + rw - 8.0 - sw;
@@ -1278,7 +1279,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
             {
                 c.rrect(cx, mid - cw / 2.0, cw, cw, 6.0, t.surface_2);
                 let g = "\u{f00d}";
-                let gf = panel::icon(11.0);
+                let gf = draw::icon(11.0);
                 let gw = c.measure(g, gf);
                 c.text(cx + (cw - gw) / 2.0, mid, g, gf, t.muted);
                 hits.push(cx, mid - cw / 2.0, cw, cw, Hit::Frame(FHit::Close(a.id)));
@@ -1294,7 +1295,7 @@ fn paint_list(app: &App, c: &mut Canvas, t: &Theme, v: &[AppView], lay: &Layout,
                     c.rrect(px, mid - pw / 2.0, pw, pw, 6.0, t.surface_2);
                 }
                 let g = "\u{f2d2}";
-                let gf = panel::icon(11.0);
+                let gf = draw::icon(11.0);
                 let gw = c.measure(g, gf);
                 c.text(px + (pw - gw) / 2.0, mid, g, gf, if a.pip { t.accent } else { t.muted });
                 hits.push(px, mid - pw / 2.0, pw, pw, Hit::Frame(FHit::Pip(a.id)));
@@ -1314,12 +1315,12 @@ fn paint_web(c: &mut Canvas, t: &Theme, v: &WebView, over: Option<&str>, x: f32,
     if y < top || y + bh > bottom {
         return;
     }
-    let f = panel::icon(11.0);
+    let f = draw::icon(11.0);
     let mut cell = |c: &mut Canvas, x: f32, w: f32, g: &str, label: &str, col: Rgba, hit: FHit| {
         if chip_key(&hit).is_some_and(|k| over == Some(k)) {
             c.rrect(x, y, w, bh, 5.0, t.surface_2);
         }
-        let lf = panel::ui(t, t.fs_label, false);
+        let lf = draw::ui(t, t.fs_label, false);
         let lw = if label.is_empty() { 0.0 } else { c.measure(label, lf) + 4.0 };
         let gx = x + (w - lw - c.measure(g, f)) / 2.0;
         c.text(gx, cy, label, lf, col);
@@ -1359,9 +1360,9 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         let (x, rw) = (PAD, w - 2.0 * PAD);
         let cy = y + QUESTION_H / 2.0;
         c.border(x, y, rw, QUESTION_H, 8.0, 1.0, t.accent);
-        let gf = panel::icon(13.0);
+        let gf = draw::icon(13.0);
         c.text(x + 10.0, cy, "\u{f0f3}", gf, t.accent);
-        let tf = panel::ui(t, 12.0, false);
+        let tf = draw::ui(t, 12.0, false);
         let aw = c.measure(at, tf);
         c.text(x + rw - 10.0 - aw, cy, at, tf, t.muted);
         let s = if *n == 1 { "1 question waiting".to_string() } else { format!("{n} questions waiting") };
@@ -1377,13 +1378,13 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         if !has_cover {
             c.rrect(x, cy - art / 2.0, art, art, 6.0, t.surface_hi);
             let g = "\u{f075a}";
-            let gw = c.measure(g, panel::icon(14.0));
-            c.text(x + (art - gw) / 2.0, cy, g, panel::icon(14.0), t.accent);
+            let gw = c.measure(g, draw::icon(14.0));
+            c.text(x + (art - gw) / 2.0, cy, g, draw::icon(14.0), t.accent);
         }
         // Previous, play/pause, next from the right (the small frame: play/pause only).
         let pg = if m.playing { I_PAUSE } else { I_PLAY };
-        let pf = panel::icon(14.0);
-        let sf = panel::icon(12.0);
+        let pf = draw::icon(14.0);
+        let sf = draw::icon(12.0);
         let bw = 20.0;
         let mut bx = w - PAD - bw;
         let buttons: &[(&str, FHit)] =
@@ -1404,12 +1405,12 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
         }
         let tx = x + art + 9.0;
         let tw = px - 10.0 - tx;
-        let tf = panel::ui(t, 12.0, false);
+        let tf = draw::ui(t, 12.0, false);
         if v.small {
             fitted(c, tx, cy, &m.title, tf, tw, t.text);
         } else {
             fitted(c, tx, cy - 7.0, &m.title, tf, tw, t.text);
-            fitted(c, tx, cy + 8.0, &m.artist, panel::ui(t, t.fs_label, false), tw, t.muted);
+            fitted(c, tx, cy + 8.0, &m.artist, draw::ui(t, t.fs_label, false), tw, t.muted);
         }
         hits.push(PAD, y, px - 8.0 - PAD, mh, Hit::Frame(FHit::Music));
     }
@@ -1418,7 +1419,7 @@ fn paint_bottom(c: &mut Canvas, t: &Theme, v: &TopView, lay: &Layout, w: f32, hi
 /// The status chips: symbols only, side by side over the whole width. Under the pointer one names itself beside the clock.
 fn paint_chips(c: &mut Canvas, t: &Theme, chips: &[ChipView], y: f32, w: f32, hits: &mut Hits) {
     let cw = (w - 2.0 * PAD) / chips.len().max(1) as f32;
-    let f = panel::icon(if cw < 19.0 { 14.0 } else { 16.0 });
+    let f = draw::icon(if cw < 19.0 { 14.0 } else { 16.0 });
     for (i, ch) in chips.iter().enumerate() {
         let x = PAD + i as f32 * cw;
         if ch.hover {
@@ -1455,8 +1456,8 @@ fn paint_chips(c: &mut Canvas, t: &Theme, chips: &[ChipView], y: f32, w: f32, hi
 /// Returns where an open tab menu goes (x, y, width, tab): painted after everything else.
 #[allow(clippy::too_many_arguments)]
 fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f32, w: f32, hits: &mut Hits) -> Option<(f32, f32, f32, u32)> {
-    let tf = panel::ui(t, 12.0, false);
-    let gf = panel::icon(10.0);
+    let tf = draw::ui(t, 12.0, false);
+    let gf = draw::icon(10.0);
     let mut y = y0;
     let (dragged, goal) = v.drag.unwrap_or((0, None));
     let line = |c: &mut Canvas, y: f32| c.rrect(x0 + 4.0, y - 1.0, w - 8.0, 2.0, 1.0, t.accent);
@@ -1511,7 +1512,7 @@ fn paint_tabs(app: &App, c: &mut Canvas, t: &Theme, v: &WebView, x0: f32, y0: f3
         let cy = y + TAB_H / 2.0;
         let gw = c.measure(g, gf);
         c.text(x0 + 6.0 + (14.0 - gw) / 2.0, cy, g, gf, t.faint);
-        let kf = panel::num(t, 11.0, false);
+        let kf = draw::num(t, 11.0, false);
         let kw = if key.is_empty() { 0.0 } else { c.measure(key, kf) };
         if kw > 0.0 {
             c.text(x0 + w - 6.0 - kw, cy, key, kf, t.faint);
@@ -1535,14 +1536,14 @@ fn paint_tab_menu(c: &mut Canvas, t: &Theme, x0: f32, y0: f32, w: f32, win: u32,
     let h = items.len() as f32 * TAB_H + 8.0;
     // As wide as its longest entry, reaching further left when the row is narrower (os-tester
     // 0.7.0 F8: "Open as ow…").
-    let tf = panel::ui(t, 12.0, false);
+    let tf = draw::ui(t, 12.0, false);
     let need = items.iter().map(|i| c.measure(i.1, tf)).fold(0.0, f32::max) + 37.0 + 8.0;
     let x0 = if w < need { (x0 - (need - w)).max(4.0) } else { x0 };
     let w = w.max(need);
     c.rrect(x0 + 1.0, y0 + 2.0, w, h, 8.0, Rgba(0, 0, 0, 60));
     c.rrect(x0, y0, w, h, 8.0, t.surface);
     c.border(x0, y0, w, h, 8.0, 1.0, t.line_strong);
-    let gf = panel::icon(10.0);
+    let gf = draw::icon(10.0);
     let mut y = y0 + 4.0;
     for (g, label, hit) in items {
         let cy = y + TAB_H / 2.0;
@@ -1784,8 +1785,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
     }
     match h {
         FHit::App(id) => {
-            if crate::palette::is_open(app) {
-                crate::card::close(app);
+            if crate::search::is_open(app) {
+                crate::panel::close(app);
             }
             // Shift+click: beside the focused app, like Super+Shift+N (Take 10 #86).
             // luneo-wm reports the person's keyboard; an agent's shift comes from its own click.
@@ -1809,8 +1810,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::WebTab(w) => {
-            if crate::palette::is_open(app) {
-                crate::card::close(app);
+            if crate::search::is_open(app) {
+                crate::panel::close(app);
             }
             crate::wmc::show_tab(app, w);
         }
@@ -1858,8 +1859,8 @@ fn act(app: &mut App, out: &str, h: FHit) {
             }
         }
         FHit::Question => crate::approve::recall(app),
-        FHit::Clock | FHit::Chip("battery") => crate::palette::open_mode(app, Some(out.to_string()), Mode::All),
-        FHit::Chip(k) => crate::palette::open_mode(app, Some(out.to_string()), mode(k)),
+        FHit::Clock | FHit::Chip("battery") => crate::search::open_mode(app, Some(out.to_string()), Mode::All),
+        FHit::Chip(k) => crate::search::open_mode(app, Some(out.to_string()), mode(k)),
         FHit::Music => crate::media::open_player(app),
     }
 }

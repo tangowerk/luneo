@@ -9,7 +9,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_proto::doctor::{self, Check, Level};
@@ -148,7 +148,7 @@ pub(crate) fn install(app: &mut App, pkgs: Vec<String>) {
                 Some(126 | 127) => note(app, "not installed: the password dialog was cancelled", true),
                 c => note(app, &format!("pacman failed ({c:?}): try sudo pacman -S {done} in a terminal"), true),
             }
-            crate::card::refresh(app);
+            crate::panel::refresh(app);
         })),
     );
     match res {
@@ -173,8 +173,8 @@ fn press(app: &mut App, r: Row) {
     let p = &app.ui.setup.system;
     match r {
         Row::Theme => {
-            let out = app.ui.pal.open.as_ref().and_then(|p| p.output.clone());
-            crate::palette::open_mode(app, out, crate::palette::Mode::Themes);
+            let out = app.ui.search.open.as_ref().and_then(|p| p.output.clone());
+            crate::search::open_mode(app, out, crate::search::Mode::Themes);
         }
         Row::Ai => {
             if app.core.config.ai.active().is_some() {
@@ -208,7 +208,7 @@ fn press(app: &mut App, r: Row) {
                 Some(Box::new(|app: &mut App, code| {
                     note(app, if code == Some(0) { "registered: new Claude Code sessions see luneo's tools" } else { "claude mcp add failed" }, code != Some(0));
                     load(app, "system");
-                    crate::card::refresh(app);
+                    crate::panel::refresh(app);
                 })),
             );
             if let Err(e) = res {
@@ -476,7 +476,7 @@ pub fn welcome(app: &mut App) {
 /// The first-start toast: the keys to know and what the system check found.
 fn welcome_toast(app: &mut App, missing: usize) {
     crate::setup::preselect(app, "optional");
-    crate::pages::open(app, crate::palette::Mode::Setup, None);
+    crate::pages::open(app, crate::search::Mode::Setup, None);
     let mut body = "Pick the features you want in Setup → Features; the others stay out of the way. Super+Space opens the panel; F1 there lists the keys of each view.".to_string();
     if missing > 0 {
         body.push_str(&format!(

@@ -2,7 +2,7 @@
 //! Keys list, as their own group above the global binds. The footers show the common keys; this
 //! lists all of them, including the ones the footer leaves out (Ctrl+R, Ctrl+O, Ctrl+F …).
 
-use crate::palette::{Area, Mode};
+use crate::search::{Area, Mode};
 
 /// (view name, [(keys, what they do)]).
 pub type ViewKeys = (&'static str, &'static [(&'static str, &'static str)]);

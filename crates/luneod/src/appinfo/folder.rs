@@ -1,7 +1,7 @@
 //! The folder each window works in (R3, 2026-12-16), only for its header: luneo places no
 //! window by it. Picked by hand (Folder ›, `window.folder`) first, else found: the Claude Code
 //! session in the window, the working directory of a terminal's newest process, a path in the
-//! title, the folder most of its open files lie in. A folder is shown as its root (crate::wsdir::
+//! title, the folder most of its open files lie in. A folder is shown as its root (crate::folders::
 //! root: the git repository, the folder right under ~/projects); the home folder and ~/projects
 //! themselves count as none.
 //!
@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use crate::app::App;
 use crate::wmc::Window;
-use crate::wsdir::{HOME, expand, root, tilde};
+use crate::folders::{HOME, expand, root, tilde};
 
 /// The shortest time between two looks at one window's processes.
 const AGAIN: Duration = Duration::from_secs(2);

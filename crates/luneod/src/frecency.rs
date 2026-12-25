@@ -1,4 +1,4 @@
-//! Frecency for palette entries: how often and how recently an entry was chosen, persisted as
+//! Frecency for search entries: how often and how recently an entry was chosen, persisted as
 //! JSON in `$XDG_STATE_HOME/luneo/frecency.json`. Keys are `kind:id` (`app:firefox.desktop`).
 
 use std::collections::HashMap;

@@ -11,7 +11,7 @@ use luneo_render::Rgba;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Role, Spec};
-use crate::panel::Hits;
+use crate::hits::Hits;
 use crate::theme::Theme;
 
 /// Repaint interval while fading (closer frames wait for the compositor's late buffer release).
@@ -23,7 +23,7 @@ pub struct Proc {
     pub top: Rgba,
     pub bottom: Rgba,
     pub glow: Rgba,
-    /// The chart of the world where no app is (coast and grid): the Wopr theme. Drawn by crate::card::empty.
+    /// The chart of the world where no app is (coast and grid): the Wopr theme. Drawn by crate::panel::empty.
     pub chart: Option<(Rgba, Rgba)>,
 }
 

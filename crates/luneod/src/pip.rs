@@ -20,7 +20,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, GlobalData, Input, Role, Spec};
-use crate::panel::Hits;
+use crate::hits::Hits;
 use crate::wmc::proto::luneo_live_view_v1::LuneoLiveViewV1;
 
 /// Layer namespace of the PiP surfaces.
@@ -585,7 +585,7 @@ pub fn redraw(app: &mut App, r: &Role) {
         let sw = if sound.is_some() { BTN_W } else { 0.0 };
         let room = w - tx - LARGER_W - BTN_W - sw - 12.0;
         if room > 30.0 {
-            let s = crate::panel::fit(c, &title, f, room);
+            let s = crate::draw::fit(c, &title, f, room);
             c.text(tx, cy, &s, f, t.text);
         }
         if let Some(on) = sound {
@@ -594,7 +594,7 @@ pub fn redraw(app: &mut App, r: &Role) {
                 c.rrect(sx + 2.0, 4.0, BTN_W - 4.0, BAR - 8.0, 6.0, t.surface_hi);
             }
             // Speaker on: the sound plays on the person's output; off: the test monitor is silent.
-            let gf = crate::panel::icon(15.0);
+            let gf = crate::draw::icon(15.0);
             let g = if on { "\u{f057e}" } else { "\u{f0581}" };
             let gw = c.measure(g, gf);
             let col = if on { t.accent } else if over == Some(Btn::Sound) { t.text } else { t.muted };
@@ -655,8 +655,8 @@ fn on_edge(corner: Corner, w: f32, h: f32, x: f32, y: f32) -> bool {
 /// opens its mirror.
 fn bring(app: &mut App, src: &Src) {
     let out = app.ui.pip.list.iter().find(|p| &p.src == src).map(|p| p.output.clone()).unwrap_or_default();
-    if crate::palette::is_open(app) {
-        crate::card::close(app);
+    if crate::search::is_open(app) {
+        crate::panel::close(app);
     }
     match src {
         Src::Win(win) => crate::wmc::show_app(app, *win, &out, false),

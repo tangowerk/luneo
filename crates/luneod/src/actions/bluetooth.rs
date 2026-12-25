@@ -161,7 +161,7 @@ pub(super) fn bt_discover(app: &mut App, p: Json, dry: bool) -> Result<Outcome, 
     let on = p.on.unwrap_or(true);
     if !dry {
         // From the panel's search row tied to the open mode; from outside (AI, MCP) only by time.
-        let tied = crate::pages::hosting(app) == Some(crate::palette::Mode::Bluetooth);
+        let tied = crate::pages::hosting(app) == Some(crate::search::Mode::Bluetooth);
         crate::bluetooth::discover(app, on, tied);
     }
     let effect = if on { format!("searching for {} s", crate::bluetooth::DISCOVER_FOR.as_secs()) } else { "search stopped".into() };

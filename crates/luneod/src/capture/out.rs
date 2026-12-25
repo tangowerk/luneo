@@ -506,7 +506,7 @@ pub fn color_picked(app: &mut App, c: [u8; 3], fmt: u8) {
     toast(app, &format!("Colour {text} copied"), &others.join("  ·  "), Some(img), Vec::new());
 }
 
-/// Attaches the shot to the palette AI and opens it for the question.
+/// Attaches the shot to the search AI and opens it for the question.
 pub fn ask(app: &mut App, shot: Shot) {
     ask_then(app, shot, None);
 }

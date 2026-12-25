@@ -2,9 +2,9 @@
 
 use super::*;
 
-/// Installed applications (index refreshed on palette open / AI use).
+/// Installed applications (index refreshed on search open / AI use).
 pub fn app_list(app: &App) -> Vec<apps::Entry> {
-    app.ui.pal.apps.apps.clone()
+    app.ui.search.apps.apps.clone()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -38,7 +38,7 @@ pub(super) fn windows(app: &App) -> Vec<Entry> {
             let mut e = Entry::new(Kind::Window, format!("win:{}", w.app_id), title, detail, run)
                 .hay(format!("{} {} {place} {}", w.app_id, w.title, ident.unwrap_or_default()));
             e.order = if w.id == st.focus.0 { 0 } else { n as i64 + 1 };
-            let icon = app.ui.pal.apps.for_class(&w.app_id).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
+            let icon = app.ui.search.apps.for_class(&w.app_id).map(|a| a.icon.clone()).filter(|i| !i.is_empty());
             e.icon = Some(app.images.icon(icon.as_deref().unwrap_or(&w.app_id.to_lowercase())));
             e
         })
@@ -367,7 +367,7 @@ pub(super) fn undo_entry(app: &mut App) -> Option<Entry> {
 }
 
 pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
-    match app.ui.pal.open.as_ref().map_or(Mode::All, |p| p.mode) {
+    match app.ui.search.open.as_ref().map_or(Mode::All, |p| p.mode) {
         Mode::All => {}
         Mode::Themes => return theme_picker_entries(app),
         Mode::Clipboard => return clip_entries(app),
@@ -375,7 +375,7 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         Mode::Menu => return menu_entries(app),
         Mode::Keys => {
             let mut v = Vec::new();
-            if let Some((_, (name, keys))) = app.ui.pal.open.as_ref().and_then(|p| p.help_from) {
+            if let Some((_, (name, keys))) = app.ui.search.open.as_ref().and_then(|p| p.help_from) {
                 for (i, (k, what)) in keys.iter().enumerate() {
                     let mut e = Entry::new(Kind::Key, format!("view:{i}"), what.to_string(), k.to_string(), Run::None)
                         .hay(format!("{what} {k}"));
@@ -425,7 +425,7 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
         );
     }
     v.extend(page_entries(app));
-    v.extend(app_entries(&app.ui.pal, &app.images));
+    v.extend(app_entries(&app.ui.search, &app.images));
     v.extend(action_entries());
     v.extend(menu_entries(app).into_iter().map(|e| Entry { kind: Kind::System, ..e }));
     v.extend(setting_entries(app));
@@ -437,11 +437,11 @@ pub(super) fn build_base(app: &mut App) -> Vec<Entry> {
     v
 }
 
-/// Lookup rows as entries: described binds (Enter replays them) and, with `all`, the palette
+/// Lookup rows as entries: described binds (Enter replays them) and, with `all`, the search
 /// prefixes and overlay keys too.
 pub(super) fn key_entries(app: &App, all: bool) -> Vec<Entry> {
     let mut v = Vec::new();
-    for g in &app.ui.card.lookup {
+    for g in &app.ui.panel.lookup {
         for r in &g.rows {
             if r.combo.is_none() && !all {
                 continue;
@@ -494,7 +494,7 @@ pub(super) fn optional_entries() -> Vec<Entry> {
     apps.chain(rows).collect()
 }
 
-/// The quick settings of the card: toggles, audio, network, Bluetooth. Enter runs a tile (the
+/// The quick settings of the panel: toggles, audio, network, Bluetooth. Enter runs a tile (the
 /// audio, network and Bluetooth tiles open their mode); Space runs `alt` when there is one
 /// (mute, Wi-Fi, Bluetooth power).
 pub fn quick_entries(app: &App) -> Vec<Entry> {
@@ -541,14 +541,14 @@ pub fn quick_opens(e: &Entry) -> bool {
     matches!(&e.run, Run::Menu(_)) || matches!(&e.run, Run::Call(c) if c.name == "panel.show")
 }
 
-/// Runs quick setting `i` (toggles stay in the card; audio, network and Bluetooth open their
+/// Runs quick setting `i` (toggles stay in the panel; audio, network and Bluetooth open their
 /// mode in the main area). `toggle` (Space): the tile's quick toggle when it has one.
 pub fn run_quick(app: &mut App, i: usize, toggle: bool) {
     let Some(mut e) = quick_entries(app).into_iter().nth(i) else { return };
     if toggle && let Some(alt) = e.alt.take() {
         e.run = alt;
     } else if (matches!(&e.run, Run::Menu(_)) || matches!(&e.run, Run::Call(c) if c.name == "panel.show"))
-        && let Some(p) = app.ui.pal.open.as_mut()
+        && let Some(p) = app.ui.search.open.as_mut()
     {
         p.area = Area::Main;
     }
@@ -649,18 +649,18 @@ pub(super) fn emoji_entries(app: &mut App) -> Vec<Entry> {
         .collect()
 }
 
-/// The clipboard history changed while the palette is open: refresh its list.
+/// The clipboard history changed while the search is open: refresh its list.
 pub fn clipboard_changed(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_none_or(|p| p.mode != Mode::Clipboard) {
+    if app.ui.search.open.as_ref().is_none_or(|p| p.mode != Mode::Clipboard) {
         return;
     }
-    let sel_key = app.ui.pal.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
+    let sel_key = app.ui.search.open.as_ref().and_then(|p| selected(p).map(|e| e.key.clone()));
     let base = build_base(app);
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.base = base;
     }
     search(app);
-    if let (Some(k), Some(p)) = (sel_key, app.ui.pal.open.as_mut())
+    if let (Some(k), Some(p)) = (sel_key, app.ui.search.open.as_mut())
         && let Some(i) = p.results.iter().position(|e| e.key == k)
     {
         p.sel = i;
@@ -712,12 +712,12 @@ pub(super) fn new_session_entries(app: &App, agent: &'static crate::optional::Ag
         .enumerate()
         .map(|(i, d)| {
             let name = d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            let call = Call { name: "session.new".into(), params: json!({ "agent": agent.command(), "dir": crate::wsdir::tilde(d) }) };
+            let call = Call { name: "session.new".into(), params: json!({ "agent": agent.command(), "dir": crate::folders::tilde(d) }) };
             let mut e = Entry::new(
                 Kind::Action,
                 &format!("session:new:{}:{name}", agent.command()),
                 format!("New {} session in {name}", agent.label()),
-                format!("{} · opens your terminal there", crate::wsdir::tilde(d)),
+                format!("{} · opens your terminal there", crate::folders::tilde(d)),
                 Run::Call(call),
             );
             e.order = i as i64;

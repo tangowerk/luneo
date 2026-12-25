@@ -702,7 +702,7 @@ pub fn notify(app: &mut App, mut req: Request) -> u32 {
     };
     // Under the open panel a toast isn't shown (only its sound plays): an expiring notification
     // then stays in the panel's list until it is read or dismissed, instead of vanishing unseen.
-    let unseen = toast && crate::card::is_open(app);
+    let unseen = toast && crate::panel::is_open(app);
     let ms = if unseen { None } else { ms };
     if let Some(ms) = ms {
         let t = app
@@ -929,7 +929,7 @@ pub fn quiet_reason(app: &App, app_name: &str, summary: &str, level: Level) -> &
         "game mode keeps it quiet ([games] quiet)"
     } else if level != Level::Critical && cfg.fullscreen_quiet && fullscreen(app) {
         "the focused window is fullscreen (quiet while fullscreen)"
-    } else if crate::card::is_open(app) {
+    } else if crate::panel::is_open(app) {
         "the panel is open (it shows there under notifications; close the panel first to get a toast)"
     } else {
         "unknown"

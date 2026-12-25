@@ -69,7 +69,7 @@ fn load_notes() -> HashMap<String, Notes> {
         .or_else(|_| std::fs::read_to_string(state_dir().join("island-notes.json")))
         .unwrap_or_default();
     let mut all: HashMap<String, Notes> = serde_json::from_str(&text).unwrap_or_default();
-    if migrate_notes(&mut all, |k| crate::wsdir::migrated_key(k).or_else(|| archived(k))) {
+    if migrate_notes(&mut all, |k| crate::folders::migrated_key(k).or_else(|| archived(k))) {
         let bak = state_dir().join("island-notes.json.pre-dirs");
         if !bak.exists() {
             let _ = std::fs::write(&bak, &text);

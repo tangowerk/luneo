@@ -257,7 +257,7 @@ pub fn guest_line_gate<'a>(words: impl Iterator<Item = &'a str>) -> Result<(), S
     }
 }
 
-/// [`spawn`] for a program that opens a window the user asked for (palette, binds, app launch):
+/// [`spawn`] for a program that opens a window the user asked for (search, binds, app launch):
 /// on luneo-wm it gets an xdg-activation token, so its window takes the focus.
 pub fn spawn_launch(app: &mut App, argv: &[String], on_exit: Option<OnExit>) -> Result<u32, String> {
     let env = crate::activation::launch_env();

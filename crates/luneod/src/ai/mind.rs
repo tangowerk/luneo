@@ -592,10 +592,10 @@ pub fn models(app: &mut App, name: &str, done: impl FnOnce(&mut App, Result<Vec<
     request(app, json!({ "cmd": "models", "provider": name }), move |app, r| done(app, r.and_then(list))).map(drop)
 }
 
-/// Stores an API key in the Secret Service (told by [`palette::key_stored`]).
+/// Stores an API key in the Secret Service (told by [`search::key_stored`]).
 pub fn store_key(app: &mut App, provider: &str, key: String) -> Result<(), String> {
     let name = provider.to_string();
-    let told = move |app: &mut App, r: Result<Json, String>| palette::key_stored(app, &name, r.map(drop));
+    let told = move |app: &mut App, r: Result<Json, String>| search::key_stored(app, &name, r.map(drop));
     request(app, json!({ "cmd": "store_key", "provider": provider, "key": key }), told).map(drop)
 }
 
@@ -740,10 +740,10 @@ fn image_call(app: &mut App, call: u64, tool: String, mut args: Json) {
         args["target"] = json!("window");
         args["window"] = json!(addr);
     }
-    let was_aside = app.ui.card.aside;
-    crate::card::step_aside(app);
+    let was_aside = app.ui.panel.aside;
+    crate::panel::step_aside(app);
     // Unmapping takes effect with the compositor's next frame: give it two before grabbing.
-    let delay = if app.ui.card.aside && !was_aside { 50 } else { 0 };
+    let delay = if app.ui.panel.aside && !was_aside { 50 } else { 0 };
     let run = move |app: &mut App| {
         let label = tool.clone();
         let reply = Box::new(move |app: &mut App, r: Result<(String, Vec<String>), String>| {
@@ -770,7 +770,7 @@ pub const INPUT_NAME: &str = "luneo AI";
 /// The AI used mouse, keyboard or accessibility (B-040), or looked at the screen: its grant ends with the turn and a panel
 /// that stepped aside for it comes back.
 fn input_done(app: &mut App) {
-    crate::card::come_back(app);
+    crate::panel::come_back(app);
     let Some(client) = app.core.ai.session.as_mut().and_then(|s| s.input_client.take()) else { return };
     if app.cap.agent.grants.get(&client).is_some_and(|g| g.agent == INPUT_NAME) {
         app.cap.agent.grants.remove(&client);

@@ -164,7 +164,7 @@ pub(super) fn session_mirror(app: &mut App, p: Json, dry: bool) -> Result<Outcom
 pub(super) fn session_new(app: &mut App, p: Json, dry: bool) -> Result<Outcome, Error> {
     let p: SessionNewParams = params(p)?;
     let agent = crate::optional::Agent::parse(&p.agent).ok_or_else(|| Error::new(code::INVALID_PARAMS, format!("no agent {:?}", p.agent)))?;
-    let effect = crate::agents::new_session(app, agent, &crate::wsdir::expand(p.dir.trim()), dry).map_err(failed)?;
+    let effect = crate::agents::new_session(app, agent, &crate::folders::expand(p.dir.trim()), dry).map_err(failed)?;
     Ok(Outcome { effect, inverse: None, key: None, state: Json::Null })
 }
 

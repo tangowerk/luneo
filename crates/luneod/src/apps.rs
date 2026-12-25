@@ -1,6 +1,6 @@
-//! Desktop entries for the palette: `applications/` under `$XDG_DATA_HOME` and
+//! Desktop entries for the search: `applications/` under `$XDG_DATA_HOME` and
 //! `$XDG_DATA_DIRS` (earlier dirs win for the same desktop id). The index is rebuilt only when
-//! a directory's mtime changed since the last palette open.
+//! a directory's mtime changed since the last search open.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;

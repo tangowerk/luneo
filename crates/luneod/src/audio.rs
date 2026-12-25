@@ -984,7 +984,7 @@ fn poll(app: &mut App) {
         app.show_osd(OsdState { kind: t.osd_kind(), value: percent.min(100), muted });
     }
     if changed {
-        crate::palette::audio_changed(app);
+        crate::search::audio_changed(app);
         crate::frame::touch(app);
         crate::capture::testsound::route(app);
     }

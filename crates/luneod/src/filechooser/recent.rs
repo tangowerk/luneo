@@ -1,5 +1,5 @@
 //! "Recent" and the last folder per app (B-173 step 4): files other apps opened
-//! (`recently-used.xbel`) and those picked through luneo (palette and dialog, the palette's
+//! (`recently-used.xbel`) and those picked through luneo (panel and dialog, the panel's
 //! frecency under `file:<path>`), ranked by how often and how lately; and the folder each app's
 //! dialog was last answered in (`$XDG_STATE_HOME/luneo/filechooser.json`).
 
@@ -67,7 +67,7 @@ pub fn iso_time(s: &str) -> Option<u64> {
     u64::try_from(days * 86_400 + h * 3600 + mi * 60 + se).ok()
 }
 
-/// Uses merged by path, best first: how often × a weight for how lately (the palette's frecency).
+/// Uses merged by path, best first: how often × a weight for how lately (the panel's frecency).
 pub fn rank(uses: Vec<Use>, now: u64) -> Vec<Use> {
     let mut m: HashMap<PathBuf, (u64, u32)> = HashMap::new();
     for (p, last, n) in uses {
@@ -83,7 +83,7 @@ pub fn rank(uses: Vec<Use>, now: u64) -> Vec<Use> {
 
 /// Uses of files by other apps (`recently-used.xbel`).
 fn foreign() -> Vec<Use> {
-    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| crate::wsdir::expand(crate::wsdir::HOME).join(".local/share"));
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| crate::folders::expand(crate::folders::HOME).join(".local/share"));
     std::fs::read_to_string(xdg.join("recently-used.xbel")).map(|t| parse_xbel(&t)).unwrap_or_default()
 }
 

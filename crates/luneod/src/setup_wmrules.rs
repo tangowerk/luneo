@@ -16,7 +16,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use toml_edit::{DocumentMut, Item};
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, note, num_font, selection, ui, upper};
 use crate::theme::Theme;
 
@@ -890,7 +890,7 @@ fn paint_form(c: &mut Canvas, t: &Theme, f: &Form, lx: f32, y: f32, lw: f32, h: 
     let vx = lx + 36.0 + label_w;
     let vw = lw - 56.0 - label_w;
     let mut ry = y + 34.0;
-    // Keep the focused line visible on a low card.
+    // Keep the focused line visible on a low panel.
     let avail = ((h - 90.0) / row_h) as usize;
     let skip = (f.field + 3).saturating_sub(avail.max(4));
     for (i, &field) in FIELDS.iter().enumerate().skip(skip) {

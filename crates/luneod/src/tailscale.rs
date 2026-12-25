@@ -196,7 +196,7 @@ pub fn set(app: &mut App, on: bool) -> Result<String, String> {
     std::thread::spawn(move || {
         let _ = tx.send(Reply::Wrote(job, write(job)));
     });
-    crate::palette::network_changed(app);
+    crate::search::network_changed(app);
     Ok(match job {
         Job::Login => "Tailscale: opening the sign-in page".into(),
         Job::Run(true) => "Tailscale starting".into(),
@@ -247,7 +247,7 @@ fn reply(app: &mut App, r: Reply) {
                             let _ = tx.send(Reply::Wrote(Job::Login, write(Job::Login)));
                         });
                     }
-                    crate::palette::network_changed(app);
+                    crate::search::network_changed(app);
                     return;
                 }
                 let done = if want { info.running() } else { !info.running() };
@@ -261,7 +261,7 @@ fn reply(app: &mut App, r: Reply) {
                     schedule_read(app);
                 }
             }
-            crate::palette::network_changed(app);
+            crate::search::network_changed(app);
         }
         Reply::Wrote(job, res) => {
             let t = &mut app.core.tailscale;
@@ -284,8 +284,8 @@ fn reply(app: &mut App, r: Reply) {
                         format!("Tailscale: {e}")
                     };
                     t.error = Some(msg.clone());
-                    crate::palette::set_note(app, msg, true);
-                    crate::palette::network_changed(app);
+                    crate::search::set_note(app, msg, true);
+                    crate::search::network_changed(app);
                 }
             }
         }
@@ -308,7 +308,7 @@ fn open_url(app: &mut App, url: &str) {
     let opener = hook.unwrap_or_else(|| "xdg-open".into());
     let argv = vec![opener, url.to_string()];
     if let Err(e) = crate::spawn::spawn(app, &argv, None) {
-        crate::palette::set_note(app, format!("open {url}: {e}"), true);
+        crate::search::set_note(app, format!("open {url}: {e}"), true);
     }
 }
 

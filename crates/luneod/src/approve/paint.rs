@@ -3,7 +3,7 @@
 use luneo_render::{Canvas, Font, Rgba};
 
 use super::{Code, LINE, M, PAD, View, W};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 /// Heights of the code's row and of the choice's.
@@ -16,7 +16,7 @@ fn tint(t: &Theme, a: f32) -> Rgba {
 
 /// Paints the popup at (M, M) and returns its height (also used to measure it).
 pub(super) fn paint(c: &mut Canvas, t: &Theme, v: &View, held: f32, hits: &mut Hits) -> f32 {
-    use crate::panel::{fit, icon, ui};
+    use crate::draw::{fit, icon, ui};
     let (x0, y0) = (M, M);
     let inner = W - 2.0 * PAD;
     let r = t.radius.clamp(6.0, 14.0);

@@ -149,7 +149,7 @@ pub fn event(app: &mut App, msg: &Json) -> bool {
                 st.bookmarks = std::mem::take(&mut st.bookmarks_next);
                 st.marked = st.bookmarks.iter().map(|b| b.url.clone()).collect();
                 crate::frame::touch(app);
-                crate::palette::pages_changed(app);
+                crate::search::pages_changed(app);
             }
         }
         "history" => {
@@ -162,7 +162,7 @@ pub fn event(app: &mut App, msg: &Json) -> bool {
                 h.sort_by(|a, b| b.last.cmp(&a.last));
                 h.truncate(HISTORY_MAX);
                 st.history = h;
-                crate::palette::pages_changed(app);
+                crate::search::pages_changed(app);
             }
         }
         "visit" => {

@@ -599,8 +599,8 @@ thread_local! {
 
 fn push(app: &mut App, m: &'static Manifest, v: Published) {
     PUSHED.with(|p| p.borrow_mut().insert(&m.id, v));
-    if crate::card::is_open(app) {
-        crate::card::refresh_soon(app);
+    if crate::panel::is_open(app) {
+        crate::panel::refresh_soon(app);
     }
     // Setup → Features shows the status.
     crate::pages::refresh_all(app);
@@ -796,8 +796,8 @@ pub fn show(app: &mut App, m: &'static Manifest, toggle: bool, dry: bool) -> Res
 /// Shows the window: the open one, else a new one.
 fn open(app: &mut App, m: &'static Manifest, params: &Params) {
     let Some(window) = m.window.as_deref() else { return };
-    if crate::palette::is_open(app) {
-        crate::card::close(app);
+    if crate::search::is_open(app) {
+        crate::panel::close(app);
     }
     // A window that is there hears it through the service; a new one gets numbers as arguments. Texts (a chat's id)
     // never go into a command line: the service keeps them for the window that comes.

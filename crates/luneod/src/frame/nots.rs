@@ -9,10 +9,12 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use luneo_render::{Canvas, Rgba};
 
 use super::{FHit, PAD, fitted, mix};
+use crate::draw;
+use crate::toasts;
 use crate::app::App;
 use crate::images::Fit;
 use crate::items::{Kind, Target, Urgency};
-use crate::panel::{self, Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 /// The header line, and the line of the folded quiet ones.
@@ -153,7 +155,7 @@ pub fn view(app: &App, out: &str) -> Option<View> {
                 image: n.and_then(|n| n.image).filter(|i| i.avatar).map(|i| i.key),
                 icon: n.and_then(|n| n.icon),
                 app: n.map(|n| n.app.clone()).unwrap_or_default(),
-                glyph: panel::item_icon(i),
+                glyph: toasts::item_icon(i),
                 urgent: i.urgency == Urgency::Urgent,
                 opened: i.opened,
                 dismissable: i.dismissable || i.kind == Kind::Notice,
@@ -195,7 +197,7 @@ fn rows_of(widths: &[f32], x: f32, y: f32, room: f32) -> (Vec<(f32, f32, f32)>, 
 }
 
 pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32, cache: &mut Cache) -> Lay {
-    let f = panel::ui(t, t.fs_label, false);
+    let f = draw::ui(t, t.fs_label, false);
     let tw = text_w(w);
     let rows = cache.rows(&v.rows, tw, |r| {
         if let Some(p) = &r.pic {
@@ -217,7 +219,7 @@ pub fn lay(c: &mut Canvas, t: &Theme, v: &View, w: f32, cache: &mut Cache) -> La
         let cut = !text.is_empty() && l.lines.len() > most;
         if cut && let Some(last) = lines.last_mut() {
             // `fit` ends in "…" itself when the line is full.
-            *last = panel::fit(c, &format!("{last}…"), f, tw);
+            *last = draw::fit(c, &format!("{last}…"), f, tw);
         }
         Laid { h: 7.0 + 17.0 + lines.len() as f32 * LINE + 7.0, lines, cut, pic: 0.0, btns: Vec::new() }
     });
@@ -254,7 +256,7 @@ pub fn scroll(app: &mut App, out: &str, dy: f32) {
 #[allow(clippy::too_many_arguments)]
 pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scroll: f32, w: f32, small: bool, hits: &mut Hits) {
     let (x, rw) = (PAD, w - 2.0 * PAD);
-    let lf = panel::ui(t, t.fs_label, false);
+    let lf = draw::ui(t, t.fs_label, false);
     c.rect(x, y, rw, t.border.max(1.0), t.line);
     let hy = y + 4.0 + (HEAD - 4.0) / 2.0;
     let clear = if small { "Clear" } else { "Clear all" };
@@ -270,8 +272,8 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
     }
     c.clip(0.0, top, w, (bottom - top).max(0.0));
     let start = hits.len();
-    let tf = panel::ui(t, 12.0, true);
-    let gf = panel::icon(11.0);
+    let tf = draw::ui(t, 12.0, true);
+    let gf = draw::icon(11.0);
     let mut ry = top - scroll;
     for (i, (r, l)) in v.rows.iter().zip(&l.rows).enumerate() {
         if ry + l.h >= top && ry < bottom {
@@ -293,18 +295,18 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
                 }
                 c.border(px, py, pw, ph, 5.0, 1.0, t.line_strong);
                 if p.video {
-                    let f = panel::icon(12.0);
+                    let f = draw::icon(12.0);
                     let gw = c.measure(super::I_PLAY, f);
                     c.rrect(px + pw / 2.0 - 10.0, py + ph / 2.0 - 10.0, 20.0, 20.0, 10.0, Rgba(0, 0, 0, 150));
                     c.text(px + (pw - gw) / 2.0 + 1.0, py + ph / 2.0, super::I_PLAY, f, Rgba(255, 255, 255, 255));
                 }
             } else if !r.image.is_some_and(|k| c.image(ix, iy, ICON, ICON, ICON / 2.0, k)) {
                 if r.icon.is_some() || !r.app.is_empty() {
-                    panel::app_icon(c, t, ix, iy, ICON, r.icon, &r.app);
+                    draw::app_icon(c, t, ix, iy, ICON, r.icon, &r.app);
                 } else {
                     let col = if r.urgent { t.warn } else { t.accent };
                     c.rrect(ix, iy, ICON, ICON, 6.0, mix(col, 0.16));
-                    let f = panel::icon(13.0);
+                    let f = draw::icon(13.0);
                     let gw = c.measure(r.glyph, f);
                     c.text(ix + (ICON - gw) / 2.0, iy + ICON / 2.0, r.glyph, f, col);
                 }
@@ -355,7 +357,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, v: &View, l: &Lay, y: f32, h: f32, scrol
     if v.quiet > 0 {
         let s = if v.quiet_open { "Fold the quiet ones".to_string() } else { format!("{} quiet", v.quiet) };
         let cy = ry + QUIET / 2.0;
-        c.text(x + 8.0, cy, if v.quiet_open { "\u{f077}" } else { "\u{f078}" }, panel::icon(9.0), t.faint);
+        c.text(x + 8.0, cy, if v.quiet_open { "\u{f077}" } else { "\u{f078}" }, draw::icon(9.0), t.faint);
         fitted(c, x + 6.0 + ICON + 8.0, cy, &s, lf, rw - ICON - 20.0, t.faint);
         hits.push(x, ry, rw, QUIET, Hit::Frame(FHit::ItemsQuiet));
         ry += QUIET;
@@ -425,8 +427,8 @@ pub fn right_click(app: &mut App, out: &str, id: &str) {
     match app.core.config.notify.right_click.as_str() {
         "dismiss" => crate::ui::dismiss(app, id),
         "menu" => {
-            if !crate::card::is_open(app) {
-                crate::palette::open_mode(app, Some(out.to_string()), crate::palette::Mode::All);
+            if !crate::panel::is_open(app) {
+                crate::search::open_mode(app, Some(out.to_string()), crate::search::Mode::All);
             }
             crate::ui::open_menu(app, id);
         }

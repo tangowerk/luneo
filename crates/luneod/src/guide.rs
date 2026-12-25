@@ -187,8 +187,8 @@ fn button(app: &mut App) {
     if crate::games::in_game(app) {
         return;
     }
-    if crate::palette::is_open(app) {
-        crate::card::close(app);
+    if crate::search::is_open(app) {
+        crate::panel::close(app);
     }
     crate::wmc::open_own(app, "luneo-games", "");
 }

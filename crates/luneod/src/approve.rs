@@ -26,7 +26,7 @@ use crate::ai::scope::Scope;
 use crate::app::{App, KeyIn, Role, Spec};
 use crate::bluetooth::Ask as Pair;
 use crate::capture::portal::{Choice, Kind};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use paint::paint;
 
 mod paint;
@@ -59,7 +59,7 @@ pub enum Ask {
     /// The person's own irreversible action from the search or the System menu (step 2): power,
     /// luneo-wm restart, what can't be undone. `key` is the entry's frecency key, `from` where it was chosen.
     Panel { call: Call, effect: String, key: String, from: String },
-    /// The palette AI's waiting confirmation (step 2): read live from its session.
+    /// The search AI's waiting confirmation (step 2): read live from its session.
     Ai,
     /// Setup deletes something.
     Setup(Rc<Delete>),
@@ -236,7 +236,7 @@ fn push_local(app: &mut App, ask: Ask) {
     changed(app);
 }
 
-/// The palette AI's confirmation came or went: one question while it waits.
+/// The search AI's confirmation came or went: one question while it waits.
 pub fn sync_ai(app: &mut App) {
     let want = crate::ai::pending_view(app).is_some();
     let have = app.ui.approve.queue.iter().position(|it| matches!(it.ask, Ask::Ai));
@@ -262,8 +262,8 @@ fn changed(app: &mut App) {
     }
     place(app);
     // Closed over the open panel: luneo-wm gives the keyboard to the active window, not back to it.
-    if !open(app) && crate::palette::is_open(app) {
-        crate::card::take_keyboard(app);
+    if !open(app) && crate::search::is_open(app) {
+        crate::panel::take_keyboard(app);
     }
     crate::frame::touch(app);
     crate::capture::control::sync(app);
@@ -352,13 +352,13 @@ fn yes(app: &mut App) {
             None => app.cap.agent.permits.push((client, call)),
         },
         Ask::Panel { call, key, .. } => match crate::actions::run(app, call, false, true, true) {
-            Ok(_) => crate::palette::ran(app, &key),
-            Err(e) => crate::palette::set_note(app, e.message, true),
+            Ok(_) => crate::search::ran(app, &key),
+            Err(e) => crate::search::set_note(app, e.message, true),
         },
         Ask::Ai => crate::ai::confirm(app),
         Ask::Setup(d) => {
             (d.run)(app);
-            crate::card::refresh(app);
+            crate::panel::refresh(app);
         }
         Ask::Share => crate::capture::portal::answered(app, true),
         Ask::Pair => crate::bluetooth::answered(app, true),
@@ -661,7 +661,7 @@ fn view(app: &App, it: &Item) -> View {
     }
     let known = crate::ipc::peer_agent_pid(app, it.client).map(|pid| {
         let prog = std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim().to_string()).unwrap_or_default();
-        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| crate::wsdir::tilde(&p)).unwrap_or_default();
+        let cwd = std::fs::read_link(format!("/proc/{pid}/cwd")).map(|p| crate::folders::tilde(&p)).unwrap_or_default();
         format!("luneo sees: {prog} (pid {pid}) · {cwd}")
     });
     let mut rows = vec![("Project".to_string(), it.project.clone()), ("Reason".to_string(), it.reason.clone())];
@@ -764,7 +764,7 @@ fn panel_view(call: &Call, effect: &str, from: &str, count: Option<String>) -> V
     }
 }
 
-/// The palette AI's call (mockup "ai"): the request it came from and how many more wait.
+/// The search AI's call (mockup "ai"): the request it came from and how many more wait.
 fn ai_view(app: &App, count: Option<String>) -> View {
     let v = crate::ai::pending_view(app);
     let who = crate::ai::provider_label(app).map(|p| format!("· {p}")).unwrap_or_default();

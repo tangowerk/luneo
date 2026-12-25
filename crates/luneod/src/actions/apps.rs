@@ -136,7 +136,7 @@ pub(super) struct LaunchParams {
     /// (default true).
     wait_window: Option<bool>,
     /// Focus (or restore) the app's most recent window instead of starting it again, if it
-    /// has one (default false; the palette sets it).
+    /// has one (default false; the search sets it).
     focus: Option<bool>,
 }
 
@@ -257,7 +257,7 @@ pub(super) fn app_launch(app: &mut App, p: Json, dry: bool) -> Result<Outcome, E
     // window is the focused one already (Enter would do nothing).
     if p.focus.unwrap_or(false) && p.action.is_none() && !terminal {
         let id = p.id.clone();
-        let mine = |app: &App, class: &str| app.ui.pal.apps.for_class(class).is_some_and(|a| a.id == id);
+        let mine = |app: &App, class: &str| app.ui.search.apps.for_class(class).is_some_and(|a| a.id == id);
         if let Some(done) = crate::launch::focus_existing(app, mine, true, dry).map_err(failed)? {
             let effect = match done {
                 crate::launch::Done::Restored(w) => format!("restore {w}"),

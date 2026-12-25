@@ -37,7 +37,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
 use crate::app::{App, Input, KeyIn, Role, Spec};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use wl::{Shot, Source};
 
 /// After the overlay is unmapped: time for the compositor to draw a frame without it.
@@ -1277,7 +1277,7 @@ fn mode_bar(c: &mut Canvas, t: &crate::theme::Theme, w: f32, h: f32, b: &BarStat
     let fb = Font { family: t.font_ui, size: t.fs_small, weight: t.weight_strong };
     let kf = Font { family: t.font_ui, size: (t.fs_small - 2.0).max(9.0), weight: 400 };
     let gf = Font { family: t.font_ui, size: (t.fs_small - 2.0).max(9.0), weight: 400 };
-    let icf = crate::panel::icon(20.0);
+    let icf = crate::draw::icon(20.0);
     let r = t.radius.min(10.0);
     let (padx, pady, tgap, ggap, glabel, opt_h) = (12.0, 10.0, 6.0, 14.0, 16.0, 22.0);
     let groups = bar_groups();

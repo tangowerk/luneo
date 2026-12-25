@@ -1,4 +1,4 @@
-//! Monitors on luneo-wm (W8, b-06): what Setup → Monitors, the palette's scale menu and the lid
+//! Monitors on luneo-wm (W8, b-06): what Setup → Monitors, the search's scale menu and the lid
 //! see of luneo-wm's outputs, and luneo-wm's `[[output]]` entries they write.
 //!
 //! Live data comes from the wl_outputs (name, make and model as the EDID says, the current mode,

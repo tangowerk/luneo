@@ -6,8 +6,8 @@ use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, La
 
 use super::keep_out_of_frame;
 use crate::app::{App, Input, Role, Spec};
-use crate::palette;
-use crate::panel::Hits;
+use crate::search;
+use crate::hits::Hits;
 
 /// Whether the monitor `out` shows no app.
 pub(super) fn is_empty(st: &crate::wmc::State, out: &str) -> bool {
@@ -91,7 +91,7 @@ pub fn input(app: &mut App, ev: &Input) -> bool {
     match ev {
         Input::Click(Role::Empty(o), ..) | Input::RightClick(Role::Empty(o), ..) => {
             let o = o.clone();
-            palette::open(app, Some(o));
+            search::open(app, Some(o));
             true
         }
         Input::Enter(Role::Empty(_))

@@ -418,7 +418,7 @@ fn parent_window(app: &App, parent: &str) -> Option<String> {
 /// The folder to start in: the app's, the current file's, else the asking window's workspace
 /// folder, else Home.
 fn start_dir(app: &App, req: &Req) -> PathBuf {
-    let home = crate::wsdir::expand(crate::wsdir::HOME);
+    let home = crate::folders::expand(crate::folders::HOME);
     if let Some(f) = req.folder.as_ref().filter(|f| f.is_dir()) {
         return f.clone();
     }
@@ -429,8 +429,8 @@ fn start_dir(app: &App, req: &Req) -> PathBuf {
         .and_then(|a| a.strip_prefix("0x").and_then(|h| u32::from_str_radix(h, 16).ok()))
         .and_then(|id| app.core.wm.windows.iter().find(|w| w.id == id))
         .and_then(|w| app.core.wm.workspaces.iter().find(|i| i.id == w.workspace))
-        .filter(|i| crate::wsdir::is_dir(&i.name))
-        .map(|i| crate::wsdir::expand(&i.name))
+        .filter(|i| crate::folders::is_dir(&i.name))
+        .map(|i| crate::folders::expand(&i.name))
         .filter(|p| p.is_dir());
     ws.unwrap_or(home)
 }
@@ -438,7 +438,7 @@ fn start_dir(app: &App, req: &Req) -> PathBuf {
 /// Workspaces with a folder, Home, Recent, the asking app's last folder, the usual folders, GTK
 /// bookmarks, the root.
 fn places(app: &App, app_id: &str) -> Vec<Place> {
-    let home = crate::wsdir::expand(crate::wsdir::HOME);
+    let home = crate::folders::expand(crate::folders::HOME);
     let mut v: Vec<Place> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut push = |v: &mut Vec<Place>, label: String, path: PathBuf, glyph: &'static str, workspace: bool| {
@@ -455,10 +455,10 @@ fn places(app: &App, app_id: &str) -> Vec<Place> {
         .apps
         .iter()
         .filter_map(|id| crate::frame::told_key(app, *id)?.strip_prefix("dir:").map(str::to_string))
-        .filter(|d| crate::wsdir::is_dir(d) && d != crate::wsdir::HOME)
+        .filter(|d| crate::folders::is_dir(d) && d != crate::folders::HOME)
         .collect();
     for d in dirs {
-        push(&mut v, crate::wsdir::label(&d), crate::wsdir::expand(&d), "◆", true);
+        push(&mut v, crate::folders::label(&d), crate::folders::expand(&d), "◆", true);
     }
     let n = v.len();
     push(&mut v, "Home".into(), home.clone(), "⌂", false);
@@ -551,10 +551,10 @@ fn go(app: &mut App, dir: PathBuf, select: Option<String>) {
 
 /// Shows Recent (Backspace goes back to the folder).
 pub(crate) fn open_recent(app: &mut App) {
-    if app.ui.pal.frecency.is_none() {
-        app.ui.pal.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
+    if app.ui.search.frecency.is_none() {
+        app.ui.search.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
     }
-    let all = recent::list(app.ui.pal.frecency.as_ref());
+    let all = recent::list(app.ui.search.frecency.as_ref());
     let Some(d) = app.ui.fc.open.as_mut() else { return };
     d.all = all;
     d.local = d.all.len();
@@ -612,7 +612,7 @@ fn find(app: &mut App) {
     if q.chars().count() < 3 || q.starts_with(['~', '/']) || !cfg.enabled {
         return;
     }
-    let home = crate::wsdir::expand(crate::wsdir::HOME);
+    let home = crate::folders::expand(crate::folders::HOME);
     let roots: Vec<PathBuf> = cfg.roots.iter().map(|r| if r == "~" { home.clone() } else { crate::background::expand(r) }).collect();
     let hidden = cfg.hidden;
     let seq = app.ui.fc.find.clone();
@@ -697,7 +697,7 @@ fn jump(app: &mut App) -> bool {
     if !d.q.starts_with(['~', '/']) {
         return false;
     }
-    let p = crate::wsdir::expand(d.q.trim_end_matches('/').trim());
+    let p = crate::folders::expand(d.q.trim_end_matches('/').trim());
     let p = if p.as_os_str().is_empty() { PathBuf::from("/") } else { p };
     if p.is_dir() {
         go(app, p, None);
@@ -795,7 +795,7 @@ fn confirm(app: &mut App) {
             if name.is_empty() {
                 return;
             }
-            let p = if name.starts_with(['~', '/']) { crate::wsdir::expand(&name) } else { d.dir.join(&name) };
+            let p = if name.starts_with(['~', '/']) { crate::folders::expand(&name) } else { d.dir.join(&name) };
             if p.is_dir() {
                 return go(app, p, None);
             }
@@ -813,14 +813,14 @@ fn confirm(app: &mut App) {
     accept(app, targets);
 }
 
-/// Answers with `paths`; they count as used (Recent, the palette's file search) and their folder
+/// Answers with `paths`; they count as used (Recent, the panel's file search) and their folder
 /// becomes the app's last one.
 fn accept(app: &mut App, paths: Vec<PathBuf>) {
     let Some(d) = take(app) else { return };
-    if app.ui.pal.frecency.is_none() {
-        app.ui.pal.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
+    if app.ui.search.frecency.is_none() {
+        app.ui.search.frecency = Some(crate::frecency::Frecency::open(crate::frecency::default_path()));
     }
-    if let Some(f) = app.ui.pal.frecency.as_mut() {
+    if let Some(f) = app.ui.search.frecency.as_mut() {
         for p in &paths {
             f.bump(&format!("file:{}", p.display()));
         }

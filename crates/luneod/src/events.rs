@@ -250,7 +250,7 @@ fn tick(app: &mut App) {
     sync(app);
 }
 
-/// `event:wait` of MCP client `client`; `trusted`: the palette's own AI.
+/// `event:wait` of MCP client `client`; `trusted`: the search's own AI.
 pub fn wait(app: &mut App, client: u64, req: u64, args: Json, trusted: bool) {
     let fail = |app: &mut App, m: String| crate::ipc::reply(app, client, req, Ok(json!({ "text": format!("error: {m}"), "is_error": true })));
     let a: Args = match serde_json::from_value(args) {

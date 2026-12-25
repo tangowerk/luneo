@@ -186,7 +186,7 @@ pub fn is_recording(app: &App) -> bool {
 
 /// The panel's microphone: None with dictation off, else whether it records into the panel.
 pub fn mic(app: &App) -> Option<bool> {
-    if crate::palette::secret_open(app) {
+    if crate::search::secret_open(app) {
         return None;
     }
     on().then(|| app.core.dictate.rec.as_ref().is_some_and(|r| r.dest == Dest::Panel))
@@ -203,9 +203,9 @@ pub fn mic_toggle(app: &mut App) {
 }
 
 /// The microphone in an open panel follows the recording.
-fn refresh_card(app: &mut App) {
-    if crate::card::is_open(app) {
-        crate::card::refresh(app);
+fn refresh_panel(app: &mut App) {
+    if crate::panel::is_open(app) {
+        crate::panel::refresh(app);
     }
 }
 
@@ -224,7 +224,7 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
         return Ok("already recording".into());
     }
     let dest = if ai { Dest::Ai } else { dest_now(app) };
-    if dest == Dest::Panel && crate::palette::secret_open(app) {
+    if dest == Dest::Panel && crate::search::secret_open(app) {
         return Err("no dictation into a password field".into());
     }
     let mode = if hold.is_some() { Mode::Hold } else { Mode::UntilSilence };
@@ -240,7 +240,7 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
     let language = language(app);
     link::send(app, json!({ "cmd": "start", "rec": id, "hold": mode == Mode::Hold, "language": language }));
     show(app, if ai { "Speak your command" } else { "Recording" }, Some(0));
-    refresh_card(app);
+    refresh_panel(app);
     crate::state::touch(app);
     Ok(format!("recording ({})", if mode == Mode::Hold { "hold" } else { "until a pause" }))
 }
@@ -249,7 +249,7 @@ pub fn start(app: &mut App, hold: Option<String>, ai: bool) -> Result<String, St
 fn over(app: &mut App) -> Option<Rec> {
     let r = app.core.dictate.rec.take()?;
     crate::state::touch(app);
-    refresh_card(app);
+    refresh_panel(app);
     Some(r)
 }
 
@@ -287,7 +287,7 @@ pub fn undo_last(app: &mut App) -> Result<String, String> {
     }
     let n = l.typed.chars().count();
     match &l.dest {
-        Dest::Panel => crate::palette::delete_before_cursor(app, n),
+        Dest::Panel => crate::search::delete_before_cursor(app, n),
         _ => {
             when_mods_released(app, move |app| {
                 if let Err(e) = crate::capture::control::press_focused(app, "BackSpace", n) {
@@ -551,7 +551,7 @@ pub fn key_released(app: &mut App, id: u32) {
     let cfg = cfg(app);
     if !key_up(app, held, cfg) {
         // A tap that now runs until a pause (stop and cancel refresh on their own).
-        refresh_card(app);
+        refresh_panel(app);
         crate::state::touch(app);
     }
 }
@@ -599,7 +599,7 @@ fn flush_step(app: &mut App) {
         if app.core.dictate.focus_pending {
             return;
         }
-        let keys = !(*dest == Dest::Panel && crate::card::is_open(app)) && *dest != Dest::Ai;
+        let keys = !(*dest == Dest::Panel && crate::panel::is_open(app)) && *dest != Dest::Ai;
         if keys && mods_held(app) {
             let wait = if is_recording(app) {
                 true
@@ -640,10 +640,10 @@ fn send_when_done(app: &mut App) {
         run_ai(app, text);
     }
     let Some(rec) = app.core.dictate.panel_rec.take() else { return };
-    if rec != app.core.dictate.seq || !cfg(app).send || !crate::card::is_open(app) {
+    if rec != app.core.dictate.seq || !cfg(app).send || !crate::panel::is_open(app) {
         return;
     }
-    let what = if crate::ui::reply_send_soon(app) { Some("notification reply in 2 s") } else { crate::palette::dictation_send(app) };
+    let what = if crate::ui::reply_send_soon(app) { Some("notification reply in 2 s") } else { crate::search::dictation_send(app) };
     if let Some(w) = what {
         eprintln!("luneod: dictation: sending the {w}");
     }
@@ -666,7 +666,7 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
     }
     let typed = joined(app.core.dictate.last.as_ref(), &dest, &text);
     let session = matches!(&dest, Dest::Session(pid, _) if app.core.agents.list.iter().any(|s| s.pid == *pid));
-    let panel = dest == Dest::Panel && crate::card::is_open(app);
+    let panel = dest == Dest::Panel && crate::panel::is_open(app);
     // Keys are remembered (paste again / undo) only once really typed.
     let wm_keys = !session && !panel;
     let done = Typed { rec, text, typed, dest };
@@ -680,12 +680,12 @@ fn deliver(app: &mut App, dest: Dest, text: String, rec: Option<u64>) {
         if is_recording(app) { " while recording" } else { "" }
     );
     if panel {
-        crate::palette::dictate_into(app, &done.typed);
+        crate::search::dictate_into(app, &done.typed);
         app.core.dictate.panel_rec = rec;
         return;
     }
     // luneo-wm: the panel holds the keyboard; keys would land there.
-    if wm_keys && crate::card::is_open(app) {
+    if wm_keys && crate::panel::is_open(app) {
         return refused(app, "Not typed: the panel is open");
     }
     let r = match &done.dest {
@@ -764,7 +764,7 @@ fn type_when_focused(app: &mut App, id: u32, d: Typed, until: Instant) {
             flush_step(app);
         }
     };
-    if crate::card::is_open(app) {
+    if crate::panel::is_open(app) {
         refused(app, "Not typed: the panel is open");
         return done(app);
     }
@@ -813,7 +813,7 @@ fn run_ai(app: &mut App, text: String) {
 
 fn ai_watch(app: &mut App, id: u64, ask: String) {
     // Another dictation or the panel took over: stop showing this one.
-    if is_recording(app) || crate::palette::is_open(app) {
+    if is_recording(app) || crate::search::is_open(app) {
         return;
     }
     if crate::ai::asking(app, id) {
@@ -852,7 +852,7 @@ fn ai_watch(app: &mut App, id: u64, ask: String) {
 
 /// Keeps `text` in the OSD until `until`, unless something else takes the OSD.
 fn show_for(app: &mut App, text: String, until: Instant) {
-    if is_recording(app) || crate::palette::is_open(app) {
+    if is_recording(app) || crate::search::is_open(app) {
         return;
     }
     if app.osd_state.is_some_and(|o| o.kind != OsdKind::Dictate) {
@@ -869,7 +869,7 @@ fn show_for(app: &mut App, text: String, until: Instant) {
 // Helpers
 
 fn dest_now(app: &App) -> Dest {
-    if crate::card::is_open(app) {
+    if crate::panel::is_open(app) {
         return Dest::Panel;
     }
     let Some(addr) = crate::wmc::focused_address(app) else {

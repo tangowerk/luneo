@@ -12,7 +12,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 use crate::app::{App, KeyIn};
 use crate::charge;
 use crate::fingerprint::{self, FINGERS};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::setup::{DETAIL_H, ROW_H, SUB_H, fit, nav_id, note, selection, ui, upper};
 use crate::theme::Theme;
 use luneo_render::Canvas;

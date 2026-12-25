@@ -2,28 +2,28 @@
 //! Themes, Keys) is its own xdg toplevel. luneo-wm treats it like any app (a place in
 //! the app list, shown in the app area, Super+W closes it); it is in the list only while open.
 //!
-//! Each page keeps its own [`Palette`]. The palette and card code works on `app.ui.pal.open`, so a
-//! page's events and paints run inside [`with`]: it parks what `pal.open` holds (the panel's
-//! palette, or an outer page's), puts the page's palette there and makes the page the card's host
-//! ([`host`]: the surface the card code paints to and reads hits from), then swaps everything
-//! back. Outside [`with`] `pal.open` is the panel's (or a picker's) as before.
+//! Each page keeps its own [`Search`]. The search and panel code works on `app.ui.search.open`, so a
+//! page's events and paints run inside [`with`]: it parks what `search.open` holds (the panel's
+//! search, or an outer page's), puts the page's search there and makes the page the panel's host
+//! ([`host`]: the surface the panel code paints to and reads hits from), then swaps everything
+//! back. Outside [`with`] `search.open` is the panel's (or a picker's) as before.
 
 use crate::app::{App, Role};
-use crate::palette::{Mode, Palette};
+use crate::search::{Mode, Search};
 
 /// App ids of luneo apps start with this (luneo-wm sees them as normal apps).
 pub const APP_ID_PREFIX: &str = "luneo-page-";
 
 pub struct Page {
     pub mode: Mode,
-    /// None while the page is the host (its palette is in `pal.open`) or after it closed.
-    pal: Option<Box<Palette>>,
+    /// None while the page is the host (its search is in `search.open`) or after it closed.
+    search: Option<Box<Search>>,
 }
 
 #[derive(Default)]
 pub struct State {
     list: Vec<Page>,
-    /// The page that hosts the card code now (inside [`with`]).
+    /// The page that hosts the panel code now (inside [`with`]).
     host: Option<Mode>,
     /// The page the last button press went to (a release elsewhere ends its drag).
     pub press: Option<Mode>,
@@ -34,7 +34,7 @@ pub struct State {
 }
 
 /// Modes that are luneo apps; the rest (search, pickers, system menu) stay on the panel or
-/// the picker card.
+/// the picker.
 pub fn is_page(mode: Mode) -> bool {
     matches!(
         mode,
@@ -86,12 +86,12 @@ pub fn role(mode: Mode) -> Role {
     Role::Page(name(mode).to_string())
 }
 
-/// The surface the card code works on: the hosting page, else the panel / picker card.
+/// The surface the panel code works on: the hosting page, else the panel or picker.
 pub fn host(app: &App) -> Role {
-    app.ui.pages.host.map_or(Role::Card, role)
+    app.ui.pages.host.map_or(Role::Panel, role)
 }
 
-/// Whether a page hosts the card code now.
+/// Whether a page hosts the panel code now.
 pub fn hosting(app: &App) -> Option<Mode> {
     app.ui.pages.host
 }
@@ -124,23 +124,23 @@ pub fn pending(app: &App) -> bool {
     app.ui.pages.list.iter().any(|p| !app.core.wm.windows.iter().any(|w| w.pid == own && w.app_id == app_id(p.mode)))
 }
 
-/// Runs `f` with page `mode` as the card's host (its palette in `pal.open`). None: no such page.
+/// Runs `f` with page `mode` as the panel's host (its search in `search.open`). None: no such page.
 pub fn with<R>(app: &mut App, mode: Mode, f: impl FnOnce(&mut App) -> R) -> Option<R> {
     if app.ui.pages.host == Some(mode) {
         return Some(f(app));
     }
     let i = app.ui.pages.list.iter().position(|p| p.mode == mode)?;
-    let pal = app.ui.pages.list[i].pal.take()?;
-    let parked = app.ui.pal.open.replace(pal);
+    let search = app.ui.pages.list[i].search.take()?;
+    let parked = app.ui.search.open.replace(search);
     let outer = app.ui.pages.host.replace(mode);
     let sel = app.ui.sel.take();
     let r = f(app);
     app.ui.sel = sel;
     app.ui.pages.host = outer;
-    let mine = std::mem::replace(&mut app.ui.pal.open, parked);
-    // The page may have closed inside `f` (its palette was taken then).
+    let mine = std::mem::replace(&mut app.ui.search.open, parked);
+    // The page may have closed inside `f` (its search was taken then).
     match (app.ui.pages.list.iter_mut().find(|p| p.mode == mode), mine) {
-        (Some(p), Some(pal)) => p.pal = Some(pal),
+        (Some(p), Some(search)) => p.search = Some(search),
         (Some(_), None) => app.ui.pages.list.retain(|p| p.mode != mode),
         (None, _) => {}
     }
@@ -168,8 +168,8 @@ pub fn open(app: &mut App, mode: Mode, output: Option<String>) {
         }
         return;
     }
-    app.ui.pages.list.push(Page { mode, pal: Some(Box::new(Palette::new(output.clone()))) });
-    with(app, mode, |app| crate::palette::init_page(app, mode));
+    app.ui.pages.list.push(Page { mode, search: Some(Box::new(Search::new(output.clone()))) });
+    with(app, mode, |app| crate::search::init_page(app, mode));
     let spec = crate::app::Spec {
         layer: smithay_client_toolkit::shell::wlr_layer::Layer::Top,
         anchor: smithay_client_toolkit::shell::wlr_layer::Anchor::empty(),
@@ -197,7 +197,7 @@ fn app_id(mode: Mode) -> &'static str {
     }
 }
 
-/// The palette of the hosting page was taken (Esc, Enter on a picker entry, `palette::close`):
+/// The search of the hosting page was taken (Esc, Enter on a picker entry, `search::close`):
 /// the page's own cleanup, then its window goes.
 pub fn closed(app: &mut App, mode: Mode) {
     match mode {
@@ -212,11 +212,11 @@ pub fn closed(app: &mut App, mode: Mode) {
     crate::ipc::broadcast(app, "page", serde_json::json!({ "closed": name(mode) }));
 }
 
-/// The compositor asked page `name` to close (Super+W, app action close): the palette closes as
+/// The compositor asked page `name` to close (Super+W, app action close): the search closes as
 /// it would on Esc, which ends in [`closed`].
 pub fn close_request(app: &mut App, name: &str) {
     let Some(mode) = mode_of(name) else { return };
-    if with(app, mode, crate::palette::close).is_none() {
+    if with(app, mode, crate::search::close).is_none() {
         app.ui.pages.list.retain(|p| p.mode != mode);
     }
 }
@@ -238,7 +238,7 @@ fn page_of(role: &Role) -> Option<Mode> {
 pub fn redraw(app: &mut App, r: &Role) {
     if let Some(mode) = page_of(r) {
         with(app, mode, |app| {
-            crate::card::paint_page(app);
+            crate::panel::paint_page(app);
         });
     }
 }
@@ -255,7 +255,7 @@ pub fn refresh_all(app: &mut App) {
         }
         if on_screen(app, m) {
             with(app, m, |app| {
-                crate::card::paint_page(app);
+                crate::panel::paint_page(app);
             });
         } else if !app.ui.pages.stale.contains(&m) {
             app.ui.pages.stale.push(m);
@@ -300,7 +300,7 @@ pub fn wm_changed(app: &mut App) {
     for m in due {
         if app.surface_shown(&role(m)) && Some(m) != app.ui.pages.host {
             with(app, m, |app| {
-                crate::card::paint_page(app);
+                crate::panel::paint_page(app);
             });
         }
     }
@@ -331,27 +331,27 @@ pub fn event_page(app: &App, ev: &crate::app::Input) -> Option<Mode> {
     }
 }
 
-/// The event with the card as its surface (the card's handlers match on it; they paint and hit
+/// The event with the panel as its surface (the panel's handlers match on it; they paint and hit
 /// test on [`host`]).
-pub fn as_card(ev: crate::app::Input) -> crate::app::Input {
+pub fn as_panel(ev: crate::app::Input) -> crate::app::Input {
     use crate::app::Input;
     match ev {
-        Input::Enter(_) => Input::Enter(Role::Card),
-        Input::Leave(_) => Input::Leave(Role::Card),
-        Input::Motion(_, x, y) => Input::Motion(Role::Card, x, y),
-        Input::Click(_, x, y) => Input::Click(Role::Card, x, y),
-        Input::RightClick(_, x, y) => Input::RightClick(Role::Card, x, y),
-        Input::Release(_, x, y) => Input::Release(Role::Card, x, y),
-        Input::Scroll(_, dy) => Input::Scroll(Role::Card, dy),
+        Input::Enter(_) => Input::Enter(Role::Panel),
+        Input::Leave(_) => Input::Leave(Role::Panel),
+        Input::Motion(_, x, y) => Input::Motion(Role::Panel, x, y),
+        Input::Click(_, x, y) => Input::Click(Role::Panel, x, y),
+        Input::RightClick(_, x, y) => Input::RightClick(Role::Panel, x, y),
+        Input::Release(_, x, y) => Input::Release(Role::Panel, x, y),
+        Input::Scroll(_, dy) => Input::Scroll(Role::Panel, dy),
         other => other,
     }
 }
 
-/// The palette whose hits `role` shows (the panel's, a hosting or a parked page's).
-pub fn palette_on<'a>(app: &'a App, role: &Role) -> Option<&'a Palette> {
+/// The search whose hits `role` shows (the panel's, a hosting or a parked page's).
+pub fn search_on<'a>(app: &'a App, role: &Role) -> Option<&'a Search> {
     match page_of(role) {
-        Some(m) if app.ui.pages.host != Some(m) => app.ui.pages.list.iter().find(|p| p.mode == m)?.pal.as_deref(),
-        _ => app.ui.pal.open.as_deref(),
+        Some(m) if app.ui.pages.host != Some(m) => app.ui.pages.list.iter().find(|p| p.mode == m)?.search.as_deref(),
+        _ => app.ui.search.open.as_deref(),
     }
 }
 

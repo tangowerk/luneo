@@ -7,7 +7,7 @@
 //! images, oldest first out; a copy equal to an older entry moves that entry to the top.
 //!
 //! Paste sets clipboard and primary selection (foot and other terminals paste the primary
-//! one on Shift+Insert), then a virtual keyboard sends Shift+Insert once the palette has given
+//! one on Shift+Insert), then a virtual keyboard sends Shift+Insert once the search has given
 //! the keyboard back.
 
 use std::cell::RefCell;
@@ -43,7 +43,7 @@ const MAX_TEXT: usize = 1 << 20;
 const MAX_IMAGE: usize = 20 << 20;
 /// A selection that takes longer to read is dropped.
 const READ_TIMEOUT: Duration = Duration::from_secs(3);
-/// Palette closed → keyboard focus back at the window → keys.
+/// Search closed → keyboard focus back at the window → keys.
 const PASTE_DELAY: Duration = Duration::from_millis(150);
 /// Characters of a text entry kept in the index (list, search, preview).
 const PREVIEW_CHARS: usize = 400;
@@ -124,7 +124,7 @@ pub struct Clip {
     /// Overrides the state dir (tests).
     dir: Option<PathBuf>,
     paste_timer: Option<RegistrationToken>,
-    /// What the clipboard holds now (the frame's card, B-218) and since when (unix s).
+    /// What the clipboard holds now (the frame's panel, B-218) and since when (unix s).
     pub current: Current,
     pub current_at: u64,
     /// The window that had the keyboard when `current` was copied (0: none).
@@ -730,7 +730,7 @@ fn cancel_paste_read(app: &mut App) {
     }
 }
 
-/// Text of the current selection (sensitive ones too: pasting an API key into the palette),
+/// Text of the current selection (sensitive ones too: pasting an API key into the search),
 /// handed to `done` once read. Nothing happens without a text selection.
 pub fn read_text(app: &mut App, done: impl FnOnce(&mut App, String) + 'static) {
     read_text_started(app, done);
@@ -928,8 +928,8 @@ fn captured(app: &mut App, kind: Kind, mime: &str, data: Vec<u8>) {
         };
         set_current(app, Current::Entry { id, lines, chars });
     }
-    if crate::palette::is_open(app) {
-        crate::palette::clipboard_changed(app);
+    if crate::search::is_open(app) {
+        crate::search::clipboard_changed(app);
     }
 }
 

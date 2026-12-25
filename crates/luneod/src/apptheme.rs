@@ -35,7 +35,7 @@ fn browser_helper() -> std::path::PathBuf {
     luneo_proto::helper("browser-color")
 }
 
-pub type Palette = BTreeMap<String, String>;
+pub type Search = BTreeMap<String, String>;
 
 /// What the last sync did (introspection).
 #[derive(Default, Debug, Clone)]
@@ -187,7 +187,7 @@ const WOPR: &[(&str, &str)] = &[
 const ANSI: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
 
 /// Built-in palette of a base theme.
-pub fn builtin(base: ThemeName) -> Palette {
+pub fn builtin(base: ThemeName) -> Search {
     let src = match base {
         ThemeName::Ember => EMBER,
         ThemeName::Lunar => LUNAR,
@@ -239,7 +239,7 @@ fn hex(c: luneo_render::Rgba) -> String {
 
 /// The palette of an applied theme: built-in palette of its base, the UI accent on top (so a
 /// changed accent token follows into the apps), then the theme's own `[palette]`.
-pub fn palette_for(base: ThemeName, ui: &Theme, own: &[(String, String)]) -> Palette {
+pub fn palette_for(base: ThemeName, ui: &Theme, own: &[(String, String)]) -> Search {
     let mut p = builtin(base);
     p.insert("accent".into(), hex(ui.accent));
     for (k, v) in own {
@@ -251,7 +251,7 @@ pub fn palette_for(base: ThemeName, ui: &Theme, own: &[(String, String)]) -> Pal
 }
 
 /// Template variables: palette keys, ANSI names, `theme`; `_strip`/`_rgb` are resolved in [`render`].
-pub fn vars(theme: &str, p: &Palette) -> BTreeMap<String, String> {
+pub fn vars(theme: &str, p: &Search) -> BTreeMap<String, String> {
     let mut v = p.clone();
     for (i, n) in ANSI.iter().enumerate() {
         if let Some(c) = p.get(&format!("color{i}")) {
@@ -561,7 +561,7 @@ fn forget(key: &str) {
     let _ = write_if_changed(&applied_path(), &serde_json::to_string_pretty(&m).unwrap_or_default());
 }
 
-fn gtk(app: &mut App, p: &Palette) {
+fn gtk(app: &mut App, p: &Search) {
     if !crate::spawn::has("gsettings") {
         return;
     }
@@ -672,7 +672,7 @@ pub fn accent(app: &App) -> Option<String> {
 
 /// The colour Chrome makes its new tab page and window frame of: the background. (The accent as the seed
 /// gives a glaring light page even in dark mode.) Turned off: the policy goes again.
-fn browser(app: &mut App, p: &Palette, ps: &[Proc]) {
+fn browser(app: &mut App, p: &Search, ps: &[Proc]) {
     let Some(seed) = p.get("browser").or_else(|| p.get("background")) else { return };
     let color: String = seed.chars().skip(1).take(6).collect::<String>().to_lowercase();
     app.core.apptheme.browser = Some(color.clone());

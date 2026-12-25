@@ -18,8 +18,8 @@ top edge of the app area over the monitor's app, as wide as the area and 440 px 
 - Tab, or "AI" at the field's right end, goes to the AI's window with what is typed (`apps/ai`).
 
 ## Mechanics
-- `card.rs`: state and keys; `card/front.rs`: painting; `palette/idle.rs`: apps and files of the
-  empty field; `card/empty.rs`: the one-pixel surface of an empty monitor (`luneo-empty`).
+- `panel.rs`: state and keys; `panel/front.rs`: painting; `search/idle.rs`: apps and files of the
+  empty field; `panel/empty.rs`: the one-pixel surface of an empty monitor (`luneo-empty`).
 - Recent files are read on a thread and kept for the next opening. No pictures of open apps are
   taken.
 - `luneo introspect` → `.ui.panel` (open, auto, area, idle, first_frame_ms).

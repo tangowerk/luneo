@@ -2,7 +2,7 @@
 //! `[[autostart]]` in luneo.toml (the pre-w9 step moves Hyprland-era `[hypr.env]` / `[[hypr.exec]]`).
 //!
 //! Environment: every program luneod starts gets the variables (`spawn::command` adds them, so
-//! palette apps, binds, autostart and helpers alike, also after a Setup change without a new
+//! search apps, binds, autostart and helpers alike, also after a Setup change without a new
 //! login). A variable the user set always applies; one of luneo's defaults only fills a gap (a
 //! value the session already has, e.g. `XCURSOR_SIZE` from the login manager, stays). Some names
 //! are never taken (see [`why_not`]).

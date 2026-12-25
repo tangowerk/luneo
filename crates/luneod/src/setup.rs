@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use crate::app::{App, KeyIn};
-use crate::panel::{Hit, Hits};
+use crate::hits::{Hit, Hits};
 use crate::theme::Theme;
 
 const NAV_W: f32 = 232.0;
@@ -133,7 +133,7 @@ pub struct State {
     /// Monitors page: the monitors and the selected one.
     mons: Vec<crate::monitors::Mon>,
     mon: usize,
-    /// Dragged monitor: (index, press x, y, pointer x, y) in card coordinates.
+    /// Dragged monitor: (index, press x, y, pointer x, y) in panel coordinates.
     drag: Option<(usize, f32, f32, f32, f32)>,
     /// Last painted arrangement: origin x, y, px per logical px, layout min x, y.
     arr: Cell<(f32, f32, f32, i64, i64)>,
@@ -288,14 +288,14 @@ fn cur_mon(app: &App) -> Option<&crate::monitors::Mon> {
 
 /// Monitors changed (hotplug, reload, a revert): refresh an open Monitors page.
 pub fn monitors_changed(app: &mut App) {
-    crate::pages::also(app, crate::palette::Mode::Setup, monitors_changed_here);
+    crate::pages::also(app, crate::search::Mode::Setup, monitors_changed_here);
     monitors_changed_here(app);
 }
 
 fn monitors_changed_here(app: &mut App) {
-    if app.ui.pal.open.as_ref().is_some_and(|p| p.mode == crate::palette::Mode::Setup) && !app.ui.setup.opts.is_empty() {
+    if app.ui.search.open.as_ref().is_some_and(|p| p.mode == crate::search::Mode::Setup) && !app.ui.setup.opts.is_empty() {
         load_monitors(app);
-        crate::card::refresh_soon(app);
+        crate::panel::refresh_soon(app);
     }
 }
 
@@ -545,7 +545,7 @@ fn paint_arrangement(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f3
         let ox = x + (w - (maxx - minx) as f32 * k) / 2.0;
         let oy = y + 32.0;
         s.arr.set((ox, oy, k, minx, miny));
-        let panel_out = app.ui.card.output.clone().or_else(|| crate::wmc::active_output(app));
+        let panel_out = app.ui.panel.output.clone().or_else(|| crate::wmc::active_output(app));
         let mut order: Vec<_> = rects.clone();
         order.sort_by_key(|r| r.0 == s.mon);
         for (i, r) in order {
@@ -643,10 +643,10 @@ pub fn enter(app: &mut App) {
 
 fn query(app: &App) -> String {
     // While a key is typed the field holds it, not a filter.
-    if crate::palette::secret_open(app) {
+    if crate::search::secret_open(app) {
         return String::new();
     }
-    app.ui.pal.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
+    app.ui.search.open.as_ref().map(|p| p.query.trim().to_lowercase()).unwrap_or_default()
 }
 
 /// Search words of the pages beyond their rows: the navigation marks a matching page, Enter
@@ -757,7 +757,7 @@ fn open_page(app: &mut App, i: usize) {
     s.scroll.set(0);
     s.focus = Focus::List;
     s.edit = None;
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.query.clear();
         p.cursor = 0;
     }
@@ -824,7 +824,7 @@ fn set(app: &mut App, idx: usize, value: Option<Json>) {
 }
 
 pub(crate) fn note(app: &mut App, msg: &str, err: bool) {
-    if let Some(p) = app.ui.pal.open.as_mut() {
+    if let Some(p) = app.ui.search.open.as_mut() {
         p.set_note((!msg.is_empty()).then(|| (msg.to_string(), err)));
     }
 }
@@ -869,7 +869,7 @@ fn open_editor(app: &mut App, idx: usize) {
         }
         Kind::Run => {
             let Some(name) = cur_mon(app).and_then(|m| m.name.clone()) else { return };
-            crate::palette::close(app);
+            crate::search::close(app);
             open_tool(if o.mon == Some(LAG) { "lag" } else { "geometry" }, name.trim_start_matches("NET-").to_string());
             return;
         }
@@ -1480,7 +1480,7 @@ pub fn paint(c: &mut Canvas, t: &Theme, app: &App, x: f32, y: f32, w: f32, h: f3
         id if list_count(id).is_some() => list_count(id).map_or(0, |c| c.1),
         _ => s.opts.iter().filter(|o| o.nav == id).count(),
     };
-    // Rows and topic headings shrink together when the card is too low for every entry.
+    // Rows and topic headings shrink together when the panel is too low for every entry.
     let shrink = ((h - 16.0) / nav_height(&NAV[..split]).max(nav_height(&NAV[split..]))).min(1.0);
     let nav_row = (NAV_ROW * shrink).max(16.0);
     let topic_h = (TOPIC_H * shrink).max(12.0);

@@ -1,4 +1,4 @@
-//! Calculator for the palette's `=` prefix: + - * / % ^, parentheses, unary minus, constants
+//! Calculator for the search's `=` prefix: + - * / % ^, parentheses, unary minus, constants
 //! (pi, e) and a few functions. Recursive descent over f64.
 
 pub fn eval(src: &str) -> Result<f64, String> {

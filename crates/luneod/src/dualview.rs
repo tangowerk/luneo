@@ -15,8 +15,9 @@ use calloop::timer::{TimeoutAction, Timer};
 use luneo_render::Rgba;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer};
 
+use crate::draw;
 use crate::app::{App, Role, Spec};
-use crate::panel::{self, Hits};
+use crate::hits::Hits;
 
 /// How long the ratio stays after the last change.
 const TAG_SHOW: Duration = Duration::from_millis(900);
@@ -249,7 +250,7 @@ pub fn merging(app: &App, out: &str) -> Option<u32> {
 /// App `id` held over list point x, y: onto another website app's entry it would join it.
 fn merge_target(app: &App, out: &str, id: u32, x: f32, y: f32) -> Option<Target> {
     let role = Role::FrameList(out.to_string());
-    let Some(crate::panel::Hit::Frame(crate::frame::FHit::App(o) | crate::frame::FHit::Close(o) | crate::frame::FHit::Pip(o))) =
+    let Some(crate::hits::Hit::Frame(crate::frame::FHit::App(o) | crate::frame::FHit::Close(o) | crate::frame::FHit::Pip(o))) =
         app.hits(&role).and_then(|h| h.at(x, y)).cloned()
     else {
         return None;
@@ -319,8 +320,8 @@ pub fn release(app: &mut App) -> Option<(String, u32)> {
         crate::frame::touch(app);
     }
     let t = d.target?;
-    if crate::palette::is_open(app) {
-        crate::card::close(app);
+    if crate::search::is_open(app) {
+        crate::panel::close(app);
     }
     // A tab row leaves its app first (luneo-wm takes the requests in order).
     if d.tab {
@@ -372,7 +373,7 @@ pub fn redraw(app: &mut App, role: &Role) {
                 let t = &app.theme;
                 c.rect(0.0, 0.0, w, h, Rgba(0, 0, 0, 0));
                 c.rrect(0.0, 0.0, w, h, 6.0, t.accent);
-                let f = panel::num(t, 12.0, true);
+                let f = draw::num(t, 12.0, true);
                 let tw = c.measure(&text, f);
                 c.text((w - tw) / 2.0, h / 2.0, &text, f, t.on_accent);
                 Hits::default()
@@ -416,16 +417,16 @@ pub fn redraw(app: &mut App, role: &Role) {
                     let a = t.accent;
                     c.rrect(x, y, zw, zh, 12.0, Rgba(a.0, a.1, a.2, 26));
                     c.border(x, y, zw, zh, 12.0, 2.0, a);
-                    let f = panel::ui(t, t.fs_body, true);
+                    let f = draw::ui(t, t.fs_body, true);
                     let lw = c.measure(&label, f).min(zw - 40.0);
-                    let s = panel::fit(c, &label, f, zw - 40.0);
+                    let s = draw::fit(c, &label, f, zw - 40.0);
                     c.rrect(x + (zw - lw) / 2.0 - 14.0, y + zh / 2.0 - 18.0, lw + 28.0, 36.0, 10.0, t.surface);
                     c.text(x + (zw - lw) / 2.0, y + zh / 2.0, &s, f, t.text);
                 }
                 if let Some((ax, ay)) = at {
                     // The dragged app follows the pointer.
-                    let f = panel::ui(t, t.fs_small, true);
-                    let s = panel::fit(c, &name, f, 220.0);
+                    let f = draw::ui(t, t.fs_small, true);
+                    let s = draw::fit(c, &name, f, 220.0);
                     let gw = c.measure(&s, f) + 24.0;
                     c.rrect(ax + 12.0, ay + 12.0, gw, 30.0, 8.0, t.surface);
                     c.border(ax + 12.0, ay + 12.0, gw, 30.0, 8.0, 1.0, t.accent);

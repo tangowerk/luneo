@@ -3,7 +3,7 @@
 //! The editor prints JSON lines: `saved` (path, copy, close) and `copy` (a temporary PNG). The
 //! clipboard belongs to luneod, so a copy stays available after the editor window is gone.
 //! Entry points: screenshot toast action "Edit", overlay mode E, `capture.edit` (CLI `luneo
-//! edit`, palette, clipboard history), and `image.annotate` for agents (headless `--apply`).
+//! edit`, search, clipboard history), and `image.annotate` for agents (headless `--apply`).
 //! The editor is a feature (`apps/edit`): while it is off none of these is offered ([`on`]).
 
 use std::os::fd::{AsFd, AsRawFd};
