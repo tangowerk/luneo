@@ -147,6 +147,9 @@ pub fn ipc(app: &mut App, client: u64, id: u64, method: &str, p: Json) -> Option
         }
         return Some(Ok(v));
     }
+    if let Some(r) = super::windows::ipc(app, client, method, &p) {
+        return Some(r);
+    }
     let Some(m) = m else { return Some(Err(Error::new(code::UNAVAILABLE, format!("no app {who:?}, or it is switched off")))) };
     let text = |k: &str| p[k].as_str().unwrap_or("").to_string();
     let later = move |app: &mut App, r: Result<String, String>| {

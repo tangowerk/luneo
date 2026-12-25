@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::library::Look;
 use luneo_beam_proto::Mode;
 use luneo_wmconf::{BeamGeometry, Flicker};
-use serde_json::Value;
+use luneo_kit::desk::luneod;
+use serde_json::{Value, json};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
@@ -17,6 +17,9 @@ use toml_edit::DocumentMut;
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::WlOutput;
 use wayland_client::{Connection, QueueHandle};
+
+/// luneod answers at once; while it restarts the next question gets the answer.
+const ANSWER: Duration = Duration::from_secs(2);
 
 pub struct Screen {
     conf: PathBuf,
@@ -79,15 +82,13 @@ pub fn set_place(mode: &str, to: [i16; 2]) -> Result<bool, String> {
 /// Names of the screens that are there, and their first mode's rate in mHz; the active one first.
 pub fn outputs() -> Vec<(String, u32)> {
     let Some(state) = state() else { return Vec::new() };
-    let active = state["workspaces"].as_array().into_iter().flatten().find(|w| w["active"] == true).and_then(|w| w["output"].as_str());
-    let rate = |o: &Value| o["modes"].as_str().and_then(|m| m.split(' ').next()?.split_once('@')?.1.parse().ok()).unwrap_or(60_000);
-    let mut l: Vec<(String, u32)> = state["outputs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|o| o["enabled"] != false)
-        .filter_map(|o| Some((o["name"].as_str()?.to_string(), rate(o))))
-        .collect();
+    outputs_in(&state)
+}
+
+fn outputs_in(state: &Value) -> Vec<(String, u32)> {
+    let active = state["views"].as_array().into_iter().flatten().find(|w| w["active"] == true).and_then(|w| w["monitor"].as_str());
+    let rate = |o: &Value| o["modes"][0].as_str().and_then(|m| m.split_once('@')?.1.parse::<f64>().ok()).map_or(60_000, |hz| (hz * 1000.0).round() as u32);
+    let mut l: Vec<(String, u32)> = state["monitors"].as_array().into_iter().flatten().filter_map(|o| Some((o["name"].as_str()?.to_string(), rate(o)))).collect();
     l.sort_by_key(|o| Some(o.0.as_str()) != active);
     l
 }
@@ -111,8 +112,15 @@ pub fn to_output(app: &'static str, output: String, full: bool) {
     });
 }
 
-fn msg(args: &[&str]) {
-    let _ = Command::new(crate::program("luneo-wm")).arg("msg").args(args).status();
+/// Asks luneod to do something with a window: luneo-wm hears only luneod.
+fn window(id: u64, what: &str, more: Value) {
+    let mut p = json!({ "id": id, "do": what });
+    if let (Some(p), Value::Object(more)) = (p.as_object_mut(), more) {
+        p.extend(more);
+    }
+    if let Err(e) = luneod("app.window", p, Some(ANSWER)) {
+        eprintln!("luneo-games: window {what}: {e}");
+    }
 }
 
 /// A window of a game: where it is.
@@ -171,7 +179,7 @@ fn ratio(pixels: (i32, i32), logical: (i32, i32)) -> Option<f64> {
 /// The windows of the processes `is` knows, or named after this Steam game.
 pub fn windows_of(steam: u32, is: impl Fn(i32) -> bool) -> Vec<Placed> {
     let Some(state) = state() else { return Vec::new() };
-    let output = |w: &Value| state["workspaces"].as_array().into_iter().flatten().find(|v| v["id"] == w["workspace"]).and_then(|v| v["output"].as_str()).unwrap_or_default().to_string();
+    let output = |w: &Value| state["views"].as_array().into_iter().flatten().find(|v| v["id"] == w["view"]).and_then(|v| v["monitor"].as_str()).unwrap_or_default().to_string();
     let name = format!("steam_app_{steam}");
     let ours = |w: &&Value| w["app_id"] == name.as_str() || w["pid"].as_i64().is_some_and(|p| is(p as i32));
     state["windows"].as_array().into_iter().flatten().filter(ours).filter_map(|w| Some(Placed { id: w["id"].as_u64()?, output: output(w), fullscreen: w["fullscreen"] == true, size: (w["w"].as_u64().unwrap_or(0), w["h"].as_u64().unwrap_or(0)), floating: w["floating"] == true })).collect()
@@ -179,11 +187,14 @@ pub fn windows_of(steam: u32, is: impl Fn(i32) -> bool) -> Vec<Placed> {
 
 /// Puts a window on a screen; `full`: it fills that afterwards, else it is a window.
 pub fn place_window(id: u64, output: &str, full: bool) {
-    let id = id.to_string();
     // Off and on: a full screen window keeps its size when it changes the screen.
-    let steps = [vec!["show-app", &id, output], vec!["fullscreen", &id, "0"], vec!["fullscreen", &id, "1"], vec!["focus", &id]];
-    for s in steps.iter().filter(|s| full || s[2..] != ["1"]) {
-        msg(s);
+    let mut steps = vec![("show", json!({ "monitor": output })), ("fullscreen", json!({ "on": false }))];
+    if full {
+        steps.push(("fullscreen", json!({ "on": true })));
+    }
+    steps.push(("focus", json!({})));
+    for (what, more) in steps {
+        window(id, what, more);
         // Each size has to arrive before the next.
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -191,7 +202,7 @@ pub fn place_window(id: u64, output: &str, full: bool) {
 
 /// A window that floats becomes an app with a place of its own, like others.
 pub fn give_place(id: u64) {
-    msg(&["float", &id.to_string(), "0"]);
+    window(id, "float", json!({ "on": false }));
 }
 
 /// Steam's main window, if it is open.
@@ -200,11 +211,11 @@ pub fn steam_window() -> Option<u64> {
 }
 
 pub fn close_window(id: u64) {
-    msg(&["close", &id.to_string()]);
+    window(id, "close", json!({}));
 }
 
 pub fn focus_window(id: u64) {
-    msg(&["focus", &id.to_string()]);
+    window(id, "focus", json!({}));
 }
 
 /// The Games window, opened if it isn't there.
@@ -219,8 +230,8 @@ pub fn show_games() {
 /// The window a screen shows.
 pub fn window_on(output: &str) -> Option<u64> {
     let state = state()?;
-    let view = state["workspaces"].as_array()?.iter().find(|w| w["output"] == output && w["shown"] == true)?["id"].as_u64()?;
-    state["windows"].as_array()?.iter().find(|w| w["workspace"] == view && w["hidden"] != true)?["id"].as_u64()
+    let view = state["views"].as_array()?.iter().find(|w| w["monitor"] == output && w["shown"] == true)?["id"].as_u64()?;
+    state["windows"].as_array()?.iter().find(|w| w["view"] == view && w["hidden"] != true)?["id"].as_u64()
 }
 
 /// Shows it there again once the screen is back.
@@ -228,8 +239,7 @@ pub fn bring_back(window: u64, output: &str) {
     for _ in 0..30 {
         std::thread::sleep(Duration::from_millis(100));
         if outputs().iter().any(|o| o.0 == output) {
-            let _ = Command::new(crate::program("luneo-wm")).args(["msg", "show-app", &window.to_string(), output]).status();
-            return;
+            return self::window(window, "show", json!({ "monitor": output }));
         }
     }
 }
@@ -466,15 +476,12 @@ fn with(text: &str, name: &str, s: &Setting) -> Result<String, String> {
 }
 
 fn state() -> Option<Value> {
-    let out = Command::new(crate::program("luneo-wm")).args(["msg", "state"]).output().ok()?;
-    serde_json::from_slice(&out.stdout).ok()
+    luneod("app.windows", Value::Null, Some(ANSWER)).inspect_err(|e| eprintln!("luneo-games: {e}")).ok()
 }
 
 pub fn shows(output: &str, size: &str) -> bool {
     let Some(state) = state() else { return false };
-    state["outputs"].as_array().into_iter().flatten().any(|o| {
-        o["name"] == output && o["enabled"] != false && o["modes"].as_str().is_some_and(|m| m.starts_with(size))
-    })
+    state["monitors"].as_array().into_iter().flatten().any(|o| o["name"] == output && o["modes"][0].as_str().is_some_and(|m| m.starts_with(size)))
 }
 
 #[cfg(test)]
@@ -485,6 +492,13 @@ mod tests {
 
     fn set(mode: &str, shift: Option<[i16; 2]>) -> Setting {
         Setting { mode: mode.into(), shift, render: None, filter: None }
+    }
+
+    #[test]
+    fn the_active_monitor_first() {
+        let v = json!({ "monitors": [{ "name": "NET-tv", "modes": ["720x480@59.94"] }, { "name": "DP-2", "modes": ["3840x2560@60.00", "1920x1080@50.00"] }],
+            "views": [{ "id": 1, "monitor": "NET-tv", "active": false }, { "id": 2, "monitor": "DP-2", "active": true }] });
+        assert_eq!(outputs_in(&v), [("DP-2".into(), 60_000), ("NET-tv".into(), 59_940)]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ mod host;
 mod inside;
 pub mod link;
 mod migrate;
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
