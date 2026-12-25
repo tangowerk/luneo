@@ -174,7 +174,7 @@ fn root_notes(notes: &mut Vec<String>) {
 }
 
 /// The services of the features (`service` in apps/*/app.toml): they outlive luneod.
-const APP_SERVICES: [&str; 7] = ["luneo-wa", "luneo-ear", "luneo-lookout", "luneo-pod", "luneo-tunes", "luneo-mind", "luneo-stream"];
+const APP_SERVICES: [&str; 8] = ["luneo-wa", "luneo-ear", "luneo-lookout", "luneo-pod", "luneo-tunes", "luneo-mind", "luneo-stream", "luneo-remind"];
 
 fn plan() -> (Vec<Step>, Vec<String>) {
     let mut steps: Vec<Step> = Vec::new();
